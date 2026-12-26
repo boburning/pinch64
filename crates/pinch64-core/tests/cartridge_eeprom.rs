@@ -325,7 +325,7 @@ fn controller_reset_info_latches_origin_at_read_issue_and_restores_it() {
 }
 
 #[test]
-fn controller_displacement_outside_the_wire_byte_stops_before_the_poll() {
+fn a_controller_displacement_beyond_the_byte_goes_around_and_restores() {
     let program = TRANSFER.repeat(3);
     let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
     let mut request = [0; 64];
@@ -354,37 +354,23 @@ fn controller_displacement_outside_the_wire_byte_stops_before_the_poll() {
         machine.observe_bytes(PhysicalAddress(REPLY + 3), 2),
         Some(&[0x85, 0x11][..])
     );
-    let previous_sample = machine.last_controller_sample();
-    assert!(previous_sample.is_some());
 
     request[..3].copy_from_slice(&[1, 4, 1]);
     request[5] = 0;
     request[7] = 0xfe;
     write_frame(&mut machine, request);
-    assert!(machine.set_controller(ControllerState {
-        buttons: 0,
-        x: 120,
-        y: 0
-    }));
-    run(&mut machine, 11);
-    let before = machine.state_digest();
-    let report = machine.run(RunRequest {
-        instruction_budget: 1,
-        stop_at: None,
-        event_at: None,
-    });
-    assert_eq!(
-        report,
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a480_0004),
-                access: Access::Store,
-            },
-            retired: 0,
-        }
-    );
-    assert_eq!(machine.state_digest(), before);
-    assert_eq!(machine.last_controller_sample(), previous_sample);
+    run(&mut machine, 12);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, TRANSFER.len() as u64 - 12);
+        // 120 pulses above the middle, reset 120 below it: 240.
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + 3), 4),
+            Some(&[0x85, 0x11, 0xf0, 0][..])
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
 }
 
 #[test]

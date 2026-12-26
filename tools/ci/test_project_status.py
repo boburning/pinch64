@@ -70,7 +70,10 @@ class MemoryGitHub:
     def append(self, kind, label="status:review"):
         last = self.history[-1]["id"] if self.history else 0
         self.history.append(event(last + 1, kind, label, seconds=last))
+        reason = self.reason
         self.refresh()
+        if kind in ("labeled", "unlabeled"):
+            self.reason = reason  # Label edits cannot change the issue's close reason.
 
     def issue(self):
         return {"number": ISSUE, "node_id": "I_issue", "state": self.state, "state_reason": self.reason,
@@ -377,6 +380,99 @@ class ReceiptTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
+    def test_one_history_read_per_cleanup_boundary(self):
+        for closed in (False, True):
+            api = MemoryGitHub("Done" if closed else "Review")
+            if closed:
+                api.append("closed")
+            else:
+                api.append("labeled", "status:verification")
+            trigger = api.trigger("closed" if closed else "labeled", "status:verification")
+            with self.subTest(closed=closed):
+                result = apply(api, trigger)
+                self.assertEqual(result["removed_labels"], ["status:review"])
+                self.assertEqual(result["observed_status"], "Done" if closed else "Verification")
+                # Initial, pre-receipt, pre-card, pre-delete and post-delete.
+                self.assertEqual(sum(path.endswith("/events") for _, path, _ in api.calls), 5)
+                self.assertEqual((api.reads, api.writes), (17, 3) if closed else (18, 4))
+
+    def test_second_delete_and_acknowledgement_stop_on_intervening_request(self):
+        api = MemoryGitHub()
+        api.append("labeled", "status:verification")
+        api.append("closed")
+        api.after_delete = lambda current: current.append("labeled", "status:ready")
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger("closed"))
+        self.assertEqual(sum(method == "DELETE" for method, _, _ in api.calls), 1)
+        self.assertIn("status:ready", api.labels)
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_cleanup_cannot_acknowledge_a_disappearing_pair_of_events(self):
+        api = MemoryGitHub()
+        api.append("labeled", "status:verification")
+
+        def drop_pair(current):
+            # The first label and its removal vanish together. The live labels
+            # still agree with the truncated history and the request ID survives.
+            current.history = current.history[1:-1]
+
+        api.after_delete = drop_pair
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger(label="status:verification"))
+        self.assertEqual(api.labels, {"status:verification"})
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_pending_retry_retains_removals_seen_after_receipt_boundary(self):
+        api = MemoryGitHub(phase="Verification")
+        api.append("labeled", "status:verification")
+        api.append("unlabeled", "status:review")
+        api.comments = [comment(dict(receipt(2, "status:verification", "Verification"), state="pending"))]
+        api.on_project_read = lambda current: current.append("labeled", "status:review")
+        original = api.paginate
+
+        def hide_removal_and_readdition(path, **kwargs):
+            rows = original(path, **kwargs)
+            if path.endswith("/events") and len(rows) >= 4:
+                return [row for row in rows if row["id"] not in (3, 4)]
+            return rows
+
+        api.paginate = hide_removal_and_readdition
+        with self.assertRaises(status.StateChanged):
+            apply(api)
+        self.assertIn("status:review", api.labels)
+        self.assertEqual(api.writes, 0)
+
+    def test_second_removal_cannot_replace_first_removal_event(self):
+        api = MemoryGitHub(phase="Done")
+        api.append("labeled", "status:verification")
+        api.append("closed")
+
+        def replace_first_removal(current):
+            current.history[-2]["id"] = 99
+
+        api.after_delete = lambda current: setattr(current, "after_delete", replace_first_removal)
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger("closed"))
+        self.assertEqual(sum(method == "DELETE" for method, _, _ in api.calls), 2)
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_changed_close_reason_during_cleanup_prevents_confirmation(self):
+        api = MemoryGitHub(phase="Done")
+        api.append("closed")
+        api.after_delete = lambda current: setattr(current, "reason", "not_planned")
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger("closed"))
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_card_edit_during_cleanup_prevents_confirmation(self):
+        api = MemoryGitHub()
+        api.append("labeled", "status:verification")
+        api.after_delete = lambda current: setattr(current, "phase", "In progress")
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger(label="status:verification"))
+        self.assertEqual(api.phase, "In progress")
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
     def test_new_request_applies_and_duplicate_does_not_replay_board_edit(self):
         api = MemoryGitHub()
         trigger = api.trigger()
@@ -427,6 +523,7 @@ class StatusTests(unittest.TestCase):
         result = apply(api, api.trigger("closed"))
         self.assertEqual((result["result"], api.phase), ("applied", "Done"))
         self.assertTrue(api.card)
+        self.assertEqual(api.reason, "not_planned")
         self.assertFalse(any(call[0] == "PATCH" and call[1] == status.issue_path(REPO, ISSUE) for call in api.calls))
         self.assertEqual(api.labels, set())
 

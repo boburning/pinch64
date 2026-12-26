@@ -97,6 +97,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         slow: false,
         unpaced_deadline: false,
         repaying: false,
+        repeats: Default::default(),
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),
@@ -660,7 +661,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     let original = *player.keys();
     assert_eq!(player.toggle_mask(0), Some(0));
     assert_eq!(player.toggle_mask(4), None);
-    assert!(!player.change_toggles(&scratch.0, 1, 0x8000));
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8000, 0));
     assert!(!player.choose_key_layout(&scratch.0, Layout::LeftHand));
     assert!(!toggles.exists());
 
@@ -668,24 +669,27 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert!(player.choose_key_layout(&scratch.0, Layout::LeftHand));
     wake.recv_timeout(timeout).unwrap();
     // The write is reserved until the event thread takes its result.
-    assert!(!player.change_toggles(&scratch.0, 1, 0x8020));
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8020, 0x4000));
     assert_eq!(*player.keys(), original);
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
     assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
 
     // Reserved bits and ports past 4 are refused without a write.
-    assert!(!player.change_toggles(&scratch.0, 1, 0x0040));
-    assert!(!player.change_toggles(&scratch.0, 4, 0x8000));
+    assert!(!player.change_toggles(&scratch.0, 1, 0x0040, 0));
+    assert!(!player.change_toggles(&scratch.0, 4, 0x8000, 0));
+    // So is a button that would do both.
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8000, 0x8000));
     assert!(!toggles.exists());
-    assert!(player.change_toggles(&scratch.0, 1, 0x8020));
+    assert!(player.change_toggles(&scratch.0, 1, 0x8020, 0x4000));
     wake.recv_timeout(timeout).unwrap();
     assert_eq!(player.toggle_mask(1), Some(0));
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
     assert_eq!(
         fs::read(&toggles).unwrap(),
-        b"P64TGL\x01\0\0\x20\x80\0\0\0\0".to_vec()
+        b"P64TGL\x02\0\0\x20\x80\0\0\0\0\0\0\0\x40\0\0\0\0".to_vec()
     );
     assert_eq!(player.toggle_mask(1), Some(0x8020));
+    assert_eq!(player.repeat_mask(1), Some(0x4000));
     assert_eq!(player.observe(false).edit_result, None);
     let saved = fs::read(&toggles).unwrap();
 
@@ -693,7 +697,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     // session keeps its toggles.
     let external = b"P64TGL\x01\0\0\0\x80\0\0\0\0";
     fs::write(&toggles, external).unwrap();
-    assert!(player.change_toggles(&scratch.0, 1, 0));
+    assert!(player.change_toggles(&scratch.0, 1, 0, 0));
     wake.recv_timeout(timeout).unwrap();
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
     assert_eq!(player.toggle_mask(1), Some(0x8020));
@@ -709,7 +713,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
             output.phase = phase;
             output.pending = pending;
         }
-        assert!(!player.change_toggles(&scratch.0, 1, 0));
+        assert!(!player.change_toggles(&scratch.0, 1, 0, 0));
         assert!(!player.choose_key_layout(&scratch.0, Layout::RightHand));
         assert_eq!(fs::read(&toggles).unwrap(), saved);
         assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
@@ -720,14 +724,15 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert!(status.keyboard && status.toggles);
     assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHRC");
     assert_eq!(reopened.toggle_mask(1), Some(0x8020));
+    assert_eq!(reopened.repeat_mask(1), Some(0x4000));
     drop(reopened);
 
     // An unreadable file warns, holds every button and is left in place.
-    fs::write(&toggles, b"P64TGL\x02\0\0\0\0\0\0\0\0").unwrap();
+    fs::write(&toggles, b"P64TGL\x03\0\0\0\0\0\0\0\0").unwrap();
     let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(!status.toggles);
     assert_eq!(fallback.toggle_mask(1), Some(0));
-    assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
+    assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x03\0\0\0\0\0\0\0\0");
 }
 
 #[test]
@@ -1548,6 +1553,63 @@ fn every_step_applies_the_cheats_and_a_restart_keeps_them() {
         assert_eq!(held(&active), Ok([0x63, 0, 0x12, 0x34]));
         active.restart(&exchange);
         assert_ne!(held(&active), Ok([0x63, 0, 0x12, 0x34]));
+    }
+}
+
+#[test]
+fn a_held_repeat_button_reaches_the_game_as_presses() {
+    use super::presence_tests::{REPLY, polling_rom};
+    const A: u16 = 0x8000;
+    let scratch = Scratch::new("repeats");
+    let reading = boot(&scratch.0, "reads.z64", polling_rom());
+    let deaf = flash_guest(&scratch.0, 0xff);
+    // The second game never reads a controller, so its first press stays.
+    for (mut active, presses) in [(reading, [A, A, A, 0, 0, 0, A, A, A, 0]), (deaf, [A; 10])] {
+        let reads = presses.contains(&0);
+        active.presence = [Presence::Auto; gamepad::PORTS];
+        let exchange = Exchange::default();
+        exchange.output.lock().unwrap().input_digest = Some(Default::default());
+        let pad = ControllerState {
+            buttons: A,
+            x: 0,
+            y: 0,
+        };
+        {
+            let mut input = exchange.input.lock().unwrap();
+            // Controller 1 holds the same button without the setting.
+            input.set_toggles(Toggles {
+                repeats: [0, A, 0, 0],
+                ..Toggles::default()
+            });
+            input.set_keyboard(ControllerState::default(), true);
+            input.set_gamepads([Some(pad), Some(pad), None, None], true);
+        }
+        let mut expected = pinch64_host::InputDigest::default();
+        for (step, buttons) in presses.into_iter().enumerate() {
+            active.step(&exchange, &|| {}, false);
+            expected.record(&[
+                Some(pad),
+                Some(ControllerState { buttons, ..pad }),
+                None,
+                None,
+            ]);
+            let digest = exchange.output.lock().unwrap().input_digest.clone();
+            assert_eq!(
+                digest.unwrap().finish(),
+                expected.clone().finish(),
+                "step {step}, reads {reads}"
+            );
+            if reads {
+                // Each reply follows three bytes of its seven-byte packet.
+                let machine = active.session.machine();
+                let reply = |port: u32| {
+                    let address = pinch64_core::PhysicalAddress(REPLY + 7 * port + 3);
+                    machine.observe_bytes(address, 2).unwrap().to_vec()
+                };
+                assert_eq!(reply(0), A.to_be_bytes(), "step {step}");
+                assert_eq!(reply(1), buttons.to_be_bytes(), "step {step}");
+            }
+        }
     }
 }
 

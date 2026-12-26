@@ -112,8 +112,9 @@ state, digest or picture. The RSP word and step counters do differ, so shares
 of them are not comparable between the two.
 
 `PINCH64_HYBRID_SWITCH=FIELD,FIELD,...` hands a running game from one machine to
-the other. The ordinary machine starts. At each of these fields, in rising
-order, the other one takes over, so `0` alone is the runtime throughout. It
+the other. Fields count from where the run begins. The ordinary machine starts.
+At each of these fields, in rising order, the other one takes over, so `0` alone
+is the runtime throughout. It
 takes over at the first place where nothing of an instruction is still to come,
 usually within that field. Toward the runtime, changed data cache lines are
 written to RDRAM, a running SP DMA completes, and the line records start empty.

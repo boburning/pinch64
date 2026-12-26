@@ -10,11 +10,14 @@ fn a_slow_observer_gets_only_the_latest_owned_frame_and_sees_retirement_once() {
         out.phase = Phase::Paused;
         for field in 1..=3 {
             out.fields = field;
-            out.frame = Some(Frame {
-                width: 1,
-                height: 1,
-                pixels: vec![[field as u8, 10, 20, 255]],
-            });
+            out.frame = Some(
+                pinch64_host::Scanout {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![[field as u8, 10, 20, 255]],
+                }
+                .into(),
+            );
             out.frame_changed = true;
         }
     }

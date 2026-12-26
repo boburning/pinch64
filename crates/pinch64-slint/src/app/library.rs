@@ -1108,6 +1108,8 @@ mod tests {
         let mut library = Library::load(&profile, || {});
         library.choose(&profile, linked.clone());
         assert_eq!(library.folder, Some(app.join("roms")));
+        // A check still running could write to the old place.
+        finish(&mut library);
         std::fs::rename(&app, root.path().join("moved")).unwrap();
         let profile = root.path().join("moved/Pinch64-profile");
         let moved = Some(root.path().join("moved/roms"));

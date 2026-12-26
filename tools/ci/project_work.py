@@ -199,6 +199,10 @@ def optional_read(output, name, function):
         output.setdefault("unknown", []).append({"field": name, "reason": str(error)})
 
 
+def related(issue):
+    return {k: issue.get(k) for k in ("number", "html_url", "title", "state", "state_reason")}
+
+
 def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
     issue = read_issue(api, number)
     # This limit needs only the issue body. No history has been checked on refusal.
@@ -219,11 +223,10 @@ def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
                    f"{WEB}/blob/main/docs/DEVELOPMENT.md#finish-the-claimed-outcome"],
         "unknown": [], "observed_at": now(),
     }
-    optional_read(output, "parent", lambda: api.rest(f"{issue_path(number)}/parent"))
+    optional_read(output, "parent", lambda: related(api.rest(f"{issue_path(number)}/parent")))
     for relation in ("sub_issues", "dependencies/blocked_by", "dependencies/blocking"):
         optional_read(output, relation, lambda relation=relation: [
-            {k: x.get(k) for k in ("number", "html_url", "title", "state", "state_reason")}
-            for x in api.paginate(f"{issue_path(number)}/{relation}?per_page=100")])
+            related(x) for x in api.paginate(f"{issue_path(number)}/{relation}?per_page=100")])
     optional_read(output, "history", lambda: checked_history(api, issue))
     events = output.pop("history", None)
     if events is not None:
@@ -377,7 +380,8 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
             latest_request = status.status_request(checked_history(api, latest, receipt), label_names(latest))
             if latest["state"] != "open" or not latest_request or latest_request["id"] != request_id:
                 raise RuntimeError("Request was superseded after acknowledgement")
-            return {"result": "acknowledged", "event_id": request_id, "receipt": receipt,
+            return {"result": "acknowledged", "event_id": request_id,
+                    "receipt": {k: v for k, v in receipt.items() if k != "comment_body"},
                     "limits": "Confirmed at receipt time; later board changes remain possible."}
         identity = None if not receipt else (
             receipt.get("event_id"), receipt.get("acknowledged_through"), receipt.get("state"))

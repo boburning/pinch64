@@ -28,8 +28,8 @@ use pinch64_core::{
     RdpDrawRegisters, RdpHiddenWrite, RdpStateRecord, RdpWrite,
 };
 use pinch64_rdp::{
-    CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpDevice, RdpError,
-    RenderScale, Scanout, ScanoutImage, ViRegister,
+    CommandError, Continuation, PendingScanout, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp,
+    RdpDevice, RdpError, RenderScale, Scanout, ScanoutImage, ViRegister,
 };
 
 mod readback;
@@ -118,6 +118,9 @@ pub struct Renderer {
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
+    /// The latest field's picture instead of `frame`, while `pend_pictures`.
+    pending: Option<PendingScanout>,
+    pend_pictures: bool,
     readback: readback::Readback,
     /// Where this renderer runs, so a replacement can run there too. On a
     /// frontend's device each field start is scanned out to an image there
@@ -196,6 +199,8 @@ impl Renderer {
             targets: WriteTargets::default(),
             draws: None,
             frame: None,
+            pending: None,
+            pend_pictures: false,
             readback: readback::Readback::default(),
             device,
             image: None,
@@ -359,7 +364,23 @@ impl Renderer {
     }
 
     pub(crate) fn take_frame(&mut self) -> Option<Scanout> {
-        self.frame.take()
+        self.frame
+            .take()
+            .or_else(|| self.pending.take()?.finish().ok())
+    }
+
+    pub(crate) fn take_pending_frame(&mut self) -> Option<PendingScanout> {
+        self.pending
+            .take()
+            .or_else(|| self.frame.take().map(Into::into))
+    }
+
+    pub(crate) fn set_pending_pictures(&mut self, on: bool) {
+        if self.pend_pictures != on {
+            self.pend_pictures = on;
+            // The other kind of scanout has no picture to repeat.
+            self.readback.submitted();
+        }
     }
 
     pub(crate) fn retain_frame(&mut self, frame: Option<Scanout>) {
@@ -806,11 +827,20 @@ impl Renderer {
         if !picture {
             // The skipped field has no pixels for a later repeat to reuse.
             self.frame = None;
+            self.pending = None;
             self.image = None;
             self.rdp.skip_scanout().map_err(RenderError::Renderer)?;
         } else if self.device.is_frontend() {
             self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
+        } else if self.pend_pictures {
+            self.frame = None;
+            self.pending = None;
+            self.pending = readback
+                .scan_pending(&mut self.rdp, registers, repeat)
+                .map_err(RenderError::Renderer)?;
+            self.readback = readback;
         } else {
+            self.pending = None;
             self.frame = Some(
                 readback
                     .scan(&mut self.rdp, registers, repeat)
@@ -2459,6 +2489,44 @@ mod tests {
         rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
         rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
         rom
+    }
+
+    #[test]
+    fn pending_pictures_change_neither_the_pixels_nor_the_guest() {
+        use crate::CartridgeSession;
+        use pinch64_core::ControllerState;
+
+        let rom = multi_submission_rom();
+        let run = |pending: bool| {
+            let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+            session.set_pending_pictures(pending);
+            assert!(session.attach_renderer(Renderer::new().unwrap()));
+            let mut fields = Vec::new();
+            let mut pictures = Vec::new();
+            for index in 0..8 {
+                fields.push((
+                    session.run_field(ControllerState::default()),
+                    session.machine().observe_cpu().time,
+                ));
+                // Turning pictures off for a field must not disturb the next.
+                session.set_pictures(index != 4);
+                pictures.push(session.take_pending_frame());
+            }
+            let digest = session.machine().state_digest();
+            // The pictures outlive the session and finish out of order.
+            drop(session);
+            let mut pictures: Vec<_> = pictures
+                .into_iter()
+                .rev()
+                .map(|picture| picture.map(|picture| picture.finish().unwrap()))
+                .filter(|picture| picture.as_ref().is_none_or(|p| !p.rgba.is_empty()))
+                .collect();
+            pictures.reverse();
+            (fields, digest, pictures)
+        };
+        let waited = run(false);
+        assert!(waited.2.iter().flatten().count() >= 4);
+        assert!(run(true) == waited);
     }
 
     #[test]

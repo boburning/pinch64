@@ -375,6 +375,8 @@ GitHub CLI access. For example, `python3 -I tools/ci/project_work.py context 198
 starts with the owning issue. Check acceptance, current claims, relationships
 and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
 affected contract, without routinely loading the whole roadmap or every comment.
+The parent and other related issues appear as links with title and state. Open
+the parent when its scope or acceptance matters.
 
 - If history is unavailable or contradicts live status labels or closure,
   context keeps the issue and claims but omits the reopening ID and snapshot.
@@ -407,6 +409,8 @@ multiple records for the same session need inspection.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
 `request-status` requests a Project move through the status-label route.
+On acknowledgement, `receipt` includes the parsed fields and `comment_id`.
+Read the original comment by ID if you need its full text.
 `finish --example` prints the temporary JSON input shape for an explicit
 disposition. Fill it with current criteria and evidence, then run
 `finish ISSUE --receipt-file PATH` to preview; `--apply` records the disposition

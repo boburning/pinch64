@@ -72,6 +72,7 @@ impl OpenWith {
         self.view.step = match done {
             Ok(Done::Opens) => OpenWithStep::Opens,
             Ok(Done::Offered) => OpenWithStep::Offered,
+            Ok(Done::Unchosen) => OpenWithStep::Unchosen,
             Ok(Done::Removed) => OpenWithStep::Removed,
             Err(Failure::Tools) => OpenWithStep::NoTools,
             Err(Failure::Default) => OpenWithStep::DefaultNotKept,
@@ -114,6 +115,11 @@ mod tests {
             (
                 (Ok(Done::Offered), Listed::This),
                 OpenWithStep::Offered,
+                OpenWithState::This,
+            ),
+            (
+                (Ok(Done::Unchosen), Listed::This),
+                OpenWithStep::Unchosen,
                 OpenWithState::This,
             ),
             (

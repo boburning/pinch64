@@ -488,7 +488,12 @@ fn nothing_but_the_controllers_moves_a_room() {
         Presence::Empty,
     ];
     assert_eq!(view.presence, seats);
-    host.exchange.input.lock().unwrap().gamepads[1] = Some(second);
+    {
+        // A room takes a repeat button for an ordinary one.
+        let mut input = host.exchange.input.lock().unwrap();
+        input.repeats = [0x8000, 0x4000, 0, 0];
+        input.gamepads[1] = Some(second);
+    }
     hold(&mut host, A, 30);
     let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
     assert!(rate < 75.0, "{rate} requests per second");
@@ -498,11 +503,12 @@ fn nothing_but_the_controllers_moves_a_room() {
     let [ours, theirs] = [trace(&host), trace(&guest)];
     let both = ours.len().min(theirs.len());
     assert_eq!(ours[..both], theirs[..both]);
-    // The host's first controller plays its first port, here port 3.
-    assert!(
-        ours.iter()
-            .any(|(ports, _)| ports[2].unwrap().buttons == 0x8000)
-    );
+    // The host's first controller plays its first port, here port 3. The
+    // button it held was down all the time.
+    let pressed = |(ports, _): &(Ports, _)| ports[2].unwrap().buttons == 0x8000;
+    let press = ours.iter().skip_while(|step| !pressed(step));
+    let press = press.take_while(|step| pressed(step)).count();
+    assert!(press >= 20, "{press} requests");
     assert!(ours.iter().all(|(ports, _)| {
         ports[0] == Some(ControllerState::default())
             && ports[1].is_none()

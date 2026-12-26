@@ -509,8 +509,8 @@ M5-05/#41 using the same binaries. Keep the ordinary per-user profile as the
 existing ZIP's default; portable selection keeps a complete profile beside the
 application and survives folder or drive moves. Reuse #419 for remembered
 in-tree content paths. Qualify selection, relocation, write failures, profile
-adoption, upgrades and removal on delivered packages before advertising the mode.
-A download labelled Portable enables it already. Preserve newest progress and
+adoption, upgrades and removal on delivered packages before offering a download
+labelled Portable, which enables the mode already. Preserve newest progress and
 make the active profile visible. This adds no installer, separate binary build,
 mandatory setup question or first-PC-beta gate.
 

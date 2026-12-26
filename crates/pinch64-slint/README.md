@@ -54,7 +54,15 @@ folder** shows it in the file manager.
 ### Try a profile beside the application
 
 This is [optional portable mode](../../docs/IMPLEMENTATION_PLAN.md#optional-portable-mode).
-It is not qualified on the packages yet.
+On the published packages, moving a copy and adopting a profile
+([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8041258350),
+[Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8044189796))
+and updating from Preview 14 to 15 and back
+([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
+[Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
+worked. On Windows a full disk, an ordinary profile in use beside the portable
+one and a computer that never had developer tools are untested, and so is
+moving to another computer.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -92,9 +100,11 @@ To update, close Pinch64 and copy the application's whole folder as a backup.
 Extract the new version to a new folder, or put the new AppImage in one, and
 start it from there once you have moved `Pinch64-profile`,
 `pinch64-portable.txt` and your own files to the same places in it. To go back,
-move them the same way. Saves and settings stay, but a save state may not load in another
-version. If the old version doesn't accept something from the new one, use the
-backup, which has the progress from before the update.
+make another backup and do the same with a newly extracted old version: an older
+one may keep fewer earlier versions of your saves. Saves and settings stay, but
+a save state may not load in another version. If the old version doesn't accept
+something from the new one, use the backup, which has the progress from before
+the update.
 
 To back up, copy the application's whole folder while Pinch64 is closed. To
 remove only the application, delete everything but `Pinch64-profile` and your
@@ -283,18 +293,21 @@ for it and needs no connection.
 
 ## Open games from the file manager
 
-On Linux, choose **Open N64 files with Pinch64** on Home to add Pinch64 to
-your file manager for `.z64`, `.n64` and `.v64` files. If nothing opened them
-before, a double-click then starts the game in Pinch64. If another application
-did, it stays the default, and Pinch64 is under **Open with**. ZIP and 7z files
-stay with your archive program. Pinch64 never does this by itself.
+On Linux and Windows, choose **Open N64 files with Pinch64** on Home to add
+Pinch64 to your file manager for `.z64`, `.n64` and `.v64` files. An application
+that opens them now stays the default, and Pinch64 is under **Open with**. If
+nothing opened them before, a double-click on Linux then starts the game in
+Pinch64. Windows leaves that choice to you and asks: choose Pinch64 there as the
+app to always use. If you don’t see it, look at the rest of the list, since
+Windows may not recommend it first. ZIP and 7z files stay with your archive
+program. Pinch64 never does this by itself.
 
-The game opens with the profile that this window uses, also a portable one, so
-it finds the same saves. If you move or replace the application, do it again
-from its new place. Until then your file manager skips the old entry. If
-another copy of Pinch64 is listed, **Open N64 files with this Pinch64** takes its
-place. If you had made that copy the default in your file manager yourself, the
-new one is the default too.
+The game opens with the profile that this window uses, also a portable one, so it
+finds the same saves. If you move or replace the application, do it again from its
+new place. Until then a file manager on Linux skips the old entry. Windows may
+still list it. If another copy of Pinch64 is listed, **Open N64 files with this
+Pinch64** takes its place. If you had made that copy the default in your file
+manager yourself, the new one is the default too.
 
 While Pinch64 is open, a double-click opens a second window. If the same game is
 already open and saves to its cartridge, the second window says so and doesn't
@@ -302,15 +315,14 @@ open it.
 
 **Stop opening N64 files with Pinch64** takes it back. Do this before you delete
 the application. The change is for your account only and needs no administrator
-rights. It is one file, `io.github.boburning.pinch64.desktop`, in
+rights.
+
+On Linux it is one file, `io.github.boburning.pinch64.desktop`, in
 `~/.local/share/applications` and an icon in `~/.local/share/icons`. If another
 application was the default without a choice of yours, Pinch64 also has your
 desktop write that down in `~/.config/mimeapps.list`, where it stays. It uses the
 desktop's own tools `gio`, from GLib, and `update-desktop-database`, from
 `desktop-file-utils`. Without them it changes nothing and says so.
-
-With several windows open, the first change counts. A window that still shows the
-old button changes nothing, says so and shows what is set now.
 
 If Home says that your desktop doesn’t accept Pinch64, you may have removed it
 from **Open with** before. Then `~/.config/mimeapps.list` names
@@ -321,8 +333,20 @@ It asks GLib what opens N64 files now, like the file managers of GNOME, Xfce, MA
 and Cinnamon. KDE decides in its own way: if several other applications open N64
 files there and you never chose one, check afterwards which one is the default.
 
-Windows has no such button yet. There, use **Open with** in Explorer and choose
-`pinch64.exe`.
+On Windows it is the key `Software\Classes\Applications\pinch64.exe` in
+`HKEY_CURRENT_USER`, by the name of the program’s file. Windows makes the same key
+if you once picked `pinch64.exe` yourself for a file. Home then offers to put this
+Pinch64 there, with the profile and all three types, and **Stop opening N64 files
+with Pinch64** removes the whole key. Take Pinch64 back before you rename
+`pinch64.exe`: under its new name it doesn’t see the old entry.
+
+If the path of `pinch64.exe` or of the profile contains a percent sign, Home has
+no such button, because Explorer would read it as something else. If you chose
+Pinch64 as the app to always use, Windows remembers that. It counts again when you
+add Pinch64 later, so choose another application first if you don’t want that.
+
+With several windows open, the first change counts. A window that still shows the
+old button changes nothing, says so and shows what is set now.
 
 ## Launch from another program
 
@@ -420,8 +444,8 @@ Choose **Controls…** on Home or in the pause menu to check your current
 keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
 can also use the first gamepad's D-pad, the bottom face button to choose
 and Back to return. It also moves through the pages for playing with another
-player, but typing takes a keyboard, and the window that chooses a file
-takes a keyboard or mouse.
+player, opens a small keyboard on a text field, and chooses files and folders
+from a list in the player.
 
 These are the defaults.
 
@@ -589,6 +613,12 @@ You can see the effect behind the menu.
   Columns can still differ in width, for example with 288-line PAL pictures.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
+- **Television lines.** **Light** or **Strong** darkens the gaps between the
+  game's lines, as many televisions did, and the whole picture with them.
+  It is **Off** by default. The gaps are most even with Whole multiple. They
+  need two and a half screen pixels for each line, such as a picture 600
+  pixels tall for a 240-line game, or exactly two. Between and below those
+  sizes the picture shows no gaps and is not darkened.
 
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts
@@ -651,7 +681,7 @@ They start as the ones you use now, and what you change from then on stays with
 this game, on all four controllers and also when you play it with another
 player. **Every game** returns to the shared buttons and keeps the game's own
 for later. A changed or patched copy counts as another game. The stick, toggle
-buttons, Back shortcuts and keyboard keys are the same in every game. If the
+and repeat buttons, Back shortcuts and keyboard keys are the same in every game. If the
 page says it couldn't read this game's own buttons, delete the game's
 `gamepads-….bin` in the profile, which is named by its SHA-256, and open the
 game again.
@@ -663,13 +693,21 @@ its travel around the outside edge or reduce the full tilt threshold.
 Captured center and measured travel follow that gamepad until it
 disconnects, its device mapping changes or the game ends.
 
-**Toggle buttons** on a controller's controls page lists the 14 N64
-buttons. A toggle button stays pressed after one press and lets go on the
-next, so you don't have to hold it. Toggles are saved per port in
-`toggles.bin` and apply to every device on that port, including the
-keyboard on controller 1. Pausing or leaving the game picture lets go of
-every toggle, and a gamepad that disconnects lets go of its controller's
-toggles. **Hold every button again** clears the port's toggles.
+**Toggle and repeat buttons** on a controller's controls page lists the 14
+N64 buttons. Choose one to go from **Hold** to **Toggles** to **Repeats**. A
+button that toggles stays pressed after one press and lets go on the next, so
+you don't have to hold it. A button that repeats is pressed again and again
+while you hold it, so you don't have to tap it: up to ten times a second in a
+60 Hz game and about eight in a 50 Hz one. The presses are slower in a game
+that checks its controllers less than once in three refreshes of the
+television. A game that checks more often than it reacts can miss them when it
+runs slowly. While playing with another player, and after that player has left,
+a button that repeats is an ordinary button.
+
+Both are saved per port in `toggles.bin` and apply to every device on that
+port, including the keyboard on controller 1. Pausing or leaving the game
+picture lets go of every toggle, and a gamepad that disconnects lets go of its
+controller's toggles. **Make every button ordinary again** clears both.
 
 ## Play with another player
 

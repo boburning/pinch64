@@ -1306,7 +1306,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ui.set_gamepads(GamepadView::default());
 }
 
-// Toggle buttons read as hold or toggle per N64 button, with a summary on
+// Each N64 button reads as hold, toggles or repeats, with a summary on
 // the controls page.
 fn gamepad_toggles(ui: &AppWindow) {
     // Rows scrolled out of view are not found.
@@ -1325,9 +1325,9 @@ fn gamepad_toggles(ui: &AppWindow) {
         GamepadDevice::default(),
     ]
     .into();
-    let mut toggled = vec![false; 14];
-    toggled[0] = true;
-    toggled[2] = true;
+    let mut modes = vec![PressMode::Hold; 14];
+    modes[0] = PressMode::Repeat;
+    modes[2] = PressMode::Toggle;
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1337,18 +1337,18 @@ fn gamepad_toggles(ui: &AppWindow) {
         selected: -1,
         reconnect: -1,
         devices,
-        toggled: ModelRc::new(VecModel::from(toggled)),
-        toggle_count: 2,
+        press_modes: ModelRc::new(VecModel::from(modes)),
+        assisted_count: 2,
         commands: ModelRc::new(VecModel::from(vec![command(GamepadAction::OpenToggles, 1)])),
         ..Default::default()
     };
     ui.set_gamepads(controls.clone());
-    button(ui, "Toggle buttons · 2 buttons");
+    button(ui, "Toggle and repeat buttons · 2 buttons");
     ui.set_gamepads(GamepadView {
-        toggle_count: 0,
+        assisted_count: 0,
         ..controls.clone()
     });
-    button(ui, "Toggle buttons · None");
+    button(ui, "Toggle and repeat buttons · None");
     let page = GamepadView {
         page: GamepadPage::Toggles,
         commands: ModelRc::new(VecModel::from(vec![
@@ -1361,13 +1361,13 @@ fn gamepad_toggles(ui: &AppWindow) {
         ..controls.clone()
     };
     ui.set_gamepads(page.clone());
-    button(ui, "N64 A · Toggles");
+    button(ui, "N64 A · Repeats");
     button(ui, "N64 B · Hold");
     button(ui, "N64 Z · Toggles");
-    button(ui, "Hold every button again");
+    button(ui, "Make every button ordinary again");
     for text in [
-        "A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to controller 2. Pausing or leaving the game picture lets go of every toggle.",
-        "Toggle buttons saved.",
+        "Choose a button to change how it works. This applies to controller 2. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.",
+        "Toggle and repeat buttons saved.",
     ] {
         assert!(
             ElementHandle::find_by_accessible_label(ui, text)
@@ -1385,7 +1385,7 @@ fn gamepad_toggles(ui: &AppWindow) {
     assert!(
         ElementHandle::find_by_accessible_label(
             ui,
-            "A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to the keyboard and gamepad on controller 1. Pausing or leaving the game picture lets go of every toggle."
+            "Choose a button to change how it works. This applies to the keyboard and gamepad on controller 1. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle."
         )
         .next()
         .is_some()
@@ -1404,7 +1404,7 @@ fn gamepad_toggles(ui: &AppWindow) {
     assert!(
         ElementHandle::find_by_accessible_label(
             ui,
-            "Using no toggle buttons. Check toggles.bin in the profile folder."
+            "Using no toggle or repeat buttons. Check toggles.bin in the profile folder."
         )
         .next()
         .is_some()
@@ -2871,7 +2871,7 @@ fn desktop_controls_on_the_semantic_backend() {
     // and the file stays as it was.
     let toggles = profile.join("toggles.bin");
     std::fs::create_dir_all(&profile).unwrap();
-    std::fs::write(&toggles, b"P64TGL\x02").unwrap();
+    std::fs::write(&toggles, b"P64TGL\x03").unwrap();
     let ui = AppWindow::new().unwrap();
     let app = app::Desktop::connect(
         &ui,
@@ -2888,7 +2888,7 @@ fn desktop_controls_on_the_semantic_backend() {
     .unwrap();
     assert!(ui.get_settings_warning().contains("could not be read"));
     app::Desktop::finish(app).unwrap();
-    assert_eq!(std::fs::read(&toggles).unwrap(), b"P64TGL\x02");
+    assert_eq!(std::fs::read(&toggles).unwrap(), b"P64TGL\x03");
     std::fs::remove_file(&toggles).unwrap();
 
     // So does an unreadable speed file, which also can't be edited.
@@ -4486,6 +4486,12 @@ fn open_with_row_on_home() {
             "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.",
         ),
         (
+            OpenWithState::This,
+            OpenWithStep::Unchosen,
+            stop,
+            "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). To open them with a double-click, choose Pinch64 there as the app to always use.",
+        ),
+        (
             OpenWithState::Nowhere,
             OpenWithStep::Removed,
             open,
@@ -4539,6 +4545,20 @@ fn open_with_row_on_home() {
             assert_eq!(shown(text), 2, "{text}");
         }
     }
+    // Where there is no folder to look at.
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Other,
+        step: OpenWithStep::Failed,
+        ..Default::default()
+    });
+    settle();
+    let later = "Couldn’t change which applications open N64 files. Try again later.";
+    assert_eq!(shown(later), 2);
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Other,
+        step: OpenWithStep::Failed,
+        folder: "/apps".into(),
+    });
     // It stays on Home after a game, but isn't said again.
     ui.set_screen(home(false));
     settle();

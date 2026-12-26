@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -20,15 +20,15 @@ import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
 import { ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
-import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
-export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
+import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView, PressMode } from "gamepad-panel.slint";
+export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView, PressMode }
 import { Typing, TypingPanel } from "typing.slint";
 export { Typing }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -208,8 +208,8 @@ component AnsweredRow inherits VerticalLayout {
 /// Which copy of Pinch64 the file manager has for N64 files.
 export enum OpenWithState { unavailable, nowhere, this, other }
 /// How the last change went. With `offered`, another application stays the
-/// default.
-export enum OpenWithStep { idle, working, opens, offered, removed, no-tools, default-not-kept, refused, changed, failed }
+/// default. With `unchosen`, there is none yet.
+export enum OpenWithStep { idle, working, opens, offered, unchosen, removed, no-tools, default-not-kept, refused, changed, failed }
 export struct OpenWithView {
     state: OpenWithState,
     step: OpenWithStep,
@@ -311,11 +311,14 @@ export component AppWindow inherits Window {
             ? @tr("Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.")
         : root.open-with.step == OpenWithStep.offered
             ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.")
+        : root.open-with.step == OpenWithStep.unchosen
+            ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). To open them with a double-click, choose Pinch64 there as the app to always use.")
         : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")
         : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.")
         : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.")
         : root.open-with.step == OpenWithStep.changed ? @tr("Nothing was changed. Another Pinch64 window changed this in the meantime, so check the button and choose again if you like.")
         : root.open-with.step == OpenWithStep.refused ? @tr("Your desktop doesn’t accept Pinch64 for N64 files. This can come from removing it from “Open with” before.")
+        : root.open-with.step == OpenWithStep.failed && root.open-with.folder == "" ? @tr("Couldn’t change which applications open N64 files. Try again later.")
         : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
         : "";
     in property <image> game-image;
@@ -324,6 +327,9 @@ export component AppWindow inherits Window {
     in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
     pure callback fit-mascot(image, int) -> image;
     fit-mascot(original, width) => { return original; }
+    // The gaps between this many lines in a picture this many screen pixels
+    // tall, as an image one pixel wide.
+    pure callback line-gaps(int, int, TelevisionLines) -> image;
     in property <image> mascot: @image-url("brand/mascot-384.png");
     in property <[StandardListViewItem]> members;
     in property <LibraryView> library;
@@ -687,6 +693,14 @@ export component AppWindow inherits Window {
                     source: root.game-image;
                     image-fit: fill;
                     image-rendering: root.screen.sharp ? ImageRendering.pixelated : ImageRendering.smooth;
+                    gaps := Image {
+                        width: 100%;
+                        // Whole pixels, or stretching would blur the gaps.
+                        height: round(parent.height / 1phx) * 1phx;
+                        source: root.line-gaps(round(self.height / 1phx), picture.source-clip-height / picture.fields, root.screen.lines);
+                        image-fit: fill;
+                        accessible-role: none;
+                    }
                 }
                 game-scope := FocusScope {
                     enabled: root.screen.playing && !root.busy && !root.room.menu;

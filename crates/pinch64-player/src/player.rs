@@ -12,15 +12,17 @@ use crate::{
     settings::{Change, SettingsWrite},
     states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
 };
-use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
+use pinch64_core::{
+    CartridgeImage, ControllerState, EepromActivity, EepromMode, GuestTime, SaveBoard,
+};
 pub use pinch64_host::PortPresence as Presence;
 use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
-    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError,
-    RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
+    ButtonLatch, ButtonRepeat, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
+    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, PendingScanout, RdpDevice,
+    RdpError, RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
 };
 use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::Settings as DisplaySettings;
@@ -877,15 +879,30 @@ pub struct Frame {
 
 impl Frame {
     /// The picture of the field that `session` ran last, if it has one.
-    fn take(session: &mut CartridgeSession) -> Option<Self> {
+    fn take(session: &mut CartridgeSession) -> Option<PendingScanout> {
         session
-            .take_frame()
-            .filter(|frame| frame.width > 0 && frame.height > 0)
-            .map(|frame| Self {
+            .take_pending_frame()
+            .filter(|frame| frame.width() > 0 && frame.height() > 0)
+    }
+}
+
+impl FrameUpdate {
+    /// Wait for the GPU to finish `frame` if it is still at work.
+    fn finish(frame: Option<PendingScanout>) -> Self {
+        match frame.map(PendingScanout::finish) {
+            None => Self::Clear,
+            Some(Ok(frame)) => Self::Replace(Frame {
                 width: frame.width,
                 height: frame.height,
                 pixels: frame.rgba,
-            })
+            }),
+            Some(Err(error)) => {
+                // The worker waits for the same scanout before its next one
+                // and halts the session if the device was lost.
+                report_error!("read a picture: {error}");
+                Self::Unchanged
+            }
+        }
     }
 }
 
@@ -1079,7 +1096,7 @@ struct Output {
     run_ticks: u64,
     /// Whether a VI field has started since `run_ticks`.
     pictured: bool,
-    frame: Option<Frame>,
+    frame: Option<PendingScanout>,
     frame_changed: bool,
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
@@ -1334,6 +1351,8 @@ impl InputSampling {
 struct InputSample {
     sticks: StickSettings,
     latches: [ButtonLatch; gamepad::PORTS],
+    /// Buttons that press again and again while held, for each port.
+    repeats: [u16; gamepad::PORTS],
     /// Ports whose gamepad has published a live sample since input last
     /// became active. Inactive samples carry released buttons.
     live_pads: [bool; gamepad::PORTS],
@@ -1373,13 +1392,18 @@ impl InputSample {
     }
 
     fn toggles(&self) -> Toggles {
-        Toggles(self.latches.map(ButtonLatch::toggles))
+        Toggles {
+            toggles: self.latches.map(ButtonLatch::toggles),
+            repeats: self.repeats,
+        }
     }
 
-    /// Replace the toggle buttons. Every port starts with none latched.
+    /// Replace the toggle and repeat buttons. Every port starts with none
+    /// latched.
     fn set_toggles(&mut self, toggles: Toggles) {
+        self.repeats = toggles.repeats;
         self.latches = toggles
-            .0
+            .toggles
             .map(|mask| ButtonLatch::new(mask).unwrap_or_default());
     }
 
@@ -1442,6 +1466,38 @@ impl InputSample {
                     keyboard,
                 )),
             )
+        })
+    }
+}
+
+/// The repeating buttons of a session, on every port. A room doesn't use
+/// this: its players share a game, and can't see who has help.
+#[derive(Default)]
+struct Repeats {
+    ports: [ButtonRepeat; gamepad::PORTS],
+    /// When the guest last read each controller, as of the latest step.
+    reads: [Option<GuestTime>; gamepad::PORTS],
+}
+
+impl Repeats {
+    /// The controllers of the next guest step, with repeating buttons pressed
+    /// or between presses. `reads` is when the guest last read each one. A
+    /// loaded state or restart changes that too, which can end one press or
+    /// gap before the guest has read it.
+    fn apply(
+        &mut self,
+        repeats: [u16; gamepad::PORTS],
+        reads: [Option<GuestTime>; gamepad::PORTS],
+        ports: Ports,
+    ) -> Ports {
+        let before = std::mem::replace(&mut self.reads, reads);
+        std::array::from_fn(|port| {
+            let read = reads[port] != before[port];
+            let Some(pad) = ports[port] else {
+                self.ports[port] = ButtonRepeat::default();
+                return None;
+            };
+            Some(self.ports[port].apply(repeats[port], read, pad))
         })
     }
 }
@@ -2505,10 +2561,11 @@ impl Player {
         self.exchange.audio.snapshot()
     }
 
-    /// Consume at most one frame. Only the event thread services SDL, on a
+    /// Consume at most one frame, waiting here instead of on the worker if
+    /// the GPU is still finishing it. Only the event thread services SDL, on a
     /// device tick. Worker wakeups can pull without waiting for that tick.
     pub fn observe(&mut self, service_io: bool) -> Observation {
-        let (mut view, rumble_motors) = {
+        let (mut view, rumble_motors, frame) = {
             let mut output = self.exchange.observation();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
                 && output.problem != Problem::Worker
@@ -2579,14 +2636,7 @@ impl Player {
                 (None, None)
             };
             let (guest, work) = output.work_budget.last_window().unwrap_or_default();
-            let frame = if std::mem::take(&mut output.frame_changed) {
-                output
-                    .frame
-                    .take()
-                    .map_or(FrameUpdate::Clear, FrameUpdate::Replace)
-            } else {
-                FrameUpdate::Unchanged
-            };
+            let frame = std::mem::take(&mut output.frame_changed).then(|| output.frame.take());
             (
                 Observation {
                     revision: Revision {
@@ -2690,7 +2740,7 @@ impl Player {
                     copy_target: output.copy_target,
                     guest_ticks: output.guest_ticks,
                     picture: output.picture(),
-                    frame,
+                    frame: FrameUpdate::Unchanged,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
@@ -2701,8 +2751,13 @@ impl Player {
                     room: output.room.clone(),
                 },
                 output.rumble_motors,
+                frame,
             )
         };
+        // Wait outside the lock, so that the worker can go on.
+        if let Some(frame) = frame {
+            view.frame = FrameUpdate::finish(frame);
+        }
         let (phase, pending, presence) = (view.phase, view.pending, view.presence);
         if phase == Phase::Home
             && pending != Pending::Opening
@@ -3652,6 +3707,8 @@ struct Active {
     /// The latest 1x step finished late without a rebase, so this step's
     /// PCM arrives ahead of playback.
     repaying: bool,
+    /// Where each held repeat button is in its press.
+    repeats: Repeats,
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
@@ -3800,6 +3857,7 @@ impl Active {
                 _ => failure,
             }
         })?;
+        session.set_pending_pictures(true);
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
@@ -3833,6 +3891,7 @@ impl Active {
                 slow: false,
                 unpaced_deadline: false,
                 repaying: false,
+                repeats: Default::default(),
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -3958,9 +4017,9 @@ impl Active {
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
         self.progress.restarted();
-        self.rewind.clear();
         #[cfg(feature = "measure")]
         self.measure.go_back(None);
+        self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         #[cfg(feature = "native-cpu")]
         self.native.restart();
@@ -4239,7 +4298,11 @@ impl Active {
             self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
-        let ports = input.gameplay(self.presence);
+        let machine = self.session.machine();
+        let reads = std::array::from_fn(|port| Some(machine.last_cartridge_poll(port)?.0));
+        let ports = self
+            .repeats
+            .apply(input.repeats, reads, input.gameplay(self.presence));
         #[cfg(feature = "measure")]
         let ports = self.measure.ports().unwrap_or(ports);
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
@@ -4287,9 +4350,7 @@ impl Active {
             None
         };
         #[cfg(feature = "measure")]
-        if let Some(frame) = &frame {
-            self.measure.picture(frame);
-        }
+        let frame = frame.and_then(|frame| self.measure.picture(frame));
         #[cfg(feature = "measure")]
         let mut replaced = false;
         let mut output = exchange.output.lock().unwrap();
@@ -5281,8 +5342,12 @@ mod tests {
 
     #[test]
     fn toggle_buttons_latch_per_port_until_gameplay_input_is_released() {
+        let toggles = |toggles| Toggles {
+            toggles,
+            ..Toggles::default()
+        };
         let mut input = InputSample::default();
-        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0]));
+        input.set_toggles(toggles([0x8000, 0, 0x4000, 0]));
         let pad = |buttons| {
             Some(ControllerState {
                 buttons,
@@ -5336,7 +5401,7 @@ mod tests {
         input.set_gamepads([None, pad(0), pad(0), None], true);
         // A gamepad assigned during play with B down doesn't toggle it.
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
-        input.set_toggles(Toggles([0, 0, 0, 0x4000]));
+        input.set_toggles(toggles([0, 0, 0, 0x4000]));
         input.set_gamepads([None, pad(0), pad(0), None], true);
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
         assert_eq!(buttons(&input), [0; 4]);
@@ -5360,14 +5425,45 @@ mod tests {
         input.missing_pads = 0;
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
         assert_eq!(buttons(&input), [0; 4]);
-        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0]));
+        input.set_toggles(toggles([0x8000, 0, 0x4000, 0]));
         input.set_gamepads([None, pad(0), pad(0), None], true);
         input.set_gamepads([None, pad(0), pad(0x4000), None], true);
         assert_eq!(buttons(&input), [0, 0, 0x4000, 0]);
         // Changing the setting releases them too.
-        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0x0001]));
+        input.set_toggles(toggles([0x8000, 0, 0x4000, 0x0001]));
         assert_eq!(buttons(&input), [0; 4]);
-        assert_eq!(input.toggles().0, [0x8000, 0, 0x4000, 0x0001]);
+        assert_eq!(input.toggles().toggles, [0x8000, 0, 0x4000, 0x0001]);
+    }
+
+    #[test]
+    fn repeat_buttons_follow_the_reads_of_their_own_port() {
+        const A: u16 = 0x8000;
+        let mut repeats = Repeats::default();
+        let pad = Some(ControllerState {
+            buttons: A,
+            x: 0,
+            y: 0,
+        });
+        let mut time = 0;
+        let mut step = |masks, ports| {
+            time += 1;
+            // Only controller 3 is read all the time.
+            let reads = [None, None, Some(GuestTime::from_ticks(time)), None];
+            let seen = repeats.apply(masks, reads, ports);
+            seen.map(|pad| pad.map(|pad| pad.buttons))
+        };
+        let held = [None, pad, pad, None];
+        for third in [A, A, A, 0] {
+            assert_eq!(step([A; 4], held), [None, Some(A), Some(third), None]);
+        }
+        // A changed setting reaches a held button on the next step.
+        assert_eq!(step([0; 4], held), [None, Some(A), Some(A), None]);
+        // A controller that goes missing in a gap returns with a press.
+        for third in [A, A, A, 0] {
+            assert_eq!(step([A; 4], held)[2], Some(third));
+        }
+        assert_eq!(step([A; 4], [None; 4]), [None; 4]);
+        assert_eq!(step([A; 4], held)[2], Some(A));
     }
 
     fn save_card_game() -> [u8; 32] {
@@ -7390,11 +7486,14 @@ mod tests {
     fn renderer_halt_clears_worker_pressure_without_retiring_the_frame() {
         let mut output = Output {
             phase: Phase::Paused,
-            frame: Some(Frame {
-                width: 1,
-                height: 1,
-                pixels: vec![[0; 4]],
-            }),
+            frame: Some(
+                pinch64_host::Scanout {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![[0; 4]],
+                }
+                .into(),
+            ),
             ..Output::default()
         };
         for _ in 0..3 {

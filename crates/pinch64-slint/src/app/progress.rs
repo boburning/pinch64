@@ -274,6 +274,7 @@ impl Progress {
             | Intent::PictureSize
             | Intent::PictureCrop
             | Intent::PictureScaling
+            | Intent::PictureLines
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
@@ -290,6 +291,7 @@ impl Progress {
             | Intent::PictureSize
             | Intent::PictureCrop
             | Intent::PictureScaling
+            | Intent::PictureLines
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -524,6 +526,7 @@ mod tests {
             Intent::PictureSize,
             Intent::PictureCrop,
             Intent::PictureScaling,
+            Intent::PictureLines,
         ] {
             let progress = Progress {
                 focus: intent,

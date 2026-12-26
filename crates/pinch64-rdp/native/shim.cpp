@@ -72,6 +72,11 @@ struct p64_rdp
 	unsigned scale = 1;
 	bool host_access = false;
 	bool processor_work_pending = false;
+	// The latest scanout that was not waited for reads RDRAM until this
+	// signals. Neither the processor's idle nor a frame rotation waits for it.
+	Vulkan::Fence pending_scanout;
+	// Test hook: the next wait for `pending_scanout` reports a lost device.
+	bool fail_pending_scanout = false;
 	bool count_host_blocks = false;
 	bool count_host_tiles = false;
 	// Host display policy for every scanout, not guest state: no continuation
@@ -91,6 +96,8 @@ struct p64_rdp
 	// the completed processor wait while no operation can enqueue more work.
 	bool synchronize_processor()
 	{
+		if (!finish_pending_scanout())
+			return false;
 		if (processor_work_pending)
 		{
 			try
@@ -109,6 +116,26 @@ struct p64_rdp
 			processor_work_pending = false;
 		}
 		return true;
+	}
+
+	// Granite only logs a failed submission or wait, so for pending scanouts
+	// this is also where the owning thread learns of a lost device.
+	bool finish_pending_scanout()
+	{
+		if (!pending_scanout)
+			return true;
+		// A failed fence stays, so every later use of the renderer fails too.
+		if (fail_pending_scanout || !pending_scanout->wait_timeout(UINT64_MAX))
+			return false;
+		pending_scanout.reset();
+		return true;
+	}
+
+	// Fence a scanout that hands out no fence of its own. The empty submission
+	// follows the VI's RDRAM read on its queue.
+	void fence_scanout()
+	{
+		device.submit_empty(Vulkan::CommandBuffer::Type::AsyncCompute, &pending_scanout);
 	}
 
 	bool rotate_frame_context()
@@ -349,12 +376,13 @@ bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
                       RDP::Renderer::ScratchBuffers *scratch = nullptr)
 {
 	// Retire all GPU and coherency work before the caller may reuse or free RDRAM.
-	bool ok = true;
+	bool ok = rdp->finish_pending_scanout();
+	rdp->pending_scanout.reset();
 	if (rdp->processor)
 	{
 		rdp->processor->invalidate_host_block_retirement();
 		rdp->processor->idle();
-		ok = !rdp->processor->mirror_read_failed();
+		ok = ok && !rdp->processor->mirror_read_failed();
 		if (rdp->count_host_blocks)
 			std::fprintf(stderr, "p64-host-block capable=%u copied=%" PRIu64 "\n",
 			             unsigned(rdp->processor->host_block_probe_capable()),
@@ -1142,7 +1170,7 @@ static int rotate_without_readback(p64_rdp *rdp, bool repeat)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->processor->invalidate_host_block_retirement();
 		if (repeat)
@@ -1177,13 +1205,105 @@ extern "C" int p64_rdp_repeat_scanout(p64_rdp *rdp)
 	return rotate_without_readback(rdp, true);
 }
 
+struct p64_rdp_pending_scanout
+{
+	Vulkan::Device &device;
+	RDP::VIScanoutBuffer scanout;
+};
+
+// Copy a scanout whose fence has signaled.
+static int copy_scanout(Vulkan::Device &device, const RDP::VIScanoutBuffer &scanout, uint8_t *out_rgba, size_t capacity)
+{
+	static_assert(sizeof(RDP::RGBA) == sizeof(uint32_t));
+	if (!out_rgba || size_t(scanout.width) > capacity / sizeof(RDP::RGBA) / scanout.height)
+		return P64_RDP_INVALID_ARGUMENT;
+	const size_t bytes = size_t(scanout.width) * scanout.height * sizeof(RDP::RGBA);
+	if (bytes > scanout.buffer->get_create_info().size)
+		return P64_RDP_INTERNAL_ERROR;
+	const auto *pixels = device.map_host_buffer(
+	    *scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT | Vulkan::MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT);
+	if (!pixels)
+		return P64_RDP_INTERNAL_ERROR;
+	std::memcpy(out_rgba, pixels, bytes);
+	device.unmap_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+	return P64_RDP_OK;
+}
+
+extern "C" int p64_rdp_scanout_pending(p64_rdp *rdp, p64_rdp_pending_scanout **out, unsigned *width, unsigned *height)
+{
+	if (!rdp || !out || !width || !height || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = nullptr;
+	*width = *height = 0;
+	try
+	{
+		// This also reports a mirror copy that failed under the last one.
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		rdp->processor_work_pending = true;
+		rdp->processor->invalidate_host_block_retirement();
+		std::unique_ptr<p64_rdp_pending_scanout> pending(new p64_rdp_pending_scanout{ rdp->device, {} });
+		auto &scanout = pending->scanout;
+		if (!rdp->processor->scanout_async_buffer(scanout, rdp->scanout_options()))
+			return P64_RDP_ALLOCATION_FAILED;
+		rdp->pending_scanout = scanout.fence;
+		const bool visible = scanout.width && scanout.height;
+		if (visible && (!scanout.buffer || !scanout.fence))
+			return P64_RDP_INTERNAL_ERROR;
+		if (!rdp->rotate_frame_context())
+			return P64_RDP_INTERNAL_ERROR;
+		if (visible)
+		{
+			*width = scanout.width;
+			*height = scanout.height;
+			*out = pending.release();
+		}
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_read_pending_scanout(p64_rdp_pending_scanout *pending, uint8_t *out_rgba, size_t capacity)
+{
+	if (!pending)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		if (!pending->scanout.fence->wait_timeout(UINT64_MAX))
+			return P64_RDP_INTERNAL_ERROR;
+		return copy_scanout(pending->device, pending->scanout, out_rgba, capacity);
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" void p64_rdp_fail_pending_scanout(p64_rdp *rdp)
+{
+	rdp->fail_pending_scanout = true;
+}
+
+extern "C" void p64_rdp_free_pending_scanout(p64_rdp_pending_scanout *pending)
+{
+	delete pending;
+}
+
 extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height)
 {
 	if (!rdp || !width || !height || rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		unsigned w = 0, h = 0;
 		int status = P64_RDP_OK;
@@ -1204,21 +1324,9 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 					return P64_RDP_INTERNAL_ERROR;
 				w = scanout.width;
 				h = scanout.height;
-				static_assert(sizeof(RDP::RGBA) == sizeof(uint32_t));
-				if (!out_rgba || size_t(w) > capacity / sizeof(RDP::RGBA) / h)
-					status = P64_RDP_INVALID_ARGUMENT;
-				else
-				{
-					const size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
-					if (bytes > scanout.buffer->get_create_info().size)
-						return P64_RDP_INTERNAL_ERROR;
-					const auto *pixels = rdp->device.map_host_buffer(
-					    *scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT | Vulkan::MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT);
-					if (!pixels)
-						return P64_RDP_INTERNAL_ERROR;
-					std::memcpy(out_rgba, pixels, bytes);
-					rdp->device.unmap_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
-				}
+				status = copy_scanout(rdp->device, scanout, out_rgba, capacity);
+				if (status == P64_RDP_INTERNAL_ERROR)
+					return status;
 			}
 		}
 		// Recycle the command pools and staging resources used by this field.
@@ -1259,7 +1367,7 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 	*out = {};
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		// Scanout and frame rotation can submit work, including on an error path.
 		rdp->processor_work_pending = true;
@@ -1275,6 +1383,7 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 		rdp->device.flush_frame();
 		if (rdp->latest_image)
 		{
+			rdp->fence_scanout();
 			describe_image(*rdp->latest_image, *out);
 			// This submission covers prior shared-queue redraws. A deferred
 			// frontend also holds an independent reference per sync index.
@@ -1304,7 +1413,7 @@ extern "C" int p64_rdp_skip_scanout(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		// Scanout and frame rotation can submit work, including on an error path.
 		rdp->processor_work_pending = true;
@@ -1313,12 +1422,13 @@ extern "C" int p64_rdp_skip_scanout(p64_rdp *rdp)
 		// continuation and blank-field history advance as they would there,
 		// but wait for none of it. Granite releases the image after the
 		// frame context recycles. An undelivered image is no longer the latest
-		// field's. With mirrored RDRAM nothing waits for the coherency upload
-		// here: rotating marks processor work pending, so the next host access
-		// idles behind it, as after p64_rdp_scanout_image. The VI's previous
+		// field's. The next host access or scanout waits for the VI's read of
+		// RDRAM, which with mirrored RDRAM follows the coherency upload, as
+		// after p64_rdp_scanout_image. The VI's previous
 		// image stays in a sampled layout rather than the transfer layout a
 		// readback leaves; only options off by default ever read it.
-		rdp->processor->scanout(rdp->scanout_options());
+		if (rdp->processor->scanout(rdp->scanout_options()))
+			rdp->fence_scanout();
 		rdp->latest_image.reset();
 		// Resolving VI sources can overlap a failed mirror copy.
 		if (rdp->processor->mirror_read_failed())
