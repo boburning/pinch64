@@ -913,7 +913,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             active: flash_guest(profile, 0xff),
             game_ports: None,
             game_display: GameDisplay::load(profile, digest),
-            double_refused: false,
+            double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
         };
@@ -944,14 +944,17 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     let accepted = player.toggle_own_display(profile);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), shared));
-    let own = shared.next_size();
+    let own = shared.next_size().toggle_double_resolution();
     let accepted = player.change_display(profile, own);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), own));
     assert_eq!(crate::DisplaySettings::load(profile).unwrap(), shared);
 
-    // The next start of the game has them, and no other game does.
+    // The next start of the game has them, and no other game does. What its
+    // renderer couldn't start ends with it.
+    assert!(player.observe(false).double_refused);
     *player.exchange.output.lock().unwrap() = Output::default();
+    assert!(!player.observe(false).double_refused);
     assert_eq!(shown(&mut player), (None, shared));
     play(&mut player);
     assert_eq!(shown(&mut player), (Some(true), own));

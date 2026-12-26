@@ -237,6 +237,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         "mode": "fixed",
         "scale": scale,
         "reason": match scale {
+            Some(1) if view.double_refused => "double_resolution_refused",
             Some(1) => "only_qualified_setting",
             Some(_) => "player_setting",
             None => "unavailable",

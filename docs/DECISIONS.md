@@ -186,7 +186,7 @@ packages. It does not authorize unbounded resources, speculative abstraction,
 new support promises or perpetual pre-release snapshot compatibility.
 
 M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
-and latency margins; the first beta renders at fixed native 1× (D32) and M6-27 later applies conservative qualified Auto defaults; M5-04
+and latency margins; the first beta renders at fixed native 1× by default (D32) and M6-27 later applies conservative qualified Auto defaults; M5-04
 qualifies sustained results for the actual release scope. The 40 work-package IDs present when D23 was accepted
 and D21/D22 mechanism ordering were retained. Later Android product qualification
 stays separate. Policy acceptance does not imply implemented capability.

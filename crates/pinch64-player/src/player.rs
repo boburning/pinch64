@@ -481,8 +481,9 @@ pub struct Observation {
     /// apart, even with all of them off.
     pub cheats: Option<Arc<GameCheats>>,
     /// How the frontend should draw the picture: the game's own settings, or
-    /// else the shared ones. The service, its frames and screenshots don't
-    /// use it.
+    /// else the shared ones. The service reads only the resolution, when a
+    /// game opens, and that decides the size of its frames. It uses none of
+    /// the others.
     pub display: DisplaySettings,
     /// Whether the open game has display settings of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
@@ -2692,7 +2693,7 @@ impl Player {
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
                     volume: self.volume,
-                    display: output.game_display.own.unwrap_or(self.display),
+                    display: output.game_display.in_use(self.display),
                     own_display: output
                         .game_display
                         .readable
@@ -3687,6 +3688,11 @@ impl GameDisplay {
             }
         }
     }
+
+    /// The game's own settings, or else the shared ones.
+    pub(crate) fn in_use(self, shared: DisplaySettings) -> DisplaySettings {
+        self.own.unwrap_or(shared)
+    }
 }
 
 /// The gamepad buttons the open game has for itself.
@@ -3871,10 +3877,7 @@ impl Active {
             return Err(Problem::UnreadableCardBinding);
         }
         let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
-        let double = game_display
-            .own
-            .unwrap_or(request.display)
-            .double_resolution;
+        let double = game_display.in_use(request.display).double_resolution;
         let expansion_pak = session.hardware().expansion_pak;
         let renderer = start_renderer(double, |scale| {
             Renderer::scaled(RdpDevice::Own, expansion_pak, scale)

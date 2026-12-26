@@ -632,7 +632,8 @@ You can see the effect of all but **Game resolution** behind the menu.
   nearest cut pixels can blend into the outermost line.
 - **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
   **Sharp** keeps hard pixel edges. Together with Whole multiple every line
-  is equally tall, except in an interlaced picture at an odd multiple.
+  is equally tall, except at an odd multiple in an interlaced picture or at
+  double **Game resolution**.
   Columns can still differ in width, for example with 288-line PAL pictures.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
@@ -653,7 +654,8 @@ You can see the effect of all but **Game resolution** behind the menu.
   medical protection: if flashing can harm you, don't rely on it.
 - **Game resolution.** **Double** draws the game with twice as many pixels in
   each direction, so 3D shapes get finer edges. Flat pictures and text that the
-  game draws from small images stay as they are. It is **Original** by default.
+  game draws from small images stay as they are. An interlaced picture gets
+  them only across. It is **Original** by default.
   A change takes effect when you open the game again, and the row says so until
   then. Double needs a faster graphics card and more of its memory: choose
   Original if a game slows down. If the graphics card can't start it, the game

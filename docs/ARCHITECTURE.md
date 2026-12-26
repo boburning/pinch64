@@ -6916,7 +6916,7 @@ Use only supported, qualified optional controls. Live scale changes must preserv
 
 Use comparable observation windows, sustained pressure, hysteresis and slower recovery. Preserve manual bounds; keep disposable local startup hints separate from session adjustments and saved preferences. Reset trials on lifecycle/state changes and freeze unqualified speculative/replay adaptation. Explain an unmet target once no safe control can help. Operation and learning remain offline without automatic telemetry.
 
-M0 defines the ownership seam only. M3 qualifies measurements and controls; the first beta renders at fixed native 1× under D32 and M6-27 supplies policy afterwards; M4-05/M4-06 integrate Android/libretro; M5-04 supplies sustained evidence. Optional caches/AOT and live internal-resolution changes do not become baseline prerequisites.
+M0 defines the ownership seam only. M3 qualifies measurements and controls; the first beta renders at fixed native 1× by default under D32 and M6-27 supplies policy afterwards; M4-05/M4-06 integrate Android/libretro; M5-04 supplies sustained evidence. Optional caches/AOT and live internal-resolution changes do not become baseline prerequisites.
 
 ## Automatic player decisions
 

@@ -463,15 +463,29 @@ fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
     assert_eq!(load["session"]["picture_quality"]["reason"], "unavailable");
     // Only a game drawn at more than its own resolution can be drawn at less.
     view.sustained_over_budget = true;
-    for (scale, limit) in [
-        (1, "no_picture_setting_helps"),
-        (2, "original_resolution_may_help"),
+    for (scale, refused, reason, limit) in [
+        (
+            1,
+            false,
+            "only_qualified_setting",
+            "no_picture_setting_helps",
+        ),
+        (
+            1,
+            true,
+            "double_resolution_refused",
+            "no_picture_setting_helps",
+        ),
+        (2, false, "player_setting", "original_resolution_may_help"),
     ] {
+        view.double_refused = refused;
         view.vulkan = Some(VulkanDevice {
             render_scale: scale,
             ..VulkanDevice::default()
         });
-        assert_eq!(capture(&view)["session"]["picture_quality"]["limit"], limit);
+        let picture = &capture(&view)["session"]["picture_quality"];
+        assert_eq!(picture["reason"], reason);
+        assert_eq!(picture["limit"], limit);
     }
     view.vulkan = None;
     view.sustained_over_budget = false;

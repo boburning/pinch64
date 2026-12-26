@@ -202,9 +202,6 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
     }
 }
 
-/// Whether the game goes on by itself. `held` is for frame advance, and a
-/// room that is `away` waits for its link, maybe with nobody here. A quick
-/// load pauses only for a moment.
 /// The resolution that the open game is drawn at, and the choice for its
 /// next start if that differs.
 fn game_resolution(view: &Observation) -> GameResolution {
@@ -223,6 +220,9 @@ fn game_resolution(view: &Observation) -> GameResolution {
     }
 }
 
+/// Whether the game goes on by itself. `held` is for frame advance, and a
+/// room that is `away` waits for its link, maybe with nobody here. A quick
+/// load pauses only for a moment.
 fn keeps_screen_on(phase: Phase, held: bool, away: bool, loading: bool) -> bool {
     match phase {
         Phase::Playing => !held && !away,
@@ -1864,6 +1864,7 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         (Phase::Playing, Phase::Home, true, false),
     ] {
         let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
         desktop.told.0 = SharedString::default();
         desktop.view.phase = phase;
         desktop.view.double_refused = refused;
@@ -1873,6 +1874,16 @@ fn a_game_that_opens_says_where_it_can_go_on() {
             .0
             .starts_with("Double resolution couldn’t start");
         assert_eq!(heard, told, "{before:?} {phase:?} {refused}");
+    }
+    {
+        // The pause menu's status has to say why the game waits.
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Paused;
+        desktop.view.card_risk = CardRisk::Format(2);
+        desktop.warn_refused_resolution(&ui, Phase::Home);
+        assert_eq!(desktop.message, "");
+        desktop.view.card_risk = CardRisk::None;
     }
     app.borrow_mut().view.double_refused = false;
     app.borrow_mut().message = SharedString::default();

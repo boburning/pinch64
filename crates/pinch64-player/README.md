@@ -733,8 +733,8 @@ reach this limit early. Check the failure category if execution stopped.
 An observed field alone says nothing about when a monitor showed it.
 
 `picture_quality.mode` is `fixed`. Scale 1 has reason
-`only_qualified_setting`, also when double resolution was chosen and could
-not start. Other positive scales have reason
+`only_qualified_setting`, or `double_resolution_refused` when double
+resolution was chosen and could not start. Other positive scales have reason
 `player_setting`. Missing device scale produces a null scale with
 reason `unavailable`. While the worker reports sustained pressure, `limit` is
 `no_picture_setting_helps` at scale 1 and `original_resolution_may_help`

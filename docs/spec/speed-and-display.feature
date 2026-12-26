@@ -185,7 +185,7 @@ Feature: Change speed, picture and capture without changing the game
       Given "Game resolution" is "Original" by default
       When I choose "Double"
       Then the open game keeps its resolution and the row says "Double when reopened"
-      And the next time I open the game it is drawn with twice the pixels in each direction
+      And the next time I open the game it is drawn with twice the pixels across, and down unless it is interlaced
       And the guest's memory and timing are the same
 
     @implemented @edge
