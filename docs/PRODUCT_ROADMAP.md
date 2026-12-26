@@ -62,7 +62,7 @@ only when they can inform a specific decision.
 
 D29/D30 make emulation, program analysis, recompilation and native technology one
 long-term objective. [D33](DECISIONS.md#d33-delivery-boundaries) and the
-[December 23 scope](IMPLEMENTATION_PLAN.md#december-23-status) bound the authorized research.
+[December 23 scope](IMPLEMENTATION_PLAN.md#december-23-status) bound the authorized research. On December 26 the owner made native builds the [committed direction](DECISIONS.md#december-26-committed-direction); catalogue scope waits for phase A's second round.
 M6-01 [#3](https://github.com/boburning/pinch64/issues/3) and M6-02
 [#4](https://github.com/boburning/pinch64/issues/4) hold current claims, results
 and next checks. Ordinary Windows/Linux player delivery continues alongside it. Preserve
@@ -77,7 +77,7 @@ fit. A separate contract can use different live state, memory access and schedul
 while sharing content identity, knowledge, diagnostics, tests and qualified product
 services. The target remains one original-ROM application. Prototype the candidate
 through a coarse headless session adapter, then extract the shared player interfaces
-its proof actually needs. D33 authorizes headless research only; it does not adopt a second production
+its proof actually needs. D33 authorizes headless research and, from its [December 26 amendment](DECISIONS.md#december-26-committed-direction), landing the research runtime in `main` as an opt-in headless mode; it does not adopt a second production
 engine or commit to a general rewrite.
 
 Optional cache and known-code preparation remain M3-08/09 within their current
