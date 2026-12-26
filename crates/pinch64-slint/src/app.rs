@@ -904,6 +904,7 @@ impl Desktop {
                         | Intent::UndoLoad
                         | Intent::Restart
                 )
+            || !self.progress.offers_setting(intent)
         {
             return;
         }
@@ -984,6 +985,12 @@ impl Desktop {
                 self.progress.page = progress::Page::SaveDetails;
                 true
             }
+            Intent::Picture | Intent::Speed if stopped => self.progress.open_settings(
+                &self.view,
+                self.display_readable,
+                self.speed_readable,
+                intent,
+            ),
             Intent::Progress if stopped => {
                 self.progress.page = progress::Page::Progress;
                 self.progress.select(Intent::Back);
@@ -1776,7 +1783,7 @@ fn a_game_that_opens_says_where_it_can_go_on() {
 }
 
 #[test]
-fn game_progress_accepts_its_state_rows() {
+fn a_page_accepts_only_its_rows() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let ui = AppWindow::new().unwrap();
@@ -1795,6 +1802,12 @@ fn game_progress_accepts_its_state_rows() {
         (progress::Page::SaveDetails, Intent::StateSlot, false),
         (progress::Page::Progress, Intent::UndoLoad, true),
         (progress::Page::SaveDetails, Intent::UndoLoad, false),
+        (progress::Page::Speed, Intent::Rewind, true),
+        (progress::Page::Speed, Intent::PictureCrop, false),
+        (progress::Page::Speed, Intent::EndGame, false),
+        (progress::Page::Picture, Intent::PictureCrop, true),
+        (progress::Page::Picture, Intent::Rewind, false),
+        (progress::Page::Progress, Intent::Rewind, false),
     ] {
         let desktop = &mut *app.borrow_mut();
         desktop.view.phase = Phase::Paused;

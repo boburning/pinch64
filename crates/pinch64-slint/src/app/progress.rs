@@ -8,12 +8,14 @@ use pinch64_player::{
 };
 
 use super::copies;
-use crate::{CardWarning, Intent, PointStatus, ProgressView, Question};
+use crate::{CardWarning, Intent, PointStatus, ProgressView, Question, SettingsPage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Page {
     Menu,
     Progress,
+    Picture,
+    Speed,
     SaveDetails,
 }
 
@@ -118,6 +120,50 @@ impl Progress {
         previous != Pending::CopyingSaves && current != Pending::CopyingSaves
     }
 
+    /// Opens the page of a row in a paused game's menu, on the first setting
+    /// that can change.
+    pub fn open_settings(
+        &mut self,
+        view: &Observation,
+        display_readable: bool,
+        speed_readable: bool,
+        row: Intent,
+    ) -> bool {
+        if view.phase != Phase::Paused {
+            return false;
+        }
+        let (page, first) = match row {
+            Intent::Picture if view.own_display.is_some() => (Page::Picture, Intent::PictureScope),
+            Intent::Picture if display_readable => (Page::Picture, Intent::PictureSize),
+            Intent::Picture => (Page::Picture, Intent::Back),
+            Intent::Speed if speed_readable => (Page::Speed, Intent::FastLimit),
+            Intent::Speed => (Page::Speed, Intent::Back),
+            _ => return false,
+        };
+        self.page = page;
+        self.select(first);
+        true
+    }
+
+    /// Whether this page can take the intent. The rows of a page with
+    /// settings act only there, and nothing but them and Back does.
+    pub fn offers_setting(&self, intent: Intent) -> bool {
+        let page = match intent {
+            Intent::PictureScope
+            | Intent::PictureSize
+            | Intent::PictureCrop
+            | Intent::PictureScaling
+            | Intent::PictureLines
+            | Intent::PictureFlashing => Page::Picture,
+            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
+                Page::Speed
+            }
+            Intent::Back => return true,
+            _ => return !matches!(self.page, Page::Picture | Page::Speed),
+        };
+        self.page == page
+    }
+
     pub fn select(&mut self, intent: Intent) {
         self.serial += 1;
         self.focus = intent;
@@ -156,6 +202,7 @@ impl Progress {
     /// top of the menu, so return there and show it.
     pub fn row_saved(&mut self, result: Option<EditResult>) {
         if result != Some(EditResult::Saved) {
+            self.page = Page::Menu;
             self.focus = Intent::Resume;
         }
     }
@@ -211,7 +258,9 @@ impl Progress {
         } else if self.page != Page::Menu {
             self.focus = match self.page {
                 Page::SaveDetails => Intent::SaveDetails,
-                _ => Intent::Progress,
+                Page::Picture => Intent::Picture,
+                Page::Speed => Intent::Speed,
+                Page::Menu | Page::Progress => Intent::Progress,
             };
             self.page = Page::Menu;
         } else {
@@ -250,6 +299,12 @@ impl Progress {
             self.page = Page::Menu;
             self.focus = Intent::Resume;
             self.review = None;
+        } else if view.phase == Phase::Interrupted
+            && matches!(self.page, Page::Picture | Page::Speed)
+        {
+            // The first page says why the game stopped.
+            self.page = Page::Menu;
+            self.focus = Intent::Resume;
         } else if self.review.as_ref().is_some_and(|r| !r.applies(view)) {
             self.back();
         }
@@ -260,22 +315,14 @@ impl Progress {
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
             Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
-            // A hotkey or setting row keeps focus on its row, even beside a
-            // save problem the player already passed. Only a stopped game,
-            // which removes Resume, moves it.
+            // A hotkey keeps focus on its row, and so does a setting on the
+            // first page, even beside a save problem the player already
+            // passed. Only a stopped game, which removes Resume, moves it.
             Intent::QuickSave
             | Intent::QuickLoad
-            | Intent::FastLimit
-            | Intent::SlowSpeed
-            | Intent::FastAudio
-            | Intent::Rewind
+            | Intent::Picture
+            | Intent::Speed
             | Intent::Background
-            | Intent::PictureScope
-            | Intent::PictureSize
-            | Intent::PictureCrop
-            | Intent::PictureScaling
-            | Intent::PictureLines
-            | Intent::PictureFlashing
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
@@ -283,17 +330,9 @@ impl Progress {
             Intent::Resume
             | Intent::QuickSave
             | Intent::QuickLoad
-            | Intent::FastLimit
-            | Intent::SlowSpeed
-            | Intent::FastAudio
-            | Intent::Rewind
+            | Intent::Picture
+            | Intent::Speed
             | Intent::Background
-            | Intent::PictureScope
-            | Intent::PictureSize
-            | Intent::PictureCrop
-            | Intent::PictureScaling
-            | Intent::PictureLines
-            | Intent::PictureFlashing
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -331,6 +370,11 @@ impl Progress {
         };
         ProgressView {
             showing: self.page == Page::Progress,
+            settings: match self.page {
+                Page::Picture => SettingsPage::Picture,
+                Page::Speed => SettingsPage::Speed,
+                _ => SettingsPage::None,
+            },
             details: Default::default(),
             warning: card_warning(view).unwrap_or_default(),
             focus,
@@ -519,17 +563,9 @@ mod tests {
         for intent in [
             Intent::QuickSave,
             Intent::QuickLoad,
-            Intent::FastLimit,
-            Intent::SlowSpeed,
-            Intent::FastAudio,
-            Intent::Rewind,
+            Intent::Picture,
+            Intent::Speed,
             Intent::Background,
-            Intent::PictureScope,
-            Intent::PictureSize,
-            Intent::PictureCrop,
-            Intent::PictureScaling,
-            Intent::PictureLines,
-            Intent::PictureFlashing,
         ] {
             let progress = Progress {
                 focus: intent,
@@ -594,19 +630,117 @@ mod tests {
 
     #[test]
     fn a_setting_that_was_not_saved_returns_to_its_message() {
-        for (result, focus) in [
-            (Some(EditResult::Saved), Intent::SlowSpeed),
-            (Some(EditResult::Failed), Intent::Resume),
-            (Some(EditResult::Invalid), Intent::Resume),
-            (Some(EditResult::Unsynced), Intent::Resume),
-            (None, Intent::Resume),
+        for (result, page, focus) in [
+            (Some(EditResult::Saved), Page::Speed, Intent::SlowSpeed),
+            (Some(EditResult::Failed), Page::Menu, Intent::Resume),
+            (Some(EditResult::Invalid), Page::Menu, Intent::Resume),
+            (Some(EditResult::Unsynced), Page::Menu, Intent::Resume),
+            (None, Page::Menu, Intent::Resume),
         ] {
             let mut progress = Progress {
+                page: Page::Speed,
                 focus: Intent::SlowSpeed,
                 ..Progress::default()
             };
             progress.row_saved(result);
-            assert_eq!(progress.focus, focus, "{result:?}");
+            assert_eq!((progress.page, progress.focus), (page, focus), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_settings_opens_on_the_first_usable_row() {
+        use Intent::{Back, FastLimit, Picture, PictureScope, PictureSize, Speed};
+        for (row, own, display, speed, page, first) in [
+            (
+                Picture,
+                Some(false),
+                true,
+                true,
+                Page::Picture,
+                PictureScope,
+            ),
+            (
+                Picture,
+                Some(true),
+                false,
+                true,
+                Page::Picture,
+                PictureScope,
+            ),
+            (Picture, None, true, true, Page::Picture, PictureSize),
+            (Picture, None, false, true, Page::Picture, Back),
+            (Speed, None, false, true, Page::Speed, FastLimit),
+            (Speed, Some(false), true, false, Page::Speed, Back),
+        ] {
+            let mut view = paused();
+            view.own_display = own;
+            let mut progress = Progress::default();
+            assert!(progress.open_settings(&view, display, speed, row));
+            assert_eq!((progress.page, progress.focus), (page, first), "{row:?}");
+
+            // A stopped game has no such row.
+            view.phase = Phase::Interrupted;
+            let mut progress = Progress::default();
+            assert!(!progress.open_settings(&view, display, speed, row));
+            assert_eq!(progress.page, Page::Menu);
+        }
+    }
+
+    #[test]
+    fn a_page_of_settings_takes_only_its_rows_and_returns_to_its_own() {
+        let view = paused();
+        let mut stopped = paused();
+        stopped.phase = Phase::Interrupted;
+        for (page, settings, row, other, opener) in [
+            (
+                Page::Picture,
+                SettingsPage::Picture,
+                Intent::PictureCrop,
+                Intent::Rewind,
+                Intent::Picture,
+            ),
+            (
+                Page::Speed,
+                SettingsPage::Speed,
+                Intent::Rewind,
+                Intent::PictureCrop,
+                Intent::Speed,
+            ),
+        ] {
+            let mut progress = Progress {
+                page,
+                focus: row,
+                ..Progress::default()
+            };
+            progress.reconcile(&view, false);
+            let shown = progress.project(&view);
+            assert_eq!((shown.settings, shown.focus), (settings, row));
+            assert!(!shown.showing);
+            for (intent, taken) in [
+                (row, true),
+                (Intent::Back, true),
+                (other, false),
+                (Intent::Resume, false),
+                (Intent::EndGame, false),
+                (Intent::QuickLoad, false),
+            ] {
+                assert_eq!(progress.offers_setting(intent), taken, "{intent:?}");
+            }
+            assert!(progress.back());
+            let shown = progress.project(&view);
+            assert_eq!((shown.settings, shown.focus), (SettingsPage::None, opener));
+            // A queued press for a row that is gone.
+            assert!(!progress.offers_setting(row));
+            assert!(progress.offers_setting(Intent::Resume));
+
+            // A game that stops says why on the first page.
+            (progress.page, progress.focus) = (page, row);
+            progress.reconcile(&stopped, false);
+            let shown = progress.project(&stopped);
+            assert_eq!(
+                (shown.settings, shown.focus),
+                (SettingsPage::None, Intent::Progress)
+            );
         }
     }
 
