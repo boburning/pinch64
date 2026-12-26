@@ -3,13 +3,16 @@
 //! When a game moves between the ordinary machine and the runtime by itself.
 //! Only graphics tasks decide, so the same input makes the same moves.
 
-/// Fields from power-on, or after a harmless move back, until the game may
-/// move to the runtime.
+/// Fields from power-on, or after a move back, until a steady game may move to
+/// the runtime.
 const START: u64 = 300;
 const AGAIN: u64 = 60;
 /// It moves once it has had this many graphics tasks in this many fields.
 const STEADY_FIELDS: usize = 60;
 const STEADY_TASKS: u64 = 10;
+/// After a pause it moves again at this many, unless the runtime is doubted. A
+/// new scene is heavy, so it should not start on the slower machine.
+const RESUMED_TASKS: u64 = 2;
 /// It moves back after this many fields there without one.
 const STALL: u64 = 90;
 /// If it then draws again within this many fields, the runtime may have been
@@ -38,6 +41,8 @@ pub struct Auto {
     /// drew on the runtime when it was last there.
     drew: u64,
     stayed: u64,
+    /// Graphics tasks before the last move back.
+    before: u64,
     /// Whether the last move back has been judged.
     judged: bool,
     /// Graphics tasks by the end of each recent field, the latest last.
@@ -54,6 +59,7 @@ impl Default for Auto {
             doubts: 0,
             drew: 0,
             stayed: 0,
+            before: 0,
             judged: false,
             tasks: [0; STEADY_FIELDS],
         }
@@ -81,7 +87,9 @@ impl Auto {
         self.tasks.rotate_left(1);
         self.tasks[STEADY_FIELDS - 1] = tasks;
         let moves = if self.ordinary {
-            field >= self.moved + self.wait && tasks - oldest >= STEADY_TASKS
+            let steady = field >= self.moved + self.wait && tasks - oldest >= STEADY_TASKS;
+            let trusted = self.moved != 0 && self.doubts < DOUBTS;
+            steady || trusted && tasks - self.before >= RESUMED_TASKS
         } else {
             field >= self.drew + STALL
         };
@@ -94,6 +102,7 @@ impl Auto {
                     self.doubts = self.doubts.saturating_sub(cleared);
                     self.distrust = DISTRUST;
                 }
+                self.before = tasks;
                 self.judged = false;
             }
             self.moved = field;
@@ -198,13 +207,13 @@ mod tests {
     fn a_pause_costs_little_time_on_the_runtime() {
         // Nothing from field 1,000 to 1,400, on either machine.
         let pause = |field, _| !(1000..1400).contains(&field);
-        assert_eq!(moves(10_000, pause), [300, 1089, 1409]);
+        assert_eq!(moves(10_000, pause), [300, 1089, 1401]);
         // One that ends 36 fields after the move back is still harmless.
         let pause = |field, _| !(1000..1125).contains(&field);
-        assert_eq!(moves(10_000, pause), [300, 1089, 1149]);
+        assert_eq!(moves(10_000, pause), [300, 1089, 1126]);
         // One that ends at once looks like a fault, and one is forgiven.
         let pause = |field, _| !(1000..1092).contains(&field);
-        assert_eq!(moves(10_000, pause), [300, 1089, 1149]);
+        assert_eq!(moves(10_000, pause), [300, 1089, 1093]);
     }
 
     /// Pauses of 92 fields, one from each of `starts`.
@@ -215,7 +224,7 @@ mod tests {
     #[test]
     fn many_pauses_close_together_look_like_a_fault() {
         let starts = [1000, 2000, 3000, 4000];
-        let expected = [300, 1089, 1149, 2089, 2149, 3089, 3149, 4089, 4689];
+        let expected = [300, 1089, 1093, 2089, 2093, 3089, 3093, 4089, 4689];
         assert_eq!(moves(10_000, pauses(&starts)), expected);
     }
 
@@ -224,7 +233,7 @@ mod tests {
         let starts: Vec<u64> = (1..20).map(|n| n * 3000).collect();
         let moves = moves(60_000, pauses(&starts));
         assert_eq!(moves.len(), 1 + 2 * starts.len());
-        assert!(moves[1..].chunks(2).all(|pair| pair[1] - pair[0] == 60));
+        assert!(moves[1..].chunks(2).all(|pair| pair[1] - pair[0] == 4));
     }
 
     #[test]
@@ -279,7 +288,7 @@ mod tests {
     #[test]
     fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
         let stops = |_, ordinary| ordinary;
-        let waits = [300, 60, 600, 1200, 2400, 4800, 9600, 9600];
+        let waits = [300, 2, 600, 1200, 2400, 4800, 9600, 9600];
         let mut back = 0;
         let expected = waits.map(|wait| {
             let there = back + wait;
