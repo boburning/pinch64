@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-use pinch64_player::{AddOn, Observation, Pending, Phase, Played, Recent};
+use pinch64_player::{AddOn, Observation, Pending, Phase, Picture, Played, Recent};
 use slint::{Model, ModelRc, VecModel};
 
 use super::artwork::{Look, Pictures};
@@ -113,7 +113,7 @@ pub(super) struct Recents {
     readable: bool,
     /// Whether a missing game is worth one look through the games folder.
     search: bool,
-    /// The game of the last accepted ordinary open, until it plays or ends,
+    /// The game of the last accepted ordinary open, until it joins the list or ends,
     /// and whether it was picked from several in an archive. Its digest comes
     /// with its session.
     starting: Option<(Played, bool)>,
@@ -295,7 +295,7 @@ impl Recents {
     }
 
     /// Any accepted open replaces the last one. Only an ordinary open
-    /// names its game, which is remembered once its session starts.
+    /// names its game, which is remembered once [`Self::observe`] sees it start.
     pub(super) fn opening(&mut self, game: Option<Played>) {
         self.starting = game.map(|game| (game, false));
         self.playing = None;
@@ -340,6 +340,12 @@ impl Recents {
         }
         match phase {
             _ if self.starting.is_none() || !self.readable => answered,
+            // Whether it can start shows in its first moments.
+            Phase::Playing if view.picture == Picture::Starting => answered,
+            Phase::Playing | Phase::Paused if view.picture == Picture::Refused => {
+                self.starting = None;
+                answered
+            }
             Phase::Playing | Phase::Paused => {
                 let (mut game, several) = self.starting.take().expect("checked above");
                 game.digest = (!several).then_some(view.source_digest);
@@ -573,6 +579,7 @@ mod tests {
         player.finish().unwrap();
         (view.phase, view.pending) = (phase, pending);
         (view.source_digest, view.save_digest) = (ID, PATCHED);
+        view.picture = Picture::Shown;
         view
     }
 
@@ -644,6 +651,47 @@ mod tests {
         recents.opening(Some(at(&game)));
         assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
         assert_eq!(recents.games()[0].digest, Some(ID));
+        recents.finish();
+    }
+
+    #[test]
+    fn a_game_joins_once_its_boot_code_let_it_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = &directory.path().join("profile");
+        let game = directory.path().join("game.z64");
+        std::fs::write(&game, b"").unwrap();
+        let playing = |picture| Observation {
+            picture,
+            ..seen(Phase::Playing, Pending::None)
+        };
+        let mut recents = load(profile);
+        recents.opening(Some(at(&game)));
+        for picture in [Picture::Starting, Picture::Refused, Picture::Refused] {
+            assert!(!recents.observe(profile, &playing(picture)));
+        }
+        // The first look after the refusal can find it paused already.
+        recents.opening(Some(at(&game)));
+        let paused = |picture| Observation {
+            picture,
+            ..seen(Phase::Paused, Pending::None)
+        };
+        assert!(!recents.observe(profile, &paused(Picture::Refused)));
+        // Neither a pause nor a restart brings a refused game in later.
+        for phase in [Phase::Paused, Phase::Playing] {
+            assert!(!recents.observe(profile, &seen(phase, Pending::None)));
+        }
+        recents.finish();
+        assert!(!profile.exists());
+        // One that is only slow to show a picture joins.
+        for picture in [Picture::Shown, Picture::Missing] {
+            recents.opening(Some(at(&game)));
+            assert!(!recents.observe(profile, &playing(Picture::Starting)));
+            assert!(recents.observe(profile, &playing(picture)));
+        }
+        // A pause in the first moments does not lose the game.
+        recents.opening(Some(at(&game)));
+        assert!(!recents.observe(profile, &playing(Picture::Starting)));
+        assert!(recents.observe(profile, &paused(Picture::Starting)));
         recents.finish();
     }
 

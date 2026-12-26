@@ -42,6 +42,7 @@ export global PlayerMessages {
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
     out property <string> match-title: @tr("Choose the matching game, or its patch, to import the save");
+    out property <string> open-filter: @tr("Games, BPS patches and cheat files");
     out property <string> patchable-filter: @tr("Games and BPS patches");
     out property <string> patch-title: @tr("Choose a BPS patch");
     out property <string> patch-game-title: @tr("Choose the game this patch is for");
@@ -85,6 +86,7 @@ export global PlayerMessages {
     out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
     out property <string> patch-kind: @tr("Pinch64 can’t use this kind of patch. Only BPS patches work.");
     out property <string> patch-alone: @tr("This file is a patch. Choose Open game, pick the patch, then the game it is for.");
+    out property <string> cheats-alone: @tr("This is a cheat file. Choose Open game, pick the file, then the game its cheats are for.");
     out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
     out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line, or a RetroArch .cht file.");
     pure public function cheat-line(line: int) -> string { return @tr("The game can’t use line {} of this cheat file. Correct or remove that line, or choose another file.", line); }
@@ -1071,7 +1073,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.screen.home && !root.busy && !root.screen.failed : Text {
                                     horizontal-alignment: Theme.reading;
-                                    text: @tr("Choose or drop a game, ZIP or 7z file, or a BPS patch.");
+                                    text: @tr("Choose or drop a game, ZIP or 7z file, BPS patch or cheat file.");
                                     color: Theme.secondary;
                                     wrap: word-wrap;
                                 }
