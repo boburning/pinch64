@@ -91,11 +91,11 @@ Moving between computers or between Windows and Linux is untested.
 We haven't tested on a Windows computer without developer tools.
 
 To update, save in the game first, because a save state may not load in another
-version. Then close Pinch64 and copy the whole folder as a backup. Extract the
-new version to a new folder, or put the new AppImage in one. Before you start
-it, move `Pinch64-profile`, `pinch64-portable.txt` and your games, patches and
-cheat files to the same places in it. To go back, make another backup and do the
-same with a newly extracted old version.
+version, or not play on correctly. Then close Pinch64 and copy the whole folder
+as a backup. Extract the new version to a new folder, or put the new AppImage
+in one. Before you start it, move `Pinch64-profile`, `pinch64-portable.txt` and
+your games, patches and cheat files to the same places in it. To go back, make
+another backup and do the same with a newly extracted old version.
 
 ## Play and return
 

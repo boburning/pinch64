@@ -716,7 +716,7 @@ older release candidate. Preserve cartridge/Pak progress and manual preferences
 outside the replaced application, retain recoverable originals for migrations,
 and distinguish binary recovery from restoring user data. Never automatically
 replace newer game progress with an older backup. Explain rejected snapshots
-under [D31's build-bound state contract](DECISIONS.md); cross-version snapshot
+under [D31's state contract](DECISIONS.md); cross-version snapshot
 migration is not promised. Reuse [shipped-artifact qualification](TESTING.md#product-boundary-qualification)
 with representative existing profiles, including channel changes and recovery.
 

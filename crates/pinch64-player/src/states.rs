@@ -8,8 +8,8 @@
 //! The file is [`TAG`], the SHA-256 of everything after it as 64 hexadecimal
 //! digits, what was [`Mounted`], the length of the cheats as a little-endian u32, the cheats
 //! ([`Cheats::lines`], one per line), then [`CartridgeSnapshot::to_bytes`].
-//! Only a core built from the same sources can restore the snapshot. It is
-//! never ordinary progress, so a failed write blocks nothing.
+//! A core whose snapshots have the same layout can restore it, which other
+//! versions often have but none promises. It is never ordinary progress, so a failed write blocks nothing.
 
 use std::{
     collections::VecDeque,
@@ -24,7 +24,7 @@ use std::{
     time::SystemTime,
 };
 
-use pinch64_core::SnapshotError;
+use pinch64_core::{SnapshotBuild, SnapshotError};
 use pinch64_host::{
     CartridgeSession, CartridgeSnapshot, RestoreError, cartridge_clock::WallClock, cheats::Cheats,
     sha256_hex, write_owned_state,
@@ -98,6 +98,18 @@ pub(crate) struct State {
     pub cheats: Option<Cheats>,
     /// Whether it was read from the profile, so real time has passed since.
     pub earlier: bool,
+    /// Whether this version's core or another's saved it.
+    pub build: SnapshotBuild,
+}
+
+impl State {
+    /// What going on from it is called.
+    pub(crate) fn loaded(&self) -> StateResult {
+        match self.build {
+            SnapshotBuild::This => StateResult::Loaded,
+            SnapshotBuild::Other => StateResult::LoadedOtherVersion,
+        }
+    }
 }
 
 impl State {
@@ -152,8 +164,8 @@ impl State {
         let (text, snapshot) = rest
             .split_at_checked(u32::from_le_bytes(*length) as usize)
             .ok_or(damaged)?;
-        let snapshot =
-            CartridgeSnapshot::from_bytes(snapshot, session).map_err(|error| match error {
+        let (snapshot, build) =
+            CartridgeSnapshot::from_any_build(snapshot, session).map_err(|error| match error {
                 RestoreError::OtherHardware => StateResult::OtherMemory,
                 RestoreError::State(SnapshotError::Incompatible) => StateResult::OtherVersion,
                 _ => damaged,
@@ -173,6 +185,7 @@ impl State {
             mounted: saved,
             cheats,
             earlier: true,
+            build,
         })
     }
 }

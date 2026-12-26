@@ -407,6 +407,7 @@ impl Progress {
                     StateResult::Captured if view.slot_unkept => PointStatus::CapturedUnkept,
                     StateResult::Captured => PointStatus::Captured,
                     StateResult::Loaded => PointStatus::Loaded,
+                    StateResult::LoadedOtherVersion => PointStatus::LoadedOtherVersion,
                     StateResult::Undone => PointStatus::Undone,
                     StateResult::CaptureUnavailable => PointStatus::Unavailable,
                     StateResult::SavePending => PointStatus::SavePending,
@@ -595,6 +596,11 @@ mod tests {
         };
         for (undo_load, result, shown) in [
             (UndoLoad::Undo, StateResult::Loaded, PointStatus::Loaded),
+            (
+                UndoLoad::Undo,
+                StateResult::LoadedOtherVersion,
+                PointStatus::LoadedOtherVersion,
+            ),
             (UndoLoad::Redo, StateResult::Undone, PointStatus::Undone),
         ] {
             (view.undo_load, view.state_result) = (undo_load, result);

@@ -8,6 +8,7 @@ use crate::mi::MipsInterface;
 use crate::pi::Pi;
 use crate::ri::RdramInterface;
 use crate::rsp::{Rsp, RspRunReport};
+use crate::snapshot::SnapshotBuild;
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -93,7 +94,7 @@ pub struct Snapshot {
 
 // Owned checkpoints and immediate encoding share the same field list.
 // Only the two large RAM buffers differ. Keep the serde type private so
-// decoding must go through Snapshot::from_bytes and its validation.
+// decoding must go through Snapshot::from_any_build and its validation.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(bound(
     serialize = "Ram: crate::snapshot::bytes::Bytes",
@@ -175,7 +176,25 @@ impl Snapshot {
     /// `machine`. Values inside them are trusted to come from this build's
     /// encoder: the CRC-32 trailer detects damage, not crafted bytes.
     pub fn from_bytes(bytes: &[u8], machine: &Machine) -> Result<Self, SnapshotError> {
-        let (identity, mut snapshot) = crate::snapshot::decode::<SnapshotState<Box<[u8]>>>(bytes)?;
+        match crate::snapshot::build(bytes)? {
+            SnapshotBuild::This => Ok(Self::from_any_build(bytes, machine)?.0),
+            SnapshotBuild::Other => Err(SnapshotError::Incompatible),
+        }
+    }
+
+    /// Like [`Snapshot::from_bytes`], but also accept bytes from another
+    /// build of the core whose snapshots have the same layout, and say which
+    /// it was.
+    ///
+    /// This is for a person's own save states after an update, and promises
+    /// nothing about them: a later build may refuse them, and the machine may
+    /// go on with other timing than the one that wrote them.
+    pub fn from_any_build(
+        bytes: &[u8],
+        machine: &Machine,
+    ) -> Result<(Self, SnapshotBuild), SnapshotError> {
+        let (build, identity, mut snapshot) =
+            crate::snapshot::decode::<SnapshotState<Box<[u8]>>>(bytes)?;
         let current = crate::snapshot::Identity {
             cartridge: machine.cartridge.as_ref().map(|image| image.sha256()),
             pif_rom: machine
@@ -209,7 +228,7 @@ impl Snapshot {
         }
         snapshot.cartridge = machine.cartridge.clone();
         snapshot.pif_rom = machine.pif_rom.clone();
-        Ok(Self { state: snapshot })
+        Ok((Self { state: snapshot }, build))
     }
 }
 

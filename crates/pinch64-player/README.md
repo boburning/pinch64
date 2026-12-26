@@ -374,8 +374,9 @@ The files take no lock: with the same game in two windows, the last capture of
 a slot stays. `Player::next_state_slot` changes the slot during play or in a
 paused game, but not while a request is pending, and a session starts at the
 slot whose file is newest. A file is read at the first load from its slot in a
-session that has not captured one there. Only a core built from the same
-sources can restore it (D31), and every check for newer progress applies as
+session that has not captured one there. A core built from other
+sources can restore it only if it lays snapshots out in the same way (D31), and
+then the result is `StateResult::LoadedOtherVersion`. Every check for newer progress applies as
 for a state of this session.
 
 A [picture](src/state_picture.rs) of 320 by 240 pixels is stored after its
