@@ -15,10 +15,10 @@
 //! attribute, or a call in an adapter outside [`CALLS`]. Extend this module
 //! then, or write the code more simply.
 //!
-//! Two gaps are left, both in adapters. An inherent method of a crate type can
-//! share its name with a method in [`CALLS`] or of a crate trait, and the
-//! compiler can call an implementation by itself, such as `Deref`. A change to
-//! either goes unnoticed.
+//! Some gaps are left, where a change goes unnoticed. A method of a crate type
+//! can share its name with one in [`CALLS`] or of a crate trait, the compiler
+//! can call an implementation by itself, such as `Deref`, and a private import
+//! can say which of two definitions with one name a path means.
 
 use quote::{ToTokens, quote};
 use std::collections::{BTreeMap, BTreeSet};
@@ -484,10 +484,19 @@ impl Names {
     fn generics(&mut self, generics: &syn::Generics) {
         for parameter in &generics.params {
             match parameter {
-                syn::GenericParam::Type(ty) => self.own.insert(ty.ident.to_string()),
-                syn::GenericParam::Const(value) => self.own.insert(value.ident.to_string()),
-                syn::GenericParam::Lifetime(_) => continue,
-            };
+                syn::GenericParam::Type(ty) => {
+                    self.own.insert(ty.ident.to_string());
+                    ty.default.iter().for_each(|(_, ty)| self.visit_type(ty));
+                }
+                syn::GenericParam::Const(value) => {
+                    self.own.insert(value.ident.to_string());
+                    value
+                        .default
+                        .iter()
+                        .for_each(|(_, value)| self.visit_expr(value));
+                }
+                syn::GenericParam::Lifetime(_) => {}
+            }
         }
     }
 
@@ -550,7 +559,10 @@ impl Names {
                         if is_type(&name) {
                             self.remote.insert(name);
                         } else {
-                            self.needed.insert((name, true));
+                            // The module can take its functions from elsewhere.
+                            for name in [&*name, "serialize", "deserialize"] {
+                                self.needed.insert((name.to_owned(), true));
+                            }
                         }
                     }
                     ("deserialize_with" | "serialize_with", Some(path)) => {
@@ -683,7 +695,9 @@ impl<'ast> Visit<'ast> for Names {
     }
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
-        self.methods.insert(signature.ident.to_string());
+        if signature.receiver().is_some() {
+            self.methods.insert(signature.ident.to_string());
+        }
         visit::visit_signature(self, signature);
     }
 

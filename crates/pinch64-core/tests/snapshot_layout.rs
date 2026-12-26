@@ -42,6 +42,7 @@ const ROOT: &str = r#"
             pub fn serialize<S: Serializer>(value: &u8, to: S) -> Result<S::Ok, S::Error> {
                 to.serialize_bytes(swap(value))
             }
+            pub fn deserialize<D>(from: D) {}
         }
         pub mod stored {
             pub fn serialize<S: Serializer>(value: &Plain, to: S) -> Result<S::Ok, S::Error> {
@@ -165,13 +166,24 @@ fn definitions_with_the_same_name_stay_apart() {
         // An adapter that passes on to another
         "#[derive(Serialize)] struct Root(#[serde(with = \"outer\")] u8);
         mod outer { fn serialize(value: &u8) { super::inner::serialize(value) } }
-        mod inner { fn serialize(value: &u8) { value.to_be_bytes() } }",
+        mod inner { fn serialize(value: &u8) { value.to_be_bytes() } }
+        fn deserialize() {}",
+        // An adapter that takes its functions from elsewhere
+        "#[derive(Serialize)] struct Root(#[serde(with = \"outer\")] u8);
+        mod outer { pub use super::{store as serialize, load as deserialize}; }
+        fn store(value: &u8) { value.to_be_bytes() }
+        fn load() {}",
+        // A default
+        "#[derive(Serialize)] struct Root(Ring);
+        #[derive(Serialize)] struct Ring<const N: usize = SIZE>([u8; N]);
+        const SIZE: usize = 0.to_be_bytes();",
         // A trait's method with the name of the method that calls it
         "#[derive(Serialize)] struct Root(#[serde(with = \"outer\")] Part);
         struct Part(u8);
-        mod outer { fn store(value: &Part) { value.store() } }
+        mod outer { fn serialize() {} fn store(value: &Part) { value.store() } }
         trait Store { fn store(&self); }
-        impl Store for Part { fn store(&self) { self.0.to_be_bytes() } }",
+        impl Store for Part { fn store(&self) { self.0.to_be_bytes() } }
+        fn deserialize() {}",
     ] {
         let before = layout(source.to_owned()).unwrap();
         let after = layout(source.replace("to_be_bytes", "to_vec")).unwrap();
@@ -182,7 +194,8 @@ fn definitions_with_the_same_name_stay_apart() {
         format!(
             "#[derive(Serialize)] struct Root(#[serde(with = \"a\")] u8, #[serde(with = \"b\")] u8);
             mod a {{ fn serialize(value: &u8) {{ value.{a}() }} }}
-            mod b {{ fn serialize(value: &u8) {{ value.{b}() }} }}"
+            mod b {{ fn serialize(value: &u8) {{ value.{b}() }} }}
+            fn deserialize() {{}}"
         )
     };
     let before = layout(modules("to_be_bytes", "to_vec")).unwrap();
@@ -309,6 +322,7 @@ fn what_cannot_be_followed_is_an_error() {
             "function",
         ),
         ("swap(value)", "value.raw()", "`raw`"),
+        ("swap(value)", "value.swap()", "`swap`"),
         ("swap(value)", "Plain::raw(value)", "`Plain::raw`"),
         ("swap(value)", "missing(value)", "`missing`"),
         ("swap(value)", "ORDER", "`ORDER`"),
