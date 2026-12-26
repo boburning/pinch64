@@ -21,7 +21,7 @@ use pinch64_core::{
     CartridgeImageError, ControllerState, DiskDriveIpl, DiskImage, EepromMode, ExceptionRegisters,
     ExecutionExit, ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError,
     IsViewerAttachError, IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource,
-    Sc64AttachError, SdCardImage, Snapshot, SnapshotError,
+    Sc64AttachError, SdCardImage, Snapshot, SnapshotBuild, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -693,8 +693,7 @@ impl SnapshotHeader {
 
 impl CartridgeSnapshot {
     /// Persistent bytes for this checkpoint. They name the cartridge image,
-    /// PIF ROM and Game Boy ROMs by digest and restore only in a core built
-    /// from the same sources. Change its tag when this envelope or
+    /// PIF ROM and Game Boy ROMs by digest. Change its tag when this envelope or
     /// the meaning of the renderer continuation changes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let machine = self.machine.to_bytes();
@@ -710,6 +709,29 @@ impl CartridgeSnapshot {
     /// inside the machine state are trusted to come from this build's encoder
     /// (see [`Snapshot::from_bytes`]).
     pub fn from_bytes(bytes: &[u8], session: &CartridgeSession) -> Result<Self, RestoreError> {
+        Self::decode(bytes, session, Snapshot::from_bytes)
+    }
+
+    /// Like [`Self::from_bytes`], but also accept a core build whose
+    /// snapshots have the same layout ([`Snapshot::from_any_build`]).
+    pub fn from_any_build(
+        bytes: &[u8],
+        session: &CartridgeSession,
+    ) -> Result<(Self, SnapshotBuild), RestoreError> {
+        let mut build = SnapshotBuild::This;
+        let snapshot = Self::decode(bytes, session, |machine, live| {
+            let (snapshot, by) = Snapshot::from_any_build(machine, live)?;
+            build = by;
+            Ok(snapshot)
+        })?;
+        Ok((snapshot, build))
+    }
+
+    fn decode(
+        bytes: &[u8],
+        session: &CartridgeSession,
+        machine_from: impl FnOnce(&[u8], &Machine) -> Result<Snapshot, SnapshotError>,
+    ) -> Result<Self, RestoreError> {
         let rest = bytes
             .strip_prefix(SNAPSHOT_TAG)
             .ok_or(RestoreError::State(SnapshotError::Incompatible))?;
@@ -779,8 +801,7 @@ impl CartridgeSnapshot {
         {
             return Err(RestoreError::State(SnapshotError::InvalidState));
         }
-        let machine =
-            Snapshot::from_bytes(machine, &session.machine).map_err(RestoreError::State)?;
+        let machine = machine_from(machine, &session.machine).map_err(RestoreError::State)?;
         if renderer.is_some() && machine.rdp_state().is_none() {
             // A renderer continues only from output that was published.
             return Err(RestoreError::State(SnapshotError::InvalidState));

@@ -3961,10 +3961,13 @@ dependencies = [
  "crc32fast",
  "pinch64-native",
  "postcard",
+ "proc-macro2",
  "proptest",
+ "quote",
  "rustc_apfloat",
  "serde",
  "sha2",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4037,6 +4040,7 @@ dependencies = [
 name = "pinch64-player"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "getrandom 0.4.4",
  "image",
  "pinch64-core",
@@ -4045,6 +4049,7 @@ dependencies = [
  "pinch64-sdl",
  "png",
  "sdl3",
+ "sha2",
  "tempfile",
  "zip",
 ]

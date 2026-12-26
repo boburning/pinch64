@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Fingerprints the crate's sources and enabled features for the snapshot
-//! schema (`src/snapshot.rs`): a snapshot is restored only by a core built
-//! from the same sources with the same features.
+//! Fingerprints for the snapshot header (`src/snapshot.rs`): one of the
+//! crate's sources and enabled features, which identifies the build, and one
+//! of the definitions that decide the snapshot's layout.
+
+#[path = "build/layout.rs"]
+mod layout;
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -29,9 +32,12 @@ fn main() {
     let root = Path::new(".");
     let source = root.join("src");
     println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build");
     let mut files = Vec::new();
     sources(&source, &mut files);
     let mut hash = Sha256::new();
+    let mut definitions = layout::Definitions::default();
     for file in files {
         let relative = file.strip_prefix(root).expect("a file under the crate");
         // Separators and line endings must not change the fingerprint.
@@ -42,6 +48,13 @@ fn main() {
         hash.update(name.as_bytes());
         hash.update((text.len() as u64).to_le_bytes());
         hash.update(text.as_bytes());
+        // Tests define types and constants of their own.
+        let mut parts = name.trim_end_matches(".rs").split('/');
+        if !parts.any(|part| part.ends_with("tests")) {
+            definitions
+                .add(&text)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
     }
     // A feature may change which fields exist; Postcard's wire format is
     // stable within its major version.
@@ -49,12 +62,23 @@ fn main() {
         .filter_map(|(name, _)| name.strip_prefix("CARGO_FEATURE_").map(str::to_owned))
         .collect();
     features.sort();
+    let layout = definitions
+        .reached_from("SnapshotState")
+        .unwrap_or_else(|error| panic!("snapshot layout: {error}"));
+    let mut layout_hash = Sha256::new_with_prefix(&layout);
     for feature in features {
-        hash.update((feature.len() as u64).to_le_bytes());
-        hash.update(feature.as_bytes());
+        for hash in [&mut hash, &mut layout_hash] {
+            hash.update((feature.len() as u64).to_le_bytes());
+            hash.update(feature.as_bytes());
+        }
     }
-    let digest: [u8; 32] = hash.finalize().into();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    std::fs::write(out.join("snapshot_schema.rs"), format!("{digest:?}"))
-        .expect("writable OUT_DIR");
+    let write = |name: &str, text: String| {
+        std::fs::write(out.join(name), text).expect("writable OUT_DIR");
+    };
+    let digest = |hash: Sha256| <[u8; 32]>::from(hash.finalize());
+    write("snapshot_schema.rs", format!("{:?}", digest(hash)));
+    write("snapshot_layout.rs", format!("{:?}", digest(layout_hash)));
+    // To see what the layout covers, or why it changed.
+    write("snapshot_layout.txt", layout);
 }

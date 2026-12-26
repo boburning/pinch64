@@ -81,7 +81,7 @@ pub use machine::{
 pub use rdp_footprint::rdp_texture_load_span;
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
-pub use snapshot::schema as snapshot_schema;
+pub use snapshot::{SnapshotBuild, schema as snapshot_schema};
 
 pub use disk_drive::{DiskDriveIpl, DiskDriveIplError, IPL_BYTES as DISK_DRIVE_IPL_BYTES};
 pub use disk_image::{

@@ -145,6 +145,9 @@ pub enum StateResult {
     Idle,
     Captured,
     Loaded,
+    /// Loaded a state that another build of the emulation core saved. The
+    /// game may not go on as it did there.
+    LoadedOtherVersion,
     /// The game is back where it was before the last load.
     Undone,
     CaptureUnavailable,
@@ -157,7 +160,7 @@ pub enum StateResult {
     DifferentPaks,
     /// The same Paks would do, once controller 1's is out, as it was then.
     TakePakOut,
-    /// The kept state is from another build of the emulation core.
+    /// The kept state is from another version, which saved states differently.
     OtherVersion,
     /// The kept state was saved with other launch hardware.
     OtherMemory,
@@ -172,7 +175,7 @@ pub enum StateResult {
 impl StateResult {
     /// Whether the game went to another point.
     fn moved(self) -> bool {
-        matches!(self, Self::Loaded | Self::Undone)
+        matches!(self, Self::Loaded | Self::LoadedOtherVersion | Self::Undone)
     }
 }
 
@@ -4076,6 +4079,7 @@ impl Active {
             mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
             earlier: false,
+            build: pinch64_core::SnapshotBuild::This,
         })
     }
 
@@ -4130,7 +4134,7 @@ impl Active {
         match self.enter(&state, picture) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
-                StateResult::Loaded
+                state.loaded()
             }
             Err(refused) => refused,
         }
@@ -4179,7 +4183,7 @@ impl Active {
         match self.enter(&state, picture.clone()) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
-                StateResult::Loaded
+                state.loaded()
             }
             Err(refused) => {
                 self.left_off = Some((at, state, picture));

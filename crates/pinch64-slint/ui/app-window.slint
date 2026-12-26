@@ -133,11 +133,19 @@ export global PlayerMessages {
     pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
     out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
-    pure public function state-loaded(slot: int) -> string { return @tr("State loaded from slot {}", slot); }
+    pure public function state-loaded(slot: int, other-version: bool) -> string {
+        return other-version
+            ? @tr("State loaded from slot {}. Another version of Pinch64 saved it.", slot)
+            : @tr("State loaded from slot {}", slot);
+    }
     out property <string> away: @tr("Paused while you are in another window");
     out property <string> double-refused: @tr("Double resolution couldn’t start on this graphics card. This game uses its original resolution.");
     out property <string> left-off: @tr("Pause to continue where you left off");
-    out property <string> continued: @tr("Back where you left off");
+    pure public function continued(other-version: bool) -> string {
+        return other-version
+            ? @tr("Back where you left off in another version of Pinch64")
+            : @tr("Back where you left off");
+    }
     pure public function no-state(slot: int) -> string { return @tr("No state in slot {}", slot); }
     out property <string> state-not-saved: @tr("Couldn’t save a state now");
     out property <string> state-not-loaded: @tr("Couldn’t load a state now");

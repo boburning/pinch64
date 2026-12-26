@@ -111,7 +111,7 @@ start it from there once you have moved `Pinch64-profile`,
 `pinch64-portable.txt` and your own files to the same places in it. To go back,
 make another backup and do the same with a newly extracted old version: an older
 one may keep fewer earlier versions of your saves. Saves and settings stay, but
-a save state may not load in another version. If the old version doesn't accept
+a save state [may not load](#states-from-another-version) in another version. If the old version doesn't accept
 something from the new one, use the backup, which has the progress from before
 the update.
 
@@ -1146,7 +1146,7 @@ before you try again. Waiting on the pause menu won't advance the save.
 Ending the game or closing the window can still interrupt it.
 
 A game opens at the slot saved last, going by the dates of the files.
-If an update leaves you unable to load that state, the slot stays selected.
+If an update leaves you unable to [load that state](#states-from-another-version), the slot stays selected.
 To keep the old state, choose **State slot** until you find an **Empty**
 slot, then choose **Save state**. If all five are full, save in the game
 until you're ready to replace a state.
@@ -1181,7 +1181,7 @@ If the game has already run for a minute, even a short visit can replace
 the point when you quit.
 
 **Continue where you left off** appears only when the point can load. An
-update that changes the emulation core, newer saves or different Paks or
+update that changes what a state holds, newer saves or different Paks or
 cards can prevent this. If the only change is a Rumble Pak or Controller Pak
 where controller 1 had none, it still appears, and the player asks you to
 [remove the Pak](#change-a-pak-during-play) first. Put the Pak back after you
@@ -1195,9 +1195,8 @@ takes that back. Only the last load can be undone. It uses none of the slots,
 and ends with the game or with **Restart game…**. It is refused like a load
 if you have saved in the game since.
 
-Save in the game too for progress you want to keep. A state works only in the
-Pinch64 version that saved it, or one with the same emulation core, and
-updates usually change that. A load can also be refused if it would overwrite
+Save in the game too for progress you want to keep, because a state [may not
+load after an update](#states-from-another-version). A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same cards, Paks and Game Boy cartridges on the same
 controllers, the same console memory, and **Open buffered…** if you used it. If
@@ -1216,6 +1215,20 @@ Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.
 Closing the window in the first moment after saving leaves no time to say so,
 and neither does ending a game started with `--exit-after-game`.
+
+### States from another version
+
+A state holds the whole console. It loads in another version of Pinch64 only if
+that version stores the console in the same way, which many updates leave alone.
+Pinch64 then says that another version saved the state. The emulated console may have
+changed in between, so if the game goes wrong, choose **Undo load state** and go
+on from the game's own save. If a version stores the console differently, it
+refuses the state and your current game stays as it is. No version promises to
+load older states, so before you update, save in the game too. Versions up to
+Preview 15 load only states of the same emulation core, and later ones don't
+load theirs.
+
+### Save problems
 
 If the pause menu says **Check saves**, choose **Review save problem…**.
 Read the file names and advice for each problem. Use Up and Down to

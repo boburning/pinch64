@@ -230,7 +230,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop`, `pinch64-rdp` | Snapshot state types (D31), typed case manifests and results, desktop `--control` requests and bounded renderer profiles | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
-| `crc32fast` 1.5.6 | `pinch64-core`, `pinch64-host`; `pinch64-headless` tests | Snapshot trailer (D31); decoded ZIP entry CRCs; BPS patch checksums | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
+| `syn` 3.0.10, `quote` 1.0.47, `proc-macro2` 1.0.107 (build, and tests) | `pinch64-core` | Fingerprint of the snapshot's layout (D31) | `syn`: no defaults, `clone-impls`, `full`, `parsing`, `printing`, `visit`; the others default | MIT OR Apache-2.0 | [syn](https://github.com/dtolnay/syn), [quote](https://github.com/dtolnay/quote), [proc-macro2](https://github.com/dtolnay/proc-macro2) |
+| `crc32fast` 1.5.6 | `pinch64-core`, `pinch64-host`; `pinch64-headless` and `pinch64-player` tests | Snapshot trailer (D31); decoded ZIP entry CRCs; BPS patch checksums | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop`, `pinch64-rdp` tests and driver example | Driver qualification observations, `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, `pinch64-player` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
@@ -248,7 +249,11 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 
 - **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
   `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the
-  snapshot schema fingerprint. The snapshot trailer is a CRC-32 rather than a
+  snapshot fingerprints. The one of the snapshot's layout reads the core's own
+  source with `syn`, `quote` and `proc-macro2`, in the versions that
+  `serde_derive` already builds. They run only in the build script and in the
+  test of its rules, and `syn` parses Rust's whole syntax with its `full`
+  feature. The snapshot trailer is a CRC-32 rather than a
   SHA-256 because it only detects damage and a state may be encoded every
   frame for rewind. `crc32fast` was already locked for ZIP loading and adds no
   crate to the core graph (`cfg-if` already comes with `sha2`); like `sha2`, it

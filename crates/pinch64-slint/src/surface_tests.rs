@@ -3819,6 +3819,10 @@ fn a_refused_quick_load_reason_is_on_the_focused_back_row() {
     for (status, reason) in [
         (PointStatus::OtherVersion, "Another version of Pinch64"),
         (
+            PointStatus::LoadedOtherVersion,
+            "State loaded. Another version of Pinch64 saved it",
+        ),
+        (
             PointStatus::OtherMemory,
             "This state needs the console memory",
         ),

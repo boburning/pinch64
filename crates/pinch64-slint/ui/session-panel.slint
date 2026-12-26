@@ -89,6 +89,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.captured ? @tr("State saved.")
         : progress.status == PointStatus.captured-unkept ? @tr("State saved until you end the game. It couldn’t be written to the profile folder.")
         : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
+        : progress.status == PointStatus.loaded-other-version ? @tr("State loaded. Another version of Pinch64 saved it, so if the game goes wrong, undo the load.")
         : progress.status == PointStatus.undone ? @tr("Load undone. Resume from the pause menu.")
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
@@ -265,7 +266,7 @@ export component SessionPanel inherits FocusScope {
                     color: Theme.text;
                 }
                 if !root.asking && root.progress.showing && root.screen.paused : Explanation {
-                    text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
+                    text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 may not load a state.");
                 }
                 if !root.asking && root.progress.showing && !root.restart-notice && root.progress.status != PointStatus.idle : Explanation {
                     text: root.point;

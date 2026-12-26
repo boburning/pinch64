@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::guest;
 
 use super::*;
@@ -1858,6 +1860,69 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
     }
 }
 
+/// The file as a core with another digest at `at` in its snapshot's header
+/// writes it: of the sources at 20, or of the layout at 52.
+fn from_another_core(file: &[u8], at: usize) -> Vec<u8> {
+    let mut file = file.to_vec();
+    let find = |file: &[u8], tag: &[u8]| {
+        let mut windows = file.windows(tag.len());
+        windows.position(|window| window == tag).unwrap()
+    };
+    let core = find(&file, b"pinch64/snapshot/");
+    file[core + at] ^= 1;
+    let end = file.len() - 4;
+    let trailer = crc32fast::hash(&file[core..end]).to_le_bytes();
+    file[end..].copy_from_slice(&trailer);
+    // The host's header binds the core's trailer.
+    let host = find(&file, b"pinch64/cartridge-snapshot/");
+    let covered = [&file[host..core - 32], &trailer].concat();
+    file[core - 32..core].copy_from_slice(&Sha256::digest(covered));
+    let digest = pinch64_host::sha256_hex(&file[7 + 64..]);
+    file[7..7 + 64].copy_from_slice(digest.as_bytes());
+    file
+}
+
+#[test]
+fn a_state_from_another_version_says_so_and_can_be_undone() {
+    let scratch = Scratch::new("kept-version");
+    let digest = |active: &Active| active.session.machine().state_digest();
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    step(&mut active);
+    let saved = digest(&active);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    drop(active);
+    let file = kept_state(&scratch.0);
+    let other = from_another_core(&fs::read(&file).unwrap(), 20);
+    fs::write(&file, &other).unwrap();
+
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let opened = digest(&active);
+    // Again too, when it is no longer read from the file
+    for _ in 0..2 {
+        assert_eq!(active.load_state(0), StateResult::LoadedOtherVersion);
+        assert_eq!(digest(&active), saved);
+        assert_eq!(active.undo_load(), StateResult::Undone);
+        assert_eq!(digest(&active), opened);
+    }
+    assert!(fs::read(&file).unwrap() == other);
+    // A state saved from there is this version's.
+    assert_eq!(active.load_state(0), StateResult::LoadedOtherVersion);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    drop(active);
+
+    // Where the game ended works the same way.
+    let end = file.with_file_name(format!(
+        "{}-end.state",
+        file.file_stem().unwrap().to_str().unwrap()
+    ));
+    fs::write(end, other).unwrap();
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    assert!(active.continues_from().is_some());
+    assert_eq!(active.continue_game(), StateResult::LoadedOtherVersion);
+    assert_eq!(digest(&active), saved);
+}
+
 #[test]
 fn a_kept_state_that_does_not_fit_changes_nothing() {
     let scratch = Scratch::new("kept-refusal");
@@ -1900,6 +1965,11 @@ fn a_kept_state_that_does_not_fit_changes_nothing() {
     let digest = pinch64_host::sha256_hex(&other[7 + 64..]);
     other[7..7 + 64].copy_from_slice(digest.as_bytes());
     refused(&mut active, StateResult::OtherVersion, &other);
+    refused(
+        &mut active,
+        StateResult::OtherVersion,
+        &from_another_core(&good, 52),
+    );
 
     // Newer progress in the game's own save. The file itself is fine.
     let mut save = vec![0xff; FLASH_BYTES];

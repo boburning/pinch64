@@ -260,7 +260,7 @@ and supported handling of missing, unknown and incompatible data. Use explicit
 encodings and stable semantic identities rather than native object layout or
 incidental enum order. The one exception is build-bound pre-release machine
 snapshots (D31): they use the derived layout because a fingerprint refuses them
-in every other build. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
+in every build with another one. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
 and [Cargo's compatibility guidance](https://doc.rust-lang.org/cargo/reference/semver.html)
 do not make an application's file or CLI contract automatic. Keep unpublished
 internal APIs easy to refactor; qualify only compatibility that is actually promised.
@@ -4670,8 +4670,9 @@ an EBUS bit still stop as unsupported.
 #### Direct cartridge snapshot
 
 `Snapshot::to_bytes` and `Snapshot::from_bytes` persist a snapshot (D31). The
-bytes are tag `pinch64/snapshot/v2` plus a zero byte; the SHA-256 of the
+bytes are tag `pinch64/snapshot/v3` plus a zero byte; the SHA-256 of the
 core crate's Rust sources and enabled features, computed by its build script;
+the layout's SHA-256, also from the build script (below);
 the cartridge image and PIF ROM SHA-256s, each after a presence byte; the
 payload length (LE u64); the payload; and a CRC-32 (IEEE, LE) of all
 preceding bytes, which only has to detect damage and stays cheap enough to
@@ -4685,13 +4686,24 @@ and its hidden bits during encoding. It uses the same field list and yields
 the same bytes as an owned checkpoint. Small value types inside the state,
 such as addresses, CPU observations and controller state,
 expose their Serde derives. The layout follows
-the Rust types, so bytes from any other core build are refused as
-incompatible rather than reinterpreted; they are pre-release states, not a
-compatibility promise. Decoding requires a machine with the same image, PIF
+the Rust types, so `Snapshot::from_bytes` refuses bytes from any other core
+build as incompatible rather than reinterpreting them; they are pre-release
+states, not a compatibility promise. `Snapshot::from_any_build`, which only the
+standalone player uses, also accepts another build whose layout digest is the
+same, and reports which it was. The
+[build script](../crates/pinch64-core/build/layout.rs) computes that digest
+over the definitions that the snapshot reaches: serialized fields and variants
+in order, Serde attributes, type aliases, array lengths, adapters and
+hand-written implementations, and the enabled features. It writes them to
+`snapshot_layout.txt` in the crate's build output. It matches names without
+resolving paths, so an unrelated definition of the same name can change the
+digest, and it fails the build for a stored type whose format it can't see. A
+change to what a stored value means, or to its valid range, leaves the digest
+alone: raise the version in the tag then. Decoding requires a machine with the same image, PIF
 ROM, mounted Game Boy ROMs, RDRAM size, EEPROM mode and the same machine parts, buffer
 sizes and save board. It refuses truncated, extended or corrupt bytes, and
 builds the snapshot before anything is restored. Values inside the parts are
-trusted to come from this build's encoder: the trailer detects damage, not
+trusted to come from an encoder of the same layout: the trailer detects damage, not
 crafted bytes. The RI chip decode is derived again after decoding and the TLB's
 recent lookups start empty, so a state cannot carry a cache that disagrees with
 its source; an RI chain of another size than the restoring machine's is
@@ -6446,7 +6458,7 @@ publication. Safe preparation does not require persistent storage.
 Selection among equivalent implementations is distinct from switching into a
 runtime that cannot reconstruct ordinary guest continuation. D22 cannot select
 that runtime under performance pressure. Native services still obey D30, and
-persisted snapshots retain D31's current core-build compatibility boundary.
+persisted snapshots retain D31's current compatibility boundary.
 
 ### Research inputs and prepared code
 

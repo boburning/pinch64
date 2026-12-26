@@ -307,8 +307,8 @@ assistive-technology and physical-device evidence remain under #423.
 
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
 saves from save states and exposes the qualified save/load/resume actions.
-The Slint player keeps five save state slots for each game in its profile, bound to
-one core build (D31), and refuses a state over newer progress. The last load
+The Slint player keeps five save state slots for each game in its profile, which
+load in another version only if it lays states out in the same way (D31), and refuses a state over newer progress. The last load
 can be undone, from memory only, until the session ends or restarts. It also
 keeps where each of the last eight games, and each game with cheats, ended, by the same rules and without
 delaying progress, and the pause menu offers to continue from there.
