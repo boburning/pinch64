@@ -47,6 +47,14 @@ Feature: Find games again on Home
       When Home looks for missing games
       Then the entry points to the renamed file and keeps its place
 
+    @implemented
+    Scenario: See where a recent game was left
+      Given I ended two recent games after ten minutes of play each
+      When Home opens in a window with room beside the list
+      Then the latest game as it was when it ended shows there, as "Where you left off"
+      And pointing at the other game, or moving to it, shows that one instead
+      And the list stays where it is
+
     @implemented @nfr
     Scenario: A slow drive does not block Home
       Given one recent game is on a network drive that does not answer

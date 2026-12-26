@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, SettingsPage, StateSlotText, TelevisionLines } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -28,7 +28,7 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -352,6 +352,9 @@ export component AppWindow inherits Window {
     changed text-page => { if (!root.text-page) { Typing.open = false; } }
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
+    in property <RecentPicture> recent-picture;
+    // The pointer or the focus came to a recent game.
+    callback look-at-recent(int);
     // After Forget, the row to focus, or -2 for Open game, which also takes
     // focus when a recent game fails to open. Reset once used.
     in-out property <int> recent-focus: -1;
@@ -968,6 +971,42 @@ export component AppWindow inherits Window {
                         source: root.fit-mascot(root.mascot, round(self.width / 1phx));
                         image-fit: contain;
                     }
+                    // Beside the panel, which stays where it is without one.
+                    property <length> beside: min(320px, (stage.width - panel.width) / 2 - 48px,
+                        (stage.height - 9rem) * 4 / 3);
+                    if self.beside >= 152px && root.screen.home && !root.busy && !root.screen.waiting
+                        && !root.screen.opening && !root.screen.failed && root.recent-games.length > 0
+                        && root.recent-picture.picture.width > 0 : VerticalLayout {
+                        x: Theme.rtl ? panel.x - self.width - 24px : panel.x + panel.width + 24px;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.beside;
+                        height: self.preferred-height;
+                        spacing: 6px;
+                        Image {
+                            height: self.width * 3 / 4;
+                            source: root.recent-picture.picture;
+                            image-fit: contain;
+                            accessible-role: image;
+                            accessible-label: root.recent-picture.left-off ? @tr("Where you left off in {}", root.recent-picture.game)
+                                : @tr("Picture of {}", root.recent-picture.game);
+                        }
+                        Text {
+                            max-height: 3.6rem;
+                            text: root.recent-picture.game;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        if root.recent-picture.left-off : Text {
+                            text: @tr("Where you left off");
+                            color: Theme.secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+                    }
                     panel := Rectangle {
                         x: (parent.width - self.width + (parent.welcome ? parent.art-width + 32px : 0px)) / 2;
                         y: (parent.height - self.height) / 2;
@@ -1121,6 +1160,9 @@ export component AppWindow inherits Window {
                                             : game.missing == MissingFile.patch ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
                                             : @tr("Not found in {}. Choose it to look again.", game.folder);
                                         enabled: !root.busy;
+                                        watch-hover: true;
+                                        changed hovered => { if (self.hovered) { root.look-at-recent(index); } }
+                                        changed has-focus => { if (self.has-focus) { root.look-at-recent(index); } }
                                         init => {
                                             if (index == root.recent-focus) {
                                                 root.recent-focus = -1;

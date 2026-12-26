@@ -96,6 +96,15 @@ export struct RecentGame {
     found: bool,
 }
 
+// The picture of one recent game. All at once, so that a picture never
+// stands beside the name of another game.
+export struct RecentPicture {
+    game: string,
+    picture: image,
+    // Where the player left the game, not a picture that they added.
+    left-off: bool,
+}
+
 export struct Screen {
     home: bool,
     failed: bool,

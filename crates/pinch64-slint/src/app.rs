@@ -434,6 +434,16 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
+        ui.on_look_at_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                let mut desktop = state.borrow_mut();
+                desktop.recents.look_at(row);
+                desktop.project_recent_picture(&ui);
+            }
+        });
+        let (state, window) = weak();
         ui.on_forget_recent(move |row| {
             if let (Some(state), Some(ui), Ok(row)) =
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
@@ -617,6 +627,11 @@ impl Desktop {
     fn show_recents(&mut self) {
         self.menu.invalidate();
         self.recents.project();
+    }
+
+    fn project_recent_picture(&mut self, ui: &AppWindow) {
+        let home = self.view.phase == Phase::Home && !self.library.showing();
+        self.recents.project_picture(ui, home);
     }
 
     fn open_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -1458,6 +1473,7 @@ impl Desktop {
             self.notice = None;
         }
         let notice = self.away_notice(ui).unwrap_or_else(|| self.notice());
+        self.project_recent_picture(ui);
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);
