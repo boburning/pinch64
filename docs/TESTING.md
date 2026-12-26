@@ -5985,8 +5985,10 @@ space while staging the new save, and again after staging while retaining
 the outgoing save's recovery copy. Each failure must leave the committed
 save and earlier recovery copy unchanged and no `.partial` file behind.
 After space is freed, the same history must commit and retain a copy. The
-test refuses a path that is not an empty tmpfs of at most 256 KiB, and
-hosts without 4 KiB pages. CI mounts the tmpfs with sudo. Locally, with
+same space limit also blocks a new card (`create_owned_state`). Its final
+name and stage must both be absent on failure. Creation must succeed after
+space is freed. The test requires an empty tmpfs of at most 256 KiB and
+a host with 4 KiB pages. CI mounts the tmpfs with sudo. Locally, with
 sudo or as root without it (no features are needed):
 
 ```sh
@@ -6004,6 +6006,12 @@ on. A test without a full disk covers the same steps on every host.
 ```sh
 PINCH64_SMALL_TMPFS=/mnt/p64-room cargo test -p pinch64-player --lib a_full_disk_is_found_as_it_ends -- --ignored
 ```
+
+For a new file, the host storage tests also refuse hard links and check
+that an occupied name survives, including one taken during publication.
+On Linux, an inotify watch counts appearances of the final name. A
+temporary empty file followed by a rename would pass a final byte check
+but fail that observation.
 
 Errors that only fsync reports, as failing or removed media would, are
 checked by `crates/pinch64-host/tests/sync_failure.rs` on Linux with glibc.

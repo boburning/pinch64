@@ -579,15 +579,14 @@ fn publish_new(
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        // FAT and exFAT have no hard links, and systems report that in
-        // different ways. Take the name with an empty file, which fails if
-        // anything has it, then replace only that file. Play that ends in
-        // between leaves the empty file.
+        // FAT and exFAT have no hard links. Move the complete stage without
+        // replacing an occupied name. Reserving it with an empty file can
+        // strand an unusable card or owner record on process exit.
         Err(_) => {
-            OpenOptions::new().write(true).create_new(true).open(path)?;
-            fs::rename(stage, path).inspect_err(|_| {
-                let _ = fs::remove_file(path);
-            })
+            let mut staged = tempfile::TempPath::try_from_path(stage)?;
+            // publish_state_file already owns cleanup on failure.
+            staged.disable_cleanup(true);
+            staged.persist_noclobber(path).map_err(io::Error::from)
         }
     }
 }
@@ -914,7 +913,55 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(fs::read(&stage).unwrap(), b"other");
+
+        // Another writer takes the name after staging. Only our stage
+        // belongs to the failed publication.
+        let owner = dir.join("card.owner");
+        let result = publish_state_file(&owner, b"ours", None, |stage| {
+            fs::write(&owner, b"theirs")?;
+            publish_new(stage, &owner, refused)
+        });
+        assert!(matches!(
+            result,
+            Err(WriteStateError::BeforeReplacement(error))
+                if error.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(fs::read(&owner).unwrap(), b"theirs");
+        assert!(!owner.with_added_extension("partial").try_exists().unwrap());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_publication_without_links_exposes_the_name_only_once() {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        use std::mem::MaybeUninit;
+
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        let path = dir.path().join("card.mpk");
+        fs::write(&stage, b"complete").unwrap();
+        // A check after return misses an empty file created and then
+        // replaced. Observe both ways a name can appear, without polling.
+        let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        inotify::add_watch(
+            &events,
+            dir.path(),
+            WatchFlags::CREATE | WatchFlags::MOVED_TO,
+        )
+        .unwrap();
+        publish_new(&stage, &path, |_, _| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap();
+        let mut buf = [MaybeUninit::uninit(); 1024];
+        let mut reader = inotify::Reader::new(events, &mut buf);
+        assert_eq!(reader.next().unwrap().file_name(), Some(c"card.mpk"));
+        assert!(
+            matches!(reader.next(), Err(rustix::io::Errno::WOULDBLOCK)),
+            "the destination was published twice"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
     }
 
     #[test]

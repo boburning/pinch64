@@ -300,6 +300,14 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   [libc](https://github.com/rust-lang/libc) crate (MIT or Apache-2.0)
   without default features for the target's `O_NONBLOCK` value. The standard
   library opens and locks the file. This adds no package or native library.
+- **New profile files.** When a hard link fails, `pinch64-host` uses
+  [tempfile](https://github.com/Stebalien/tempfile) (MIT or Apache-2.0)
+  to give a staged file its final name without overwriting another file.
+  The host needs only `TempPath::persist_noclobber` and disables default
+  features. The Slint player and player service tests keep the defaults.
+  Linux host tests use [rustix](https://github.com/bytecodealliance/rustix)
+  (MIT, Apache-2.0 or Apache-2.0 with the LLVM exception) to observe file
+  creation with inotify. The `fs` feature is already enabled by tempfile.
 - **Network rooms.** `pinch64-room` compiles the network graph for the
   player service, and so the Slint player, and for headless builds with the
   `room` feature. Other builds and libretro contain none of it. No room or
@@ -430,7 +438,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `cpufeatures`, `libc`, `proc-macro2`, `quote`,
-  `serde`, `serde_core`, `serde_json`, `zmij` and `rustc_apfloat` have build scripts. Each was inspected:
+  `serde`, `serde_core`, `serde_json`, `zmij`, `rustix` and `rustc_apfloat` have build scripts. Each was inspected:
   - On AArch64, x86 and x86-64, `cpufeatures` queries the configured `rustc`
     with `--print target-features` for a built-in Linux triple of that
     architecture. It writes `feature_cfg.rs` in the build output directory
@@ -443,6 +451,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
     detect proc-macro features.
   - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
     for FreeBSD or Emscripten targets, which no adopted target selects.
+  - `rustix` checks target settings and compiler support for its system call
+    backends. It can compile small Rust probes.
   - `rustc_apfloat` validates the advertised LLVM source revision in its
     crate version against the source header. It runs no native build tools.
   - None compiles C, links a native library, or
