@@ -558,9 +558,10 @@ in normal play, only sooner.
 **Speed and rewind…** in the pause menu holds the choices for the controls
 below. **Back to pause menu**, Escape or the gamepad's Back leaves the page.
 
-To go back after a mistake, first set **Rewind** there to **Last 30 seconds**. From then on the player keeps the last 30 seconds of play in
-memory, which takes up to about 400 MB and about 10 milliseconds every second, so it is off by
-default. Hold \` to go
+To go back after a mistake, first set **Rewind** there to **Last 30
+seconds**. From then on the player keeps the last 30 seconds of play in
+memory, which takes up to about 400 MB and about 10 milliseconds every
+second, so it is off by default. Hold \` to go
 back: the picture steps back a second at a time, several times a second,
 without sound, and a notice says how many seconds that is. Let go to play on
 from there. Rewind never goes back past the game's last save, or one to a
@@ -572,8 +573,8 @@ fast-forward and slow motion.
 
 Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
 on until you press Shift+F8 again. Under **Speed and rewind…**,
-**Fast-forward limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
-500%, and **Slow-motion speed** through 25%, 50% (the default) and 75%.
+**Fast-forward limit** cycles through Unlimited (the default), 150%, 200%,
+300%, 400% and 500%, and **Slow-motion speed** through 25%, 50% (the default) and 75%.
 **Fast-forward sound** turns on sound during fast-forward. It is shortened
 to the game's speed at its usual pitch, up to about five times normal
 speed; faster than that it plays in short pieces. Each choice is saved in the

@@ -1951,15 +1951,22 @@ fn repeated_setting_changes_stay_on_their_row() {
     // A failed save returns to the first page and explains itself at the top
     // of the list, in view, even from a page that was scrolled to its end.
     let reason = "Couldn’t save the setting.";
-    for (width, height, text) in [
-        (1060., 690., 14.),
-        (1060., 690., 35.),
-        (640., 480., 21.),
-        (420., 400., 14.),
-        (420., 400., 24.),
+    for (width, height, text, save_alert) in [
+        // A save problem's row takes the focus.
+        (1060., 690., 35., true),
+        (420., 400., 14., true),
+        (1060., 690., 14., false),
+        (1060., 690., 35., false),
+        (640., 480., 21., false),
+        (420., 400., 14., false),
+        (420., 400., 24., false),
     ] {
         ui.window().set_size(LogicalSize::new(width, height));
         ui.set_text_size(text);
+        let paused = Screen {
+            save_alert,
+            ..paused.clone()
+        };
         ui.set_screen(paused.clone());
         show(Page::Picture, Intent::PictureScope);
         for _ in 0..5 {
@@ -1975,8 +1982,13 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
+        let focus = if save_alert {
+            Intent::SaveDetails
+        } else {
+            Intent::Resume
+        };
         ui.set_progress(ProgressView {
-            focus: Intent::Resume,
+            focus,
             ready: true,
             ..Default::default()
         });

@@ -236,7 +236,9 @@ export component SessionPanel inherits FocusScope {
                     // A wrapped warning can already be taller than the list
                     // when it receives initial focus. Slint only scrolls
                     // focused rows that fit.
+                    // The first line is as for Resume below.
                     init => {
+                        if (self.preferred) { scroll.content-y = 0px; }
                         if (self.has-focus && self.height > scroll.visible-height) {
                             scroll.reveal-row(self.y, self.height);
                         }
