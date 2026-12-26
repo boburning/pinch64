@@ -67,6 +67,11 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
         app.view.audio_unavailable = false;
         app.project(&ui);
         assert!(!visible(silent));
+        app.view.phase = Phase::Playing;
+        app.project(&ui);
+        assert!(!visible("No sound. Check your system’s playback device."));
+        app.view.phase = Phase::Paused;
+        app.project(&ui);
         assert!(visible("Paused · Check clock"));
         assert!(visible("Cartridge clock problem…"));
         assert_eq!(ui.get_progress().focus, Intent::SaveDetails);
