@@ -498,3 +498,99 @@ fn hi_lo_and_paired_fpr_words_survive_a_reference_step() {
         assert_eq!(k.observe_cpu().register(r), Some(value as u64));
     }
 }
+
+#[test]
+fn a_misaligned_direct_target_faults_after_the_link_and_slot() {
+    for (segment, offset) in [(0x8000, 1), (0xa000, 3)] {
+        let target = 0xffff_ffff_0000_0400 | (u64::from(segment) << 16) | u64::from(offset);
+        let words = [
+            0x3c08_0000 | segment,
+            0x3508_0400 | offset,
+            0x0100_f809, // JALR ra,t0
+            0x2402_0007, // set v0 in its slot
+        ];
+        // An unaligned entry is still outside the handoff contract.
+        let (late, _) = load(&words, 4);
+        let before = late.state_digest();
+        let late = Kernel::take_over(late).err().expect("unaligned entry");
+        assert_eq!(late.state_digest(), before);
+        for request in [47, 100] {
+            let (m, mut control) = load(&words, 0);
+            let mut k = Kernel::take_over(m).unwrap();
+            let first = burst(&mut k, request);
+            assert_eq!((first.report.retired, first.ticks), (4, 48));
+            assert_eq!(k.observe_cpu().pc.0, target);
+            assert!(k.observe_cpu().delay_slot.is_none());
+            assert_eq!(k.observe_cpu().register(31), Some(ENTRY + 16));
+            assert_eq!(k.observe_cpu().register(2), Some(7));
+            advance(&mut control, 4);
+            registers(&k, &control);
+            let fault = control.run(exact::RunRequest {
+                instruction_budget: 1,
+                stop_at: None,
+                event_at: None,
+            });
+            assert_eq!(
+                fault.exit,
+                exact::ExecutionExit::AddressErrorDelivered {
+                    address: exact::VirtualAddress(target),
+                    access: exact::Access::Fetch,
+                }
+            );
+            assert_eq!(fault.retired, 0);
+            assert_eq!(
+                k.turn(1),
+                Some(Turn::Reference(pinch64_hybrid_machine::RunReport {
+                    exit: ExecutionExit::AddressErrorDelivered {
+                        address: VirtualAddress(target),
+                        access: pinch64_hybrid_machine::Access::Fetch,
+                    },
+                    retired: 0,
+                }))
+            );
+            let regs = k.exception_registers();
+            assert_eq!((regs.epc.0, regs.cause), (target, 0x10));
+            assert_eq!(k.debug_registers().bad_vaddr, Some(VirtualAddress(target)));
+            assert_eq!(k.observe_cpu().time.ticks(), 48);
+            registers(&k, &control);
+            assert_eq!(burst(&mut k, 1).report.retired, 1);
+            advance(&mut control, 1);
+            registers(&k, &control);
+        }
+    }
+}
+
+#[test]
+fn a_timer_ready_at_the_bad_target_precedes_fetch() {
+    // Compare at tick 52. The four-word prelude takes four ticks, then
+    // the first line fill plus four words take 48 through the jump slot.
+    let (m, _) = load(
+        &[
+            0x2401_001a,
+            0x4081_5800,
+            0x3401_8001,
+            0x4081_6000,
+            0x3c08_8000,
+            0x3508_0401,
+            0x0100_f809,
+            0x2402_0007,
+        ],
+        4,
+    );
+    let mut k = Kernel::take_over(m).unwrap();
+    let first = burst(&mut k, 100);
+    assert_eq!(first.report.retired, 4);
+    assert_eq!(k.observe_cpu().time.ticks(), 52);
+    assert_eq!(k.observe_cpu().pc.0, ENTRY + 1);
+    assert_eq!(k.observe_cpu().register(2), Some(7));
+    let Some(Turn::Reference(step)) = k.turn(1) else {
+        panic!()
+    };
+    assert_eq!(
+        (step.exit, step.retired),
+        (ExecutionExit::InterruptDelivered, 0)
+    );
+    assert_eq!(k.exception_registers().epc.0, ENTRY + 1);
+    assert_eq!(k.exception_registers().cause, 0x8000);
+    assert_eq!(k.debug_registers().bad_vaddr, Some(VirtualAddress(0)));
+}

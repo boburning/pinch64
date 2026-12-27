@@ -47,7 +47,7 @@ fn direct(address: u32) -> Option<Page> {
 fn instruction_address(m: &Machine) -> Option<PhysicalAddress> {
     let cop0 = m.cop0.as_ref()?;
     let pc = m.cpu.pc;
-    if cop0.operating_mode() != OperatingMode::Kernel || cop0.error_level() || pc.0 & 3 != 0 {
+    if cop0.operating_mode() != OperatingMode::Kernel || cop0.error_level() {
         return None;
     }
     let physical = pc.direct_physical(true)?;
@@ -102,6 +102,7 @@ impl Kernel {
             || machine.code_observer.is_some()
             || machine.ai_observer.is_some()
             || machine.cpu.delay_slot.is_some()
+            || machine.cpu.pc.0 & 3 != 0
             || instruction_address(&machine).is_none()
             || !publish(&mut machine)
         {
@@ -153,9 +154,13 @@ impl Kernel {
         {
             return None;
         }
-        let word = m.observe_word(instruction_address(m)?)?;
+        // A live jump can end on an unaligned direct target. There is
+        // no word to interpret, but the reference must still arbitrate
+        // the fetch fault against a ready interrupt.
+        let word = m.observe_word(instruction_address(m)?);
         let cop0 = m.cop0.as_ref()?;
-        if !m.displaced_slot()
+        if word.is_some()
+            && !m.displaced_slot()
             && !cop0.ll_bit
             && !cop0.tlb_shut_down()
             && cop0.watch_lo & 3 == 0
@@ -175,7 +180,9 @@ impl Kernel {
             instruction_budget: 1,
             event_at: None,
         });
-        if step.retired != 0 || step.exit == ExecutionExit::FloatingPointExceptionDelivered {
+        if let Some(word) = word
+            && (step.retired != 0 || step.exit == ExecutionExit::FloatingPointExceptionDelivered)
+        {
             self.inexact_missing |= without_inexact(m, word, before);
             if word & 0xffe0_ffff == 0x44c0_f800 {
                 self.inexact_missing = false;

@@ -1369,7 +1369,8 @@ the other's snapshot bytes, even with cross-build restore enabled.
   deliver an exception or retire the refused word. The reference charges
   one tick per retirement in this profile and publishes dirty data before
   observations. Fills and stalls advance time, while Random advances by
-  retirements. A ready timer interrupt gets priority over a new burst.
+  retirements. An unaligned direct jump target reaches the reference fetch
+  fault after the slot. A ready timer interrupt precedes that fetch.
 - Both paths omit newly raised disabled Inexact, preserving an earlier sticky
   flag. Only a reference calculation can report a known omission to the
   interpreter's FCSR read counter. Enabled Inexact takes the reference path.
