@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -498,7 +499,22 @@ def required(api, run):
     return job
 
 
-def wait(api, number, commits, timeout):
+def squash_message(pr):
+    """Capture metadata as data for an optional, separately authorized merge."""
+    title, body = pr["title"], pr["body"]
+    if (not isinstance(title, str) or not title.strip() or title != title.strip()
+            or any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in title)):
+        raise RuntimeError("Use a nonempty, single-line PR title without surrounding whitespace or controls")
+    if (not positive_id(pr["number"]) or not SHA.fullmatch(pr["head"]["sha"])
+            or pr["draft"] or (body is not None and not isinstance(body, str))):
+        raise RuntimeError("Cannot capture a merge message from draft or invalid PR metadata")
+    return dict(sha=pr["head"]["sha"], merge_method="squash",
+                commit_title=f"{title} (#{pr['number']})", commit_message=body or "")
+
+
+def wait(api, number, commits, timeout, merge_message=None):
+    if merge_message is not None and not number:
+        raise ValueError("A merge message requires a PR")
     start = time.monotonic()
     api.deadline = start + timeout if timeout is not None else None
     expected = {}
@@ -542,7 +558,7 @@ def wait(api, number, commits, timeout):
                 job = required(api, run)
                 platforms = progress.platform_results()
                 if number:
-                    check_pr(api, number, commits[0])
+                    pr = check_pr(api, number, commits[0])
                 result = (f"Required passed on {run['head_sha']} at {job['completed_at']} {run_url(run)}"
                           f"\n{WEB}/actions/runs/{run['id']}/job/{job['id']}")
                 if platforms:
@@ -550,6 +566,11 @@ def wait(api, number, commits, timeout):
                 if not number and (len(commits) > 1 or target != commits[0]):
                     result += f"\nCovers main {' '.join(commits)}"
                 if time.monotonic() < end:
+                    if merge_message is not None:
+                        payload = json.dumps(squash_message(pr), ensure_ascii=True, indent=2) + "\n"
+                        with open(merge_message, "x", encoding="utf-8", newline="\n") as output:
+                            output.write(payload)
+                        result += f"\nReview squash message in {merge_message}; no merge performed."
                     return result
                 break
 
@@ -565,25 +586,44 @@ def main():
     parser.add_argument("commits", nargs="+", metavar="SHA")
     parser.add_argument("--public", action="store_true", help="use unauthenticated REST only")
     parser.add_argument("--timeout", type=int, help="seconds (default: longest selected PR job + 10 minutes, main 2700)")
+    parser.add_argument("--merge-message", type=Path, metavar="FILE",
+                        help="capture final PR title/body as merge API JSON in a new file; never merge")
     args = parser.parse_args()
     if args.pr is not None and (args.pr <= 0 or len(args.commits) != 1):
         parser.error("supply one positive PR number and one head SHA")
     if (args.timeout is not None and args.timeout <= 0) or not all(SHA.fullmatch(s) for s in args.commits):
         parser.error("supply a positive timeout and full lowercase commit SHAs")
+    if args.merge_message is not None and (args.pr is None or args.merge_message.exists()):
+        parser.error("--merge-message needs a PR and a new file path")
     api = GitHub(None if args.public else shutil.which("gh") or shutil.which("gh.exe"))
     started = time.monotonic()
     target = f"{WEB}/pull/{args.pr}" if args.pr else f"{WEB}/actions/workflows/ci.yml"
     try:
-        print(wait(api, args.pr, args.commits, args.timeout))
+        print(wait(api, args.pr, args.commits, args.timeout, args.merge_message))
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError,
             TypeError, KeyboardInterrupt) as error:
         reason = "Interrupted" if isinstance(error, KeyboardInterrupt) else str(error)
         scope = f"--pr {args.pr}" if args.pr else "--main"
         public = " --public" if args.public else ""
         budget = f" --timeout {args.timeout}" if args.timeout else ""
+        resume = (f"python3 -I tools/ci/wait_for_ci.py {scope} "
+                  f"{' '.join(args.commits)}{public}{budget}")
+        if args.merge_message is not None:
+            # Paths may contain shell syntax. Preserve the argument data rather
+            # than guessing quoting rules for POSIX shells, cmd or PowerShell.
+            argv = ["python3", "-I", "tools/ci/wait_for_ci.py", "--pr", str(args.pr), *args.commits]
+            if args.public:
+                argv.append("--public")
+            if args.timeout is not None:
+                argv.extend(["--timeout", str(args.timeout)])
+            argv.extend(["--merge-message", str(args.merge_message)])
+            resume = "argument vector (JSON): " + json.dumps(argv, ensure_ascii=True)
         print(f"Unverified. {reason}\nInspect {target} for {' '.join(args.commits)}\n"
-              f"Resume after reconciling: python3 -I tools/ci/wait_for_ci.py {scope} "
-              f"{' '.join(args.commits)}{public}{budget}", file=sys.stderr)
+              f"Resume after reconciling: {resume}", file=sys.stderr)
+        if args.merge_message is not None:
+            print("No message export is confirmed. If the destination exists, inspect it and "
+                  "choose a new path; never overwrite or reuse an unconfirmed file. "
+                  "Pass the JSON argument values using your shell's quoting rules.", file=sys.stderr)
         return 1
     finally:
         print(f"{api.reads} API reads ({api.unchanged} unchanged), "
