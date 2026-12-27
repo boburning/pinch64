@@ -221,7 +221,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `rfd` 0.18.0 | `pinch64-slint` | Native file and folder choosers | `xdg-portal` only | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
 | `zbus` 5.19.0 | `pinch64-slint` | Linux desktop contrast preference and change notifications, and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.0/zbus/) |
 | `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
-| `async-io` 2.7.0, `x11rb` 0.13.2, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad | Default, and `dpms` and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.13.2/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
+| `async-io` 2.7.0, `x11rb` 0.14.0, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad | Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
 | `windows` and `windows-core` 0.101.0 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_SystemServices`, `Win32_System_Threading`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
 | `fragile` 3.0.0 | `pinch64-slint` | Keep the non-agile Windows drop target’s Slint state on the window thread even if another thread releases the last COM reference | No defaults | Apache-2.0 | [Sticky](https://docs.rs/fragile/3.0.0/fragile/struct.Sticky.html) |
 | `dirs` 6.0.0 | `pinch64-slint` | Local data directory for unchanged profile location | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/6.0.0/dirs/) |
@@ -326,6 +326,12 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   includes the crate must keep these notices. `Cargo.lock` also records
   `ring`, which `quinn-proto` names for browser targets only, and optional
   `rcgen` crates that nothing builds.
+- **X11 connections.** Winit 0.30.13 still uses `x11rb` 0.13.2. The player's
+  direct 0.14 client uses the same system `libxcb.so.1` transport on separate
+  connections. The pure Rust transport [dropped abstract sockets](https://github.com/psychon/x11rb/pull/962),
+  so it can miss a display that opens the window. Check the dynamic load
+  before connecting. File drops and screen control can fail independently
+  without making X11 a startup requirement for Wayland.
 - **Update check.** The Slint player sends one or two HTTPS requests to
   GitHub's public API when the player asks for updates, and none otherwise.
   `ureq` blocks one background thread. It follows the proxy variables and a

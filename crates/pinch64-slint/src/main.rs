@@ -20,6 +20,8 @@ mod startup;
 mod surface_tests;
 mod updates;
 mod video;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;

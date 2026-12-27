@@ -152,6 +152,19 @@ jobs:
           cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --format pretty --color never \
             | tee "$RUNNER_TEMP/slint-tests"
           grep -Fx 'test surface_tests::desktop_controls_on_the_semantic_backend ... ok' "$RUNNER_TEMP/slint-tests"
+      - name: Check X11 file drops and screen wake on an abstract socket
+        if: env.CANDIDATE != 'true'
+        shell: bash
+        run: |
+          # On Ubuntu 24.04 libxcb can reach an abstract socket with no filesystem entry.
+          drop_test=app::drop_site::x11::tests::replacing_a_submitted_drop_finishes_only_its_source
+          wake_test=awake::linux::tests::wakes_the_x_screen_and_can_hold_it_during_play
+          xvfb-run -a -s '-nolisten unix' env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET PINCH64_TEST_XVFB=1 \
+            cargo test --locked -p pinch64-slint --features player --bin pinch64 -- \
+            --ignored --exact "$drop_test" "$wake_test" --test-threads=1 --format pretty --color never \
+            | tee "$RUNNER_TEMP/x11-tests"
+          grep -Fx "test $drop_test ... ok" "$RUNNER_TEMP/x11-tests"
+          grep -Fx "test $wake_test ... ok" "$RUNNER_TEMP/x11-tests"
       - name: Boot the development player on X11 and verify guest pixels and SRAM
         if: env.CANDIDATE != 'true'
         run: |

@@ -1244,9 +1244,11 @@ to avoid unifying its development features with other crates and compiling
 Cranelift again. The package currently has no default targets. Those commands
 will pick up any added later. The UI binary requires the `player` feature.
 The separate [Linux player workflow](../.github/workflows/player.yml)
-lints the desktop binary, tests the generated Slint controls and headless
-contrast snapshots, then boots a public guest on X11 with the software UI
-and a Vulkan guest renderer. It runs on relevant PRs and pushes to main.
+lints the desktop binary and tests the generated Slint controls and headless
+contrast snapshots. On Ubuntu 24.04 it checks [file drops and screen wake](TESTING.md#x11-connections)
+on a private X server with only an abstract socket. It then boots a public guest
+on X11 with the software UI and a Vulkan guest renderer. It runs on relevant PRs
+and pushes to main.
 The [Windows player workflow](../.github/workflows/windows-player.yml)
 builds and tests a native candidate for packaging changes. Both workflows
 gate [preview releases](#preview-releases). Neither supplies `Required`.
