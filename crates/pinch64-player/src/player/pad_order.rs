@@ -3,10 +3,9 @@
 //! Keeping which gamepad comes first.
 
 use super::*;
-use pinch64_sdl::pad_order::Guid;
 
 impl DesktopIo {
-    fn pad_kinds(&self) -> [Option<Guid>; gamepad::PORTS] {
+    pub(super) fn pad_kinds(&self) -> [Option<Guid>; gamepad::PORTS] {
         std::array::from_fn(|port| {
             let id = self.gamepads.as_ref()?.pad(port)?.id().ok()?;
             Some(self.sdl.gamepad().ok()?.guid_for_id(id).raw().data)
@@ -15,6 +14,17 @@ impl DesktopIo {
 
     /// Put the gamepads into the order that the player gave them.
     pub(super) fn arrange_pads(&mut self) {
+        // Once the gamepad that comes first is gone, the next one is
+        // controller 1, as if it had been connected alone. The first one
+        // gets its place back when it returns.
+        let now = self.pad_kinds();
+        let placed = |kind: Option<Guid>| kind.is_some_and(|kind| self.pad_order.contains(kind));
+        if placed(self.pad_kinds.and_then(|before| before[0]))
+            && now[0].is_none()
+            && let Some(next) = (1..gamepad::PORTS).find(|&port| placed(now[port]))
+        {
+            self.move_pad(next, 0, false);
+        }
         // Each swap puts a pair right, so this is more than enough.
         for _ in 0..gamepad::PORTS * gamepad::PORTS {
             let Some((first, second)) = self.pad_order.misplaced(self.pad_kinds()) else {

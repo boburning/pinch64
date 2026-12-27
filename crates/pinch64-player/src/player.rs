@@ -33,7 +33,7 @@ use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as DisplaySettings};
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
-use pinch64_sdl::pad_order::Order;
+use pinch64_sdl::pad_order::{Guid, Order};
 use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
@@ -3267,8 +3267,9 @@ struct DesktopIo {
     gamepad_revision: u32,
     /// Which gamepads come first, also while that isn't saved.
     pad_order: Order,
-    /// Whether SDL's first events, about the connected gamepads, are in.
-    started: bool,
+    /// The kinds of gamepads after the last events. SDL forgets them with
+    /// the gamepad. None before its first events, about the connected ones.
+    pad_kinds: Option<[Option<Guid>; gamepad::PORTS]>,
     missing: u32,
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
@@ -3480,7 +3481,7 @@ impl DesktopIo {
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
             pad_order: Order::default(),
-            started: false,
+            pad_kinds: None,
             missing: 0,
             unassigned: Vec::new(),
             reconnect_port: None,
@@ -3859,10 +3860,10 @@ impl DesktopIo {
         }
         // An open game keeps its gamepads where they are, unless it is the
         // first to see them.
-        if (!in_session || !self.started) && self.gamepad_revision != revision {
+        if (!in_session || self.pad_kinds.is_none()) && self.gamepad_revision != revision {
             self.arrange_pads();
         }
-        self.started = true;
+        self.pad_kinds = Some(self.pad_kinds());
         if let Some(audio) = &mut self.audio {
             audio.poll(&self.sdl, Instant::now());
         }

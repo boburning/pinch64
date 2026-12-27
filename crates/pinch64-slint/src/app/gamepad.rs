@@ -355,9 +355,8 @@ impl Editor {
                         match saved {
                             Status::RangeSaved => self.view.stick_warning = false,
                             Status::TogglesSaved => self.view.toggle_warning = false,
+                            Status::Moved | Status::Swapped => self.view.order_warning = false,
                             Status::ShortcutSaved
-                            | Status::Moved
-                            | Status::Swapped
                             | Status::OwnButtons
                             | Status::SharedButtons
                             | Status::Repaired

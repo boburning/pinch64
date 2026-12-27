@@ -213,6 +213,7 @@ Feature: Play and navigate with a keyboard or gamepads
       When Pinch64 starts again, or I connect both again on Home
       Then they are in the order I gave them
       And one of them connected alone plays controller 1
+      And if the first one is disconnected on Home, the other one plays controller 1 until it returns
 
     @implemented @edge
     Scenario: A game keeps its gamepads where they are

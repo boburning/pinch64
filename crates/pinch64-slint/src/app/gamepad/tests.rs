@@ -1058,6 +1058,7 @@ fn a_move_stays_on_screen_while_its_order_is_saved() {
         let mut view = player.observe(false);
         let mut editor = Editor::new(&settings);
         editor.view.pad_warning = true;
+        editor.view.order_warning = true;
         assert!(editor.open(&view));
         editor.observe(&mut player, &view, true).unwrap();
         // What an accepted swap leaves behind.
@@ -1074,6 +1075,7 @@ fn a_move_stays_on_screen_while_its_order_is_saved() {
         let page = editor.observe(&mut player, &view, true).unwrap();
         assert_eq!((page.page, page.status), (Page::Home, expected));
         assert!(page.pad_warning, "that is about another file");
+        assert_eq!(page.order_warning, result == EditResult::Failed);
         view.edit_result = None;
         view.gamepad_revision += 1;
         let page = editor.observe(&mut player, &view, true).unwrap();

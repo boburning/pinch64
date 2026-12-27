@@ -84,21 +84,34 @@ impl Order {
             }
         }
         order.extend(next);
-        order.truncate(Self::MOST);
+        while order.len() > Self::MOST
+            && let Some(last) = order.iter().rposition(|kind| !connected.contains(kind))
+        {
+            order.remove(last);
+        }
         Self(order)
     }
 
-    /// Two ports whose gamepads are the wrong way round.
+    /// Whether the player gave this kind a place.
+    #[must_use]
+    pub fn contains(&self, kind: Guid) -> bool {
+        self.0.contains(&kind)
+    }
+
+    /// Two ports whose gamepads are the wrong way round. No gamepad that has
+    /// a place is between them, so two of a kind never pass each other.
     #[must_use]
     pub fn misplaced(&self, ports: [Option<Guid>; PORTS]) -> Option<(usize, usize)> {
-        let rank = |port: usize| self.0.iter().position(|kind| Some(*kind) == ports[port]);
-        (0..PORTS)
-            .flat_map(|first| (first + 1..PORTS).map(move |second| (first, second)))
-            .find(|&(first, second)| {
-                rank(first)
-                    .zip(rank(second))
-                    .is_some_and(|(first, second)| second < first)
+        let ranked: Vec<_> = (0..PORTS)
+            .filter_map(|port| {
+                let kind = ports[port]?;
+                Some((port, self.0.iter().position(|other| *other == kind)?))
             })
+            .collect();
+        ranked
+            .windows(2)
+            .find(|pair| pair[1].1 < pair[0].1)
+            .map(|pair| (pair[0].0, pair[1].0))
     }
 }
 
@@ -135,7 +148,15 @@ mod tests {
             sort(&order, [Some(A), Some(C), None, Some(B)]),
             [Some(B), Some(C), None, Some(A)]
         );
-        // Two of a kind can't be told apart.
+        // Two of a kind stay as they are when another one passes them.
+        let mut pads = [('a', A), ('b', A), ('c', B)];
+        while let Some((first, second)) =
+            order.misplaced([Some(pads[0].1), Some(pads[1].1), Some(pads[2].1), None])
+        {
+            pads.swap(first, second);
+        }
+        assert_eq!(pads.map(|(name, _)| name), ['c', 'a', 'b']);
+        // They can't be told apart.
         assert_eq!(order.misplaced([Some(A), Some(A), None, None]), None);
         assert_eq!(order.with([Some(A), Some(A), None, None]), order);
         assert_eq!(order.with([None, Some(A), None, None]), order);
@@ -173,6 +194,8 @@ mod tests {
             order.with([Some(A), Some([kind; 16]), None, None])
         });
         assert_eq!(many.0.len(), Order::MOST);
+        // A full list makes room for the kinds that are connected.
+        assert!(many.contains([59; 16]) && !many.contains([58; 16]));
         many.save(profile, &one).unwrap();
         assert_eq!(Order::load(profile).unwrap(), many);
 

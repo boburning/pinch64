@@ -62,11 +62,13 @@ pub(super) fn check_pad_order(io: DesktopIo) -> DesktopIo {
     player.observe(true);
     assert_eq!(names(&player), [is("Connected"), is("Handheld"), None]);
 
-    // A game keeps its gamepads where they are.
+    // Without the first one, the other one is controller 1 on Home.
     drop(second);
     player.observe(true);
+    assert_eq!(names(&player), [is("Handheld"), None, None]);
+
+    // A game keeps its gamepads where they are.
     let io = player.sdl.as_mut().unwrap();
-    assert!(io.move_pad(1, 0, false));
     let second = attach("Connected");
     io.pump(Some(ControllerMenu::Game), true, None, true);
     assert_eq!(names(&player), [is("Handheld"), is("Connected"), None]);
@@ -90,7 +92,9 @@ pub(super) fn check_pad_order(io: DesktopIo) -> DesktopIo {
     assert!(!settings.pad_order);
     assert_eq!(names(&player), [is("Connected"), is("Handheld"), None]);
     assert_eq!(swap(&mut player), EditResult::Failed);
-    drop(first);
+    drop((first, second));
+    player.observe(true);
+    let second = attach("Connected");
     player.observe(true);
     let first = attach("Handheld");
     player.observe(true);
