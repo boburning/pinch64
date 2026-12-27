@@ -906,9 +906,9 @@ everybody presses, so choose the one with the best connection.
 [What differs with three or four computers](#three-or-four-computers) is below.
 
 The first gamepad belongs to controller 1. If the first player uses the
-keyboard and the second one the only gamepad, pause the game and choose
-**Gamepads…** to move it to controller 2. A gamepad that was disconnected is
-reconnected there too. Controls can't be edited during such a game.
+keyboard and the second one the only gamepad, choose **Gamepads…** on Home or
+while the game is paused to move it to controller 2. A gamepad that was
+disconnected during the game is reconnected there while it is paused. Controls can't be edited during such a game.
 
 The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.

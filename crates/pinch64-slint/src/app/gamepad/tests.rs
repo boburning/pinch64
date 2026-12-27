@@ -109,6 +109,30 @@ fn identical_names_never_choose_a_device_or_consume_a_reservation() {
 }
 
 #[test]
+fn home_offers_to_move_a_connected_gamepad() {
+    let devices = std::array::from_fn(|i| GamepadDevice {
+        connected: i == 1,
+        empty: i == 3,
+        ..GamepadDevice::default()
+    });
+    assert_eq!(
+        home_rows(&devices, None),
+        [(Action::Edit, 0), (Action::Edit, 1), (Action::Select, 1)]
+    );
+    // Game setup empties controller 4.
+    assert_eq!(
+        home_rows(&devices, Some(1)),
+        [
+            (Action::Edit, 0),
+            (Action::Move, 0),
+            (Action::Edit, 1),
+            (Action::Deselect, 1),
+            (Action::Move, 2),
+        ]
+    );
+}
+
+#[test]
 fn stick_cycles_preserve_the_other_limit_and_report_only_confirmed_saves() {
     let mut pair = [12, 127];
     for expected in [[24, 127], [0, 127], [12, 127]] {
@@ -378,11 +402,14 @@ fn an_unusable_controller_can_be_set_up_on_home_only() {
         assert_eq!(rows(&page), expected);
         assert_eq!(page.layout_warning, !usable);
         if !expected.is_empty() {
-            // The controller went before the choice.
+            // The controller went before the choice. A setup can last, so it
+            // also ends the choice of a gamepad to move.
+            editor.selected = Some(0);
             let set_up = command(&page, Action::SetUp, 1);
             editor.request(&mut player, &view, &profile, set_up);
             let page = editor.observe(&mut player, &view, true).unwrap();
             assert_eq!((page.page, page.status), (Page::Home, Status::SetupLost));
+            assert_eq!(page.selected, -1);
 
             // The steps of one setup share a key, so the focus stays.
             let now = Observed::read(&view).unwrap();
