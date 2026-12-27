@@ -4830,6 +4830,29 @@ fn fills_near_the_end_of_the_work_count_alike_in_every_engine() {
     };
     let longer = ticks(1 << 40) - ticks(start);
     assert!((37..=43).contains(&longer), "{longer}");
+
+    // The same where a plain triangle, which loses less, begins and ends.
+    let last = stepped.cpu.time.ticks() + 40;
+    let middle = (start + last) / 2;
+    let mut seen = std::collections::BTreeSet::new();
+    for edge in (start + 1..last).step_by(3) {
+        for run in [start..edge, edge..last, edge..middle.max(edge + 1)] {
+            let make = || {
+                let mut machine = ending(1 << 40);
+                machine.dp.as_mut().unwrap().draw_plain(run.clone());
+                machine
+            };
+            let (mut stepped, mut whole, mut compiled) = (make(), make(), make());
+            stepped.run_integer_ir(budget(words));
+            whole.run(budget(words));
+            compiled.run_native(budget(words), &mut native);
+            assert_eq!(result(&whole), result(&stepped), "plain in {run:?}");
+            assert_eq!(result(&compiled), result(&stepped), "plain in {run:?}");
+            seen.insert(stepped.dp.as_ref().unwrap().owed());
+        }
+    }
+    // From every fill beside the triangle to none.
+    assert!(seen.len() > 5 + 3, "{seen:?}");
 }
 
 /// A store that waits for the output returns its line, so its fill delays

@@ -177,6 +177,7 @@ pub(super) struct Transfer {
     /// service or SyncFull drain. Zero without commands.
     pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
+    pub(super) plain: Vec<super::contention::Plain>,
     /// TMEM_BUSY for each modeled 16-bit upload, in order.
     pub(super) uploads: Vec<super::tmem::Busy>,
     /// The pictures beside the new work.
@@ -239,7 +240,11 @@ impl Dpc {
                     let cost = raster::extra_ticks(&edges, color, modes, scissor);
                     let light = opcode < 0x10 && raster::light_triangle(modes);
                     let cost = drawn(cost, plan.through, color[1], light);
+                    let start = plan.through;
                     plan.through = plan.through.checked_add(cost)?;
+                    if opcode < 0x10 && raster::plain_triangle(modes) {
+                        super::contention::plan_plain(&mut plan.plain, start..plan.through);
+                    }
                 }
                 0x2d => scissor = header,
                 0x2f => modes = header,

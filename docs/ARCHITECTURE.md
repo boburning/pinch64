@@ -4701,6 +4701,25 @@ part below, 0.053.
   [v59](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v59_ntsc_001.txt).
   The pictures are those of the last DPC write that brought commands, as for
   drawing (above).
+- A transfer takes less from a plain triangle: two cycles, without image read or
+  depth, as a sky often is. A cache fill or writeback then costs 15/64 of the
+  above, or 22/64 while the VI reads the picture, and an RSP DMA 35/64 or 48/64.
+  The shares are those of the study ([CPU](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0073-n64-rdp-a-CPU-cache-line-transfer-costs-the-RDP-less.patch),
+  [RSP](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0072-n64-rdp-an-SP-DMA-costs-the-RDP-less-beside-a-write-.patch)),
+  which gives these RCP clocks beside the 25 triangles without depth of a game
+  list, 16 of them large and plain. The two data fills are to the DRAM row used
+  last and to another:
+
+  | Transfer | Pinch64, VI off | Console, VI off | Pinch64, picture read | Console, picture read |
+  | --- | ---: | ---: | ---: | ---: |
+  | Data cache fill | 2.7 | 1.1, 2.3 | 5.3 | 2.6, 4.7 |
+  | Instruction cache fill | 1.3 | 1.1 | 2.7 | 2.1 |
+  | Data cache fill and writeback | 3.3 | 4.0 | 6.7 | 8.4 |
+
+  An RSP DMA costs the console 19 and 33 there, 0.52 and 0.75 of what the study's
+  model took before (0.55 and 0.75 here). The picture was read in anti-aliasing mode 0
+  and the shares apply in every mode. Other kinds of command take the full
+  cost, though beside loads and state commands a console loses less too.
 - Against a [console
   log](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/bar_tasklog_hw_005_normal_frames.txt)
   of a game's intro that gives no number here, matched frame by frame, drawing
