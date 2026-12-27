@@ -10,7 +10,9 @@
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Action, CardRisk, Observation, Pending, Phase, STATE_SLOTS, StateResult};
+use pinch64_player::{
+    Action, CardRisk, Observation, Pending, Phase, Picture, STATE_SLOTS, StateResult,
+};
 use slint::{ComponentHandle, SharedString};
 
 use super::progress;
@@ -486,12 +488,14 @@ impl super::Desktop {
     /// any other notice, and not to someone who has found the menu.
     pub(super) fn show_first_keys(&mut self, ui: &AppWindow) {
         self.first_keys |= self.recents.take_first();
-        if !self.first_keys || self.away.hides_menu() {
+        // Neither pause is the player's.
+        let hidden = self.away.hides_menu() || self.quick.is_some_and(QuickRun::hides_menu);
+        if !self.first_keys || hidden {
             return;
         }
         if self.view.phase != Phase::Playing {
             self.first_keys = false;
-        } else if self.notice().is_empty() {
+        } else if self.view.picture == Picture::Shown && self.notice().is_empty() {
             self.first_keys = false;
             let text = ui.global::<PlayerMessages>();
             let text = if self.player.gamepad_name(0).is_some() {
@@ -760,12 +764,23 @@ mod tests {
         let (ui, app) = super::super::setup::folder::tests::connect(&profile, false, None);
         {
             let desktop = &mut *app.borrow_mut();
-            desktop.view.phase = Phase::Playing;
-            // Not by itself, such as for a second game.
+            let play = |desktop: &mut super::super::Desktop, picture| {
+                let path = root.path().join("game.z64");
+                desktop.recents.opening(Some(pinch64_player::Played {
+                    path,
+                    digest: None,
+                    patched: None,
+                    add_on: None,
+                }));
+                (desktop.view.phase, desktop.view.picture) = (Phase::Playing, picture);
+                assert!(desktop.recents.observe(&profile, &desktop.view));
+            };
+            // A game joins the list after a while without a picture.
+            play(desktop, Picture::Missing);
             desktop.show_first_keys(&ui);
             assert_eq!(desktop.notice(), "");
 
-            desktop.first_keys = true;
+            desktop.view.picture = Picture::Shown;
             desktop.tell("Something else".into());
             desktop.show_first_keys(&ui);
             assert_eq!(desktop.notice(), "Something else");
@@ -776,8 +791,9 @@ mod tests {
             assert_eq!(desktop.notice(), told);
             assert_eq!(desktop.told.0, told);
             desktop.notice = None;
+            play(desktop, Picture::Shown);
             desktop.show_first_keys(&ui);
-            assert_eq!(desktop.notice(), "");
+            assert_eq!(desktop.notice(), "", "for a second game");
 
             // Someone who paused has found the menu.
             desktop.first_keys = true;

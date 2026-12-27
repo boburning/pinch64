@@ -26,11 +26,12 @@ Feature: Play and navigate with a keyboard or gamepads
 
     @implemented
     Scenario: Learn the first keys
-      Given "Recent games" is empty
+      Given "Recent games" is empty and no gamepad is connected
       When a game shows its picture
       Then a short notice names the keys for Start and A and how to open the menu
       And no later game shows it
 
+    @implemented
     Scenario Outline: Use a hotkey
       When I press "<key>" during play
       Then the player performs "<action>"
