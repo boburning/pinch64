@@ -228,23 +228,32 @@ in your browser, and downloads or installs nothing itself.
 
 Windows may say **Windows protected your PC** when you first start a version.
 Pinch64 previews aren't signed, so Windows doesn't know who made them, and it
-warns about any new program that few people have started yet. The warning by
+warns about new downloads that few people have started yet. The warning by
 itself doesn't mean that something is wrong with the file, or that it is safe.
+Choose **Don't run** for now and check the download first.
 
-1. Go on only if you downloaded the ZIP from the
-   [Pinch64 release page](https://github.com/boburning/pinch64/releases).
-   Otherwise choose **Don't run**, delete it and download it there.
-2. Check that the ZIP is the published file. Open PowerShell in the folder with
-   the ZIP and run `Get-FileHash .\Pinch64-*-Windows-x64.zip | Format-List`. The
-   hash must match the line for that file in `SHA256SUMS` on the release page.
-   Capital letters make no difference. If it doesn't match, don't run it.
-3. If it matches, start `pinch64.exe` again and choose **More info**, then
+1. Make sure the ZIP came from the
+   [Pinch64 release page](https://github.com/boburning/pinch64/releases). If it
+   didn't, delete the ZIP and the folder you extracted from it, and download it
+   there.
+2. In File Explorer open the folder with the ZIP, type `powershell` in the
+   address bar and press Enter. In the window that opens, run
+   `Get-FileHash .\Pinch64-[0-9]*-Windows-x64*.zip | Format-List`.
+3. Download `SHA256SUMS` from the same release and open it in Notepad. The
+   **Hash** must match the line for your ZIP. Capital letters make no
+   difference. If it doesn't match, delete the ZIP and the extracted folder and
+   download it again. If it still doesn't match, don't run it.
+4. If it matches, you have the file from the release page. Extract that ZIP into
+   a new folder, start `pinch64.exe` there and choose **More info**, then
    **Run anyway**. That allows this one file. A new version can warn again.
 
-Leave Windows' protection on. If there is no **Run anyway**, or Windows says
-that Smart App Control or your organization blocked Pinch64, this preview can't
-run on that computer. If Windows names a virus or another threat, don't run the
-file, and [report it](https://github.com/boburning/pinch64/issues).
+The match doesn't prove that a program is safe. It shows that the file is the
+one Pinch64 published, so go on only if you trust the project.
+
+Leave Windows' protection on. If **More info** shows no **Run anyway**, or
+Windows says that Smart App Control or your organization blocked Pinch64, this
+preview can't run on that computer. If Windows names a virus or another threat,
+don't run the file, and [report it privately](https://github.com/boburning/pinch64/security/policy).
 
 ## If the player won't start
 
