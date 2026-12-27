@@ -745,7 +745,7 @@ can give it its own again. The old file stays in the profile under a name that
 ends in `unusable`, with a number if there is an earlier one. A newer version
 doesn't look for it there, so update Pinch64 instead if you want to keep those
 settings. While you play with another player, the row only says what is wrong:
-repair the settings when you play by yourself. If the file can't be opened at
+repair or delete the settings when you play by yourself. If the file can't be opened at
 all, there is nothing to repair. Check the profile folder and open the game
 again.
 
@@ -803,9 +803,9 @@ They start as the ones you use now, and what you change from then on stays with
 this game, on all four controllers and also when you play it with another
 player. **Every game** returns to the shared buttons and keeps the game's own
 for later. **Delete this game's own buttons…**, the next row, asks first and
-then deletes them for all four controllers. A changed or patched copy counts as another game. The stick, toggle
-and repeat buttons, Back shortcuts and keyboard keys are the same in every
-game. If this game's own buttons are damaged, or a newer version of Pinch64
+then deletes them for all four controllers. A changed or patched copy counts as
+another game. The stick, toggle and repeat buttons, Back shortcuts and keyboard
+keys are the same in every game. If this game's own buttons are damaged, or a newer version of Pinch64
 saved them, the page says so and offers **Repair this game's own buttons…**. It
 works as for the picture settings above, and until then no button can change.
 
