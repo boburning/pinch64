@@ -1025,14 +1025,17 @@ fn a_repeated_cop1_fault_advances_to_the_next_field_without_retiring() {
 }
 
 #[test]
-fn a_repeated_syscall_advances_fields_without_retiring() {
-    let session = Guest::default()
-        .video()
-        .handler(&[SYSCALL])
-        .tap(|code| code.push(SYSCALL))
-        .idle()
-        .boot();
-    check_repeated_fields(session);
+fn a_repeated_syscall_or_store_fault_advances_fields_without_retiring() {
+    const STORE: u32 = 0xac00_0001; // sw zero, 1(zero), misaligned
+    for fault in [SYSCALL, STORE] {
+        let session = Guest::default()
+            .video()
+            .handler(&[fault])
+            .tap(|code| code.push(fault))
+            .idle()
+            .boot();
+        check_repeated_fields(session);
+    }
 }
 
 fn check_repeated_fields(mut session: CartridgeSession) {
@@ -1050,18 +1053,19 @@ fn check_repeated_fields(mut session: CartridgeSession) {
 
 #[test]
 fn an_exception_that_never_advances_time_or_retires_halts_the_session() {
-    // A misaligned store in its own handler re-enters at unchanged guest time.
-    const STORE: u32 = 0xac00_0001; // sw zero, 1(zero)
+    // No probe times this reserved function, so a handler that starts with
+    // it re-enters at unchanged guest time.
+    const RESERVED: u32 = 5;
     let mut session = Guest::default()
         .video()
-        .handler(&[STORE])
-        .tap(|code| code.push(STORE))
+        .handler(&[RESERVED])
+        .tap(|code| code.push(RESERVED))
         .idle()
         .boot();
-    let stalled = CartridgeField::Halted(Halt::Stalled(ExecutionExit::AddressErrorDelivered {
-        address: VirtualAddress(1),
-        access: Access::Store,
-    }));
+    let stalled =
+        CartridgeField::Halted(Halt::Stalled(ExecutionExit::ReservedInstructionDelivered {
+            word: RESERVED,
+        }));
     assert_eq!(session.run_field(ControllerState::default()), stalled);
     let at = session_ticks(&session);
     assert_eq!(session.run_field(ControllerState::default()), stalled);
