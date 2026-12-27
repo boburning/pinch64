@@ -985,8 +985,14 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     assert_eq!(open(GameOpen::Listed), StateResult::Idle);
     assert!(app.borrow_mut().player.request(Action::Pause));
     until(&|app| app.view.phase == Phase::Paused);
-    // The pause menu's own test presses this row.
-    ui.invoke_request(crate::Intent::ResumeGames);
+    // The pause menu's own test presses this row, on its page.
+    let press = |row| {
+        ui.invoke_request(crate::Intent::Starting);
+        ui.invoke_request(row);
+    };
+    ui.invoke_request(crate::Intent::Starting);
+    assert_eq!(ui.get_progress().focus, crate::Intent::Background);
+    press(crate::Intent::ResumeGames);
     until(&|app| app.row_saving.is_none());
     assert!(ui.get_screen().resumes);
     end();
@@ -996,7 +1002,7 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     let choose = |choice| {
         pause();
         while ui.get_screen().game_start != choice {
-            ui.invoke_request(crate::Intent::GameStart);
+            press(crate::Intent::GameStart);
             assert!(app.borrow().row_saving.is_some());
             until(&|app| app.row_saving.is_none());
         }
@@ -1009,7 +1015,7 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     assert_eq!(open(GameOpen::Listed), StateResult::Idle);
     assert!(app.borrow_mut().player.request(Action::Pause));
     until(&|app| app.view.phase == Phase::Paused);
-    ui.invoke_request(crate::Intent::ResumeGames);
+    press(crate::Intent::ResumeGames);
     until(&|app| app.row_saving.is_none());
     assert!(!ui.get_screen().resumes);
     end();
@@ -1020,7 +1026,7 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     assert_eq!(open(GameOpen::Listed), StateResult::Idle);
     assert!(app.borrow_mut().player.request(Action::Pause));
     until(&|app| app.view.phase == Phase::Paused);
-    ui.invoke_request(crate::Intent::ResumeGames);
+    press(crate::Intent::ResumeGames);
     until(&|app| app.row_saving.is_none());
     choose(crate::GameStart::LeftOff);
     assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
@@ -1029,7 +1035,7 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     until(&|app| app.view.pending == Pending::None);
     assert!(app.borrow_mut().player.request(Action::Pause));
     until(&|app| app.view.phase == Phase::Paused);
-    ui.invoke_request(crate::Intent::ReopenLast);
+    press(crate::Intent::ReopenLast);
     until(&|app| app.row_saving.is_none());
     assert!(ui.get_screen().reopens);
     end();
