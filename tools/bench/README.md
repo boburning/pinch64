@@ -1245,7 +1245,8 @@ The command never loads the output. These are local research files and
 the hashes establish no trust in outside code. Ordinary
 `cargo run -p pinch64-headless` still selects `pinch64`. The Linux x86-64
 `hybrid` feature also needs Clang at build time for the
-[CPU interpreter](#check-the-headless-cpu-interpreter).
+[CPU](#check-the-headless-cpu-interpreter) and
+[RSP](#check-the-headless-rsp-interpreter) interpreters.
 
 To run the compiler checks with the authored test image, install
 `readelf` (GNU binutils) and use the same Clang environment.
@@ -1265,7 +1266,7 @@ The library has its own manifest and lock. The headless tests use the
 workspace lock and the separate `hybrid` target.
 
 ```sh
-cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib -- --exact ffi::checks_every_context_field_against_c
 cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::
 ```
 
@@ -1288,8 +1289,36 @@ registers and output bytes. Check time separately under the
   disabled. This contract omits new Inexact flags and causes. A count of
   FCSR reads with a caller-reported omission cannot detect other omissions.
 
+### Check the headless RSP interpreter
+
+On Linux x86-64 with Clang and SSE4.1, check the
+[RSP context](../../research/pinch64-hybrid/src/rsp/ffi.rs) and
+[live IMEM interpreter](../../research/pinch64-hybrid/csrc/rsp_interp.c).
+
+```sh
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid rsp_tests::
+```
+
+The [synthetic cases](../../research/pinch64-hybrid/src/rsp_tests.rs) include
+fixed arithmetic and transfer results. The
+[reference comparison](../../research/pinch64-hybrid/src/rsp_tests/reference.rs)
+loads the same words through the ordinary SP interface. It compares PC, DMEM,
+scalar and vector registers, accumulator slices, flags and divider output
+after one burst and after splitting the sequence across calls.
+
+- [`rsp::Burst`](../../research/pinch64-hybrid/src/rsp.rs) counts retired
+  words. A short count leaves the refused word at PC. Preserve the resume
+  address and branch outcome across a delay slot, even on fallthrough.
+- The caller owns the arrays and latches. Keep IMEM and device state stable
+  during the call. The next call fetches from the current IMEM bytes.
+- Supply only stable read values for SP registers 0 through 6. Semaphore
+  reads, DPC, COP0 writes, BREAK and single-step mode need the caller.
+  No guest clocks or device work advance here.
+
 There is no cartridge session or generated code execution here. Device
-ordering, RSP, replay, continuation and the public trial remain open under
+ordering, DMA, RSP timing and compilation, replay, continuation and the
+public trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 

@@ -22,6 +22,8 @@ macro_rules! context {
     };
 }
 
+pub(super) use context;
+
 context! {
     r: *mut u64,
     f: *mut u64,

@@ -1216,11 +1216,14 @@ invocations separate and require passing tests from each target. Check
 for a passing case specific to each native feature. The network room
 stays in Tests with the other headless and player work.
 The Linux lint and test jobs select the [opt-in whole-function
-compiler](../tools/bench/README.md#compile-a-native-function-plan) and
+compiler](../tools/bench/README.md#compile-a-native-function-plan),
 [CPU interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter)
+and [RSP interpreter](../tools/bench/README.md#check-the-headless-rsp-interpreter)
 explicitly. The interpreter library is outside the workspace. Check its own
 manifest and lock for formatting, dependency policy, lint and C/Rust layout.
 The headless tests compare M0 with the reference after each instruction.
+They also compare whole and split RSP bursts with the reference and check
+resumption after replacing a refused delay slot in IMEM.
 The test job also runs the ordinary CLI by default, compiles a synthetic
 plan with Clang and checks the output without loading it.
 
