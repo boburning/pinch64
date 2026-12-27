@@ -157,7 +157,7 @@ fn home_edits_the_live_disconnect_preference_and_rejects_replay() {
     assert!(editor.open(&view));
     let ui = editor.observe(&mut player, &view, true).unwrap();
     assert_eq!(ui.page, Page::Home);
-    assert_eq!(ui.commands.row_count(), 1);
+    assert_eq!(ui.commands.row_count(), 2);
     assert!(!ui.pause_on_disconnect);
     assert_eq!(ui.devices.row_count(), PORTS);
     // A tilted stick shows its controller. A hotplug forgets it, because the
@@ -253,8 +253,20 @@ fn home_edits_the_buttons_for_every_game() {
     assert!(editor.open(&view));
     let home = editor.observe(&mut player, &view, true).unwrap();
     assert!(home.home);
-    // Without a gamepad there is nothing to edit.
-    assert!(home.commands.iter().all(|cmd| cmd.action != Action::Edit));
+    // Without a gamepad, only controller 1 has something to edit.
+    let edits = home
+        .commands
+        .iter()
+        .filter(|cmd| cmd.action == Action::Edit);
+    assert_eq!(edits.map(|cmd| cmd.index).collect::<Vec<_>>(), [0]);
+    let edit = command(&home, Action::Edit, 0);
+    editor.request(&mut player, &view, &profile, edit);
+    let first = editor.observe(&mut player, &view, true).unwrap();
+    let focused = first.commands.row_data(first.focus_row as usize).unwrap();
+    assert_eq!(
+        (first.page, focused.action),
+        (Page::Controls, Action::DeadZone)
+    );
     editor.port = 1;
     editor.view.page = Page::Controls;
     editor.dirty = true;
@@ -297,6 +309,21 @@ fn home_edits_the_buttons_for_every_game() {
     view.gamepad_revision += 1;
     let list = editor.observe(&mut player, &view, true).unwrap();
     assert_eq!((list.page, list.status), (Page::Home, Status::Changed));
+    // A save that ends after that says nothing, but a setup's result shows.
+    for (saved, status) in [
+        (Status::Bound, Status::Changed),
+        (Status::SetUp, Status::SetUp),
+    ] {
+        editor.view.status = Status::Changed;
+        editor.saving = Some(saved);
+        view.edit_result = Some(EditResult::Saved);
+        let list = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(
+            (list.page, list.status, list.showing),
+            (Page::Home, status, true)
+        );
+    }
+    view.edit_result = None;
     editor.view.page = Page::Controls;
     editor.back(&mut player);
     assert_eq!(editor.view.page, Page::Home);

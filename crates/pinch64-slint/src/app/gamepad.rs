@@ -531,8 +531,8 @@ impl Editor {
         match ui.page {
             Page::Home => {
                 let devices = devices(player, now);
-                // Without any gamepad there is nothing to edit yet.
-                for index in (0..PORTS).filter(|&index| devices[index].connected) {
+                // Controller 1's toggles and repeats also apply to its keys.
+                for index in (0..PORTS).filter(|&index| index == 0 || devices[index].connected) {
                     add(Action::Edit, index);
                 }
                 ui.devices = devices.into();

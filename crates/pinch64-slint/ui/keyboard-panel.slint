@@ -139,6 +139,7 @@ export component ControlsPanel inherits FocusScope {
             caption: @tr("Change keys…");
             enabled: root.enabled;
             revision: root.keyboard.key;
+            init => { if (root.keyboard.return-focus) { self.focus(); } }
             clicked => { root.edit(root.keyboard.key); }
         }
         WrappedButton {
@@ -146,7 +147,7 @@ export component ControlsPanel inherits FocusScope {
             description: root.home ? @tr("Back to Home") : @tr("Back to pause menu");
             enabled: root.enabled;
             revision: root.keyboard.key;
-            init => { self.focus(); }
+            init => { if (!root.editable || !root.keyboard.return-focus) { self.focus(); } }
             clicked => { root.back(root.keyboard.key); }
         }
     }

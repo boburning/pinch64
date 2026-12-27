@@ -554,7 +554,7 @@ right bumper to quick save, the left bumper to quick load, the left face button
 (X on Xbox-style pads) for the next state slot, or the top face button (Y) for
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
 button, or left on the D-pad to rewind. Hold Back and press up on the D-pad to
-[switch to the previous game](#manage-progress). While paused, **Gamepads…** ›
+[switch to the previous game](#manage-progress). **Gamepads…** ›
 **Controller 1 controls** can move these nine shortcuts to other buttons or triggers, but not the right stick; choosing
 one that another shortcut uses swaps them. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
@@ -798,7 +798,8 @@ an IPv6 address needs when you give it a port.
 On Home, **Gamepads…** names each gamepad that Pinch64 found and its controller,
 also when you connect one while the page is open. Choose **Controller 1
 controls** and so on to change the buttons, dead zone and toggle or repeat
-buttons for every game. You can also set **Pause on disconnect** there. To move a
+buttons for every game. Controller 1 is there without a gamepad too, because its
+toggle and repeat buttons also apply to the keyboard. You can also set **Pause on disconnect** there. To move a
 gamepad, correct its stick's center or travel, or give one game its own buttons,
 open **Gamepads…** while paused. On
 either page, tilt the left stick to identify the pad. Moving it leaves the

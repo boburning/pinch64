@@ -262,12 +262,14 @@ impl super::Desktop {
                 self.keyboard.view.controls =
                     self.view.phase != Phase::Home || self.view.room.is_some();
                 self.keyboard.view.status = Status::Ready;
+                self.keyboard.clear_focus();
             }
             // Home reaches the keys through Controls.
             KeyboardAction::Back
                 if self.view.phase == Phase::Home && !self.keyboard.view.controls =>
             {
                 self.keyboard.view.controls = true;
+                self.keyboard.view.return_focus = true;
             }
             KeyboardAction::Back => {
                 self.keyboard.view.showing = false;

@@ -158,6 +158,17 @@ fn home_controls(ui: &AppWindow) {
     button(ui, "Cancel").invoke_accessible_default_action();
     button(ui, "Done").invoke_accessible_default_action();
     assert!(ui.get_showing_controls());
+    inside(ui, "Back");
+    // The button that led there has the focus again.
+    press(Key::Return);
+    release(Key::Return);
+    assert!(!ui.get_showing_controls() && ui.get_keyboard().showing);
+    inside(ui, "Done");
+    button(ui, "Done").invoke_accessible_default_action();
+    button(ui, "Back").invoke_accessible_default_action();
+    inside(ui, "Controls…");
+    button(ui, "Controls…").invoke_accessible_default_action();
+    inside(ui, "Back");
     let guide = ui.get_keyboard();
     ui.invoke_request(Intent::OpenGame);
     ui.invoke_request(Intent::Keyboard);
@@ -508,7 +519,9 @@ fn gamepad_controls(ui: &AppWindow) {
             .next()
             .is_none()
     );
-    let stale = ui.get_gamepads().commands.row_data(0).unwrap();
+    let stale = ui.get_gamepads().commands.row_data(1).unwrap();
+    assert_eq!(stale.action, GamepadAction::TogglePause);
+    tap(Key::Tab);
     tap(Key::Tab);
     let active = |state| window_activation(ui, state);
     let down = || {
