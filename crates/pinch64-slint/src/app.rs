@@ -1861,7 +1861,8 @@ fn each_state_that_could_not_be_kept_is_reported_once() {
     };
     let app = Desktop::connect(&ui, startup).unwrap();
     const UNKEPT: &str = "State saved until you end the game. Check the profile folder.";
-    const LOST: &str = "Couldn’t keep a state of that game. Check the profile folder.";
+    const LOST: &str =
+        "Couldn’t keep a state of that game or where it ended. Check the profile folder.";
     for (phase, pending, blocked, failure, told) in [
         (Phase::Playing, Pending::None, false, 0, ""),
         (Phase::Playing, Pending::CapturingState, false, 1, ""),

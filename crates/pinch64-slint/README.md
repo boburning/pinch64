@@ -1327,12 +1327,13 @@ To change to another game, choose **Switch games…** in the pause menu. It list
 your other recent games, with a picture of the selected one, and says whether it
 plays on where you left off or starts from its beginning. The open game ends
 first, as with **End game**, so you can also switch back later. A line at the
-top says so if it has played for less than a minute, when Pinch64 doesn't keep
-its point. If its progress can't be written, or you cancel the question about a
+top says whether Pinch64 keeps its point. It doesn't in the first minute of play,
+during a save, with a Game Boy cartridge in a Transfer Pak or after **Open
+buffered…**. If its progress can't be written, or you cancel the question about a
 save that is still being written, you stay in the game. If something else needs
-your attention, such as a state that couldn't be kept, Home says so instead of
+your attention, such as a point that couldn't be kept, Home says so instead of
 opening the other game. The row isn't there without another recent game, with
-another player, or when a launcher started Pinch64 with `--exit-after-game`.
+another player, after **Open paused…** or **Open buffered…**, or when a launcher started Pinch64 with `--exit-after-game`.
 
 To go on in your last game as soon as you start Pinch64, set **When Pinch64
 starts** in the pause menu to **Continue in your last game**. It is **Show Home**

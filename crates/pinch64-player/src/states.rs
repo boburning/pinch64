@@ -201,8 +201,9 @@ pub(crate) type LeftOff = (Arc<str>, State, Option<Arc<StatePicture>>);
 /// When a slot's state was saved, in local time, for each slot that has one.
 pub(crate) type Saved = [Option<Arc<str>>; STATE_SLOTS];
 
-/// Zero, or which write failed if a slot's newest state was not written.
-pub(crate) type Unkept = [AtomicU32; STATE_SLOTS];
+/// Zero, or which write failed if a slot's newest state was not written. The
+/// last one is for where the game ended.
+pub(crate) type Unkept = [AtomicU32; STATE_SLOTS + 1];
 
 /// Writes the newest state of each slot beside play. Saving to a slot again
 /// while a write is under way leaves out all but the last two states that wait
@@ -333,8 +334,16 @@ impl StateFiles {
             pictures.read(slot, path);
             kept.look(slot, path, &replaced[slot]);
         }
+        let end = folder.join(format!("{name}{END}"));
+        // Here and not as a game ends, which could forget the point of the
+        // game that the player opens next.
+        if let Err(error) = forget_ends(&folder, &end)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            report_error!("forget where games ended: {error}");
+        }
         Self {
-            end: folder.join(format!("{name}{END}")),
+            end,
             found: times.map(|time| time.map(saved_at)),
             newest: newest.unwrap_or(0),
             pictures: Arc::new(pictures),
@@ -470,23 +479,22 @@ impl StateFiles {
         forget_try(&self.end);
     }
 
-    /// Replace where the game ended last, and forget the games that ended
-    /// longest ago.
+    /// Replace where the game ended last.
     pub(crate) fn keep_left_off(&self, state: &State, picture: Option<Arc<StatePicture>>) {
         let bytes = state.encode();
-        let kept = store(&self.end, &bytes).and_then(|()| {
-            store_picture(
-                &self.end,
-                &bytes,
-                picture.map(StatePicture::small).as_deref(),
-            );
-            forget_try(&self.end);
-            let folder = self.end.parent().expect("states have a folder");
-            forget_ends(folder)
-        });
-        if let Err(error) = kept {
+        if let Err(error) = store(&self.end, &bytes) {
             report_error!("keep where the game ended: {error}");
+            self.lost_end();
+            return;
         }
+        let picture = picture.map(StatePicture::small);
+        store_picture(&self.end, &bytes, picture.as_deref());
+        forget_try(&self.end);
+    }
+
+    /// Where the game ended could not be kept.
+    pub(crate) fn lost_end(&self) {
+        self.failed[STATE_SLOTS].store(failure(), Ordering::Relaxed);
     }
 
     /// Write this state, and beside it what the window showed.
@@ -613,11 +621,12 @@ pub(crate) fn digest(path: &Path) -> io::Result<Option<[u8; DIGEST]>> {
     Ok(digest.copied())
 }
 
-fn forget_ends(folder: &Path) -> io::Result<()> {
+/// Keep where the last games ended, and this one's end whenever it was.
+fn forget_ends(folder: &Path, own: &Path) -> io::Result<()> {
     let mut ends = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().ends_with(END) {
+        if entry.file_name().to_string_lossy().ends_with(END) && entry.path() != own {
             ends.push((entry.metadata()?.modified()?, entry.path()));
         }
     }

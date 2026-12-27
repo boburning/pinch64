@@ -111,6 +111,8 @@ export struct RecentGame {
 
 // A game to switch to, and its row in the recent games.
 export struct SwitchGame {
+    // The first one that is there.
+    first: bool,
     row: int,
     game: RecentGame,
 }

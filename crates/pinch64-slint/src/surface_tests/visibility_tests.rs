@@ -2253,6 +2253,7 @@ fn the_other_games_say_how_they_would_open() {
     let ui = AppWindow::new().unwrap();
     let game = |row, label: &str, found, continues| SwitchGame {
         row,
+        first: row == 1,
         game: RecentGame {
             label: label.into(),
             found,
@@ -2315,6 +2316,30 @@ fn the_other_games_say_how_they_would_open() {
         }
         show(SettingsPage::None, true, true);
     }
+    // A look for the files changes a row, and the focus stays on the other.
+    show(SettingsPage::Switch, true, true);
+    keystroke(&ui, Key::Tab);
+    let rows = ui.get_switch_games();
+    for found in [false, true] {
+        let mut first = rows.row_data(0).unwrap();
+        (first.game.found, first.first) = (found, found);
+        rows.set_row_data(0, first);
+        draw(&ui);
+    }
+    chosen.take();
+    keystroke(&ui, Key::Space);
+    assert_eq!(chosen.take(), [2]);
+    show(SettingsPage::None, true, true);
+    // A game that isn't there doesn't take the focus.
+    for (row, first) in [(0, false), (1, true)] {
+        let mut other = rows.row_data(row).unwrap();
+        (other.game.found, other.first) = (first, first);
+        rows.set_row_data(row, other);
+    }
+    show(SettingsPage::Switch, true, true);
+    keystroke(&ui, Key::Space);
+    assert_eq!(chosen.take(), [2]);
+    show(SettingsPage::None, true, true);
     // The page says what becomes of the open game, and whose picture it is.
     ui.window().set_size(LogicalSize::new(1060., 690.));
     ui.set_recent_picture(RecentPicture {
@@ -2330,7 +2355,7 @@ fn the_other_games_say_how_they_would_open() {
         ),
         (
             false,
-            "This game ends first. It has played for less than a minute, so Pinch64 doesn’t keep this point. Its saves are kept.",
+            "This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.",
         ),
     ] {
         show(SettingsPage::Switch, true, keeps);

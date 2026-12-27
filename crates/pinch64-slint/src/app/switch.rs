@@ -4,9 +4,10 @@
 //! of the recent games.
 
 use pinch64_player::{KEEPS_END_TICKS, Pending, Phase, Played, Problem};
+use slint::ComponentHandle;
 
 use super::Desktop;
-use super::launch::GameOpen;
+use super::launch::{GameOpen, StartFullscreen};
 use super::progress::Page;
 use crate::{AppWindow, Intent};
 
@@ -15,30 +16,43 @@ pub(super) struct Next {
     game: Played,
     /// The digest it was played with, if it goes on where it ended.
     left_off: Option<[u8; 32]>,
+    /// Whether the window leaves fullscreen only for the moment between them.
+    fullscreen: bool,
 }
 
 impl Desktop {
     /// Whether there is another game to switch to. A launcher that waits for
-    /// its game to end gets control back then, so it has no other.
+    /// its game to end gets control back then, so it has no other. Nor does
+    /// a game that isn't remembered, such as after Open paused.
     pub(super) fn can_switch(&self) -> bool {
         self.view.phase == Phase::Paused
             && self.view.room.is_none()
             && !self.exit_after.armed()
+            && self.recents.playing().is_some()
             && self.recents.others().next().is_some()
     }
 
-    /// Whether this game can be continued later if it ends now.
+    /// Whether Home and this menu will offer to go on from here if the game
+    /// ends now, as [`pinch64_player::can_go_on`] decides.
     pub(super) fn keeps_place(&self) -> bool {
         self.view.guest_ticks >= KEEPS_END_TICKS
+            && !self.view.save_programming
+            && !self.view.buffered_eeprom
+            && self.view.game_boy_saves.iter().all(Option::is_none)
     }
 
     pub(super) fn show_switch(&mut self) -> bool {
-        let Some(first) = self.recents.others().next().filter(|_| self.can_switch()) else {
+        if !self.can_switch() {
             return false;
-        };
+        }
         self.recents.look();
-        self.recents.look_at(first);
-        self.progress.open_page(Page::Switch, Intent::SwitchGames);
+        self.recents.project();
+        let first = self.recents.first_other();
+        if let Some(row) = first.or_else(|| self.recents.others().next()) {
+            self.recents.look_at(row);
+        }
+        let focus = first.map_or(Intent::Back, |_| Intent::SwitchGames);
+        self.progress.open_page(Page::Switch, focus);
         true
     }
 
@@ -57,9 +71,14 @@ impl Desktop {
             return;
         };
         let left_off = self.recents.left_off(row).map(|(_, played)| played);
+        let fullscreen = ui.window().is_fullscreen();
         self.message = slint::SharedString::default();
         if self.end_game() {
-            self.next = Some(Next { game, left_off });
+            self.next = Some(Next {
+                game,
+                left_off,
+                fullscreen,
+            });
         }
         self.observe(ui, false);
     }
@@ -82,14 +101,20 @@ impl Desktop {
         if !home {
             self.progress.leave_switch(&self.view);
             self.project(ui);
-        } else if let Some(Next { game, left_off }) = next
+        } else if let Some(Next {
+            game,
+            left_off,
+            fullscreen,
+        }) = next
             && self.view.problem == Problem::None
             && self.message.is_empty()
             && self.idle()
         {
             let source = left_off.map_or(GameOpen::Beginning, GameOpen::LeftOff);
             self.listed_open = true;
-            self.open(ui, game.path, game.add_on, source);
+            if self.open(ui, game.path, game.add_on, source) && fullscreen {
+                self.start_fullscreen = StartFullscreen::Opening;
+            }
         }
     }
 }
@@ -223,6 +248,31 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     // It plays on by itself.
     until(&|app| still(app, Phase::Playing));
     assert_eq!(ui.get_game_name(), "a.z64");
+
+    // The first other game is gone, so the next thing to do is go back.
+    pause();
+    std::fs::rename(&b, b.with_extension("away")).unwrap();
+    ui.invoke_request(Intent::SwitchGames);
+    until(&|app| app.recents.first_other().is_none());
+    assert!(!ui.get_switch_games().row_data(0).unwrap().first);
+    ui.invoke_request(Intent::Back);
+    ui.invoke_request(Intent::SwitchGames);
+    assert_eq!(ui.get_progress().focus, Intent::Back);
+    std::fs::rename(b.with_extension("away"), &b).unwrap();
+    ui.invoke_request(Intent::Back);
+    ui.invoke_request(Intent::SwitchGames);
+    until(&|app| app.recents.first_other() == Some(1));
+    ui.invoke_request(Intent::Back);
+    // Nothing on Home could give these points back to the player.
+    assert!(!app.borrow().keeps_place());
+    app.borrow_mut().view.guest_ticks = KEEPS_END_TICKS;
+    assert!(app.borrow().keeps_place());
+    app.borrow_mut().view.save_programming = true;
+    assert!(!app.borrow().keeps_place());
+    app.borrow_mut().view.save_programming = false;
+    app.borrow_mut().view.game_boy_saves[1] = Some("".into());
+    assert!(!app.borrow().keeps_place());
+    app.borrow_mut().view.game_boy_saves[1] = None;
 
     // What Home has to say is not lost behind the next game.
     pause();

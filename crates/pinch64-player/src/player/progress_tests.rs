@@ -3682,9 +3682,17 @@ fn only_the_games_that_ended_last_keep_a_point() {
     }
     active.keep_end();
     let left = |name: String| states.join(name).exists();
+    // The player may open the oldest one next.
+    assert!((1..=9).all(|age| left(format!("{age}-end.state"))));
+    // Each game that opens forgets the oldest, but never its own.
+    let own = active.state_files.end_mark().with_extension("state");
+    let file = fs::File::options().write(true).open(own).unwrap();
+    file.set_modified(SystemTime::now() - hour * 50).unwrap();
+    drop(active);
+    let active = waiting_game(&scratch.0);
     for age in 1..=9 {
-        assert_eq!(left(format!("{age}-end.state")), age <= 7, "{age}");
-        assert_eq!(left(format!("{age}-end.png")), age <= 7, "{age}");
+        assert_eq!(left(format!("{age}-end.state")), age <= 8, "{age}");
+        assert_eq!(left(format!("{age}-end.png")), age <= 8, "{age}");
         assert!(left(format!("{age}.state")));
     }
     assert!(
@@ -3696,6 +3704,32 @@ fn only_the_games_that_ended_last_keep_a_point() {
             )
             .is_ok()
     );
+}
+
+#[test]
+fn an_end_that_cannot_be_kept_is_reported() {
+    let scratch = Scratch::new("left-off-lost");
+    let lost = |active: Active| {
+        let failed = Active::end(Some(active));
+        failed.iter().any(|slot| slot.load(Ordering::Relaxed) != 0)
+    };
+    // A file where the folder belongs.
+    fs::write(scratch.0.join("states"), b"").unwrap();
+    // Nobody expects a point after a moment's look.
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_left_off();
+    assert!(!lost(active));
+    let mut active = waiting_game(&scratch.0);
+    play_a_minute(&mut active);
+    active.keep_left_off();
+    assert!(lost(active));
+
+    fs::remove_file(scratch.0.join("states")).unwrap();
+    let mut active = waiting_game(&scratch.0);
+    play_a_minute(&mut active);
+    active.keep_left_off();
+    assert!(!lost(active));
 }
 
 #[test]

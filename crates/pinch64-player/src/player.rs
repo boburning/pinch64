@@ -602,7 +602,8 @@ pub struct Observation {
     /// When it was saved, as a local date and time, or empty.
     pub state_saved: Arc<str>,
     /// Not zero when the newest state of a slot could not be written to the
-    /// profile, so that it ends with the session. Each failed write has a
+    /// profile, so that it ends with the session, or when a game ended and
+    /// that point could not be kept. Each failed write has a
     /// higher number. It stays on Home after a session that ended with a
     /// failure.
     pub state_unkept: u32,
@@ -4550,13 +4551,15 @@ impl Active {
     }
 
     /// The point is only a convenience, so anything in the way leaves the
-    /// earlier one.
+    /// earlier one. Home says so if it was expected.
     fn keep_end(&self) {
         if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
             return;
         }
         if let Some(state) = self.point() {
             self.state_files.keep_left_off(&state, self.picture_now());
+        } else {
+            self.state_files.lost_end();
         }
     }
 

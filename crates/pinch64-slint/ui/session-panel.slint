@@ -58,6 +58,9 @@ export component SessionPanel inherits FocusScope {
     private property <bool> picture-page: !root.asking && root.progress.settings == SettingsPage.picture;
     private property <bool> speed-page: !root.asking && root.progress.settings == SettingsPage.speed;
     private property <bool> switch-page: !root.asking && root.progress.settings == SettingsPage.switch;
+    private property <string> switch-note: root.screen.keeps-place
+        ? @tr("This game ends first. You can continue it from here later.")
+        : @tr("This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.");
     private property <image> shown-picture: root.switch-page ? root.recent-picture.picture : root.state-picture;
     private property <bool> alert: root.menu && root.screen.save-alert;
     private property <string> session-title: root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
@@ -511,18 +514,22 @@ export component SessionPanel inherits FocusScope {
                     request(intent) => { root.request(intent); }
                 }
                 if root.switch-page : Explanation {
-                    text: root.screen.keeps-place
-                        ? @tr("This game ends first. You can continue it from here later.")
-                        : @tr("This game ends first. It has played for less than a minute, so Pinch64 doesn’t keep this point. Its saves are kept.");
+                    text: root.switch-note;
                 }
-                for other[index] in root.switch-page ? root.switch-games : [] : MenuButton {
+                for other in root.switch-page ? root.switch-games : [] : WrappedButton {
                     property <string> name: root.game-name(other.game.label, other.game.patch, other.game.cheats);
                     caption: !other.game.found ? @tr("{} (not found)", self.name)
                         : other.game.continues ? @tr("{} · Continue", self.name)
                         : @tr("{} · From its beginning", self.name);
                     enabled: root.idle && other.game.found;
-                    description: other.game.found ? other.game.folder : "";
-                    preferred: index == 0 && root.progress.focus == Intent.switch-games;
+                    description: other.first ? root.switch-note + " " + other.game.folder : other.game.folder;
+                    // Only as the page opens. A later look for the files can
+                    // enable a row while the focus is on another one.
+                    init => {
+                        if (other.first && self.enabled && root.progress.focus == Intent.switch-games) {
+                            self.focus();
+                        }
+                    }
                     watch-hover: true;
                     changed hovered => { if (self.hovered) { root.look-at-recent(other.row); } }
                     changed has-focus => { if (self.has-focus) { root.look-at-recent(other.row); } }

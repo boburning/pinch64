@@ -38,6 +38,19 @@ fn look(game: &Played) -> Look {
     }
 }
 
+/// Rows that stay keep their elements, and with them the keyboard focus.
+fn update<T: Clone + PartialEq + 'static>(shown: &VecModel<T>, rows: Vec<T>) {
+    if rows.len() != shown.row_count() {
+        shown.set_vec(rows);
+        return;
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        if shown.row_data(index).as_ref() != Some(&row) {
+            shown.set_row_data(index, row);
+        }
+    }
+}
+
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// Looks for files without waiting for them. A dead network drive can hold
@@ -224,7 +237,14 @@ impl Recents {
             .map(|(row, _)| row)
     }
 
-    #[cfg(all(test, slint_inspection))]
+    /// The first of them that is there.
+    pub(super) fn first_other(&self) -> Option<usize> {
+        let games = self.games();
+        self.others().find(|&row| {
+            !files(&games[row]).any(|file| self.missing.iter().any(|gone| gone == file))
+        })
+    }
+
     pub(super) fn playing(&self) -> Option<&Played> {
         self.playing.as_ref()
     }
@@ -518,23 +538,14 @@ impl Recents {
 
     pub(super) fn project(&self) {
         let rows = self.rows();
+        let first = self.first_other();
         let others = self.others().map(|row| SwitchGame {
             row: row as i32,
+            first: first == Some(row),
             game: rows[row].clone(),
         });
-        let others: Vec<_> = others.collect();
-        if !self.others.iter().eq(others.iter().cloned()) {
-            self.others.set_vec(others);
-        }
-        if rows.len() == self.rows.row_count() {
-            for (index, row) in rows.into_iter().enumerate() {
-                if self.rows.row_data(index).as_ref() != Some(&row) {
-                    self.rows.set_row_data(index, row);
-                }
-            }
-        } else {
-            self.rows.set_vec(rows);
-        }
+        update(&self.others, others.collect());
+        update(&self.rows, rows);
     }
 
     /// Show the picture of this game, until Home is left.

@@ -139,7 +139,7 @@ export global PlayerMessages {
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
-    out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
+    out property <string> state-lost: @tr("Couldn’t keep a state of that game or where it ended. Check the profile folder.");
     pure public function state-loaded(slot: int, other-version: bool) -> string {
         return other-version
             ? @tr("State loaded from slot {}. Another version of Pinch64 saved it.", slot)

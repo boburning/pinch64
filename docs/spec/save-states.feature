@@ -142,6 +142,14 @@ Feature: Save and load the exact point of a game
       When I choose another game in "Switch games…"
       Then the open game stays open and the pause menu says why
 
+    @implemented @edge
+    Scenario: The open game's point can't be kept
+      Given the profile's "states" folder can't be written
+      And the open game has played for more than a minute
+      When I choose another game in "Switch games…"
+      Then Home says that it couldn't keep where the game ended
+      And the other game doesn't open
+
   Rule: Continue where you left off
 
     @implemented
@@ -166,7 +174,14 @@ Feature: Save and load the exact point of a game
     @implemented
     Scenario: Points are kept for the last eight games
       Given I ended nine different games without cheat files
+      When I open another game
       Then the points of the last eight are kept
+
+    @implemented @edge
+    Scenario: The point can't be kept
+      Given the profile's "states" folder can't be written
+      When I end this game after ten minutes of play
+      Then Home says that it couldn't keep where the game ended
 
   Rule: Quick keys don't act at the wrong time
 
