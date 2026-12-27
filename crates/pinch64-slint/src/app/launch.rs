@@ -124,6 +124,15 @@ impl GameOpen {
         }
     }
 
+    /// Whether this is a file the player just named, not a game that Pinch64
+    /// lists.
+    fn just_named(&self) -> bool {
+        match self {
+            Self::CommandLine | Self::Drop | Self::Picker(_) => true,
+            Self::Listed | Self::LeftOff(_) | Self::Beginning => false,
+        }
+    }
+
     /// Whether the game goes on where it ended last, if the player set that
     /// for games that open.
     fn may_resume(&self) -> bool {
@@ -210,8 +219,8 @@ fn is_any(path: &Path, kinds: &[&str]) -> bool {
     })
 }
 
-/// A folder. Only a name that no game has is looked up, so that a game on a
-/// slow drive holds up nothing here.
+/// A folder. This waits for the drive, so ask only about a path the player
+/// just named. A name that games have isn't looked up at all.
 pub(super) fn is_folder(path: &Path) -> bool {
     !is_any(path, &GAMES) && path.is_dir()
 }
@@ -239,14 +248,14 @@ pub(super) fn needs_game(path: &Path) -> bool {
 /// another kind, a save or a folder.
 fn not_a_game(ui: &AppWindow, path: &Path) -> Option<SharedString> {
     let text = ui.global::<PlayerMessages>();
+    if is_folder(path) {
+        return Some(text.get_folder_alone());
+    }
     if is_patch(path) {
         return Some(text.get_patch_alone());
     }
     if is_cheat_file(path) {
         return Some(text.get_cheats_alone());
-    }
-    if is_folder(path) {
-        return Some(text.get_folder_alone());
     }
     if is_any(path, &OTHER_PATCHES) {
         return Some(text.get_patch_kind());
@@ -487,6 +496,7 @@ impl Desktop {
             return false;
         }
         if add_on.is_none()
+            && source.just_named()
             && let Some(message) = not_a_game(ui, &path)
         {
             self.message = message;
@@ -802,7 +812,11 @@ fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
         assert_eq!(ui.get_screen().status, expected, "{name}");
         assert!(desktop.idle());
     }
+    // A game that is listed has played, whatever its name. The worker looks
+    // for it, because its drive may be gone.
+    assert!(desktop.open(&ui, games.join("game.srm"), None, GameOpen::Listed));
     drop(desktop);
+    until("the start fails", &|| app.borrow().idle());
     ui.hide().unwrap();
 }
 
