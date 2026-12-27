@@ -2,10 +2,12 @@
 
 //! 32-bit addressing with an upper half that doesn't extend bit 31.
 //!
-//! The expected results come from hardware-checked tests in nemu64-test
-//! 2084333b: `AddressErrorVsTlbMiss32`, `AddressUpperBitsWithTlbEntry32`,
-//! `Privilege32UpperBitsTlbMatch`, `Privilege32UserFaultFields` and
-//! `ExecuteTLBMappedNonCanonical32`.
+//! nemu64-test 2084333b measures loads in every mode, kernel stores, a
+//! kernel fetch and the user fault registers: `AddressErrorVsTlbMiss32`,
+//! `AddressUpperBitsWithTlbEntry32`, `Privilege32UpperBitsTlbMatch`,
+//! `Privilege32UserFaultFields` and `ExecuteTLBMappedNonCanonical32`.
+//! Stores in the other modes and the fault registers outside KSU=2 are
+//! inferred from those. The ERL stop marks an unmeasured case.
 
 use pinch64_core::{
     Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, TlbFault,
@@ -253,6 +255,35 @@ fn faults_describe_the_address_that_the_mode_uses() {
                 registers,
                 "{case}"
             );
+        }
+    }
+}
+
+#[test]
+fn exception_level_selects_the_kernel_address() {
+    // A user load misses, then the refill handler repeats it with EXL set.
+    let address = 0xffff_ffff_0040_2004;
+    for (entry, matches) in [
+        (0xc000_00ff_0040_2000, true),
+        (0x0000_0001_0040_2000, false),
+    ] {
+        let mut machine = enter(USER, CODE, entry, address, &[LW]);
+        for (index, byte) in LW.to_be_bytes().into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(index as u32), byte)
+                .unwrap();
+        }
+        assert_eq!(step_both(&mut machine).retired, 0);
+        assert_eq!(machine.observe_cpu().pc, VirtualAddress(REFILL));
+        assert_eq!(step_both(&mut machine).retired, u64::from(matches));
+        if matches {
+            assert_eq!(machine.observe_cpu().register(2), Some(0x1234_5678));
+        } else {
+            assert_eq!(machine.observe_cpu().pc, VirtualAddress(GENERAL));
+            assert_eq!(machine.run(step(4)).retired, 4);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(8), Some(address));
+            assert_eq!(cpu.register(9), Some(0xc000_00ff_0040_2000));
         }
     }
 }

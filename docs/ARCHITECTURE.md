@@ -521,6 +521,7 @@ and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a
 NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. Pinch64
 records the fault address's region and VPN2 in EntryHi and preserves ASID
 for every address error, including a failed 32-bit sign-extension check.
+Narrow user addresses [record their low word](#narrow-addresses) instead.
 TLB faults update EntryHi in both modes as specified. The
 [pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
 checks the tag with ASID zero.
@@ -534,9 +535,9 @@ An existing EXL preserves the earlier EPC and BD while the tag changes.
 Using the full tag across fetch, load and store errors is an inference
 from the two probes and [shared capture in ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp#L208-L236).
 The user-mode probes [below](#narrow-addresses) measure the tag after a
-misaligned address and after a failed sign-extension check. Its upper bits
-after a 32-bit kernel or supervisor address error still need a direct
-hardware check.
+misaligned address and after a failed sign-extension check. Changing the
+tag after a failed check in 32-bit kernel or supervisor mode is an
+inference from them, as are its upper bits after any address error there.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
@@ -1309,10 +1310,11 @@ XContext and EntryHi describe the low word. Other faults record the full
 address. The [upper-bit probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/address_error_exception/mod.rs),
 [privilege probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/privilege/mod.rs)
 and [kernel fetch probe](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/tlb/exceptions.rs)
-measure LW, SW and a kernel instruction fetch. Applying the same rules to
-other data accesses, CACHE and user and supervisor fetches is an inference,
-as are the kernel and supervisor fault registers. With ERL set, such an
-address stops as unsupported because nothing measures it.
+measure LW in every mode, and SW and an instruction fetch in kernel mode.
+They read the fault registers in user mode only. The same rules for other
+accesses, CACHE and the fault registers under KSU=3 are inferences, as are
+the full-address fault registers in kernel and supervisor mode. With ERL
+set, such an address stops as unsupported because nothing measures it.
 
 MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept

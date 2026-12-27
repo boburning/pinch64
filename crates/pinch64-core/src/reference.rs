@@ -2987,8 +2987,11 @@ impl Machine {
         }
         let layout = self.rdram_map();
         if !cached {
+            // With 32-bit addressing the TLB maps an address in XKPHYS.
+            let xkphys = address.0 >> 62 == 2
+                && self.cop0.as_ref().is_some_and(|cop0| cop0.address_mode().1);
             let direct_data_index =
-                operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+                operation == 1 && (address.direct_physical(true).is_some() || xkphys);
             let kseg1_instruction_cache =
                 matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
             // Match the physical tag through the direct uncached alias.
