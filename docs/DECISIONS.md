@@ -49,7 +49,7 @@ result; they are not an obligation to ship every candidate.
 | D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed | Preserve E17/E18 evidence. The December 20 E20 proof called for independently reusing components, running useful prepared-native gameplay, freezing for a different workload, then deciding adoption. By December 22 one candidate had failed its frozen transfer, and [a second had passed its own separately declared one with little gain from native code](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel); neither has passed the E20 checkpoints. The owner's decision recorded on December 23 closed those checkpoints as superseded, not as passed; [D33](#d33-delivery-boundaries) replaces them. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player alone also loads a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
-| D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
+| D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -581,8 +581,8 @@ Authorized from that date, as ordinary reviewed work in `main`:
 
 Still waiting, each for the result or decision named:
 
-- **Catalogue scope**, and with it a corpus-wide bring-up run and automatic preparation in the
-  player: the second round's result and its independent recompute.
+- **A corpus-wide bring-up run and automatic preparation in the player:** the
+  [December 27 scope](#december-27-catalogue-scope) and the evidence it names.
 - **Anything a player runs:** the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
   and the owner's D23 and D30 approval, which follows that gate. Exact stays the default.
 - **The kit format, Build in the app, a second renderer and an adopted recompilation stack:** their
@@ -590,6 +590,37 @@ Still waiting, each for the result or decision named:
 
 Publication, review of kit-only changes, beta scope and [D29](#d29-delivery-boundaries)'s goal
 statement are unchanged.
+
+### December 27: catalogue scope
+
+Phase A's second round ended on December 27, 2026, and an independent recompute checked it
+([result on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8123701359)). A2 passed on four of five new games, one of them with no decompilation.
+A4's median was about 7.5 agent session hours against a limit of 12. The fifth game cost more than
+the first, so A4's second clause missed a second time. By the proposal's
+[outcome table](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) that means
+a small, hand-picked catalogue.
+
+The owner accepted that result on December 27 with this reading:
+
+- **The catalogue starts small and hand-picked, and may grow.** Games are chosen by how cheaply
+  they can be brought up, each game's cost is logged as in the second round, and the catalogue
+  grows one game at a time. The second miss sets the starting scope. It is not a permanent limit.
+- **Cost is judged as a trend over more games.** The fifth-against-first comparison rested on two
+  unlike games and showed neither that cost falls with practice nor that it does not. From here the
+  measure is the proposal's phase B one: the median cost of the last ten games against the first
+  ten.
+- **No claim for the whole catalogue.** A corpus-wide bring-up run and automatic preparation in the
+  player wait until three things are shown on catalogue games: a route that reaches well past each
+  game's opening area passes, the cost trend above falls, and a native build shows a reliable
+  saving in thread CPU time. The second round's explorations mostly stayed in opening areas, and
+  its trials showed no reliable saving (interpreted over compiled, 0.98 to 1.15).
+- **The third keyed game's partial key is accepted for A1 in that round.** Its key gave addresses
+  for about a third of the map's starts without building the decompilation, and none of those was
+  absent. The clause is recorded as partly scored.
+
+Nothing else changes. The [December 26 authorizations](#december-26-committed-direction) stand, and
+anything a player runs still waits for the base runtime's gate and the owner's D23 and D30
+approval.
 
 ## Graphics portability
 
