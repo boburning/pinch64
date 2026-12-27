@@ -2,13 +2,13 @@
  "format": "pinch64-nemu64-baseline",
  "version": 2,
  "identity": {
-  "pinch64_sha256": "5584f12654eb69daa48b550bf223a2e2f59c5fbcc30e02f24838e3e4730d3eb1",
-  "pinch64_source": "5ebfa1cc80ecf56b21e16ed87942742a0a404a43",
+  "pinch64_sha256": "c5bcb78449ef3f8f26c55611774da0c6dc8d121a2059ce75492f0c12e0781c48",
+  "pinch64_source": "20d3cd8daa4e8a21c905bf235d7346dd4ea7f1a7",
   "source_provenance": "caller-supplied",
-  "nemu64_revision": "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c",
-  "nemu64_source_sha256": "18adb4bbdce67fe670b0877694cf1c8c3daf51f61fb58ba28fa666aff5bc206d",
-  "skip_patch_sha256": "f3d05d51554e3682bfd5bf5854035ca951ca26d84b7aee2577e1a1857705ae04",
-  "walker_sha256": "fdc282283818d1055bc05a4dc4503ae7eb0ae30646b597a8bbdf389d511f5505",
+  "nemu64_revision": "2084333b19399632d9f33a734b3c053392d60b65",
+  "nemu64_source_sha256": "f262353f872514ff8c0935821c5a54a3f57d7255e74b0e9793debd51b2292fa2",
+  "skip_patch_sha256": null,
+  "walker_sha256": "b7bce7c63b884db9cb66cf35a1fbcd944293ffac154a19db55bc77d325df169c",
   "options": {
    "fields": 6000,
    "render": true,
@@ -17,7 +17,7 @@
   "host": {
    "os": "Linux",
    "arch": "x86_64",
-   "release": "6.18.44-fc-v2771"
+   "release": "6.18.44-fc-v5796"
   },
   "environment_sha256": {
    "RUSTUP_HOME": "969e4357f60a9b07bade8c5ca4de6bda0ef14fcc3e92ea925785093439ae9a6a"
@@ -31,12 +31,12 @@
   },
   "renderer": "llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
   "execution": null,
-  "cartridge_sha256": "e13a05670c99f3f1f807ccac2bdb3210a99e38c31bbf79389bfc121ac942db54"
+  "cartridge_sha256": "bac83eb953d16f4906500738d0815ecd2f20f36b34089b54256006bb09bebde9"
  },
  "nemu64_test": {
   "repository": "https://github.com/thelemmy/nemu64-test",
-  "revision": "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c",
-  "skip_patch_sha256": "f3d05d51554e3682bfd5bf5854035ca951ca26d84b7aee2577e1a1857705ae04"
+  "revision": "2084333b19399632d9f33a734b3c053392d60b65",
+  "skip_patch_sha256": null
  },
  "command": [
   "pinch64",
@@ -53,7 +53,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 10.69s. Base: Failed 0 of 4637 tests (100% success rate)",
+ "summary": "Finished in 10.41s. Base: Failed 0 of 4742 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -101,6 +101,14 @@
   },
   {
    "name": "SW with address not sign extended",
+   "status": "pass"
+  },
+  {
+   "name": "Address error vs TLB miss (32 bit addressing, upper address bits)",
+   "status": "pass"
+  },
+  {
+   "name": "Mapped kuseg address with upper address bits set (32 bit addressing)",
    "status": "pass"
   },
   {
@@ -2538,6 +2546,14 @@
    "status": "pass"
   },
   {
+   "name": "Privilege: 32-bit upper address bits and TLB matching",
+   "status": "pass"
+  },
+  {
+   "name": "Privilege: 32-bit user fault address fields",
+   "status": "pass"
+  },
+  {
    "name": "Privilege: 64-bit instructions reserved in non-kernel mode",
    "status": "pass"
   },
@@ -2599,6 +2615,18 @@
   },
   {
    "name": "Reserved (31) (delay slot)",
+   "status": "pass"
+  },
+  {
+   "name": "ERET: Within delay slot of not-taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "ERET: Within delay slot of taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "ERET: Within delay slot of taken jump",
    "status": "pass"
   },
   {
@@ -2675,7 +2703,39 @@
    "status": "pass"
   },
   {
+   "name": "BEQ: Within delay slot of J",
+   "status": "pass"
+  },
+  {
    "name": "BEQ: Within delay slot of J, but not taken",
+   "status": "pass"
+  },
+  {
+   "name": "BEQL: Taken within delay slot of J",
+   "status": "pass"
+  },
+  {
+   "name": "BEQL: Not taken within delay slot of J",
+   "status": "pass"
+  },
+  {
+   "name": "BEQ: Taken within delay slot of taken BEQL",
+   "status": "pass"
+  },
+  {
+   "name": "BEQL: Taken within delay slot of taken BEQL",
+   "status": "pass"
+  },
+  {
+   "name": "BEQL: Not taken within delay slot of taken BEQL",
+   "status": "pass"
+  },
+  {
+   "name": "BEQ: Within delay slot of not-taken BEQL",
+   "status": "pass"
+  },
+  {
+   "name": "BEQ: Within delay slot of JR",
    "status": "pass"
   },
   {
@@ -2699,7 +2759,31 @@
    "status": "pass"
   },
   {
+   "name": "BGEZAL: Within delay slot of J",
+   "status": "pass"
+  },
+  {
+   "name": "BGEZAL: Within delay slot of BEQ",
+   "status": "pass"
+  },
+  {
    "name": "BGEZAL: Within delay slot of J, but not taken",
+   "status": "pass"
+  },
+  {
+   "name": "Syscall: In delay slot of inner jump in delay-slot cascade",
+   "status": "pass"
+  },
+  {
+   "name": "Break: In delay slot of inner jump in delay-slot cascade",
+   "status": "pass"
+  },
+  {
+   "name": "Syscall: In delay slot of inner jump in delay-slot cascade with taken BEQ",
+   "status": "pass"
+  },
+  {
+   "name": "Syscall: In delay slot of JAL in delay-slot cascade",
    "status": "pass"
   },
   {
@@ -2707,7 +2791,47 @@
    "status": "pass"
   },
   {
+   "name": "J: Within delay slot of J, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "J: Within delay slot of JAL, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "J: Within delay slot of taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "J: Within delay slot of not-taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "J: Within delay slot of taken branch-likely",
+   "status": "pass"
+  },
+  {
+   "name": "J: Within delay slot of not-taken branch-likely",
+   "status": "pass"
+  },
+  {
    "name": "JAL: Within delay slot of J",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of not-taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of taken branch-likely",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of not-taken branch-likely",
    "status": "pass"
   },
   {
@@ -2720,6 +2844,30 @@
   },
   {
    "name": "JR: Simple",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of not-taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of taken branch-likely",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of not-taken branch-likely",
+   "status": "pass"
+  },
+  {
+   "name": "J: Within delay slot of JR, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "J: Within delay slot of JALR, with distinguishable targets",
    "status": "pass"
   },
   {
@@ -2748,6 +2896,70 @@
   },
   {
    "name": "JALR: Within delay slot of JALR",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of not-taken branch",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of taken branch-likely",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of not-taken branch-likely",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of J, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of J, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of J, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of JAL, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of JAL, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of JAL, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of JR, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of JR, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of JR, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of JALR, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of JALR, with distinguishable targets",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Within delay slot of JALR, with distinguishable targets",
    "status": "pass"
   },
   {
@@ -2828,6 +3040,114 @@
   },
   {
    "name": "MI Repeat: Wrap2KiB",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: mode register and auto-clear",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SP DMEM write unaffected",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: cached writeback",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: RDRAM register write",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: cached writeback counts",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SWL",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SWR",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SDL",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SDR",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: cached writeback evictions",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: cached writeback invalidate ops",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: cached writeback high counts",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: cached writeback 2 KiB wrap",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: non-RDRAM writes unaffected",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: RDRAM register store widths",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SC success/failure",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: cached failed SC does not evict or consume",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SCD success/failure",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SWC1",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SDC1",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: uncached load unaffected",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: dcache fill unaffected",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: 2 KiB wrap SB",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: 2 KiB wrap SH",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: 2 KiB wrap SW",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: 2 KiB wrap SD counts",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: Set+Clear while disarmed",
    "status": "pass"
   },
   {
@@ -4040,6 +4360,10 @@
   },
   {
    "name": "TLB: Execute code mapped in 4k page",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Execute code at a 32-bit noncanonical address",
    "status": "pass"
   },
   {

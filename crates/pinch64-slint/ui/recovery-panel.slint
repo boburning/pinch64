@@ -118,7 +118,7 @@ export component RecoveryPanel inherits Rectangle {
             spacing: 8px;
             Line {
                 text: root.card ? @tr("Restore previous card?") : @tr("Replace cartridge save?");
-                font-size: 20px;
+                font-size: clamp(1.2rem, 20px, 30px);
                 font-weight: 700;
             }
             details := ScrollView {

@@ -9,6 +9,11 @@ import subprocess
 import uuid
 from pathlib import Path
 
+# The Cargo version is unchanged. The source and notice travel with the
+# Pinch64 commit, outside cargo vendor's registry archives.
+ZBUS = ("zbus", "5.19.0")
+ZBUS_SOURCE = "third_party/zbus-5.19.0"
+
 # Crates published without a license file whose upstream repository's
 # license, as packaged in the named crate, covers them: the Wasmtime repository
 # (Apache-2.0 WITH LLVM-exception) for parts of the Cranelift graph.
@@ -75,9 +80,11 @@ def run(cmd, cwd=None, env=None):
 
 def parse_tree(tree, packages):
     """Crates in `cargo tree --prefix none -f '{p}|{l}'` output, with their
-    license expression, package directory and whether they are workspace
-    members. `packages` is `cargo metadata`'s package list."""
+    license expression, package directory and whether they are path
+    dependencies. `metadata` checks the origins before this lookup."""
     by_id = {(p["name"], p["version"]): p for p in packages}
+    if len(by_id) != len(packages):
+        raise Failure("multiple sources for the same crate and version")
     found = {}
     for line in tree.splitlines():
         if "|" not in line:
@@ -107,12 +114,60 @@ def crates(source, env, target, package_args, packages):
 
 
 def metadata(source, env, *args):
+    """Classify path inputs before omitting Pinch64's own crates from notices.
+
+    Cargo gives local patches and first-party crates the same null source.
+    The optional research interpreter belongs to a separate workspace.
+    """
     meta = run(
         ["cargo", "metadata", "--locked", "--format-version", "1", *args],
         cwd=source,
         env=env,
     )
-    return json.loads(meta)["packages"]
+    graph = json.loads(meta)
+    root = source.resolve()
+    members = set(graph["workspace_members"])
+    research = {
+        "pinch64-hybrid": "research/pinch64-hybrid",
+        "pinch64-hybrid-machine": "research/pinch64-hybrid/machine",
+    }
+    for pkg in graph["packages"]:
+        if pkg["source"] is not None:
+            continue
+        name = pkg["name"]
+        manifest = Path(pkg["manifest_path"]).resolve()
+        if (name, pkg["version"]) == ZBUS:
+            if manifest != root / ZBUS_SOURCE / "Cargo.toml" or pkg["license"] != "MIT":
+                raise Failure("review the zbus patch source and license")
+        elif name in research:
+            if manifest != root / research[name] / "Cargo.toml":
+                raise Failure(f"unexpected source for {name}")
+        elif (
+            pkg["id"] not in members or not name.startswith("pinch64-")
+            or manifest != root / "crates" / name / "Cargo.toml"
+        ):
+            raise Failure(f"unreviewed local crate {name}")
+    return graph["packages"]
+
+
+def source_tree_sha256(directory):
+    """As in a release source receipt, hash ordered relative names and file digests."""
+    def files(path):
+        if path.is_symlink():
+            raise Failure(f"unexpected source link {path}")
+        if path.is_dir():
+            for entry in path.iterdir():
+                yield from files(entry)
+        elif path.is_file():
+            yield path.relative_to(directory).as_posix()
+        else:
+            raise Failure(f"unexpected source entry {path}")
+
+    digest = hashlib.sha256()
+    for name in sorted(files(directory)):
+        data = (directory / name).read_bytes()
+        digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+    return digest.hexdigest()
 
 
 def license_texts(directory):
@@ -141,7 +196,7 @@ def collect(source, env, module_commit, linked, notices, put, *, extra_texts=Non
     """Collect notices, including any package-specific license file selections."""
     missing = []
     for (name, version), (license_, directory, local) in linked:
-        if local:
+        if local and (name, version) != ZBUS:
             continue
         texts = license_texts(directory)
         texts.extend((extra_texts or {}).get(name, ()))
@@ -155,6 +210,8 @@ def collect(source, env, module_commit, linked, notices, put, *, extra_texts=Non
             ", ".join(f"`licenses/{name}-{version}/{t.name}`" for t in texts)
             or "none in crate"
         )
+        if local:
+            listed += f". See `{ZBUS_SOURCE}/PINCH64.md` in the source archive for the Pinch64 patch."
         notices.append(f"| {name} (Rust crate) | {version} | {license_} | {listed} |")
     written = {}
     for component in native_components(source, module_commit):
@@ -292,11 +349,25 @@ def cyclonedx(
 ):
     """A CycloneDX 1.5 SBOM of one packaged binary of type `kind`: the crates
     `linked` into it, the other components in `natives` (linked into it or,
-    for the player, deployed beside it) and the Rust standard library. The
-    bytes depend only on the arguments."""
+    for the player, deployed beside it) and the Rust standard library.
+    Hash the staged sources for the local patch instead of a registry archive."""
     components = []
-    for (crate, version), (license_, _, local) in linked:
+    for (crate, version), (license_, directory, local) in linked:
         if local:
+            if (crate, version) == ZBUS:
+                components.append({
+                    "type": "library",
+                    "bom-ref": f"patched:{crate}@{version}",
+                    "name": crate,
+                    "version": version,
+                    "description": f"Pinch64 backport with SHA-256 of the patched tree in {ZBUS_SOURCE}.",
+                    "hashes": [{"alg": "SHA-256", "content": source_tree_sha256(directory)}],
+                    "licenses": [{"expression": spdx_expression(license_)}],
+                    "externalReferences": [{
+                        "type": "vcs",
+                        "url": f"https://github.com/boburning/pinch64/tree/{commit}/{ZBUS_SOURCE}",
+                    }],
+                })
             continue
         purl = f"pkg:cargo/{crate}@{version.replace('+', '%2B')}"
         component = {

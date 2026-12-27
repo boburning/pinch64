@@ -153,7 +153,7 @@ jobs:
       - name: Check Rust formatting
         run: |
           cargo fmt --all -- --check
-          cargo fmt --manifest-path research/pinch64-hybrid/Cargo.toml -- --check
+          cargo fmt --manifest-path research/pinch64-hybrid/Cargo.toml --all -- --check
       - name: Check Cargo dependency policy
         shell: bash
         env:
@@ -168,9 +168,10 @@ jobs:
           printf '%s  %s\n' "$CARGO_DENY_LINUX_X64_SHA256" "$archive" | sha256sum --check --status
           tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" "$asset/cargo-deny"
           "$RUNNER_TEMP/$asset/cargo-deny" --locked check
-          # The excluded interpreter also has a small standalone lockfile.
+          python3 -I -B tools/ci/zbus_patch.py
+          # Include both members of the separate research workspace.
           "$RUNNER_TEMP/$asset/cargo-deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" \
-            --manifest-path research/pinch64-hybrid/Cargo.toml check
+            --manifest-path research/pinch64-hybrid/Cargo.toml --workspace check
 
   lint:
     name: Lint and libretro checks
@@ -220,7 +221,7 @@ jobs:
       - name: Lint the opt-in whole-function compiler and interpreters
         run: |
           cargo clippy --locked -p pinch64-headless --features hybrid --all-targets -- -D warnings
-          cargo clippy --locked --manifest-path research/pinch64-hybrid/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path research/pinch64-hybrid/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: Execute the opt-in native CPU path
         # The library and IPL3 integration target must each run tests.
@@ -283,6 +284,8 @@ jobs:
           cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid | tee "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cpu_tests::m0_matches_the_reference_after_every_word_and_as_one_burst ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cpu_tests::timing::m0_charges_the_same_time_across_request_cuts ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test kernel_tests::cached_store_reaches_the_burst_and_random_sees_the_branch_once ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test kernel_tests::cross_build_restore_cannot_mix_the_two_machines ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::reference::live_words_match_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::a_live_slot_survives_a_refused_word_and_imem_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test native::tests::a_transfer_at_the_split_keeps_its_slot ... ok' "$RUNNER_TEMP/hybrid.log"

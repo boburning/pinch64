@@ -3052,6 +3052,8 @@ fn the_keyboard_reaches_every_setting_on_home() {
         game_start: GameStart::Damaged,
         game_start_editable: true,
         volume: 100,
+        text_size: 100,
+        text_size_editable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -3077,6 +3079,7 @@ fn the_keyboard_reaches_every_setting_on_home() {
         // From the first row to Back, with the arrow key.
         for intent in [
             Intent::Volume,
+            Intent::TextSize,
             Intent::Background,
             Intent::ResumeGames,
             Intent::ReopenLast,
@@ -3134,6 +3137,8 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
         launch_editable: true,
         display_editable: true,
         volume: 100,
+        text_size: 100,
+        text_size_editable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -3149,7 +3154,7 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
     ] {
         ui.set_text_size(text);
         ui.window().set_size(LogicalSize::new(width, height));
-        for steps in [0, 5, 6, 7, 13] {
+        for steps in [0, 6, 7, 8, 14] {
             ui.set_screen(home.clone());
             ui.set_settings(SettingsView::default());
             draw(&ui);
@@ -3208,5 +3213,104 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
             keystroke(&ui, Key::Space);
             assert_eq!(requests.borrow().len(), 1, "after a problem, {case}");
         }
+    }
+}
+
+#[test]
+fn a_text_size_change_leaves_its_row_in_view() {
+    use crate::SettingsView;
+    testing_backend();
+    for home in [true, false] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.on_move_focus({
+            let ui = ui.as_weak();
+            move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+        });
+        let mut screen = Screen {
+            home,
+            paused: !home,
+            can_resume: !home,
+            // Text above the rows, which grows more than they do.
+            no_audio: !home,
+            volume: 100,
+            text_size: 100,
+            text_size_editable: true,
+            ..Default::default()
+        };
+        ui.set_screen(screen.clone());
+        ui.show().unwrap();
+        if home {
+            ui.set_settings(SettingsView {
+                showing: true,
+                return_focus: false,
+            });
+        } else {
+            ui.set_progress(ProgressView {
+                focus: Intent::TextSize,
+                ready: true,
+                ..Default::default()
+            });
+        }
+        draw(&ui);
+        draw(&ui);
+        if home {
+            keystroke(&ui, Key::DownArrow);
+            draw(&ui);
+        }
+        let panel = if home {
+            "SettingsPanel::scroll"
+        } else {
+            "SessionPanel::scroll"
+        };
+        for (desktop, chosen) in [
+            (12., 125),
+            (12., 150),
+            (12., 175),
+            (12., 200),
+            (28., 200),
+            (12., 100),
+        ] {
+            // The row waits while the choice is saved.
+            screen.text_size_editable = false;
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            screen.text_size_editable = true;
+            screen.text_size = chosen;
+            ui.on_desktop_text(move || desktop);
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            draw(&ui);
+            let size = ui.get_text_size();
+            let expected = if chosen == 100 {
+                0.
+            } else {
+                desktop * chosen as f32 / 100.
+            };
+            assert_eq!(size, expected);
+            let row = button(&ui, &format!("Text size · {chosen}%"));
+            let list = ElementHandle::find_by_element_id(&ui, panel)
+                .next()
+                .unwrap();
+            let y = row.absolute_position().y - list.absolute_position().y;
+            // A row that wraps can be taller than what is left for the list.
+            assert!(
+                (-1. ..=8.).contains(&y) && row.size().height > list.size().height - 8.
+                    || y >= -1. && y + row.size().height <= list.size().height + 1.,
+                "home {home}, {size}px: {y} and {} in {}",
+                row.size().height,
+                list.size().height
+            );
+            let asked = Rc::new(RefCell::new(None));
+            let seen = asked.clone();
+            ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+            keystroke(&ui, Key::Space);
+            assert_eq!(
+                asked.take(),
+                Some(Intent::TextSize),
+                "home {home}, {size}px"
+            );
+        }
+        ui.hide().unwrap();
     }
 }

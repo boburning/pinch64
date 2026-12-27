@@ -350,6 +350,19 @@ class Rebuild(TemporaryFiles):
                 with self.assertRaisesRegex(player.Failure, "passing result"):
                     player.test_candidate(self.root, env)
 
+    def test_required_cases_exist_in_the_sources(self):
+        # A renamed test otherwise fails only at the end of the Windows build.
+        crates = Path(__file__).resolve().parents[2] / "crates"
+        sources = "".join(
+            path.read_text(encoding="utf-8")
+            for crate in ("pinch64-player", "pinch64-slint")
+            for path in sorted((crates / crate / "src").rglob("*.rs"))
+        )
+        for case in player.TESTS:
+            with self.subTest(case=case):
+                name = case.rpartition("::")[2]
+                self.assertRegex(sources, rf"#\[test\]\n *fn {name}\(")
+
     def test_source_rebuild_uses_unpacked_sources_and_the_pinned_renderer(self):
         repo = self.root / "repo"
         self.write(repo / libretro.SUBMODULE / ".git")
@@ -644,8 +657,13 @@ class Notices(TemporaryFiles):
         self.assertEqual(components["SDL"]["hashes"][0]["content"], self.checksums["sdl3-src", "3.4.22"])
         self.assertIn("msvcp140.dll", components)
 
-    def test_linux_font_and_portal_have_their_own_notices(self):
+    def test_linux_font_portal_and_patched_zbus_have_their_own_notices(self):
         self.info["player"] = "bin/pinch64"
+        zbus = player.REPO / "third_party/zbus-5.19.0"
+        self.linked.extend(package_inputs.parse_tree("zbus v5.19.0|MIT", [{
+            "name": "zbus", "version": "5.19.0", "source": None,
+            "manifest_path": str(zbus / "Cargo.toml"),
+        }]))
         font = "src/title/Cantarell-Regular.ttf"
         self.crate("sctk-adwaita", "0.10.1", files=[font])
         self.crate("rfd", "0.18.0", files=["src/backend/xdg_desktop_portal/window_identifier/LICENSE"])
@@ -663,6 +681,23 @@ class Notices(TemporaryFiles):
         sbom = json.loads(files["SBOM.cdx.json"])
         font, = (item for item in sbom["components"] if item["name"] == "Cantarell Regular")
         self.assertEqual(font["hashes"][0]["content"], digest)
+        self.assertEqual(files["licenses/zbus-5.19.0/LICENSE"], (zbus / "LICENSE").read_bytes())
+        self.assertIn(b"third_party/zbus-5.19.0/PINCH64.md", files["THIRD_PARTY.md"])
+        patched, = (item for item in sbom["components"] if item["name"] == "zbus")
+        self.assertNotIn("purl", patched)
+        self.assertEqual(patched["licenses"], [{"expression": "MIT"}])
+        self.assertEqual(patched["bom-ref"], "patched:zbus@5.19.0")
+        self.assertIn(patched["bom-ref"], sbom["dependencies"][0]["dependsOn"])
+        self.assertIn(f"/{COMMIT}/third_party/zbus-5.19.0", patched["externalReferences"][0]["url"])
+        self.assertEqual(patched["hashes"], [{
+            "alg": "SHA-256", "content": package_inputs.source_tree_sha256(zbus),
+        }])
+
+    def test_zbus_from_the_registry_still_requires_an_archive_checksum(self):
+        self.crate("zbus", "5.19.0", "MIT", ["LICENSE"])
+        self.checksums.pop(("zbus", "5.19.0"))
+        with self.assertRaisesRegex(player.Failure, "Cargo.lock checksum for zbus"):
+            self.collect()
 
     def test_changed_licenses_and_incomplete_inputs_cannot_ship(self):
         self.crate("unreviewed", "1", "MIT")

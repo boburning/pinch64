@@ -433,7 +433,7 @@ export component RoomPanel inherits Frame {
             spacing: 10px;
             Line {
                 text: root.heading;
-                font-size: 20px;
+                font-size: clamp(1.2rem, 20px, 30px);
                 font-weight: 700;
             }
             // An older note must not push the question out of sight.
@@ -986,7 +986,7 @@ export component RoomMenu inherits Frame {
                     : root.room.paused ? @tr("Paused")
                     : root.room.more ? @tr("Playing together")
                     : @tr("Playing with another player");
-                font-size: 20px;
+                font-size: clamp(1.2rem, 20px, 30px);
                 font-weight: 700;
             }
             reason := Line {
@@ -1230,7 +1230,7 @@ export component RoomPicture inherits Frame {
             spacing: 10px;
             Line {
                 text: @tr("Picture");
-                font-size: 20px;
+                font-size: clamp(1.2rem, 20px, 30px);
                 font-weight: 700;
             }
             Line {
