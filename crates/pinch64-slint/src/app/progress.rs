@@ -33,6 +33,20 @@ impl Page {
     }
 }
 
+/// Where [`Page::Starting`] opens: the first of its rows that can change. The
+/// shared choices are in two files, and the open game has its own.
+pub(super) fn first_start_row(speed: bool, launch: bool, own: bool) -> Intent {
+    if speed {
+        Intent::Background
+    } else if launch {
+        Intent::ResumeGames
+    } else if own {
+        Intent::GameStart
+    } else {
+        Intent::Back
+    }
+}
+
 /// Local navigation never owns the guest, its save state or the outcome
 /// of an operation. A confirmation applies only to the observed paused point.
 pub(super) struct Progress {
@@ -428,8 +442,9 @@ impl Progress {
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
             Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
-            // A hotkey keeps focus on its row, and so does the row of a page, even beside a save problem the player already
-            // passed. Only a stopped game, which removes Resume, moves it.
+            // A hotkey keeps focus on its row, and so does the row of a page,
+            // even beside a save problem the player already passed. Only a
+            // stopped game, which removes Resume, moves it.
             Intent::QuickSave
             | Intent::QuickLoad
             | Intent::Picture
@@ -822,6 +837,18 @@ mod tests {
             let mut progress = Progress::default();
             assert!(!progress.open_settings(&view, display, speed, row));
             assert_eq!(progress.page, Page::Menu);
+        }
+    }
+
+    #[test]
+    fn the_page_about_starting_opens_on_the_first_usable_row() {
+        for (speed, launch, own, first) in [
+            (true, true, true, Intent::Background),
+            (false, true, true, Intent::ResumeGames),
+            (false, false, true, Intent::GameStart),
+            (false, false, false, Intent::Back),
+        ] {
+            assert_eq!(first_start_row(speed, launch, own), first);
         }
     }
 

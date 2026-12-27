@@ -990,6 +990,8 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
         ui.invoke_request(crate::Intent::Starting);
         ui.invoke_request(row);
     };
+    ui.invoke_request(crate::Intent::Starting);
+    assert_eq!(ui.get_progress().focus, crate::Intent::Background);
     press(crate::Intent::ResumeGames);
     until(&|app| app.row_saving.is_none());
     assert!(ui.get_screen().resumes);

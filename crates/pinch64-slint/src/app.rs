@@ -1207,16 +1207,12 @@ impl Desktop {
                 self.speed_readable,
                 intent,
             ),
-            Intent::Starting if self.view.phase == Phase::Paused => {
-                let first = if self.speed_readable {
-                    Intent::Background
-                } else if self.launch_readable {
-                    Intent::ResumeGames
-                } else if ui.get_screen().game_start_editable {
-                    Intent::GameStart
-                } else {
-                    Intent::Back
-                };
+            Intent::Starting if stopped && self.view.phase == Phase::Paused => {
+                let first = progress::first_start_row(
+                    self.speed_readable,
+                    self.launch_readable,
+                    ui.get_screen().game_start_editable,
+                );
                 self.progress.open_page(progress::Page::Starting, first);
                 true
             }

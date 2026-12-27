@@ -592,8 +592,8 @@ you held while away and press them again. If you paused before switching,
 the pause menu stays open. You also get the menu if gamepad 1 went missing
 with **Pause on disconnect** on, or if a memory card needs your attention.
 To let a game run beside other work, choose **Starting and pausing…** in the
-pause menu and set **In another window** to **Keep playing**. This is saved in the profile and applies to every
-game. Games over the network and frame advance don't pause this way.
+pause menu and set **In another window** to **Keep playing**. This is saved in
+the profile and applies to every game. Games over the network and frame advance don't pause this way.
 
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for
@@ -648,8 +648,8 @@ below, and **Starting and pausing…** the ones for another window, opening a ga
 and starting Pinch64. **Back to pause menu**, Escape or the gamepad's Back leaves
 a page.
 
-To go back after a mistake, first set **Rewind** there to **Last 30
-seconds**. From then on the player keeps the last 30 seconds of play in
+To go back after a mistake, first set **Rewind** under
+**Speed and rewind…** to **Last 30 seconds**. From then on the player keeps the last 30 seconds of play in
 memory, which takes up to about 400 MB and about 10 milliseconds every
 second, so it is off by default. Hold \` to go
 back: the picture steps back a second at a time, several times a second,
@@ -1329,8 +1329,8 @@ itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
 To have every game do this when it opens, set **When a game opens** under
-**Starting and pausing…** in the pause menu, or in **Settings…** on Home, to **Continue where you left off**. It is
-**Start from the beginning** by default. The choice is saved in the profile and
+**Starting and pausing…** in the pause menu, or in **Settings…** on Home, to
+**Continue where you left off**. It is **Start from the beginning** by default. The choice is saved in the profile and
 applies to games opened from Home, the games folder, a file chooser, a dropped
 file or the command line, also with a patch or cheats. **Open paused…**, **Open
 buffered…** and games with another player always start as before.
@@ -1341,8 +1341,8 @@ alone. It is **Like every game** by default. **Continue where you left off** and
 game, also with its cheats. A patched game has its own choice.
 
 If the game's own choice is damaged or from a newer version of Pinch64, the game
-opens like every game. That page of the pause menu says so, and the row resets it, so that you
-can choose again. The file stays in the profile folder under a name that ends in
+opens like every game. That page of the pause menu says so, and the row resets
+it, so that you can choose again. The file stays in the profile folder under a name that ends in
 `unusable`, with a number if there is an earlier one. A newer version doesn't
 look for it there either. If Pinch64 can't open the file at all, check the
 profile folder, then end the game and open it again.
@@ -1373,8 +1373,8 @@ paused…** or **Open buffered…**, or when a launcher started Pinch64 with
 `--exit-after-game`.
 
 To go on in your last game as soon as you start Pinch64, set **When Pinch64
-starts** in the pause menu or in **Settings…** on Home to **Continue in your
-last game**. It is **Show Home** by default. Pinch64 then does what **Continue**
+starts** under **Starting and pausing…** in the pause menu, or in **Settings…**
+on Home, to **Continue in your last game**. It is **Show Home** by default. Pinch64 then does what **Continue**
 beside the first recent game does, without your asking.
 
 - Home shows instead if that game has no such point, isn't where it was, or takes
