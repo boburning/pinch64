@@ -812,7 +812,8 @@ keyboard on controller 1 and keeps each Pak in its original port.
 Pinch64 remembers which of the gamepads comes first. When the same ones are
 connected again, on Home or at the next start, they are in that order. A gamepad
 that is connected alone is controller 1. After you swapped two different ones,
-the one you put second is controller 1 on Home while the other is disconnected.
+disconnecting the one on controller 1 on Home makes the other one controller 1
+until it returns.
 A gamepad that you connect during a game never takes the place of another one.
 Pinch64 can't tell two gamepads of the same kind apart, so it doesn't remember a
 swap of those. It doesn't remember one during a game with another player on
