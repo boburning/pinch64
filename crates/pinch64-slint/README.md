@@ -799,10 +799,15 @@ On Home, **Gamepads…** names each gamepad that Pinch64 found and its controlle
 also when you connect one while the page is open. Choose **Controller 1
 controls** and so on to change the buttons, dead zone and toggle or repeat
 buttons for every game. Controller 1 is there without a gamepad too, because its
-toggle and repeat buttons also apply to the keyboard. You can also set **Pause on disconnect** there. To move a
-gamepad, correct its stick's center or travel, or give one game its own buttons,
-open **Gamepads…** while paused. On
-either page, tilt the left stick to identify the pad. Moving it leaves the
+toggle and repeat buttons also apply to the keyboard. You can also set
+**Pause on disconnect** there. To correct a stick's center or travel, or give one
+game its own buttons, open **Gamepads…** while paused.
+
+To move a gamepad to another controller, choose **Select gamepad 2**, for
+example, and then where it goes: **Move to controller 1**, or **Swap with
+gamepad 1** if another one is there. This works on Home and while paused. On
+either page, tilt the left stick to identify the pad. Pinch64 doesn't remember
+the move for its next start. Moving a gamepad leaves the
 keyboard on controller 1 and keeps each Pak in its original port.
 
 Some controllers and adapters don't tell a program which button is which.
@@ -901,9 +906,9 @@ everybody presses, so choose the one with the best connection.
 [What differs with three or four computers](#three-or-four-computers) is below.
 
 The first gamepad belongs to controller 1. If the first player uses the
-keyboard and the second one the only gamepad, pause the game and choose
-**Gamepads…** to move it to controller 2. A gamepad that was disconnected is
-reconnected there too. Controls can't be edited during such a game.
+keyboard and the second one the only gamepad, choose **Gamepads…** on Home or
+while the game is paused to move it to controller 2. A gamepad that was
+disconnected during the game is reconnected there while it is paused. Controls can't be edited during such a game.
 
 The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.

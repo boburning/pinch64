@@ -120,6 +120,21 @@ fn assignment(
     (device.connected && destination).then_some(Action::Select)
 }
 
+/// What Home offers for each controller.
+fn home_rows(devices: &[GamepadDevice; PORTS], selected: Option<usize>) -> Vec<(Action, usize)> {
+    (0..PORTS)
+        .flat_map(|index| {
+            // Controller 1's toggles and repeats also apply to its keys.
+            let edit = (index == 0 || devices[index].connected).then_some(Action::Edit);
+            let assign = assignment(devices, index, selected, None);
+            [edit, assign]
+                .into_iter()
+                .flatten()
+                .map(move |action| (action, index))
+        })
+        .collect()
+}
+
 fn limits(action: Action, [dead, full]: [u8; 2]) -> Option<[u8; 2]> {
     match action {
         Action::DeadZone => Some([
@@ -308,7 +323,13 @@ impl Editor {
                 && now.revision == previous.revision
             {
                 if now != previous {
-                    if self.view.page != Page::Home
+                    // Home keeps a setup's result, but not a move's.
+                    let moving = self.selected.is_some()
+                        || matches!(
+                            self.view.status,
+                            Status::Moved | Status::Swapped | Status::Changed
+                        );
+                    if (self.view.page != Page::Home || moving)
                         && self.view.page != Page::Setup
                         && (now.assignments != previous.assignments
                             || now.missing != previous.missing
@@ -531,9 +552,10 @@ impl Editor {
         match ui.page {
             Page::Home => {
                 let devices = devices(player, now);
-                // Controller 1's toggles and repeats also apply to its keys.
-                for index in (0..PORTS).filter(|&index| index == 0 || devices[index].connected) {
-                    add(Action::Edit, index);
+                let rows = home_rows(&devices, self.selected);
+                ui.can_select = rows.iter().any(|&(action, _)| action == Action::Select);
+                for (action, index) in rows {
+                    add(action, index);
                 }
                 ui.devices = devices.into();
                 if !ui.layout_warning {
@@ -784,6 +806,7 @@ impl Editor {
         match cmd.action {
             Action::Back => self.back(player),
             Action::SetUp | Action::SetUpAgain => {
+                self.selected = None;
                 let started = if cmd.action == Action::SetUp {
                     // The row was drawn for the controllers known then.
                     observation.unknown_controllers == self.unknown
