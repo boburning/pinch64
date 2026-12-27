@@ -653,6 +653,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_held_read_accepts_a_fetch_that_waited_for_the_rdp() {
+        let read = |fetch_cost| DmemRead {
+            instruction: 0x8c00_0000,
+            fetch_cost,
+        };
+        for cost in [0, 44, 49, 50] {
+            assert!(read(cost).valid(), "{cost}");
+        }
+        assert!(!read(43).valid());
+        assert!(!read(51).valid());
+    }
+
+    #[test]
     fn no_data_line_service_exceeds_the_block_reservation() {
         let rows = [
             None,

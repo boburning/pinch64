@@ -28,8 +28,8 @@
 //! commands, patch 0060 of the study has 6.9 to 7.5 for a fill with its
 //! writeback), where in RDRAM the transfer lies, the writebacks of Create
 //! Dirty Exclusive and Hit Writeback I, Fill I, uncached CPU accesses, PI, SI
-//! and AI DMA, and the time that writebacks without a fill, uncached accesses
-//! and RSP DMA wait for the RDP.
+//! and AI DMA, and the time that Fill I, writebacks without a fill, uncached
+//! accesses and RSP DMA wait for the RDP.
 
 use super::{Dpc, freeze::Hold};
 
@@ -41,14 +41,16 @@ pub(crate) const INSTRUCTION_FILL: u32 = 10;
 pub(crate) const WRITE_BACK: u32 = 5;
 
 /// CPU ticks that a cache line fill waits for the RDP's work, and one more while
-/// the VI reads the picture. N64Research ac4def44 `hw/task_timing_v96_ntsc_001.txt`
-/// times fills at uneven intervals beside two game lists. In Count (2 ticks), a
-/// round takes 2.5 to 2.75 longer beside drawing with the VI off and 2.1 to 2.9
-/// beside other commands. With a game's VI both are 3.1 to 3.7. Of that, about
-/// 0.15 and 0.3 belong to the loop (the study's section on v96: its model, with
-/// a wait of 4 cycles, reads 2.14 to 2.31 and 2.29 to 2.55). Data fills,
-/// instruction fills and stores with a writeback agree within 0.7, so there is
-/// one value.
+/// the VI reads the picture. N64Research ac4def44 times fills at uneven
+/// intervals beside two game lists (`hw/task_timing_v96_ntsc_001.txt`). Its
+/// report puts the average wait of a data and an instruction fill, in CPU
+/// cycles, at:
+///
+/// - VI off: 4.8 and 4.6 beside drawing, 3.7 and 4.5 beside other commands;
+/// - the VI reading the picture: 5.95 and 5.95, 5.6 and 5.9.
+///
+/// A store with a writeback waits like a data fill. One value for all of them
+/// is up to 1.3 too high beside other commands with the VI off.
 const FILL_WAIT: u32 = 5;
 pub(crate) const MAX_FILL_WAIT: u32 = FILL_WAIT + 1;
 
@@ -497,13 +499,6 @@ mod tests {
         let end = finish(&mut dp);
         assert_eq!(drawing(&SCREEN).fill_wait(end - 1), FILL_WAIT);
         assert_eq!(dp.fill_wait(end), 0);
-        // The console with the VI off, in Count: the means over data fills on
-        // the same row and another, instruction fills and stores with a
-        // writeback, beside drawing and beside other commands. Taking the
-        // loop's part off leaves about the same.
-        for count in [2.64, 2.35] {
-            assert!((f64::from(FILL_WAIT) / 2.0 - count).abs() < 0.2);
-        }
     }
 
     #[test]
@@ -527,6 +522,11 @@ mod tests {
         dp.stage = OutputStage::Idle;
         assert_eq!(dp.contend(10 * LINE, DATA_FILL), 16);
         assert_eq!(dp.contend(100 * LINE, DATA_FILL), 22);
+        // Before, in and after the picture.
+        assert_eq!(
+            [10, 100, 258].map(|line| dp.fill_wait(line * LINE)),
+            [5, 6, 5]
+        );
         assert_eq!(dp.contend(100 * LINE, INSTRUCTION_FILL), 13);
         let owed = dp.owed();
         dp.contend_dma(100 * LINE, 0x157);
