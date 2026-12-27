@@ -4625,10 +4625,17 @@ these 64ths more:
 - [FEP1](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/graphics-scheduling.md#matched-rgba16-fill-pacing-across-scanout-modes),
   not used for the shares, has eight fills inside a picture. They take 17.1%
   longer than with the pixel type off, and 15.6% here.
-- The kind of draw matters on the console and not here. In v45, with mode 0
-  at 640 bytes, fills and opaque texture take 15% longer in a color image 320
-  pixels wide and 5% in one 640 wide. Depth and blended draws take 9 to 11%.
-  Opaque two-cycle triangles without depth lose 5% ([section on v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)).
+- Two-cycle triangles without depth, such as a sky, take 25/64 of the share in
+  modes 0 and 1. In v88 the 25 of one list lose 5.2% on the console (69,468 and
+  73,060 ticks), and 5 to 6% here inside a picture. The study's [section on
+  v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)
+  takes the same share. Nine of the 25 are not large and opaque, so small and
+  blended ones rest on less. One cycle was not measured alone and keeps the
+  whole share: with the smaller one, the study's drawing time for another game
+  falls from 0.3% above the console's to 1.7% below.
+- Otherwise the kind of draw matters on the console and not here. In v45, with
+  mode 0 at 640 bytes, fills and opaque texture take 15% longer in a color image
+  320 pixels wide and 5% in one 640 wide. Depth and blended draws take 9 to 11%.
   Draws that fail the depth test lose about a third of what passing ones do
   (`rdp_timing_005`, mode 2).
 - `rdp_timing_005` also has mode 2 at 640 bytes inside a picture. Most
