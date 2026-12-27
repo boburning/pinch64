@@ -523,8 +523,8 @@ by a separate decision), a second renderer (D07, D09), an adopted recompilation 
 for built games (D28, [D32](#d32-delivery-boundaries)), whether kit settings count as D29's shipped
 facts, and reuse of community codes, where the owner leans to re-deriving effects and not copying
 Project64's files and decides before any is shipped. Phases B to E of the proposal
-are not authorized here, apart from what the [December 26 amendment](#december-26-committed-direction)
-names.
+are not authorized here, apart from what the [December 26](#december-26-committed-direction) and
+[December 27](#december-27-catalogue-scope) amendments name.
 
 A paired run on a real GPU is a confirmation and not a gate. The proposal's order of graphics work
 before CPU work was provisional until the emulation thread's time was split on a hardware GPU. A
@@ -560,7 +560,8 @@ round had passed A1, A2 and A3. A4's median was met and its fifth-against-first 
 [treated as missed](https://github.com/boburning/pinch64/issues/1891#issuecomment-8093162808), so a
 second round was running. By the proposal's [outcome table](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test)
 A4 chooses between the factory at scale and a small, hand-picked catalogue. So phase A's remaining
-question is scope, and the second round answers it. The base runtime's gate and the D23 and D30
+question is scope, and the second round answers it. It did on December 27
+([scope](#december-27-catalogue-scope)). The base runtime's gate and the D23 and D30
 approval are separate and still open.
 
 Authorized from that date, as ordinary reviewed work in `main`:
@@ -593,34 +594,47 @@ statement are unchanged.
 
 ### December 27: catalogue scope
 
-Phase A's second round ended on December 27, 2026, and an independent recompute checked it
-([result on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8123701359)). A2 passed on four of five new games, one of them with no decompilation.
-A4's median was about 7.5 agent session hours against a limit of 12. The fifth game cost more than
-the first, so A4's second clause missed a second time. By the proposal's
-[outcome table](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) that means
-a small, hand-picked catalogue.
+Phase A's second round ended on December 27, 2026 ([result on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8123701359)). An independent
+recompute found no gated figure that differs from its source. It could not verify the session
+clocks, and A4 rests on those.
 
-The owner accepted that result on December 27 with this reading:
+Phase A has not passed. A4's median was met, at about 7.5 agent session hours against a limit of
+12. The fifth game cost more than the first, so A4's second clause missed a second time. A2 passed
+on four of five new games, one of them with no decompilation. The fifth passed only on a route
+whose marks were changed after a base-runtime run, which the guide does not allow, so it is not
+counted. A1's shares were met on all five games, and its absent-starts clause was shown on two of
+the three keyed games. A3 had one qualifying span where its gate needs two games, and that span is
+in the game with the changed route. The first round's A3 result stands. By the proposal's
+[outcome table](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) a second
+A4 miss means a small, hand-picked catalogue.
 
-- **The catalogue starts small and hand-picked, and may grow.** Games are chosen by how cheaply
-  they can be brought up, each game's cost is logged as in the second round, and the catalogue
-  grows one game at a time. The second miss sets the starting scope. It is not a permanent limit.
-- **Cost is judged as a trend over more games.** The fifth-against-first comparison rested on two
-  unlike games and showed neither that cost falls with practice nor that it does not. From here the
-  measure is the proposal's phase B one: the median cost of the last ten games against the first
-  ten.
-- **No claim for the whole catalogue.** A corpus-wide bring-up run and automatic preparation in the
-  player wait until three things are shown on catalogue games: a route that reaches well past each
-  game's opening area passes, the cost trend above falls, and a native build shows a reliable
-  saving in thread CPU time. The second round's explorations mostly stayed in opening areas, and
-  its trials showed no reliable saving (interpreted over compiled, 0.98 to 1.15).
-- **The third keyed game's partial key is accepted for A1 in that round.** Its key gave addresses
-  for about a third of the map's starts without building the decompilation, and none of those was
-  absent. The clause is recorded as partly scored.
+The owner accepted that result on December 27 and decided, as [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8124730762):
 
-Nothing else changes. The [December 26 authorizations](#december-26-committed-direction) stand, and
-anything a player runs still waits for the base runtime's gate and the owner's D23 and D30
-approval.
+- **Starting scope.** The table does not say whether that scope is permanent. The owner reads it
+  as the starting scope, which may grow. The gate and its miss are unchanged.
+- **Growth.** Further catalogue games are brought up one at a time, chosen by how cheaply they can
+  be brought up, with each game's cost logged as in the second round. This is headless research
+  under the same privacy rules. It does not start the rest of phase B.
+- **Cost measure.** The fifth-against-first clause compared only two games, and cost rose with
+  games that needed scripted play. From here cost is judged by phase B's measure: the median cost
+  of the last ten games against the first ten, counted from the second round's first game. No
+  trend is claimed before twenty games. Choosing cheap games first biases the trend downward, so
+  it is read with the order of choice stated. Phase B's rule still applies: if cost per game does
+  not fall, improve the guide and tools before adding games.
+- **No claim for the whole catalogue.** A corpus-wide bring-up run and automatic preparation in
+  the player wait until two things are shown on catalogue games: a route that reaches well past
+  each game's opening area passes, and a native build shows a real speed gain. The second round's
+  explorations and coverage scripts mostly stayed in opening areas. Its trials showed no reliable
+  saving in thread CPU time: interpreted over compiled was 0.98 to 1.15, where above 1 favours the
+  native build.
+- **The third keyed game's key clause stays partly scored.** Its key gave addresses for only about
+  a third of the map's starts, because the decompilation was not built. None of those was absent.
+  The clause is not shown for the rest of that map, so it is recorded as partly scored and not as
+  passed. The owner decided the scope with that known.
+
+Nothing else is authorized. The [December 26 authorizations](#december-26-committed-direction)
+stand, and anything a player runs still waits for the base runtime's gate and the owner's D23 and
+D30 approval.
 
 ## Graphics portability
 

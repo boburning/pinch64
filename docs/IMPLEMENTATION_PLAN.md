@@ -1074,14 +1074,15 @@ the delivery sequence. Closing the checkpoints does not remove
 [D30's](DECISIONS.md#d30-delivery-boundaries) conditions for adoption; its
 continuation proof and evidence rules still apply to any runtime that asks for
 it. Phases after phase A are not authorized, apart from what the December 26
-amendment below names; each needs phase A's result and its own decision.
+and [December 27](DECISIONS.md#december-27-catalogue-scope) amendments name; each needs phase A's result and its own decision.
 
 **December 26 amendment.** The owner made native builds the committed direction
 ([D33](DECISIONS.md#december-26-committed-direction), [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8105372913)).
 Two pieces of work start in `main` under #4: landing the research runtime as an
 opt-in headless mode, and attributing a native build's emulation-thread time
-before any speed work is chosen. Phase A's second round ended on December 27: the
-catalogue [starts small and hand-picked and may grow](DECISIONS.md#december-27-catalogue-scope). The player, its defaults and its timing still do not change.
+before any speed work is chosen. Phase A's second round ended on December 27. The
+catalogue [starts small and hand-picked and may grow](DECISIONS.md#december-27-catalogue-scope)
+one game at a time. The player, its defaults and its timing still do not change.
 The [runtime inventory](audits/2026-12-26-native-runtime-inventory.md) records
 which parts of both drafts to bring over for [#2127](https://github.com/boburning/pinch64/issues/2127)
 and the proposed order and checks for each slice.
