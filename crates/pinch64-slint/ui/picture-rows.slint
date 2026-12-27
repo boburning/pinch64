@@ -37,7 +37,7 @@ export component PictureRows inherits VerticalLayout {
             ? @tr("Pinch64 couldn’t open this game’s own picture settings, so it has the ones for every game and nothing here can change. Check the profile folder, then end the game and open it again.")
         : "";
     private property <string> note: root.screen.picture-scope == PictureScope.own-kept
-        ? @tr("This game keeps its own picture settings. Choose this row to use them again.") : root.problem;
+        ? @tr("This game keeps its own picture settings. Choose Picture settings to use them again.") : root.problem;
     spacing: 8px;
 
     MenuButton {

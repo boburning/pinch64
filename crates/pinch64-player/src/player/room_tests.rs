@@ -492,7 +492,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     assert!(
         DisplaySettings::load_game(&folder, digest)
             .unwrap()
-            .is_some_and(|game| game.in_use)
+            .is_some_and(|game| game.in_use && game.settings == next)
     );
 }
 
