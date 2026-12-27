@@ -4531,9 +4531,6 @@ and image read, all taken from the state at the command.
   extra cost. Modes range from 0.82, for opaque one-cycle triangles, to
   1.26. Opaque triangles in one cycle are therefore still charged too little,
   which their own strips do not explain.
-- In play, ten retail games show new pictures at the same rate with and
-  without the extra cost, within one picture in 327 fields. They wait for
-  the display, and the longer drawing still fits.
 - Accu64 [#1131](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#repeated-opaque-triangles)
   and [#1132](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#framebuffer-reads-and-z-traffic)
   are a second source of blended depth triangles. The model gives 17%
