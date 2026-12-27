@@ -944,8 +944,11 @@ export component RoomMenu inherits Frame {
         root.held = "";
     }
     // A failure shows above the rows, and is news again if it comes back.
-    private property <bool> failing: root.status != "";
-    changed failing => { if (self.failing) { scroll.content-y = 0px; } else { root.known = ""; } }
+    private property <string> failure: root.status;
+    changed failure => {
+        if (self.failure != "") { scroll.content-y = 0px; }
+        if (root.known != root.news) { root.known = ""; }
+    }
     Timer {
         interval: 200ms;
         running: root.news != root.known;

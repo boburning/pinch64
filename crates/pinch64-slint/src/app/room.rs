@@ -2900,7 +2900,14 @@ mod tests {
             rig.app.borrow_mut().told.0 = SharedString::default();
             stood.departed = departed;
             let room = Some(stood.clone());
-            rig.see(Phase::Paused, Pending::None, Problem::None, room);
+            rig.see(Phase::Paused, Pending::None, Problem::None, room.clone());
+            if departed.is_none() {
+                // Nor when a failure goes away for it.
+                settle();
+                rig.app.borrow_mut().message = "Not saved.".into();
+                rig.see(Phase::Paused, Pending::None, Problem::None, room);
+                assert!(rig.find("Not saved.").is_some());
+            }
             // The menu is there, and what it says by itself is said.
             settle();
             settle();
@@ -4053,7 +4060,15 @@ mod tests {
             .set_size(slint::LogicalSize::new(420., 400.));
         settle();
         let position = slint::LogicalPosition::new(210., 300.);
-        while guest.find("Text size · 100%").is_none() {
+        let shown = |label: &str| {
+            guest
+                .find(label)
+                .is_some_and(|row| row.absolute_position().y + row.size().height <= 400.)
+        };
+        for _ in 0..50 {
+            if shown("Text size · 100%") {
+                break;
+            }
             guest
                 .ui
                 .window()

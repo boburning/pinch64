@@ -1169,18 +1169,20 @@ export component AppWindow inherits Window {
                                     accessible-role: text;
                                     accessible-label: self.text;
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : FlexboxLayout {
-                                    flex-direction: root.width < 510px ? FlexboxLayoutDirection.column : Theme.row;
-                                    flex-wrap: no-wrap;
-                                    alignment: stretch;
-                                    spacing: root.height < 500px ? 8px : 14px;
-                                    // The layout itself allows for one line of normal text.
-                                    height: root.width < 510px ? open-game.height + game-setup.height + self.spacing
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : Rectangle {
+                                    // A flexible layout would allow for one line of normal text.
+                                    private property <bool> stacked: root.width < 510px;
+                                    private property <length> spacing: root.height < 500px ? 8px : 14px;
+                                    private property <length> column: self.stacked ? self.width : (self.width - self.spacing) / 2;
+                                    private property <bool> mirrored: !self.stacked && Theme.row == FlexboxLayoutDirection.row-reverse;
+                                    height: self.stacked ? open-game.height + self.spacing + game-setup.height
                                         : max(open-game.height, game-setup.height);
                                     open-game := WrappedButton {
+                                        x: parent.mirrored ? parent.width - self.width : 0px;
+                                        y: 0px;
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
-                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
+                                        width: parent.column;
                                         caption: @tr("Open game");
                                         // Focus lands here after a failed open or an ended
                                         // session, so carry that result for screen readers.
@@ -1208,9 +1210,11 @@ export component AppWindow inherits Window {
                                         clicked => { root.request(Intent.open-game); }
                                     }
                                     game-setup := WrappedButton {
+                                        x: parent.stacked || parent.mirrored ? 0px : parent.width - self.width;
+                                        y: parent.stacked ? open-game.height + parent.spacing : 0px;
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
-                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
+                                        width: parent.column;
                                         caption: @tr("Game setup…");
                                         enabled: !root.busy;
                                         init => { if (root.setup.return-focus) { self.focus(); } }
