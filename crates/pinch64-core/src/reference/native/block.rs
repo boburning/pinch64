@@ -1390,7 +1390,7 @@ struct Fill<'a> {
     pc: VirtualAddress,
     ram: Rdram<'a>,
     layout: RdramMap,
-    rdp: Option<&'a crate::dp::Dpc>,
+    rdp: Option<&'a mut crate::dp::Dpc>,
     // None when untimed: the line changes, but no clocks are owed.
     timing: Option<LineTiming<'a>>,
     // Stepping times an access from the tick before its word retires.
@@ -1599,7 +1599,7 @@ impl Memory<'_> {
         // victim's writeback could observe or change.
         if ri::in_register_aperture(line)
             || victim.is_some_and(|v| v.0 as usize >= fill.ram.data.len())
-            || Machine::data_fill_awaits_rdp(fill.rdp, fill.layout, line, victim)
+            || Machine::data_fill_awaits_rdp(fill.rdp.as_deref(), fill.layout, line, victim)
         {
             return None;
         }
@@ -1660,7 +1660,8 @@ impl Memory<'_> {
         // Identity RDRAM answers every line and victim in RAM.
         debug_assert!(!result.unanswered);
         let stall = fill.timing.as_mut().map_or(0, |timing| {
-            timing.stall(result.service, physical, access, now, false)
+            let rdp = fill.rdp.as_deref_mut();
+            timing.stall(result.service, physical, access, now, false, rdp)
         });
         fill.used += u64::from(stall);
         fill.last = Some((position, stall));

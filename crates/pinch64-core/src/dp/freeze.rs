@@ -119,7 +119,13 @@ impl Dpc {
 
     /// Whether every held edge still fits in guest time after `thaw`.
     pub(super) fn thaw_fits(&self, thaw: Thaw) -> bool {
-        let last = [
+        let last = self.last_edge();
+        last <= thaw.at || last.checked_add(thaw.delay).is_some()
+    }
+
+    /// The latest edge of the scheduled work.
+    pub(super) fn last_edge(&self) -> u64 {
+        [
             self.load_through,
             self.syncs.back().copied().unwrap_or(0),
             self.intake_free,
@@ -128,8 +134,7 @@ impl Dpc {
         ]
         .into_iter()
         .max()
-        .unwrap_or(0);
-        last <= thaw.at || last.checked_add(thaw.delay).is_some()
+        .unwrap_or(0)
     }
 
     /// Moves every edge after the hold point and releases the hold.
@@ -141,8 +146,8 @@ impl Dpc {
         for due in &mut self.syncs {
             *due = thaw.shift(*due);
         }
-        self.shift_cmd(thaw);
-        self.shift_tmem(thaw);
+        self.shift_cmd(|tick| thaw.shift(tick));
+        self.shift_tmem(|tick| thaw.shift(tick));
         self.hold = Hold::None;
     }
 

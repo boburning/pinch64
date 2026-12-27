@@ -1608,6 +1608,8 @@ fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
         0xadc0_0008,
         0xadc0_000c,
     ]);
+    // A cache fill can still delay one list's work past the last store.
+    words.extend([0; 8]);
     let finished = VirtualAddress(SEGMENT + 4 * words.len() as u64);
     words.push(0x0000_000d);
     let mut rom = production_ipl3_rom(&words);

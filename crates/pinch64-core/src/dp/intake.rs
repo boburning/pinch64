@@ -402,6 +402,14 @@ impl Dpc {
     }
 
     /// Forgets intakes that no longer change CURRENT at `now`.
+    /// Fetches that have not begun to arrive move with the commands they
+    /// wait for.
+    pub(super) fn shift_intakes(&mut self, delay: super::contention::Delay) {
+        for intake in &mut self.intakes {
+            intake.tick = delay.intake(intake.tick);
+        }
+    }
+
     pub(super) fn retire_intakes(&mut self, now: u64) {
         if self.intake_free <= self.work_now(now) {
             self.intake_used = 0;

@@ -94,6 +94,7 @@
 //! publishes. Guest observations stay in the same order.
 
 mod command;
+pub(crate) mod contention;
 mod fill;
 mod freeze;
 mod intake;
@@ -568,6 +569,8 @@ pub(crate) struct Dpc {
     publish_requested: bool,
     /// FREEZE's hold on work scheduled before it set.
     hold: freeze::Hold,
+    /// Time that other RDRAM traffic took from the work in progress.
+    debt: contention::Debt,
 }
 
 /// A device DMA transfer that may still access RDRAM: its physical start
@@ -882,8 +885,10 @@ impl Dpc {
         if thaw.is_some_and(|thaw| !self.thaw_fits(thaw)) {
             return false;
         }
+        // Held work owes no debt, so at most one of the two moves an edge.
+        let delay = self.delay(time.ticks());
         let shift = |tick| thaw.map_or(tick, |thaw| thaw.shift(tick));
-        let Some(plan) = self.plan(fetched, time, vi, shift(self.load_through)) else {
+        let Some(plan) = self.plan(fetched, time, vi, shift(self.delayed_end(delay))) else {
             return false;
         };
         let transfers = fetched
@@ -904,7 +909,7 @@ impl Dpc {
             time.ticks(),
             &plan,
             cursor.current,
-            shift(self.intake_free),
+            shift(delay.intake(self.intake_free)),
             added,
         ) else {
             return false;
@@ -1004,6 +1009,7 @@ impl Dpc {
         let freezes = freeze && !self.freeze;
         self.freeze = freeze;
         self.flush = flush;
+        self.settle(delay);
         if let Some(thaw) = thaw {
             self.apply_thaw(thaw);
         }
@@ -1214,7 +1220,10 @@ impl Dpc {
         let work = self.work_now(now.ticks());
         saved.retire_intakes(now.ticks());
         if saved.syncs.is_empty() {
-            saved.load_through = self.work_through(work).unwrap_or(0);
+            if self.work_through(work).is_none() {
+                saved.load_through = 0;
+                saved.clear_debt();
+            }
         }
         saved.retire_cmd(work);
         saved
@@ -1292,6 +1301,7 @@ impl Dpc {
             for due in &self.syncs {
                 hash.update(due.to_be_bytes());
             }
+            self.hash_debt(hash);
         }
         self.hash_cmd(hash, work);
         self.hash_intakes(hash, now.ticks());
@@ -1772,6 +1782,12 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         self.dp.as_mut().is_some_and(|dp| dp.refuse_dma(span))
     }
 
+    fn dma_started(&mut self, length: u32) {
+        if let Some(dp) = &mut self.dp {
+            dp.contend(self.time.ticks(), contention::sp_dma(length));
+        }
+    }
+
     fn output_pending(&self) -> bool {
         self.dp.as_ref().is_some_and(|dp| dp.output_pending())
     }
@@ -1834,6 +1850,10 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
 
     fn refuse_dma(&mut self, span: DmaSpan) -> bool {
         self.bus.refuse_dma(span)
+    }
+
+    fn dma_started(&mut self, length: u32) {
+        self.bus.dma_started(length);
     }
 
     fn output_pending(&self) -> bool {

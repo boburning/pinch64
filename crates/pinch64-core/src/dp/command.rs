@@ -94,10 +94,10 @@ impl Dpc {
         self.cmd.back().map_or(0, |busy| busy.fall)
     }
 
-    pub(super) fn shift_cmd(&mut self, thaw: super::freeze::Thaw) {
+    pub(super) fn shift_cmd(&mut self, shift: impl Fn(u64) -> u64) {
         for busy in &mut self.cmd {
-            busy.rise = thaw.shift(busy.rise);
-            busy.fall = thaw.shift(busy.fall);
+            busy.rise = shift(busy.rise);
+            busy.fall = shift(busy.fall);
         }
     }
 

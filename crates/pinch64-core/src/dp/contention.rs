@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What other RDRAM traffic costs the RDP work in progress.
+//!
+//! Nekokabu/N64Research ac4def44, `3_DK64_Desync`, NTSC with the VI off, in
+//! RCP clocks that a game list's end moves for each transfer beside it:
+//!
+//! - `hw/v42_ntsc_001.txt`, ten lists: a data cache fill 10.4 on average, an
+//!   instruction cache fill 6.4, a fill with a writeback 13.6, a 64-byte RSP
+//!   DMA 10 and a 512-byte one 72.
+//! - `hw/v57_ntsc_001.txt`, two lists: an RSP DMA of 168 bytes 26 to 29, of
+//!   344 bytes 45 to 49 and of 1,024 bytes 145 to 150.
+//!
+//! Model: a transfer that starts while command work is outstanding adds its
+//! cost to a debt. The debt moves the later edges when guest time reaches
+//! the next SyncFull, or at the next DPC write, whichever comes first. Until
+//! then STATUS, DPC_TMEM and DPC_CURRENT read the old schedule. DPC_CURRENT
+//! follows only at a DPC write, so CPU traffic cannot change what a local
+//! RSP lead reads ([`super::intake::CurrentView`]).
+//!
+//! Not modeled: the kind of command in work (a fill costs almost nothing
+//! beside loads and state commands), where in RDRAM the transfer lies, the
+//! VI, which raises these costs by a fifth to a half in v56, uncached CPU
+//! accesses, PI, SI and AI DMA, and the time the other side loses.
+
+use super::{Dpc, freeze::Hold};
+
+/// CPU ticks for one 16-byte data cache fill.
+pub(crate) const DATA_FILL: u32 = 16;
+/// CPU ticks for one 32-byte instruction cache fill.
+pub(crate) const INSTRUCTION_FILL: u32 = 10;
+/// CPU ticks for one 16-byte data cache writeback.
+pub(crate) const WRITE_BACK: u32 = 5;
+
+/// CPU ticks for an RSP DMA started with `length` in SP_RD_LEN or SP_WR_LEN.
+pub(crate) fn sp_dma(length: u32) -> u32 {
+    let beats = (length >> 3 & 0x1ff) + 1;
+    let rows = (length >> 12 & 0xff) + 1;
+    rows * (3 + 5 * beats / 3)
+}
+
+/// Ticks that later edges still have to move by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Debt {
+    /// Not yet in the command work's edges.
+    work: u32,
+    /// Not yet in DPC_CURRENT's.
+    intake: u32,
+}
+
+/// Edges at or after `from` move by the debt.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Delay {
+    from: u64,
+    debt: Debt,
+}
+
+impl Delay {
+    /// A command work edge after the delay. [`Dpc::delay`] has checked the
+    /// latest one.
+    fn work(self, tick: u64) -> u64 {
+        if tick >= self.from {
+            tick + u64::from(self.debt.work)
+        } else {
+            tick
+        }
+    }
+
+    pub(super) fn intake(self, tick: u64) -> u64 {
+        if tick >= self.from {
+            tick + u64::from(self.debt.intake)
+        } else {
+            tick
+        }
+    }
+}
+
+impl Dpc {
+    /// The end of the outstanding work, or zero.
+    pub(super) fn work_end(&self) -> u64 {
+        if self.load_through == 0 {
+            return 0;
+        }
+        self.load_through.saturating_add(self.debt.work.into())
+    }
+
+    /// Another master's transfer starts at `now` and takes `ticks` from the
+    /// work in progress. Returns what it took, for [`Self::refund`].
+    #[inline]
+    pub(crate) fn contend(&mut self, now: u64, ticks: u32) -> u32 {
+        if self.work_end() <= now || self.hold != Hold::None {
+            return 0;
+        }
+        self.add_debt(ticks)
+    }
+
+    fn add_debt(&mut self, ticks: u32) -> u32 {
+        // `intake` holds at least `work`.
+        let ticks = ticks.min(u32::MAX - self.debt.intake);
+        self.debt.work += ticks;
+        self.debt.intake += ticks;
+        ticks
+    }
+
+    /// Takes back a transfer whose instruction stops without an effect.
+    pub(crate) fn refund(&mut self, ticks: u32) {
+        self.debt.work -= ticks;
+        self.debt.intake -= ticks;
+    }
+
+    /// The delay that the debt makes from `now`, if work is outstanding and
+    /// every edge still fits in guest time.
+    pub(super) fn delay(&self, now: u64) -> Delay {
+        if self.debt == Debt::default()
+            || self.work_through(now).is_none()
+            || self
+                .last_edge()
+                .checked_add(self.debt.intake.into())
+                .is_none()
+        {
+            return Delay::default();
+        }
+        Delay {
+            from: now,
+            debt: self.debt,
+        }
+    }
+
+    /// The end of the work after `delay`.
+    pub(super) fn delayed_end(&self, delay: Delay) -> u64 {
+        self.load_through + u64::from(delay.debt.work)
+    }
+
+    /// Moves the command work's edges and leaves DPC_CURRENT's owed.
+    pub(super) fn delay_work(&mut self, delay: Delay) {
+        self.load_through = self.delayed_end(delay);
+        for due in &mut self.syncs {
+            *due = delay.work(*due);
+        }
+        self.shift_cmd(|tick| delay.work(tick));
+        self.shift_tmem(|tick| delay.work(tick));
+        self.debt.work = 0;
+    }
+
+    /// Moves every edge at a DPC write. Debt without work is void.
+    pub(super) fn settle(&mut self, delay: Delay) {
+        self.delay_work(delay);
+        self.intake_free = delay.intake(self.intake_free);
+        self.shift_intakes(delay);
+        self.debt = Debt::default();
+    }
+
+    pub(super) fn clear_debt(&mut self) {
+        self.debt = Debt::default();
+    }
+
+    /// Held work owes nothing, and what the work owes DPC_CURRENT owes too.
+    pub(super) fn valid_debt(&self) -> bool {
+        self.debt == Debt::default()
+            || (self.hold == Hold::None && self.debt.work <= self.debt.intake)
+    }
+
+    pub(super) fn hash_debt(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+        if self.debt != Debt::default() {
+            hash.update(b"DPCD\0");
+            hash.update(self.debt.work.to_be_bytes());
+            hash.update(self.debt.intake.to_be_bytes());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GuestTime;
+    use crate::dp::{OutputStage, RdpOutput, Submitter};
+
+    const COLOR_IMAGE: u64 = 0xff10_013f_0010_0000;
+    const FILL_CYCLE: u64 = 0xef30_0000_0000_0000;
+    const SCISSOR: u64 = 0xed00_0000_0050_03c0;
+    const FILL: u64 = 0xf64f_c3bc_0000_0000;
+    const SYNC_FULL: u64 = 0xe900_0000_0000_0000;
+    const SCREEN: [u64; 5] = [COLOR_IMAGE, FILL_CYCLE, SCISSOR, FILL, SYNC_FULL];
+
+    fn write(dp: &mut Dpc, register: u32, value: u32, tick: u64, list: &[u64]) {
+        let fetch = |at: u32, _| Some(list[at as usize / 8].to_be_bytes());
+        let time = GuestTime::from_ticks(tick);
+        assert!(dp.write(register, value, time, fetch, Submitter::Cpu.into(), None));
+        dp.stage = OutputStage::Idle;
+    }
+
+    /// `list` offered at tick 0.
+    fn drawing(list: &[u64]) -> Dpc {
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        write(&mut dp, 0, 0, 0, list);
+        write(&mut dp, 4, 8 * list.len() as u32, 0, list);
+        dp
+    }
+
+    /// The tick at which MI.DP rises.
+    fn finish(dp: &mut Dpc) -> u64 {
+        while let Some(due) = dp.next_due() {
+            dp.advance(GuestTime::from_ticks(due));
+            if dp.interrupt_pending() {
+                return due;
+            }
+        }
+        panic!("no SyncFull")
+    }
+
+    #[test]
+    fn transfers_cost_what_was_measured_beside_other_lists() {
+        // N64Research ac4def44 hw/v56, VI off, four lists of three games:
+        // means in RCP clocks. The costs come from v42 and v57.
+        for (ticks, clocks) in [
+            (DATA_FILL, 10.24),
+            (INSTRUCTION_FILL, 6.28),
+            (DATA_FILL + WRITE_BACK, 13.47),
+            (sp_dma(0x0a7), 27.92),
+            (sp_dma(0x157), 47.20),
+        ] {
+            let model = f64::from(ticks) / 1.5;
+            assert!((model / clocks - 1.0).abs() < 0.1, "{model} {clocks}");
+        }
+        // Two rows of 64 bytes cost what two transfers do.
+        assert_eq!(sp_dma(0x103f), 2 * sp_dma(0x3f));
+    }
+
+    #[test]
+    fn only_transfers_beside_the_work_delay_its_end() {
+        let quiet = finish(&mut drawing(&SCREEN));
+        let mut dp = drawing(&SCREEN);
+        let mut taken = 0;
+        for at in (0..2 * quiet).step_by(1_000) {
+            while dp.next_due().is_some_and(|due| due <= at) {
+                let due = dp.next_due().unwrap();
+                dp.advance(GuestTime::from_ticks(due));
+            }
+            taken += u64::from(dp.contend(at, DATA_FILL));
+            if dp.interrupt_pending() {
+                break;
+            }
+            // The edge moves only when time reaches it.
+            assert!(dp.next_due().unwrap() < quiet + taken + 1);
+        }
+        assert!(dp.interrupt_pending());
+        // One fill in each 1,000 ticks of a list that they lengthen.
+        let expected = (quiet + taken).div_ceil(1_000) * u64::from(DATA_FILL);
+        assert_eq!(taken, expected);
+        assert_eq!(dp.contend(3 * quiet, DATA_FILL), 0);
+        // The next list starts without what the first one owed.
+        write(&mut dp, 0, 0, 3 * quiet, &SCREEN);
+        write(&mut dp, 4, 40, 3 * quiet, &SCREEN);
+        dp.clear_interrupt();
+        assert_eq!(finish(&mut dp), 4 * quiet);
+    }
+
+    #[test]
+    fn debt_reaches_every_later_edge_once() {
+        // Two lists' worth: the first SyncFull settles, the second only
+        // moves by what the first took.
+        let list = [&SCREEN[..], &[FILL, SYNC_FULL]].concat();
+        let mut quiet = drawing(&list);
+        let edges = [finish(&mut quiet), {
+            quiet.clear_interrupt();
+            finish(&mut quiet)
+        }];
+        let mut dp = drawing(&list);
+        assert_eq!(dp.contend(100, DATA_FILL), DATA_FILL);
+        let first = finish(&mut dp);
+        assert_eq!(first, edges[0] + 16);
+        dp.clear_interrupt();
+        let saved = dp.clone();
+        assert_eq!(dp.contend(first + 1, WRITE_BACK), WRITE_BACK);
+        assert_eq!(finish(&mut dp), edges[1] + 21);
+        // A refund takes back only its own transfer.
+        let mut dp = saved;
+        dp.contend(first + 1, WRITE_BACK);
+        let taken = dp.contend(first + 2, INSTRUCTION_FILL);
+        dp.refund(taken);
+        assert_eq!(finish(&mut dp), edges[1] + 21);
+    }
+
+    #[test]
+    fn current_waits_for_a_dpc_write_to_show_the_delay() {
+        // The last 50 commands need a second and a third fetch.
+        let list = [&SCREEN[..4], &[FILL; 60], &[SYNC_FULL]].concat();
+        let quiet = drawing(&list);
+        let mut dp = drawing(&list);
+        let shows = |dp: &Dpc, from: u64| {
+            let before = dp.reported_current(from);
+            (from..).find(|&at| dp.reported_current(at) != before)
+        };
+        let next = shows(&quiet, 1_000).unwrap();
+        dp.contend(500, DATA_FILL);
+        assert_eq!(shows(&dp, 1_000), Some(next));
+        // Clear the pipe counter: no effect on the work.
+        write(&mut dp, 0x0c, 0x100, 1_000, &list);
+        assert_eq!(shows(&dp, 1_000), Some(next + 16));
+        assert_eq!(dp.next_due(), quiet.next_due().map(|due| due + 16));
+        assert!(dp.valid_completion(1_000));
+    }
+
+    #[test]
+    fn held_and_finished_work_owes_nothing() {
+        let mut dp = drawing(&SCREEN);
+        dp.contend(10, DATA_FILL);
+        write(&mut dp, 0x0c, 8, 100, &SCREEN); // set FREEZE
+        assert_eq!(dp.contend(200, DATA_FILL), 0);
+        write(&mut dp, 0x0c, 4, 300, &SCREEN);
+        let quiet = finish(&mut drawing(&SCREEN));
+        assert_eq!(finish(&mut dp), quiet + 200 + 16);
+        // An edge that no longer fits in guest time stays.
+        let mut dp = Dpc {
+            load_through: u64::MAX - 1,
+            pipe_open: true,
+            syncs: [u64::MAX - 1].into(),
+            ..Dpc::default()
+        };
+        dp.contend(1, DATA_FILL);
+        assert_eq!(finish(&mut dp), u64::MAX - 1);
+    }
+}

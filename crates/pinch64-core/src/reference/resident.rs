@@ -27,6 +27,8 @@ thread_local! {
 struct InstructionFill {
     line: crate::icache::InstructionLine,
     row: Option<crate::ri::DisplacedRow>,
+    /// Ticks that the fill took from the RDP.
+    contended: u32,
 }
 
 pub(super) struct Run {
@@ -429,13 +431,22 @@ impl Machine {
             .icache
             .get_or_insert_with(Box::default)
             .fill(address, physical, data);
-        *displaced = Some(InstructionFill { line, row });
+        *displaced = Some(InstructionFill {
+            line,
+            row,
+            contended: self.contend_rdp(crate::dp::contention::INSTRUCTION_FILL),
+        });
         true
     }
 
     #[cold]
     fn restore_instruction_fill(&mut self, address: VirtualAddress, fill: Option<InstructionFill>) {
-        let Some(InstructionFill { line, row }) = fill else {
+        let Some(InstructionFill {
+            line,
+            row,
+            contended,
+        }) = fill
+        else {
             return;
         };
         self.icache
@@ -445,6 +456,7 @@ impl Machine {
         if let Some(row) = row {
             self.ri.as_mut().expect("RI at fill").restore_read_row(row);
         }
+        self.refund_rdp(contended);
     }
 
     /// Keep ordinary fill service out of the hit path. Both the requested

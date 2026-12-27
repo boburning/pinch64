@@ -91,6 +91,8 @@ struct Fetch {
     word: u32,
     replaced_line: Option<InstructionLine>,
     displaced_row: Option<ri::DisplacedRow>,
+    /// Ticks that the fill took from the RDP.
+    contended: u32,
 }
 
 const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
@@ -697,6 +699,7 @@ impl Machine {
             if let Some(row) = fetch.displaced_row {
                 self.ri.as_mut().expect("RI at fetch").restore_read_row(row);
             }
+            self.refund_rdp(fetch.contended);
         }
         let flow = flow?;
         if matches!(flow, InstructionFlow::WaitForDmem) {
@@ -2980,6 +2983,7 @@ impl Machine {
     fn post_writeback(&mut self, layout: crate::ri::RdramMap) {
         if self.cpu_stall.is_some() && layout.is_identity(self.ram.len()) {
             self.stall_accrued += self.index_writeback.post(self.cpu.time.ticks());
+            self.contend_rdp(crate::dp::contention::WRITE_BACK);
         }
     }
 
@@ -3354,7 +3358,7 @@ impl Machine {
             return Ok(Fetch {
                 word,
                 displaced_row,
-                replaced_line: None,
+                ..Fetch::default()
             });
         }
         if let Some(word) = self
@@ -3393,7 +3397,22 @@ impl Machine {
             word,
             replaced_line: Some(previous),
             displaced_row,
+            contended: self.contend_rdp(crate::dp::contention::INSTRUCTION_FILL),
         })
+    }
+
+    /// A cache transfer at the current time takes `ticks` from the RDP's
+    /// work, if any is in progress. Returns what it took.
+    #[inline]
+    fn contend_rdp(&mut self, ticks: u32) -> u32 {
+        let now = self.cpu.time.ticks();
+        self.dp.as_mut().map_or(0, |dp| dp.contend(now, ticks))
+    }
+
+    fn refund_rdp(&mut self, ticks: u32) {
+        if let Some(dp) = self.dp.as_mut() {
+            dp.refund(ticks);
+        }
     }
 
     fn instruction_line_range(
@@ -3670,6 +3689,10 @@ impl Machine {
             self.publish_before_register_write(physical, value)?;
         }
         self.reschedule_devices();
+        let rsp_dma = self
+            .rsp
+            .as_ref()
+            .is_some_and(|rsp| rsp.requested_dma_span(physical, value).is_some());
         if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut()) {
             if ri.write_broadcast_delay(physical, value, mi.repeat_length()) {
                 mi.consume_repeat();
@@ -3688,6 +3711,9 @@ impl Machine {
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
             self.observe_sp_device_access();
+            if rsp_dma {
+                self.contend_rdp(crate::dp::contention::sp_dma(value));
+            }
             if posted {
                 self.sp_status_write.post(self.cpu.time.ticks());
             }
@@ -4725,6 +4751,7 @@ impl Machine {
                 access,
                 self.cpu.time.ticks(),
                 before_store,
+                self.dp.as_mut(),
             );
         }
         if repeating && let Some(ri) = self.ri.as_mut() {
@@ -5246,8 +5273,20 @@ impl LineTiming<'_> {
         access: Access,
         now: u64,
         before_store: bool,
+        rdp: Option<&mut crate::dp::Dpc>,
     ) -> u32 {
         use dcache::LineService;
+        if let Some(rdp) = rdp {
+            use crate::dp::contention::{DATA_FILL, WRITE_BACK};
+            let ticks = match service {
+                LineService::Hit | LineService::RegisterOrUnansweredFill => 0,
+                LineService::RdramFill { .. } => DATA_FILL,
+                LineService::DirtyRdramFill { .. } | LineService::WriteBackAndFill => {
+                    DATA_FILL + WRITE_BACK
+                }
+            };
+            rdp.contend(now, ticks);
+        }
         let stall = match service {
             LineService::Hit => 0,
             LineService::RdramFill { start, replacing } => {

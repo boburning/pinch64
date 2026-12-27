@@ -294,12 +294,16 @@ impl Dpc {
     /// Outstanding work that still delays later commands at `now`. A finite
     /// end at or before `now` no longer matters, whenever `advance` clears it.
     pub(super) fn work_through(&self, now: u64) -> Option<u64> {
-        self.work_pending(self.load_through, now)
-            .then_some(self.load_through)
+        let end = self.work_end();
+        self.work_pending(end, now).then_some(end)
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(now) || !self.valid_tmem() || !self.valid_cmd() || !self.valid_hold()
+        if !self.valid_intakes(now)
+            || !self.valid_tmem()
+            || !self.valid_cmd()
+            || !self.valid_hold()
+            || !self.valid_debt()
         {
             return false;
         }
@@ -336,6 +340,12 @@ impl Dpc {
             if due > work {
                 return;
             }
+            // What other traffic took from the work before this edge.
+            let delay = self.delay(due);
+            self.delay_work(delay);
+            if self.syncs.front() != Some(&due) {
+                continue;
+            }
             let now = rcp_counter_clock(GuestTime::from_ticks(due));
             let total = self.pipe_counter(now);
             self.syncs.pop_front();
@@ -347,6 +357,7 @@ impl Dpc {
         }
         if self.work_through(work).is_none() {
             self.load_through = 0;
+            self.clear_debt();
         }
     }
 }
