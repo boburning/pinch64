@@ -279,6 +279,20 @@ mod tests {
         }
     }
 
+    // On Windows dirs 7 sends preferences to Roaming. Saves and settings
+    // share the existing Local profile. Resolve the path without opening it.
+    #[cfg(windows)]
+    #[test]
+    fn the_default_profile_stays_in_local_app_data() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let start = Options::try_parse_from(["pinch64"])
+            .unwrap()
+            .resolve()
+            .unwrap();
+        assert!(!start.portable);
+        assert_eq!(start.profile, local.join("Pinch64"));
+    }
+
     #[test]
     fn profile_uses_the_existing_case_and_one_component() {
         let root = std::env::temp_dir();
