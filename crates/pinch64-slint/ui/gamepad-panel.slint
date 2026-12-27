@@ -350,7 +350,7 @@ export component GamepadPanel inherits Rectangle {
     }
 
     pure function help() -> string {
-        if (root.overview) {
+        if (root.overview || (root.page == GamepadPage.home && root.gamepads.selected >= 0)) {
             return root.gamepads.selected == 0
                 ? @tr("The keyboard stays on controller 1. Use it or the mouse for menus after moving this gamepad. Paks stay in place.")
                 : root.gamepads.selected >= 0
@@ -366,7 +366,9 @@ export component GamepadPanel inherits Rectangle {
         return root.page == GamepadPage.setup
             ? @tr("Skip what this controller doesn’t have. Use the keyboard or mouse to skip or cancel.")
             : root.page == GamepadPage.home
-            ? @tr("Pause during solo play if the gamepad on port 1 disconnects. To move a gamepad to another controller, pause an open game.")
+            ? (root.gamepads.can-select
+                ? @tr("Pause during solo play if the gamepad on port 1 disconnects. Select a gamepad to move it to another controller or swap it.")
+                : @tr("Pause during solo play if the gamepad on port 1 disconnects."))
             : root.page == GamepadPage.source && root.gamepads.binding >= root.actions.length
             ? @tr("Choose what to press while holding Back for {}. Choosing one that another shortcut uses swaps them. Without Back it stays a game control.", root.shortcuts[root.gamepads.binding - root.actions.length])
             : root.page == GamepadPage.source
