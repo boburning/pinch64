@@ -4670,10 +4670,14 @@ part below, 0.053.
 - Work that FREEZE holds and idle time take no cost.
 - While the VI reads the picture, a cache fill or writeback costs 22/64 more in
   VI anti-aliasing modes 0 and 1 and 9/64 more in mode 2, and an RSP DMA 16/64
-  and 6/64 more, in whole CPU ticks. In v56 the costs rise by 1.27 to 1.36 and
-  1.10 to 1.16, and by 1.19 to 1.28 and 1.07 to 1.14, over lists that also run
-  through the blanking. The pictures are those of the last DPC write that
-  brought commands, as for drawing (above).
+  and 6/64 more, in whole CPU ticks. In v56, over lists that also run through
+  the blanking, data fills and writebacks cost 1.27 to 1.36 times as much in
+  modes 0 and 1 and 1.10 to 1.16 times in mode 2, and RSP DMA 1.19 to 1.28 and
+  1.07 to 1.14 times. Instruction fills cost 1.33 to 1.38 and 1.10 to 1.14
+  times in
+  [v59](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v59_ntsc_001.txt).
+  The pictures are those of the last DPC write that brought commands, as for
+  drawing (above).
 - Against a [console
   log](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/bar_tasklog_hw_005_normal_frames.txt)
   of a game's intro that gives no number here, matched frame by frame, drawing
@@ -4684,13 +4688,14 @@ part below, 0.053.
   triangles take 4 to 11% too little and fill rectangles 39% too much. Texture
   loads agree.
 - Not included: the kind of command in work, where in RDRAM the transfer lies,
-  mode 3 and widths that v56 leaves out, instruction fills from the megabyte
-  that the VI reads (1.56 in v56), uncached CPU accesses (2.7 for a word store
-  in v42), CACHE Fill I, Hit Writeback I and Create Dirty Exclusive, PI, SI and
-  AI DMA, and the time that the CPU and the RSP lose to the RDP. With the VI
-  off and mostly loads and state commands in work, the study's patches 0059 and
-  0060 have 1.7 to 6.3 for a data fill, 1.7 to 7.1 for an instruction fill and
-  6.9 to 7.5 for a fill with its writeback.
+  mode 3 and widths that v56 leaves out, PAL's own factors, instruction fills
+  from the megabyte that the VI reads (1.57 times in modes 0 and 1 and 1.24 to
+  1.38 in mode 2, in v56), uncached CPU accesses (2.7 for a word store in v42),
+  CACHE Fill I, Hit Writeback I and Create Dirty Exclusive, PI, SI and AI DMA,
+  and the time that the CPU and the RSP lose to the RDP. With the VI off and
+  mostly loads and state commands in work, the study's patches 0059 and 0060
+  have 1.7 to 6.3 for a data fill, 1.7 to 7.1 for an instruction fill and 6.9
+  to 7.5 for a fill with its writeback.
 - The research runtime `research/pinch64-hybrid` counts its own cache fills and
   does not charge them.
 

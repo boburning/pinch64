@@ -479,18 +479,20 @@ mod tests {
         assert_eq!(dp.contend(10 * LINE, DATA_FILL), 16);
         assert_eq!(dp.contend(100 * LINE, DATA_FILL), 22);
         assert_eq!(dp.contend(100 * LINE, INSTRUCTION_FILL), 13);
+        let owed = dp.owed();
+        dp.contend_dma(100 * LINE, 0x157);
+        assert_eq!((sp_dma(0x157), dp.owed() - owed), (74, 93));
         assert_eq!(dp.contend(258 * LINE, DATA_FILL), 16);
         // The next field, also after a write without commands.
-        write(&mut dp, 0x0c, 0x40, 200 * LINE, &list);
-        let mut restored = dp.snapshot(GuestTime::from_ticks(200 * LINE));
-        assert!(restored.valid_completion(200 * LINE));
+        write(&mut dp, 0x0c, 0x40, 260 * LINE, &list);
+        let mut restored = dp.snapshot(GuestTime::from_ticks(260 * LINE));
+        assert!(restored.valid_completion(260 * LINE));
         for dp in [&mut dp, &mut restored] {
             assert_eq!(dp.contend((263 + 10) * LINE, DATA_FILL), 16);
             assert_eq!(dp.contend((263 + 100) * LINE, DATA_FILL), 22);
         }
         assert_eq!(dp.owed(), restored.owed());
-        // New work without a picture.
-        finish(&mut dp);
+        // New work without a picture, while the old is not yet cleared.
         write(&mut dp, 0, 0, 5_000 * LINE, &list);
         write(&mut dp, 4, end, 5_000 * LINE, &list);
         assert_eq!(dp.contend((19 * 263 + 100) * LINE, DATA_FILL), 16);

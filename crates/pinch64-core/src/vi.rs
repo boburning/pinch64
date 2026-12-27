@@ -124,6 +124,7 @@ impl PictureScan {
         i64::try_from(self.field).is_ok_and(|field| field > 0) && self.line <= 64 && self.dma <= 64
     }
 
+    /// Leaves out what only planned draws use.
     pub(crate) fn hash(&self, hash: &mut Sha256) {
         for value in [self.start, self.picture, self.field] {
             hash.update(value.to_be_bytes());
@@ -250,8 +251,8 @@ impl Vi {
             2 => 2,
             _ => wide / 8,
         };
-        // v56, 320x240 in mode 0 and 640 wide in mode 2. Not measured in mode
-        // 3 or for other widths.
+        // v56, and v59 for instruction fills, 320x240 in mode 0 and 640 wide
+        // in mode 2. Not measured in mode 3 or for other widths.
         let (line, dma) = match self.control >> 8 & 3 {
             0 | 1 => (22, 16),
             2 => (9, 6),
