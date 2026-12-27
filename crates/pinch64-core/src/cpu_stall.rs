@@ -127,7 +127,7 @@ impl GprRead {
 /// measures five, including one clock outside the faulting instruction.
 pub(crate) const EARLY_EXCEPTION: u32 = 5 - 1;
 
-/// JustFire reports six for overflow, taken traps and tested load faults.
+/// JustFire reports six for overflow, taken traps and faulting transfers.
 /// The opening Count read and call less the harness adjustment contribute one.
 pub(crate) const INTEGER_FAULT: u32 = 6 - 1;
 

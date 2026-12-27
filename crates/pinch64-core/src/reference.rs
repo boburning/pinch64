@@ -4568,8 +4568,8 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
-    // CACHE uses load translation too, but the load timing probes cover
-    // only actual data transfers. Keep fetch and CACHE on access_address.
+    // CACHE uses load translation too, but the timing probes cover only
+    // actual data transfers. Keep fetch and CACHE on access_address.
     fn transfer_address(
         &mut self,
         address: VirtualAddress,
@@ -4579,19 +4579,11 @@ impl Machine {
         self.access_address(address, width, access)
             .inspect_err(|exit| {
                 let timed = match exit {
-                    ExecutionExit::AddressError { .. } => {
-                        self.cop0.is_some() && !address.0.is_multiple_of(width as u64)
-                    }
-                    ExecutionExit::TlbFaultDelivered {
-                        fault: TlbFault::Miss,
-                        ..
-                    } => true,
+                    ExecutionExit::AddressError { .. } => self.cop0.is_some(),
+                    ExecutionExit::TlbFaultDelivered { fault, .. } => *fault == TlbFault::Miss,
                     _ => false,
                 };
-                if timed
-                    && access == Access::Load
-                    && let Some(stall) = self.cpu_stall.as_mut()
-                {
+                if timed && let Some(stall) = self.cpu_stall.as_mut() {
                     stall.pending = cpu_stall::INTEGER_FAULT;
                 }
             })

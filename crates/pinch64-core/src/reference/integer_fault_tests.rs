@@ -22,7 +22,17 @@ const LOAD_TLBL: ExecutionExit = ExecutionExit::TlbFaultDelivered {
     access: Access::Load,
     fault: TlbFault::Miss,
 };
-const TIMED: [(u32, ExecutionExit, u32, VirtualAddress, bool); 4] = [
+const KSEG0_GAP: VirtualAddress = VirtualAddress(0x8000_1000);
+const STORE_ADES: ExecutionExit = ExecutionExit::AddressErrorDelivered {
+    address: UNALIGNED,
+    access: Access::Store,
+};
+const STORE_TLBS: ExecutionExit = ExecutionExit::TlbFaultDelivered {
+    address: ZERO,
+    access: Access::Store,
+    fault: TlbFault::Miss,
+};
+const TIMED: [(u32, ExecutionExit, u32, VirtualAddress, bool); 9] = [
     (
         0x0022_1820,
         ExecutionExit::ArithmeticOverflowDelivered,
@@ -41,6 +51,29 @@ const TIMED: [(u32, ExecutionExit, u32, VirtualAddress, bool); 4] = [
     ),
     (0x8c83_0001, LOAD_ADEL, 4, GENERAL, false), // lw v1, 1(a0)
     (0x8003_0000, LOAD_TLBL, 2, REFILL, true),   // lb v1, 0(zero)
+    (0xac83_0001, STORE_ADES, 5, GENERAL, false), // sw v1, 1(a0)
+    (0xf483_0001, STORE_ADES, 5, GENERAL, true), // sdc1 f3, 1(a0)
+    (0xac03_0000, STORE_TLBS, 3, REFILL, false), // sw v1, 0(zero)
+    (
+        0x8ca3_0000, // lw v1, 0(a1), aligned but not a 32-bit address
+        ExecutionExit::AddressErrorDelivered {
+            address: KSEG0_GAP,
+            access: Access::Load,
+        },
+        4,
+        GENERAL,
+        false,
+    ),
+    (
+        0xaca3_0000, // sw v1, 0(a1)
+        ExecutionExit::AddressErrorDelivered {
+            address: KSEG0_GAP,
+            access: Access::Store,
+        },
+        5,
+        GENERAL,
+        false,
+    ),
 ];
 
 fn warm_line(machine: &mut Machine, pc: VirtualAddress, words: &[u32]) {
@@ -59,7 +92,7 @@ fn warm_line(machine: &mut Machine, pc: VirtualAddress, words: &[u32]) {
 
 fn seed(machine: &mut Machine) {
     machine.cpu.time = GuestTime::from_ticks(START);
-    machine.cpu.gpr[1..=4].copy_from_slice(&[0x7fff_ffff, 1, 42, DATA.0]);
+    machine.cpu.gpr[1..=5].copy_from_slice(&[0x7fff_ffff, 1, 42, DATA.0, KSEG0_GAP.0]);
     machine.cpu.gpr[8] = 0;
     let cop0 = machine.cop0.as_mut().unwrap();
     cop0.status = 0x2400_0000;
@@ -210,29 +243,8 @@ fn cartridge_software_and_primary_opcode_faults_wait_four_clocks() {
 }
 
 #[test]
-fn cartridge_store_and_instruction_fetch_faults_leave_entry_untimed() {
+fn cartridge_instruction_fetch_faults_leave_entry_untimed() {
     let controls = [
-        (
-            0xac83_0001,
-            ENTRY,
-            ExecutionExit::AddressErrorDelivered {
-                address: UNALIGNED,
-                access: Access::Store,
-            },
-            5,
-            GENERAL,
-        ), // sw v1, 1(a0)
-        (
-            0xac03_0000,
-            ENTRY,
-            ExecutionExit::TlbFaultDelivered {
-                address: ZERO,
-                access: Access::Store,
-                fault: TlbFault::Miss,
-            },
-            3,
-            REFILL,
-        ), // sw v1, 0(zero)
         (
             0,
             VirtualAddress(ENTRY.0 + 2),
@@ -262,6 +274,29 @@ fn cartridge_store_and_instruction_fetch_faults_leave_entry_untimed() {
         assert_eq!(machine.cpu_stall.unwrap().pending, 0);
         run_to(&mut machine, Machine::run, START + 1, 1);
         assert_eq!(machine.cpu.register(8), Some(START / 2));
+    }
+}
+
+#[test]
+fn cartridge_modification_and_invalid_faults_leave_entry_untimed() {
+    // No probe times these.
+    for (even, fault, code) in [
+        ((2 << 6) | 0x1a, TlbFault::Modification, 1), // valid, not writable
+        ((2 << 6) | 0x1c, TlbFault::Invalid, 3),
+    ] {
+        let mut machine = cartridge(&[0xac03_0000]); // sw v1, 0(zero)
+        let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+        for (register, value) in [(0, 0), (10, 0), (2, even), (3, 0x1e)] {
+            assert!(tlb.write_word(register, value));
+        }
+        assert!(tlb.execute(crate::tlb::TlbOperation::WriteIndexed));
+        let exit = ExecutionExit::TlbFaultDelivered {
+            address: ZERO,
+            access: Access::Store,
+            fault,
+        };
+        check_delivery(&mut machine, exit, code, GENERAL, ENTRY, false);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 0);
     }
 }
 

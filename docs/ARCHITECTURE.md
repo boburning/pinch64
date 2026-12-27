@@ -2661,16 +2661,21 @@ and generalization across register modes are inferred. Other transfer
 widths, operations and uncached producers retain their prior timing.
 This does not resolve cold triple spacing or scanout contention.
 
-On cartridge, integer overflow, taken trap instructions, misaligned loads
-and load TLB misses deliver synchronously without retiring. The first
+On cartridge, integer overflow, taken trap instructions, and data
+transfers with an address error or a TLB miss deliver synchronously
+without retiring. The first
 handler instruction waits five clocks. The pinned [JustFire cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L928-L1307)
 report six, including one clock from the harness as detailed below.
-The aligned loads at virtual address zero exercise translation with an
-empty TLB here. Count alone cannot distinguish a miss from an invalid
-entry on hardware. Apply the miss timing across addresses, including
-linked, merge and COP1 loads. This does not time invalid entries,
-protection faults, CACHE, stores, fetch or watchpoints. Warm probes
-do not establish a separate cold-fetch cost on faults.
+Later cases [measure the same six](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/mod.rs#L2323-L2457)
+for stores and for aligned addresses outside the 32-bit or 64-bit
+segments.
+The older loads at virtual address zero run with whatever the TLB holds, so
+Count alone cannot distinguish a miss from an invalid entry there. The later
+cases clear the TLB first. Apply the miss timing across addresses, including
+linked, merge and COP1 transfers. Store misses other than SW, SC and SCD
+faults, and address errors outside kernel mode are inferred. This does not
+time invalid entries, protection faults, CACHE, fetch or watchpoints. Warm
+probes do not establish a separate cold-fetch cost on faults.
 
 SYSCALL, BREAK and reserved primary opcodes 0x1c–0x1f wait four clocks.
 This extends the [0x1c measurement](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1309-L1317)
