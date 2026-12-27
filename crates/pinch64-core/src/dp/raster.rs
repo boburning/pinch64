@@ -37,7 +37,7 @@ const COPY: Row = (320, 13);
 /// game triangles leave no room for a fixed cost beside it. 32-bit color was
 /// not measured. Compare alone has its own cost only where it was: in two
 /// cycles with image read. There 8 and 0 favor triangles that pass the depth
-/// test. All the v51 parts, failing ones included, would fit about 0 and -5.
+/// test. All the v51 parts, failing ones included, would fit 0 to -2 and -6 to -7.
 const TRIANGLE_LINE: [[[u64; 2]; 3]; 2] = [
     [[0, 12 * 24], [12 * 24, 6 * 24], [12 * 24, 6 * 24]],
     [[0, 12 * 24], [8 * 24, 0], [8 * 24, 8 * 24]],
@@ -356,7 +356,7 @@ mod tests {
         }
         // N64Research rdp_timing v36, `bar_shear8` less `bar_base`: RCP
         // clocks a triangle of that shape, 4 and 13 pixels wide. At 32 and
-        // 64 pixels the added pixels cost the console a third less.
+        // 64 pixels the console charges a third less than the model.
         for (width, clocks) in [(4, 843.7 - 708.9), (13, 1_057.7 - 932.7)] {
             let added = cost(sheared(8, width, 8)) - cost(upright(8, width, 0));
             let measured = clocks * 1.5;
@@ -426,7 +426,7 @@ mod tests {
             (0x30, 5, 2, 291, 11),
             (0x50, 6, 2, 362, 11),
             (0x50, 5, 2, 298, 11),
-            (0x70, 4, 1, 222, 34),
+            (0x70, 4, 1, 222, 25),
         ] {
             let modes = [OPAQUE[0] | 1 << 20, other];
             let ticks = extra_ticks(&upright(rows, width, 0), RGBA16, modes, SCREEN);

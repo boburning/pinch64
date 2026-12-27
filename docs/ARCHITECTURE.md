@@ -4540,15 +4540,15 @@ and image read, all taken from the state at the command.
 
   The 53 groups of v89 that mostly pass the depth test go from 0.91 to 0.96
   and the 20 that mostly fail it from 1.07 to 1.15. Single groups range from
-  0.71 to 1.48. The extras of 8 and 0 clocks for both favor triangles that
+  0.70 to 1.63. The extras of 8 and 0 clocks for both favor triangles that
   pass: a least squares fit over all the v51 parts below, failing ones
-  included, gives about 0 and -5.
+  included, gives about 0 to -2 and -6 to -7.
   Two cycles with image read alone have only triangles of three lines
   ([v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt)), now 0.89 to 0.98. Opaque triangles in one cycle get no extra
   and stay at 0.86 in that frame and 0.73 to 0.89 as strips.
 - The console also takes a fixed time for each triangle in the strips, but
   adding one makes the smallest game triangles too long.
-- Seven frames of one game were checked whole, VI off
+- Seven of the eight frames of one game were checked whole, VI off
   ([v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt)). Their
   triangles, all in two cycles, take 0.94 to 1.04 of the console's time, net
   of the No_Ops, and took 0.89 to 0.98 with widths from the middle of the
@@ -4556,11 +4556,11 @@ and image read, all taken from the state at the command.
   measured a twelfth of the triangles at a time
   ([v51](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v51_ntsc_001.txt)),
   which helped choose the extras. Of the 36 parts 22 are within 10%. The rest
-  go from 0.79 to 1.45. Those over 1.10 are mostly small triangles, or have
+  go from 0.76 to 1.44. Those over 1.10 are mostly small triangles, or have
   many that fail the depth test.
 - Single triangles at random places cost more than those of games. Blended
   depth triangles up to 8 pixels wide that pass (v22) take 0.68 to 0.92 of
-  the console's time at 2 to 16 lines and 0.57 to 0.63 at one line. Upright,
+  the console's time at 2 to 16 lines and 0.57 to 0.64 at one line. Upright,
   slanted and pointed ones 4 and 12 pixels wide
   ([v23](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v23_ntsc_002.txt)) take 0.88 to 0.95. Those 24 to 64
   pixels wide in v22 are at 0.78 to 1.25. With depth alone, v22's triangles up
