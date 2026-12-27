@@ -140,7 +140,7 @@ pub struct Desktop {
     /// A quick save or load in progress.
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
-    notice: Option<(SharedString, Instant)>,
+    notice: Option<quick::Notice>,
     /// The player's first game started and has not said its keys yet.
     first_keys: bool,
     /// The player was told why games run slowly without a graphics card.
@@ -1155,9 +1155,7 @@ impl Desktop {
             && self.view.pending == Pending::None;
         if stopped && (intent == Intent::Progress || self.progress.page == progress::Page::Progress)
         {
-            // The page names the current slot and its result. Retire any
-            // old hotkey notice before observing a possible new write failure.
-            self.told.0 = SharedString::default();
+            self.retire_slot_notice();
             self.progress.save = if intent == Intent::Back && self.progress.asks(Question::Replace)
             {
                 progress::SaveFeedback::Canceled
