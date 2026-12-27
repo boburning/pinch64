@@ -415,7 +415,7 @@ its state.
 after any patch, and from the game's cheats folder if it was played with cheats.
 
 `Action::End` ends a game only once that point is written, if the game leaves
-one. After a failed write the game stays paused and `unkept_ends` counts it.
+one. After a failed write the game stays open, paused, and `unkept_ends` counts it.
 `lose_place` then ends it anyway. After `Action::Return`, Home reports a point
 that couldn't be written.
 

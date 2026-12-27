@@ -796,9 +796,11 @@ pub enum Action {
     },
     /// End the game like [`Action::Return`], but only once the point where it
     /// ends is written, if it leaves one. Otherwise it stays open, and
-    /// [`Observation::unkept_ends`] counts that.
+    /// [`Observation::unkept_ends`] counts that. An end refused in play
+    /// pauses the game.
     End {
         /// Also without that point. The player knows, so Home doesn't say it.
+        /// Only for a paused or stopped game.
         lose_place: bool,
     },
     CopySaves {

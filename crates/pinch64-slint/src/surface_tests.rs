@@ -2076,7 +2076,7 @@ fn card_confirmation() {
         }
         button(&ui, approve).invoke_accessible_default_action();
         page.ready = true;
-        ui.set_progress(page);
+        ui.set_progress(page.clone());
         app::menu::navigate(
             &ui,
             Phase::Paused,
@@ -2087,6 +2087,15 @@ fn card_confirmation() {
         assert!(approvals.borrow().is_empty());
         button(&ui, approve).invoke_accessible_default_action();
         assert_eq!(approvals.take(), [key]);
+        // Asked again before a frame was drawn, the same button remains.
+        let again = button(&ui, approve);
+        page.question = Question::None;
+        ui.set_progress(page.clone());
+        page.question = Question::Card;
+        page.key = "9007199254741000".into();
+        ui.set_progress(page.clone());
+        again.invoke_accessible_default_action();
+        assert_eq!(approvals.take(), [page.key.to_string()]);
     }
     ui.hide().unwrap();
 }

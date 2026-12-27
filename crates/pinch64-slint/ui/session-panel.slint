@@ -662,8 +662,6 @@ export component SessionPanel inherits FocusScope {
             clicked => { root.request(Intent.back); }
         }
         if root.asking : WrappedButton {
-            property <string> review-key;
-            init => { self.review-key = root.progress.key; }
             caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
                 : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
                 : root.progress.question == Question.end ? @tr("End session")
@@ -678,7 +676,7 @@ export component SessionPanel inherits FocusScope {
             description: root.warning;
             horizontal-stretch: 1;
             revision: root.progress.key;
-            clicked => { root.confirm(self.review-key); }
+            clicked => { root.confirm(root.progress.key); }
         }
     }
 }
