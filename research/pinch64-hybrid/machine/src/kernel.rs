@@ -74,9 +74,10 @@ fn publish(m: &mut Machine) -> bool {
             repeat: None,
         };
         for index in indices {
-            let unanswered =
+            // This hand-off takes no guest time.
+            let written =
                 cache.index_write_back_invalidate(index, PhysicalAddress(0), &mut ram, layout);
-            assert_eq!(unanswered, Some(false));
+            assert!(matches!(written, Some((_, false))));
         }
     }
     m.icache = None;
