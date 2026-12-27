@@ -372,6 +372,27 @@ class Changes(unittest.TestCase):
         self.assertIn("Correct the AppImage filename example", summary)
         self.assertNotIn("Details.", summary)
 
+    def test_upgrade_warning_does_not_depend_on_change_notes(self):
+        cases = [CHANGES,
+                 {**CHANGES, "previous_commit": A, "commits": []},
+                 {**CHANGES, "previous": None, "previous_commit": None}]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                text = release.notes(TAG, A, "1.19.1", changes)
+                intro = text.split("### What changed", 1)[0]
+                for advice in ("Save in the game before updating",
+                               "Save states from other previews, including the immediately preceding one, may not load",
+                               "ordinary in-game saves",
+                               "emulator stopped", "old player or core",
+                               "entire profile", "RetroArch save and state folders",
+                               "try the update on a copy"):
+                    self.assertIn(advice, intro)
+                self.assertNotIn("cannot load", intro)
+        cutoff = {**CHANGES, "commits": [{"sha": A, "message":
+                  "Document the cutoff\n\nRelease-note: Save states from Preview 17 and earlier cannot load."}]}
+        self.assertIn("Save states from Preview 17 and earlier cannot load.",
+                      release.notes(TAG, A, "1.19.1", cutoff))
+
     def test_missing_duplicate_or_wrong_revision_changes_fail(self):
         for changes in ({**CHANGES, "commits": []},
                         {**CHANGES, "commits": CHANGES["commits"] * 2},
@@ -527,6 +548,7 @@ class Assemble(unittest.TestCase):
     def test_download_hierarchy_and_changes_are_version_bound(self):
         self.assemble()
         text = (self.out / "release/NOTES.md").read_text()
+        self.assertLess(text.index("**Before upgrading:**"), text.index("### What changed"))
         self.assertLess(text.index("### What changed"), text.index("### Get Pinch64"))
         primary = text.split("| To play on | Download |", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(primary.count("/releases/download/"), 2)

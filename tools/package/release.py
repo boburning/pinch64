@@ -545,7 +545,9 @@ def notes(tag, commit, slint, changes):
     summary, expanded = change_notes(changes)
     return f"""**Pinch64 {v} — Preview**
 
-Preview build from `main`, qualified by the automated [release checks]({REPOSITORY}/blob/{commit}/docs/DEVELOPMENT.md#preview-releases). Expect bugs and missing features. Back up your saves before upgrading.
+Preview build from `main`, qualified by the automated [release checks]({REPOSITORY}/blob/{commit}/docs/DEVELOPMENT.md#preview-releases). Expect bugs and missing features.
+
+**Before upgrading:** Save in the game before updating. Save states from other previews, including the immediately preceding one, may not load. They are separate from ordinary in-game saves. With the emulator stopped, keep your old player or core, back up your entire profile (and RetroArch save and state folders if you use that frontend), and try the update on a copy.
 
 ### What changed
 
@@ -562,7 +564,7 @@ Preview build from `main`, qualified by the automated [release checks]({REPOSITO
 - **Linux AppImage:** allow it to run as a program in its file properties and double-click it, or run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
 - **Linux without FUSE:** download {get(f"Pinch64-{v}-Linux-x64.tar.gz")}, extract it and run `./bin/pinch64`. It contains the same player. The runtime source download is for rebuilding, not a FUSE installation package.
 
-You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. If you already use an older version, back up your profile first. Earlier Linux instructions and guides started with `--profile "$HOME/Pinch64 test"`: keep that option to go on with the saves in that folder. To try this version separately, use `--profile` with a new folder. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) has a quick start and covers host requirements, controls, saves, display troubleshooting and known limits. Windows may [warn you]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md#if-windows-warns-you) the first time you start a new preview.
+You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. Earlier Linux instructions and guides started with `--profile "$HOME/Pinch64 test"`: keep that option to go on with the saves in that folder. To try this version separately, use `--profile` with a new folder. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) has a quick start and covers host requirements, controls, saves, display troubleshooting and known limits. Windows may [warn you]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md#if-windows-warns-you) the first time you start a new preview.
 
 ### Using RetroArch or another libretro frontend?
 
