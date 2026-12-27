@@ -1031,7 +1031,7 @@ impl Dpc {
             self.scan = plan.scan;
         }
         self.syncs.extend(plan.syncs);
-        self.extend_plain(plan.plain, time.ticks());
+        self.extend_plain(plan.plain, self.work_now(time.ticks()));
         self.tmem.extend(plan.uploads);
         for word in fetched.iter() {
             self.receive(word.words);
