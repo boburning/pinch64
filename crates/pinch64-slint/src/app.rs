@@ -929,6 +929,15 @@ impl Desktop {
                 if self.context() == Context::Menu {
                     self.menu.invalidate();
                     if self.keyboard.capturing() && event.state == ElementState::Pressed {
+                        if keyboard::capture_page_scroll(
+                            event.physical_key,
+                            &event.logical_key,
+                            self.modifiers,
+                            *is_synthetic,
+                        ) {
+                            // Read the full prompt without assigning a key or ending capture.
+                            return EventResult::Propagate;
+                        }
                         self.capture_key(ui, event, *is_synthetic);
                         return EventResult::PreventDefault;
                     }
