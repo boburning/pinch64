@@ -1317,9 +1317,11 @@ the beginning** hold for this game whatever you choose for every game, also with
 its cheats. A patched game has its own choice.
 
 If the game's own choice is damaged or from a newer version of Pinch64, the game
-opens like every game. The pause menu says so, and **Reset** lets you choose
-again. The file stays in the profile folder under a name that ends in
-`unusable`, where a newer version doesn't look for it either.
+opens like every game. The pause menu says so, and the row resets it, so that you
+can choose again. The file stays in the profile folder under a name that ends in
+`unusable`, with a number if there is an earlier one. A newer version doesn't
+look for it there either. If Pinch64 can't open the file at all, check the
+profile folder, then end the game and open it again.
 
 - A game that has no such point plays from its beginning.
 - If the point can't be used, such as when your save has changed, the game waits

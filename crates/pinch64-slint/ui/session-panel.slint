@@ -66,9 +66,9 @@ export component SessionPanel inherits FocusScope {
         : @tr("This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.");
     private property <image> shown-picture: root.switch-page ? root.recent-picture.picture : root.state-picture;
     private property <string> start-problem: root.screen.game-start == GameStart.damaged
-            ? @tr("This game’s own setting is damaged, so it opens like every game. Reset lets you choose again and keeps the file under another name.")
+            ? @tr("This game’s own setting is damaged, so it opens like every game. The row below resets it, so you can choose again, and keeps the file under another name.")
         : root.screen.game-start == GameStart.newer
-            ? @tr("A newer version of Pinch64 saved this game’s own setting, so it opens like every game. Update Pinch64 to use it. Reset gives the file another name, and the newer version won’t find it either.")
+            ? @tr("A newer version of Pinch64 saved this game’s own setting, so it opens like every game. Update Pinch64 to use it. Or reset it: the file gets another name, and the newer version won’t find it either.")
         : root.screen.game-start == GameStart.unreadable
             ? @tr("Pinch64 couldn’t open this game’s own setting, so it opens like every game. Check the profile folder, then end the game and open it again.")
         : "";
@@ -483,21 +483,23 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.resume-games); }
                 }
+                // Above its row, so that moving down to the row shows both.
+                if root.menu && root.screen.paused && root.start-problem != "" : Explanation {
+                    text: root.start-problem;
+                    color: Theme.error;
+                }
                 if root.menu && root.screen.paused : MenuButton {
                     caption: root.screen.game-start == GameStart.like-others ? @tr("When this game opens · Like every game")
                         : root.screen.game-start == GameStart.left-off ? @tr("When this game opens · Continue where you left off")
                         : root.screen.game-start == GameStart.beginning ? @tr("When this game opens · Start from the beginning")
                         : root.screen.game-start == GameStart.unreadable ? @tr("When this game opens · Couldn’t use its setting")
-                        : @tr("When this game opens · Reset");
+                        : root.screen.game-start == GameStart.newer ? @tr("When this game opens · Reset the setting of a newer version")
+                        : @tr("When this game opens · Reset its damaged setting");
                     description: root.start-problem;
                     enabled: root.idle && root.screen.game-start-editable;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.game-start); }
-                }
-                if root.menu && root.screen.paused && root.start-problem != "" : Explanation {
-                    text: root.start-problem;
-                    color: Theme.error;
                 }
                 if root.menu && root.screen.paused : MenuButton {
                     caption: root.screen.reopens ? @tr("When Pinch64 starts · Continue in your last game")

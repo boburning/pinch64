@@ -1863,6 +1863,61 @@ fn the_picture_says_how_far_back_rewind_is() {
 }
 
 #[test]
+fn moving_down_to_a_reset_shows_what_it_does() {
+    testing_backend();
+    for game_start in [GameStart::Damaged, GameStart::Newer] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1060., 690.));
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            launch_editable: true,
+            game_start,
+            game_start_editable: true,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            focus: Intent::Resume,
+            ready: true,
+            ..Default::default()
+        });
+        let asked = Rc::new(RefCell::new(None));
+        let seen = asked.clone();
+        ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        // To the shared choice, then one row on.
+        let presses = |intent: Intent| {
+            keystroke(&ui, Key::Space);
+            asked.take() == Some(intent)
+        };
+        for _ in 0..30 {
+            if presses(Intent::ResumeGames) {
+                break;
+            }
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+        }
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+        draw(&ui);
+        let note = ElementHandle::find_by_element_type_name(&ui, "Explanation")
+            .find(|note| {
+                note.accessible_label()
+                    .is_some_and(|text| text.contains("it opens like every game"))
+            })
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let y = note.absolute_position().y - list.absolute_position().y;
+        assert!(y >= -1. && y + note.size().height <= list.size().height + 1.);
+        assert!(presses(Intent::GameStart));
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -2163,8 +2218,12 @@ fn repeated_setting_changes_stay_on_their_row() {
         (GameStart::LikeOthers, true, "Like every game"),
         (GameStart::LeftOff, true, "Continue where you left off"),
         (GameStart::Beginning, true, "Start from the beginning"),
-        (GameStart::Damaged, true, "Reset"),
-        (GameStart::Newer, true, "Reset"),
+        (GameStart::Damaged, true, "Reset its damaged setting"),
+        (
+            GameStart::Newer,
+            true,
+            "Reset the setting of a newer version",
+        ),
         (GameStart::Unreadable, false, "Couldn’t use its setting"),
     ] {
         ui.set_screen(Screen {

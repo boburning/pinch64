@@ -1834,7 +1834,8 @@ impl Player {
         self.exchange.input.lock().unwrap().set_toggles(toggles);
     }
 
-    /// How the open game overrides the display settings, and its digest.
+    /// Where the open game starts, or why its own choice can't be used, and
+    /// its digest.
     pub(crate) fn game_start(&self) -> (Option<GameStart>, Option<Unusable>, [u8; 32]) {
         let output = self.exchange.output.lock().unwrap();
         (
@@ -1844,6 +1845,7 @@ impl Player {
         )
     }
 
+    /// How the open game overrides the display settings, and its digest.
     pub(crate) fn game_display(&self) -> (GameDisplay, [u8; 32]) {
         let output = self.exchange.observation();
         (output.game_display, output.save_digest)
