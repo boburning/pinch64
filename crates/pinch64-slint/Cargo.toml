@@ -28,7 +28,7 @@ clap = { workspace = true, optional = true }
 # Read the platform’s double-click interval, for destructive confirmations, and text size.
 i-slint-backend-selector = { version = "=1.19.1", default-features = false, optional = true }
 image = { version = "0.25.10", default-features = false, optional = true }
-dirs = { version = "6.0.0", optional = true }
+dirs = { version = "7.0.0", optional = true }
 pinch64-player = { path = "../pinch64-player", optional = true }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
 serde_json = { workspace = true, optional = true }

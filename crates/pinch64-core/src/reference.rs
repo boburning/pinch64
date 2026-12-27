@@ -528,10 +528,6 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
-        // EPC and BD are unmeasured in a displaced slot: every fault there
-        // stops before effects, including FCSR and latency writes.
-        let displaced =
-            (self.cop0.is_some() && self.displaced_slot()).then_some((self.cop1, self.cpu_stall));
         let prefetched = self.cpu_stall.is_some_and(|stall| stall.invalidated_fetch);
         // The held instruction might have been overwritten during DMA.
         // Its original fetch latency is still due at retirement.
@@ -551,12 +547,7 @@ impl Machine {
                 ..Fetch::default()
             }
         } else {
-            self.fetch_instruction(pc).map_err(|exit| match exit {
-                ExecutionExit::AddressError { address, access } if displaced.is_some() => {
-                    ExecutionExit::UnsupportedAddress { address, access }
-                }
-                exit => exit,
-            })?
+            self.fetch_instruction(pc)?
         };
         let instruction = fetch.word;
         if instruction & 0xffe0_ffff == 0x4000_4800
@@ -691,16 +682,6 @@ impl Machine {
             self.execute(instruction)
         };
         // Stop before the fetch's cache fill or RDRAM row change shows.
-        let flow = match (flow, displaced) {
-            (Ok(InstructionFlow::GeneralException { .. }), Some((cop1, stall))) => {
-                (self.cop1, self.cpu_stall) = (cop1, stall);
-                Err(ExecutionExit::UnsupportedInstruction { word: instruction })
-            }
-            (Err(ExecutionExit::AddressError { address, access }), Some(_)) => {
-                Err(ExecutionExit::UnsupportedAddress { address, access })
-            }
-            (flow, _) => flow,
-        };
         if matches!(
             flow,
             Err(ExecutionExit::UnsupportedInstruction { .. }
@@ -2340,7 +2321,10 @@ impl Machine {
         &mut self,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        if self.cpu.delay_slot.is_some() {
+        // In the slot of a BEQ, taken or not, or a J, nemu64-test 2084333
+        // continues at EPC. Other transfers there are inferred. No evidence
+        // covers a displaced slot.
+        if self.displaced_slot() {
             return Err(unsupported);
         }
         let cop0 = self.cop0.as_mut().expect("ERET requires COP0");
@@ -2764,7 +2748,7 @@ impl Machine {
         } else {
             fall_through
         };
-        let slot = self.delay_slot(resume_pc, !likely, !likely, unsupported)?;
+        let slot = self.delay_slot(resume_pc, unsupported)?;
         if likely && !taken {
             Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
         } else {
@@ -2785,7 +2769,7 @@ impl Machine {
         if direct && (slot_address ^ self.cpu.pc.0.wrapping_add(4)) >> 28 != 0 {
             return Err(unsupported);
         }
-        let slot = self.delay_slot(target.0, false, true, unsupported)?;
+        let slot = self.delay_slot(target.0, unsupported)?;
         if let Some(register) = link {
             self.write_register(register, slot_address.wrapping_add(4));
         }
@@ -2798,7 +2782,8 @@ impl Machine {
     /// shows a taken inner jump or branch executing the first
     /// outer-target instruction before redirecting, a relative inner
     /// branch taking the outer target as its PC base and an inner link
-    /// naming the outer target plus four.
+    /// naming the outer target plus four. In nemu64-test 2084333 an
+    /// untaken likely inner branch annuls that instruction instead.
     fn slot_address(&self) -> u64 {
         self.cpu
             .delay_slot
@@ -2806,8 +2791,10 @@ impl Machine {
     }
 
     /// Whether the instruction at PC runs as a nested transfer's delay
-    /// slot away from that transfer. EPC and BD for an exception there are
-    /// unmeasured, so faults stop and interrupts wait for the next PC.
+    /// slot away from that transfer. A synchronous exception there
+    /// sets BD and saves the nested transfer's PC in EPC (nemu64-test
+    /// 2084333, SYSCALL and BREAK). An interrupt is unmeasured, so it waits
+    /// for the next PC.
     pub(crate) fn displaced_slot(&self) -> bool {
         self.cpu
             .delay_slot
@@ -2817,23 +2804,11 @@ impl Machine {
     fn delay_slot(
         &self,
         resume_pc: u64,
-        allow_sequential_chain: bool,
-        allow_displaced: bool,
         unsupported: ExecutionExit,
     ) -> Result<DelaySlot, ExecutionExit> {
-        // A transfer in an untaken branch's slot owns the next word as its
-        // slot. A jump there, a likely branch in either kind of live slot
-        // and a third transfer in a displaced slot stay unsupported: no
-        // evidence covers them.
-        if let Some(prior) = self.cpu.delay_slot
-            && (self.cop0.is_none()
-                || self.displaced_slot()
-                || if prior.resume_pc.0 == self.cpu.pc.0.wrapping_add(4) {
-                    !allow_sequential_chain
-                } else {
-                    !allow_displaced
-                })
-        {
+        // A third transfer in a displaced slot stays unsupported: no
+        // evidence covers it.
+        if self.cpu.delay_slot.is_some() && (self.cop0.is_none() || self.displaced_slot()) {
             return Err(unsupported);
         }
         Ok(DelaySlot {
@@ -3012,8 +2987,11 @@ impl Machine {
         }
         let layout = self.rdram_map();
         if !cached {
+            // With 32-bit addressing the TLB maps an address in XKPHYS.
+            let xkphys = address.0 >> 62 == 2
+                && self.cop0.as_ref().is_some_and(|cop0| cop0.address_mode().1);
             let direct_data_index =
-                operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+                operation == 1 && (address.direct_physical(true).is_some() || xkphys);
             let kseg1_instruction_cache =
                 matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
             // Match the physical tag through the direct uncached alias.
@@ -4491,11 +4469,8 @@ impl Machine {
         self.access_address(address, width, access)
             .inspect_err(|exit| {
                 let timed = match exit {
-                    // A displaced slot stops instead of delivering.
                     ExecutionExit::AddressError { .. } => {
-                        self.cop0.is_some()
-                            && !address.0.is_multiple_of(width as u64)
-                            && !self.displaced_slot()
+                        self.cop0.is_some() && !address.0.is_multiple_of(width as u64)
                     }
                     ExecutionExit::TlbFaultDelivered {
                         fault: TlbFault::Miss,
@@ -4843,7 +4818,6 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<(), ExecutionExit> {
-        let displaced = self.displaced_slot();
         let Some(cop0) = self
             .cop0
             .as_mut()
@@ -4851,10 +4825,6 @@ impl Machine {
         else {
             return Ok(());
         };
-        if displaced {
-            // A displaced slot word has no modeled Watch delivery.
-            return Err(ExecutionExit::UnsupportedAddress { address, access });
-        }
         if cop0.exception_level() {
             // NEC §6.4.17 postpones delivery at EXL. The access proceeds and
             // the first match waits for EXL to clear (Accu64 ID 9).
@@ -4893,7 +4863,6 @@ impl Machine {
                 cached: self.cached_kseg0(address),
             });
         }
-        let displaced = self.displaced_slot();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         if cop0.error_level() && address.0 < 0x8000_0000 {
             return Ok(TranslatedAddress {
@@ -4901,24 +4870,44 @@ impl Machine {
                 cached: false,
             });
         }
-        if !extended && !address.is_sign_extended_32() {
-            return Err(ExecutionExit::AddressError { address, access });
-        }
-        if mode != OperatingMode::Kernel {
-            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
-            let lower_end = if extended {
-                0x0000_00ff_ffff_ffff
+        // The TLB compares this address, which a narrow user access replaces.
+        let mut compared = address;
+        if !extended {
+            if address.0 as u32 >> 31 == 0 {
+                // The upper half doesn't have to extend a clear bit 31.
+                // `Cop0::fault_addresses` gives the matching fault registers.
+                if cop0.error_level() {
+                    // Nothing measures ERL's unmapped segment with upper bits.
+                    return Err(unsupported);
+                }
+                if mode == OperatingMode::User {
+                    compared = VirtualAddress(u64::from(address.0 as u32));
+                }
             } else {
-                0x7fff_ffff
-            };
+                // NEC Tables 5-1 and 5-2.
+                let segment = match mode {
+                    OperatingMode::User => false,
+                    OperatingMode::Supervisor => {
+                        matches!(address.0 as u32, 0xc000_0000..=0xdfff_ffff)
+                    }
+                    OperatingMode::Kernel => true,
+                };
+                if !segment || !address.is_sign_extended_32() {
+                    return Err(ExecutionExit::AddressError { address, access });
+                }
+            }
+        } else if mode != OperatingMode::Kernel {
+            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
             let supervisor_segment = mode == OperatingMode::Supervisor
-                && (matches!(address.0, 0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff)
-                    || extended
-                        && matches!(address.0, 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff));
-            if address.0 > lower_end && !supervisor_segment {
+                && matches!(
+                    address.0,
+                    0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff
+                        | 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff
+                );
+            if address.0 > 0x0000_00ff_ffff_ffff && !supervisor_segment {
                 return Err(ExecutionExit::AddressError { address, access });
             }
-        } else if extended {
+        } else {
             // NEC Table 5-4. Compatibility KSEG0/1 were translated above.
             match address.0 {
                 0x0000_0000_0000_0000..=0x0000_00ff_ffff_ffff
@@ -4936,14 +4925,13 @@ impl Machine {
                 _ => return Err(ExecutionExit::AddressError { address, access }),
             }
         }
-        match cop0.tlb.translate_cached(address, access) {
+        match cop0.tlb.translate_cached(compared, access) {
             Translation::Mapped(mapped) => Ok(mapped),
             Translation::UnsupportedPageMask => Err(unsupported),
             Translation::MultipleMatches => {
                 cop0.shut_down_tlb();
                 Err(ExecutionExit::TlbShutdown)
             }
-            Translation::Fault(_) if displaced => Err(unsupported),
             Translation::Fault(fault) => {
                 self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
                 self.flush_cpu_pipeline();
