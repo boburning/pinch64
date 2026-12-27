@@ -93,6 +93,13 @@ fn confirmation_delay() -> Option<Duration> {
     Some(interval.max(Duration::from_millis(500)))
 }
 
+// The text size that Slint uses in a window without its own. A binding that
+// calls this follows later changes of the desktop's font.
+fn desktop_text() -> f32 {
+    let size = i_slint_backend_selector::with_global_context(|c| c.platform_default_font_size());
+    size.ok().flatten().map_or(12., |size| size.get())
+}
+
 pub struct Desktop {
     player: Player,
     view: Observation,
@@ -305,8 +312,7 @@ impl Desktop {
             }
             DEVICES.with(|_| ());
         }
-        let desktop = crate::DesktopText::new().map_err(std::io::Error::other)?;
-        ui.on_desktop_text(move || desktop.get_size());
+        ui.on_desktop_text(desktop_text);
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }

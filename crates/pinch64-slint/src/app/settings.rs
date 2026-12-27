@@ -132,6 +132,15 @@ fn the_settings_for_every_game_change_on_home() {
         assert!(row.next().is_some(), "{after}");
     }
     assert_eq!(ui.get_text_size(), 15.);
+    // The desktop's font changes while the window is open.
+    for (desktop, size) in [(Some(20.), 25.), (None, 15.)] {
+        let font = desktop.map(slint::private_unstable_api::re_exports::LogicalLength::new);
+        i_slint_backend_selector::with_global_context(|context| {
+            context.set_platform_default_font_size(font);
+        })
+        .unwrap();
+        assert_eq!(ui.get_text_size(), size);
+    }
     // The rows out of sight, which the page's own test presses.
     let speed = app.borrow().player.speed();
     for intent in [

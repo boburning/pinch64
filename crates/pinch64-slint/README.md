@@ -636,11 +636,11 @@ The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
 **Settings…** on Home has the settings that apply to every game: the volume,
-the size of Pinch64's own text, what happens in another window, when a game opens and when Pinch64 starts, the
-picture, and speed and rewind. The pause menu has them too. A change is saved at
-once and the next game uses it. A game with its own [picture
-settings](#controls), or its own choice for **When this game opens**, keeps
-them. If a setting can't be saved, the page says so and nothing changes, except
+the size of Pinch64's own text, what happens in another window, when a game opens
+and when Pinch64 starts, the picture, and speed and rewind. The pause menu has
+them too. A change is saved at once and the next game uses it. A game with its
+own [picture settings](#controls), or its own choice for **When this game
+opens**, keeps them. If a setting can't be saved, the page says so and nothing changes, except
 that a new volume lasts until you close Pinch64. **Back**, Escape or the
 gamepad's Back returns to Home. A dropped file opens only on Home itself.
 
