@@ -233,8 +233,8 @@ export struct Screen {
     resolution: GameResolution,
     display-editable: bool,
     status: string,
-    // Each setting that could not be saved flips it, so one that fails again
-    // is news although the words are the same.
+    // Each setting that could not be saved or confirmed flips it, so one that
+    // fails again is news although the words are the same.
     status-odd: bool,
     copied-folder: string,
     // A launcher's game failed: leaving returns to the launcher.

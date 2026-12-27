@@ -119,7 +119,7 @@ pub struct Desktop {
     closing: bool,
     ending: bool,
     message: SharedString,
-    /// Flips for each setting that could not be saved.
+    /// Flips for each setting that could not be saved or confirmed.
     message_odd: bool,
     progress: Progress,
     recovery: Option<recovery::Import>,

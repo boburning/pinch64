@@ -859,7 +859,7 @@ export component RoomMenu inherits Frame {
     in property <bool> stopped;
     // Why it stopped, or what else needs attention.
     in property <string> status;
-    // Flips when a setting could not be saved, maybe once more.
+    // Flips each time a setting could not be saved or confirmed.
     in property <bool> status-odd;
     // What just happened, for a moment.
     in property <string> notice;
@@ -952,19 +952,20 @@ export component RoomMenu inherits Frame {
         if (root.known != root.news) { root.known = ""; }
     }
     // The same failure can come back before this saw it gone.
-    private property <bool> told-odd;
+    private property <bool> said-odd;
     changed status-odd => {
-        if (root.told-odd != root.status-odd) {
+        if (root.said-odd != root.status-odd) {
             root.known = "";
             root.told = "";
             root.held = "";
         }
+        if (root.status != "") { scroll.content-y = 0px; }
     }
     Timer {
         interval: 200ms;
         running: root.news != root.known;
         triggered => {
-            root.told-odd = root.status-odd;
+            root.said-odd = root.status-odd;
             root.known = root.news;
             root.told = root.news;
         }
@@ -980,6 +981,7 @@ export component RoomMenu inherits Frame {
     changed kept => { if (self.kept) { root.unkept = false; } }
 
     init => {
+        root.said-odd = root.status-odd;
         root.asking = false;
         root.unkept = root.room.unkept;
         // Back from another page, this was said before, except for a

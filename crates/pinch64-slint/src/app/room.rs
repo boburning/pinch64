@@ -2656,6 +2656,75 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_that_fails_again_is_said_again() {
+        let rig = Rig::new();
+        let room = RoomView {
+            paused: Some(Asked::Here),
+            ..RoomView::default()
+        };
+        let show = || {
+            rig.see(
+                Phase::Paused,
+                Pending::None,
+                Problem::None,
+                Some(room.clone()),
+            );
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        };
+        // It fails before the menu could see the last message go.
+        let fail = || {
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.message = "Not saved.".into();
+            desktop.message_odd ^= true;
+        };
+        let said = || rig.announced("Not saved.");
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 400.));
+        rig.app.borrow_mut().show_room_menu(true);
+        show();
+        settle();
+        fail();
+        show();
+        settle();
+        assert_eq!(said(), 1);
+
+        let row = || rig.find("Picture…").unwrap().absolute_position().y;
+        let top = row();
+        rig.ui
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(210., 300.),
+                delta_x: 0.,
+                delta_y: -400.,
+            });
+        settle();
+        assert!(row() < top);
+        fail();
+        show();
+        assert_eq!(said(), 0);
+        settle();
+        // The list goes back to it.
+        assert_eq!((said(), row()), (1, top));
+
+        // Back from another page it was said before, however often it failed.
+        for _ in 0..2 {
+            for showing in [true, false] {
+                let mut pads = rig.ui.get_gamepads();
+                (pads.showing, pads.return_focus) = (showing, true);
+                rig.ui.set_gamepads(pads);
+                settle();
+                assert_eq!(said(), 0);
+            }
+            fail();
+            show();
+            settle();
+            assert_eq!(said(), 1);
+        }
+        rig.finish();
+    }
+
+    #[test]
     fn the_menu_of_a_room_leaves_the_game_running() {
         let rig = Rig::new();
         let play = |room: &RoomView| {
@@ -2905,17 +2974,8 @@ mod tests {
                 // Nor when a failure goes away for it.
                 settle();
                 rig.app.borrow_mut().message = "Not saved.".into();
-                rig.see(Phase::Paused, Pending::None, Problem::None, room.clone());
-                assert!(rig.find("Not saved.").is_some());
-                settle();
-                assert_eq!(rig.announced("Not saved."), 1);
-                // The same one is said again, although it was never seen gone.
-                rig.app.borrow_mut().message_odd ^= true;
                 rig.see(Phase::Paused, Pending::None, Problem::None, room);
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-                assert_eq!(rig.announced("Not saved."), 0);
-                settle();
-                assert_eq!(rig.announced("Not saved."), 1);
+                assert!(rig.find("Not saved.").is_some());
             }
             // The menu is there, and what it says by itself is said.
             settle();
