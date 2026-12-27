@@ -1243,10 +1243,9 @@ directory for each attempt, even after a failure.
 
 The command never loads the output. These are local research files and
 the hashes establish no trust in outside code. Ordinary
-`cargo run -p pinch64-headless` still selects `pinch64`. The runtime,
-execution checks and public trial remain separate
-[#2127](https://github.com/boburning/pinch64/issues/2127) work under
-[D33](../../docs/DECISIONS.md#december-26-committed-direction).
+`cargo run -p pinch64-headless` still selects `pinch64`. The Linux x86-64
+`hybrid` feature also needs Clang at build time for the
+[CPU interpreter](#check-the-headless-cpu-interpreter).
 
 To run the compiler checks with the authored test image, install
 `readelf` (GNU binutils) and use the same Clang environment.
@@ -1256,6 +1255,43 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
 ```
+
+### Check the headless CPU interpreter
+
+On Linux x86-64 with `clang` on `PATH`, test the
+[C and Rust context](../../research/pinch64-hybrid/src/ffi.rs) and the
+[word interpreter](../../research/pinch64-hybrid/csrc/interp.c) from the checkout root.
+The library has its own manifest and lock. The headless tests use the
+workspace lock and the separate `hybrid` target.
+
+```sh
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::
+```
+
+The [tests](../../research/pinch64-hybrid/src/cpu_tests.rs) supply synthetic
+words and compare the public M0 integer program with the reference machine
+after each instruction and at the end of one burst. Compare PC, pending slot,
+registers and output bytes. Check time separately under the
+[research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/research/pinch64-hybrid/README.md#contract).
+
+- The budget pays for words, cache line fills and stalls. A final fill,
+  stall or delay slot can take the balance below zero. A single step leaves a
+  live slot pending and omits the wait for the following word.
+- CPU memory is coherent. The caches record charges, and the interpreter
+  fetches the current bytes. After a restore or mapping or permission change,
+  invalidate the translations. The caller supplies any deferred access check.
+- A refused word stays at PC for the reference step. If the branch already
+  ran, the live slot carries its branch and resume addresses. A request to
+  publish deferred output leaves that access for retry.
+- Fast rounding requires COP1, round to nearest and the Inexact exception
+  disabled. This contract omits new Inexact flags and causes. A count of
+  FCSR reads with a caller-reported omission cannot detect other omissions.
+
+There is no cartridge session or generated code execution here. Device
+ordering, RSP, replay, continuation and the public trial remain open under
+[#2127](https://github.com/boburning/pinch64/issues/2127) and
+[D33](../../docs/DECISIONS.md#december-26-committed-direction).
 
 ### Build a code map from retire records
 

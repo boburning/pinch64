@@ -4,6 +4,8 @@ members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desk
 # nor Slint, and build no networking. Build the graphical player separately
 # from the headless pinch64.
 default-members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-sdl"]
+# Compile the research interpreter only with an explicit headless opt-in.
+exclude = ["research/pinch64-hybrid"]
 resolver = "3"
 
 [workspace.package]

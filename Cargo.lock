@@ -4009,6 +4009,7 @@ dependencies = [
  "crc32fast",
  "pinch64-core",
  "pinch64-host",
+ "pinch64-hybrid",
  "pinch64-room",
  "serde",
  "serde_json",
@@ -4031,6 +4032,13 @@ dependencies = [
  "sha2",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "pinch64-hybrid"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
