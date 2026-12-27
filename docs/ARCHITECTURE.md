@@ -4701,6 +4701,16 @@ part below, 0.053.
   [v59](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v59_ntsc_001.txt).
   The pictures are those of the last DPC write that brought commands, as for
   drawing (above).
+- A transfer takes less from a plain triangle: two cycles, without image read or
+  depth, as a sky often is. A cache fill or writeback then costs 15/64 of the
+  above, or 22/64 while the VI reads the picture, and an RSP DMA 35/64 or 48/64.
+  Beside the 25 triangles without depth of one game list, 16 of them large and
+  plain, the console loses 1.1 to 2.3 RCP clocks to a data fill, 1.1 to an
+  instruction fill and 19 to an RSP DMA with the VI off, and 2.6 to 4.7, 2.1 and
+  33 with it on ([v95](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v95_ntsc_001.txt),
+  [v93](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v93_ntsc_001.txt)).
+  The shares are the study's. Other kinds of command take the full cost, though
+  beside loads and state commands a console loses less too.
 - Against a [console
   log](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/bar_tasklog_hw_005_normal_frames.txt)
   of a game's intro that gives no number here, matched frame by frame, drawing

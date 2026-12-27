@@ -574,6 +574,8 @@ pub(crate) struct Dpc {
     /// The pictures that the VI reads beside that work, as they stood at the
     /// DPC write that brought its last commands.
     scan: Option<crate::vi::PictureScan>,
+    /// When that work draws plain triangles, in order.
+    plain: std::collections::VecDeque<contention::Plain>,
 }
 
 /// A device DMA transfer that may still access RDRAM: its physical start
@@ -1029,6 +1031,7 @@ impl Dpc {
             self.scan = plan.scan;
         }
         self.syncs.extend(plan.syncs);
+        self.extend_plain(plan.plain, time.ticks());
         self.tmem.extend(plan.uploads);
         for word in fetched.iter() {
             self.receive(word.words);
@@ -1233,6 +1236,7 @@ impl Dpc {
             saved.clear_debt();
         }
         saved.retire_cmd(work);
+        saved.retire_plain(work);
         saved
     }
 
@@ -1309,6 +1313,7 @@ impl Dpc {
                 hash.update(due.to_be_bytes());
             }
             self.hash_debt(hash);
+            self.hash_plain(hash, work);
             if let Some(scan) = &self.scan {
                 hash.update(b"DPSC\0");
                 scan.hash(hash);

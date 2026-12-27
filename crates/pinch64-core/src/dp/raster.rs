@@ -52,6 +52,12 @@ pub(super) fn light_triangle(modes: [u32; 2]) -> bool {
     modes[0] >> 20 & 3 == 1 && modes[1] & 0x30 == 0
 }
 
+/// Whether a triangle only writes the color image: a [`light_triangle`]
+/// without image read.
+pub(super) fn plain_triangle(modes: [u32; 2]) -> bool {
+    light_triangle(modes) && modes[1] & 0x40 == 0
+}
+
 /// Time after issue for a triangle or rectangle. `edges` holds a triangle's
 /// first four doublewords and only the first is used for a rectangle.
 pub(super) fn extra_ticks(

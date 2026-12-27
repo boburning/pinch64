@@ -148,6 +148,7 @@ impl Dpc {
         }
         self.shift_cmd(|tick| thaw.shift(tick));
         self.shift_tmem(|tick| thaw.shift(tick));
+        self.shift_plain(|tick| thaw.shift(tick));
         self.hold = Hold::None;
     }
 
@@ -163,6 +164,7 @@ impl Dpc {
             self.load_through = u64::MAX;
             // Finished work may or may not have dropped its pictures yet.
             self.scan = None;
+            self.plain.clear();
             self.hold = Hold::Stalled;
         } else if self.load_through > now {
             let at = self.tmem_rise_after(now).map_or(now, |rise| rise - 1);
