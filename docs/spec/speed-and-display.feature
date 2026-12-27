@@ -152,6 +152,14 @@ Feature: Change speed, picture and capture without changing the game
       When a line of the game has fewer than two and a half screen pixels, and not exactly two
       Then the picture has no gaps and is not darker
 
+    @implemented @edge
+    Scenario: Understand the limits of softer flashing
+      Given I open the picture settings
+      Then the "Soften flashing" row visibly and accessibly explains that first flashes, small flashes and alternating patterns can remain
+      And it warns not to rely on the option if flashing can harm me
+      When I toggle the option on or off
+      Then the same explanation remains available
+
     @implemented
     Scenario: Soften fast flashing
       Given "Soften flashing" is "Off" by default
