@@ -799,10 +799,15 @@ On Home, **Gamepads…** names each gamepad that Pinch64 found and its controlle
 also when you connect one while the page is open. Choose **Controller 1
 controls** and so on to change the buttons, dead zone and toggle or repeat
 buttons for every game. Controller 1 is there without a gamepad too, because its
-toggle and repeat buttons also apply to the keyboard. You can also set **Pause on disconnect** there. To move a
-gamepad, correct its stick's center or travel, or give one game its own buttons,
-open **Gamepads…** while paused. On
-either page, tilt the left stick to identify the pad. Moving it leaves the
+toggle and repeat buttons also apply to the keyboard. You can also set
+**Pause on disconnect** there. To correct a stick's center or travel, or give one
+game its own buttons, open **Gamepads…** while paused.
+
+To move a gamepad to another controller, choose **Select gamepad 2**, for
+example, and then where it goes: **Move to controller 1**, or **Swap with
+gamepad 1** if another one is there. This works on Home and while paused. On
+either page, tilt the left stick to identify the pad. Pinch64 doesn't remember
+the move for its next start. Moving a gamepad leaves the
 keyboard on controller 1 and keeps each Pak in its original port.
 
 Some controllers and adapters don't tell a program which button is which.

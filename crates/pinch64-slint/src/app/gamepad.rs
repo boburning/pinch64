@@ -308,7 +308,13 @@ impl Editor {
                 && now.revision == previous.revision
             {
                 if now != previous {
-                    if self.view.page != Page::Home
+                    // Home keeps a setup's result, but not a move's.
+                    let moving = self.selected.is_some()
+                        || matches!(
+                            self.view.status,
+                            Status::Moved | Status::Swapped | Status::Changed
+                        );
+                    if (self.view.page != Page::Home || moving)
                         && self.view.page != Page::Setup
                         && (now.assignments != previous.assignments
                             || now.missing != previous.missing
@@ -532,8 +538,15 @@ impl Editor {
             Page::Home => {
                 let devices = devices(player, now);
                 // Controller 1's toggles and repeats also apply to its keys.
-                for index in (0..PORTS).filter(|&index| index == 0 || devices[index].connected) {
-                    add(Action::Edit, index);
+                ui.can_select = false;
+                for index in 0..PORTS {
+                    if index == 0 || devices[index].connected {
+                        add(Action::Edit, index);
+                    }
+                    if let Some(action) = assignment(&devices, index, self.selected, None) {
+                        ui.can_select |= action == Action::Select;
+                        add(action, index);
+                    }
                 }
                 ui.devices = devices.into();
                 if !ui.layout_warning {

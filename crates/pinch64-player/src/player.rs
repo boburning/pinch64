@@ -2229,20 +2229,27 @@ impl Player {
         revision: u32,
         replace: bool,
     ) -> bool {
-        let output = self.exchange.observation();
-        if output.phase != Phase::Paused || output.pending != Pending::None {
+        if !self.can_edit_settings() {
             return false;
         }
-        let Some(&destination) = output.active_presence.get(second) else {
-            return false;
+        let output = self.exchange.observation();
+        let in_session = output.phase != Phase::Home;
+        // On Home the next game's ports count.
+        let presence = if in_session {
+            output.active_presence
+        } else {
+            self.presence
         };
         drop(output);
+        let Some(&destination) = presence.get(second) else {
+            return false;
+        };
         let Some(io) = self.sdl.as_mut() else {
             return false;
         };
         // A hotplug event can be pending between GUI polls. Reconcile the
         // whole list before acting on the revision shown in the dialog.
-        io.pump_events(None, true);
+        io.pump_events(None, in_session);
         self.sampled_menu = None;
         // Ordinary moves must never consume a reservation. A replacement
         // must still target the missing seat shown when it was chosen.
@@ -6682,6 +6689,25 @@ mod tests {
         let pad = attach();
         let buttons = joysticks.open(pad.id()).unwrap();
         let presence = [Auto, Auto, Empty, Connected];
+        // It can move on Home already, but not to a port that Game setup
+        // empties, and the next game starts with it there.
+        player.set_keys(0, false, true);
+        player.observe(true);
+        let home = player.sdl.as_ref().unwrap().gamepad_revision;
+        player.set_presence(3, Empty);
+        assert!(!player.swap_gamepads(0, 3, home, false));
+        player.set_presence(3, Auto);
+        assert!(!player.swap_gamepads(0, 1, home, true));
+        assert!(player.swap_gamepads(0, 1, home, false));
+        assert!(!player.swap_gamepads(1, 0, home, false));
+        player.exchange.output.lock().unwrap().phase = Phase::Playing;
+        player.observe(true);
+        assert!(player.gamepad_name(0).is_none());
+        assert!(player.gamepad_name(1).is_some());
+        player.exchange.output.lock().unwrap().phase = Phase::Home;
+        player.observe(true);
+        let back = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(player.swap_gamepads(1, 0, back, false));
         {
             let mut output = player.exchange.output.lock().unwrap();
             output.phase = Phase::Paused;

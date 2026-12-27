@@ -309,6 +309,19 @@ fn home_edits_the_buttons_for_every_game() {
     view.gamepad_revision += 1;
     let list = editor.observe(&mut player, &view, true).unwrap();
     assert_eq!((list.page, list.status), (Page::Home, Status::Changed));
+    // So does one that goes while another is chosen, and a move's result
+    // doesn't outlast the next change.
+    for (selected, before, after) in [
+        (Some(0), Status::Idle, Status::Changed),
+        (None, Status::Moved, Status::Idle),
+        (None, Status::SetUp, Status::SetUp),
+    ] {
+        editor.selected = selected;
+        editor.view.status = before;
+        view.gamepad_revision += 1;
+        let list = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!((list.status, list.selected), (after, -1));
+    }
     // A save that ends after that says nothing, but a setup's result shows.
     for (saved, status) in [
         (Status::Bound, Status::Changed),
