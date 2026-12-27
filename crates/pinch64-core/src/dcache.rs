@@ -296,7 +296,7 @@ impl DataCache {
     }
 
     /// Return stall clocks and whether a write went unanswered. The clocks
-    /// of a miss are inferred.
+    /// for another line's victim are inferred.
     pub(crate) fn create_dirty_exclusive(
         &mut self,
         address: VirtualAddress,
@@ -307,7 +307,12 @@ impl DataCache {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if line.matches(physical) {
-            return Some((crate::cpu_stall::DATA_LINE_PRESENT, false));
+            let stall = if line.dirty {
+                crate::cpu_stall::DATA_LINE_KEPT_DIRTY
+            } else {
+                crate::cpu_stall::DATA_LINE_PRESENT
+            };
+            return Some((stall, false));
         }
         let stall = crate::cpu_stall::data_write_back_invalidate(line.valid && line.dirty);
         let unanswered = line.write_back(index, ram, layout)?;
@@ -356,8 +361,8 @@ impl DataCache {
         let unanswered = write_back && line.write_back(index, ram, layout)?;
         let stall = if write_back && invalidate {
             crate::cpu_stall::data_write_back_invalidate(line.dirty)
-        } else if write_back && line.dirty {
-            crate::cpu_stall::DATA_LINE_WRITE_BACK
+        } else if write_back {
+            crate::cpu_stall::data_write_back(line.dirty)
         } else {
             crate::cpu_stall::DATA_LINE_PRESENT
         };

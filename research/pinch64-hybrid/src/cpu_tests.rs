@@ -528,7 +528,7 @@ fn data_cache_operations_take_the_time_of_the_line_they_find() {
         (0x201, [(1, 6, 0), (0x0d, 6, 1 | CHANGED), (0x11, 4, 0x201)]),
         (
             1 | CHANGED,
-            [(1, 17, 0), (0x0d, 6, 1 | CHANGED), (0x11, 6, 0)],
+            [(1, 17, 0), (0x0d, 4, 1 | CHANGED), (0x11, 6, 0)],
         ),
         (
             0x201 | CHANGED,
@@ -538,10 +538,10 @@ fn data_cache_operations_take_the_time_of_the_line_they_find() {
                 (0x11, 4, 0x201 | CHANGED),
             ],
         ),
-        (1, [(0x15, 6, 0), (0x19, 6, 1), (5, 5, 1)]),
+        (1, [(0x15, 6, 0), (0x19, 4, 1), (5, 5, 1)]),
         (
             1 | CHANGED,
-            [(0x15, 10, 0), (0x19, 44, 1), (5, 5, 1 | CHANGED)],
+            [(0x15, 10, 0), (0x19, 17, 1), (5, 5, 1 | CHANGED)],
         ),
     ];
     machine(&mut direct, &|_, _| true, |cpu, b| {

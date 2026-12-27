@@ -882,22 +882,24 @@ AI int op_2f(FIELDS) {
     case 0x05: stall(c, 5); break;             // Index Load Tag D
     case 0x08: stall(c, 6); *code = 0; break;  // Index Store Tag I
     case 0x09: stall(c, 5); *data = 0; break;  // Index Store Tag D
-    // Hit Invalidate I and Hit Writeback I.
-    case 0x10: case 0x18:
-      stall(c, 5);
-      if (rt == 0x10 && *code == (pa >> 5) + 1) *code = 0;
+    case 0x10:  // Hit Invalidate I
+      stall(c, *code == (pa >> 5) + 1 ? 7 : 5);
+      if (*code == (pa >> 5) + 1) *code = 0;
       break;
+    case 0x18: stall(c, 5); break;  // Hit Writeback I
     // Index Writeback Invalidate. The core takes 10 for a changed line on its
     // own and 17 for each of a row of them with a loop of four instructions.
     case 0x01: stall(c, changed ? 17 : held ? 6 : 4); *data = 0; break;
     case 0x0d:  // Create Dirty Exclusive
-      stall(c, changed && held != line ? 10 : 6);
+      stall(c, !changed ? 6 : held == line ? 4 : 10);
       *data = line | CHANGED;
       break;
-    // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback.
+    // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback. The last
+    // mostly runs over rows of changed lines, so it takes the 17 of a row.
     case 0x11: case 0x15: case 0x19:
       if (held != line) { stall(c, 4); break; }
-      stall(c, !changed || rt == 0x11 ? 6 : rt == 0x15 ? 10 : 44);
+      if (rt == 0x19) stall(c, changed ? 17 : 4);
+      else stall(c, changed && rt == 0x15 ? 10 : 6);
       *data = rt == 0x19 ? held : 0;
       break;
   }

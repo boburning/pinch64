@@ -3076,18 +3076,84 @@ mod tests {
             assert_eq!(pending_stall(&machine), 44 + clocks - 1, "{word:#x}");
         }
 
-        // Create Dirty Exclusive D: seven clocks measured on a hit. The
-        // clean miss and the dirty victim follow the writeback invalidates.
+        // Create Dirty Exclusive D takes seven clocks for a clean or an
+        // invalid line and five for a dirty one (Accu64 #1668). Another
+        // line's dirty victim follows the writeback invalidates.
         let mut machine = stall_probe(
             CACHED_CODE,
-            &[0, 0xbd0d_1000, 0xbd0d_1000, 0xad00_1000, 0xbd0d_3000],
+            &[
+                0,
+                0xbd0d_1000,
+                0xbd0d_1000,
+                0xad00_1000, // sw zero, $1000(t0) dirties the created line
+                0xbd0d_1000,
+                0xbd0d_3000,
+            ],
         );
         machine.cpu.gpr[8] = CACHED_CODE;
-        // The fourth word, sw zero, $1000(t0), dirties the created line.
-        for stall in [44, 6, 6, 0, 10] {
+        for stall in [44, 6, 6, 0, 4, 10] {
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
             assert_eq!(pending_stall(&machine), stall);
         }
+
+        // Hit Invalidate I takes two more clocks for a line it holds (HCM1).
+        let mut machine = stall_probe(CACHED_CODE, &[0, 0xbd14_1000, 0xbd10_1000, 0xbd10_1000]);
+        machine.cpu.gpr[8] = CACHED_CODE;
+        assert_eq!(run_probe(&mut machine, 2).retired, 2);
+        for stall in [7, 5] {
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(pending_stall(&machine), stall);
+        }
+    }
+
+    #[test]
+    fn data_cache_hit_writeback_trains_match_accu64() {
+        // Accu64 HWI1. Clocks of a warm four-instruction loop over 25 lines,
+        // less the one of its opening stamp.
+        const LINES: u64 = 25;
+        let train = |word: u32, dirty: &[u32]| {
+            let mut program = vec![0];
+            program.extend((0..LINES as u32).map(|line| {
+                let load = if dirty.contains(&line) {
+                    0xad0a_0000 // sw t2, offset(t0)
+                } else {
+                    0x8d00_0000 // lw zero, offset(t0)
+                };
+                load | (line * 16)
+            }));
+            program.push(0xbd74_0820); // cache Fill I, $820(t3) warms the loop
+            program.resize(0x820 / 4, 0);
+            program.extend([
+                word,
+                0x2529_ffff, // addiu t1, t1, -1
+                0x1520_fffd, // bnez t1, loop
+                0x2508_0010, // addiu t0, t0, 16
+            ]);
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[8] = CACHED_CODE + 0x4000;
+            machine.cpu.gpr[9] = LINES;
+            machine.cpu.gpr[11] = CACHED_CODE;
+            assert_eq!(run_probe(&mut machine, 0x820 / 4).retired, 0x820 / 4);
+            let start = machine.cpu.time.ticks() + u64::from(pending_stall(&machine));
+            assert_eq!(run_probe(&mut machine, LINES * 4).retired, LINES * 4);
+            machine.cpu.time.ticks() + u64::from(pending_stall(&machine)) - start
+        };
+        let (write_back, invalidate) = (0xbd19_0000, 0xbd15_0000);
+        assert_eq!(train(0, &[]), 100);
+        assert_eq!(train(write_back | 0x2000, &[]), 200); // other tags
+        for (dirty, kept, dropped) in [
+            (&[][..], 200, 250),
+            (&[24], 206, 254),
+            (&[0, 8, 16, 24], 224, 266),
+            (&[21, 22, 23, 24], 224, 266),
+        ] {
+            assert_eq!(train(write_back, dirty), kept, "{dirty:?}");
+            assert_eq!(train(invalidate, dirty), dropped, "{dirty:?}");
+        }
+        // Inferred. A long dirty train settles at the 21 clocks per line of
+        // the indexed operation.
+        let every: Vec<u32> = (0..25).collect();
+        assert_eq!(train(write_back, &every), 4 * 14 + 16 + 20 * 21);
     }
 
     #[test]
@@ -3098,7 +3164,7 @@ mod tests {
         // Each operation starts on a clean line and runs again on a dirty line.
         for (operation, store_fill, write_back, repeat, load_fill, published, loaded) in [
             (0xbd15_1000, 38, 10, 4, 41, dirty, replacement), // Hit Writeback Invalidate D
-            (0xbd19_1000, 0, 44, 6, 0, dirty, dirty),         // Hit Writeback D
+            (0xbd19_1000, 0, 10, 4, 0, dirty, dirty),         // Hit Writeback D
             // Hit Invalidate D. The reload retires at clock 150, an RCP
             // edge, so the 22-clock row hit takes 33 more CPU clocks.
             (0xbd11_1000, 38, 6, 4, 33, original, replacement), // Hit Invalidate D
@@ -3119,7 +3185,8 @@ mod tests {
             machine.ram[target.clone()].copy_from_slice(&original.to_be_bytes());
 
             assert_eq!(run_probe(&mut machine, 2).retired, 2);
-            assert_eq!(pending_stall(&machine), 6, "clean hit {operation:#x}");
+            let clean = if operation == 0xbd19_1000 { 4 } else { 6 };
+            assert_eq!(pending_stall(&machine), clean, "clean hit {operation:#x}");
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
             assert_eq!(
                 pending_stall(&machine),

@@ -2976,6 +2976,13 @@ impl Machine {
         }
     }
 
+    /// Wait for earlier explicit writebacks and add this answered one.
+    fn post_writeback(&mut self, layout: crate::ri::RdramMap) {
+        if self.cpu_stall.is_some() && layout.is_identity(self.ram.len()) {
+            self.stall_accrued += self.index_writeback.post(self.cpu.time.ticks());
+        }
+    }
+
     fn execute_cache(
         &mut self,
         address: VirtualAddress,
@@ -3046,10 +3053,13 @@ impl Machine {
                 self.charge_stall(cpu_stall::INSTRUCTION_INDEX_INVALIDATE);
             }
             0x10 => {
-                if let Some(cache) = &mut self.icache {
-                    cache.hit_invalidate(address, physical);
-                }
-                self.charge_stall(cpu_stall::INSTRUCTION_HIT_OPERATION);
+                let held = (self.icache.as_mut())
+                    .is_some_and(|cache| cache.hit_invalidate(address, physical));
+                self.charge_stall(if held {
+                    cpu_stall::INSTRUCTION_LINE_INVALIDATE
+                } else {
+                    cpu_stall::INSTRUCTION_HIT_OPERATION
+                });
             }
             1 => {
                 let mut stall = cpu_stall::DATA_LINE_ABSENT;
@@ -3070,11 +3080,8 @@ impl Machine {
                         .ok_or(unsupported)?;
                     if unanswered {
                         self.record_unacknowledged();
-                    } else if dirty
-                        && self.cpu_stall.is_some()
-                        && layout.is_identity(self.ram.len())
-                    {
-                        self.stall_accrued += self.index_writeback.post(self.cpu.time.ticks());
+                    } else if dirty {
+                        self.post_writeback(layout);
                     }
                 }
                 self.charge_stall(stall);
@@ -3164,6 +3171,7 @@ impl Machine {
             _ => {
                 let mut stall = cpu_stall::DATA_LINE_ABSENT;
                 if let Some(cache) = &mut self.dcache {
+                    let dirty = operation != 0x11 && cache.dirty_hit(address, physical).is_some();
                     let unanswered;
                     (stall, unanswered) = cache
                         .hit_operation(
@@ -3181,6 +3189,8 @@ impl Machine {
                         .ok_or(unsupported)?;
                     if unanswered {
                         self.record_unacknowledged();
+                    } else if dirty {
+                        self.post_writeback(layout);
                     }
                 }
                 self.charge_stall(stall);

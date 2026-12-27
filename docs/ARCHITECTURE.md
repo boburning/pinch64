@@ -2765,14 +2765,15 @@ retires owes stall ticks for its accesses:
 | Data-cache store miss in installed RDRAM without a dirty victim | 37–38 on the known row, 45 otherwise |
 | Data-cache store miss with a dirty victim in ordinary RDRAM | 45 within one bank, 43 across banks, plus any wait for prior service |
 | Fallback data-cache fill | 44, plus 44 for a dirty victim |
-| D-cache Hit Writeback (CACHE 0x19) | 4 on a miss, 6 on a clean hit, 44 on a dirty hit |
+| D-cache Hit Writeback (CACHE 0x19) | 4 on a miss or a clean hit, 10 on a dirty hit |
 | D-cache Hit Writeback Invalidate (CACHE 0x15) | 4 on a miss, 6 on a clean hit, 10 on a dirty hit |
 | D-cache Hit Invalidate (CACHE 0x11) | 4 on a miss, 6 on a hit |
 | D-cache Index Writeback Invalidate (CACHE 0x01) | 4 for an invalid line, 6 for a clean one, 10 for a dirty one |
-| D-cache Create Dirty Exclusive (CACHE 0x0d) | 6, plus 4 for a dirty victim |
+| D-cache Create Dirty Exclusive (CACHE 0x0d) | 4 on a dirty hit, 6 otherwise, plus 4 for a dirty victim |
 | D-cache Index Load Tag and Index Store Tag (CACHE 0x05 and 0x09) | 5 |
 | I-cache Index Load Tag and Index Store Tag (CACHE 0x04 and 0x08) | 6 |
-| I-cache Index Invalidate, Hit Invalidate and Hit Writeback (CACHE 0x00, 0x10 and 0x18) | 5 |
+| I-cache Index Invalidate and Hit Writeback (CACHE 0x00 and 0x18) | 5 |
+| I-cache Hit Invalidate (CACHE 0x10) | 5 on a miss, 7 on a hit |
 
 The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
 measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
@@ -3145,25 +3146,37 @@ six Count in either opening phase. Each dirty line added two more
 Count in either position. At two clocks per Count, each hit therefore
 uses the same six extra clocks as the indexed operation and four more
 if dirty. Replacing the following NOP with SYNC left the contrast
-unchanged. These controls do not measure misses, dense bursts or Hit
-Writeback without invalidation.
+unchanged.
 
 nemu64-test measures the [base of every CACHE operation](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/cache_instruction_timing.rs#L92-L120)
 except Fill, on a warm loop with nothing to write back. Including the issue
 clock, the data cache takes five for a hit operation that misses and for
 Index Writeback Invalidate of an invalid line, six for either tag operation
-and seven for Create Dirty Exclusive on a line it already holds. The
+and seven for Create Dirty Exclusive on a clean line it already holds. The
 instruction cache takes six for Index Invalidate and for a hit operation
-that misses, and seven for either tag operation. Accu64's seven for both
-writeback invalidates of a clean line fits: a data-cache hit operation or
-writeback invalidate takes two clocks more on a line that is there.
+that misses, and seven for either tag operation.
+
+Accu64 measures three groups with exact clocks:
+
+- [HWI1](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cpu.md#hwi1-hit-writeback-invalidate-d)
+  runs both hit writebacks over up to 25 lines. Each lookup adds four clocks
+  to a NOP and each dirty line six more. Hit Writeback Invalidate adds two
+  more on a clean line. Four adjacent dirty lines issue as fast as four
+  spaced ones.
+- [HCM1](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cpu.md#hcm1-hit-d-cache-writeback-and-i-cache-invalidate)
+  finds two more clocks for Hit Invalidate I on a line that is there.
+- [Rows 1668 and 1669](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cache-operation-costs.md)
+  take five clocks for Create Dirty Exclusive on a dirty line and seven on
+  an invalid one. They also confirm the tag loads and Hit Writeback I.
 
 The rest is inferred. An uncached operand address takes the same time as a
-cached one. Hit Invalidate and a clean Hit Writeback D take those seven
-clocks on a hit. Create Dirty Exclusive on a miss takes the same as a
-writeback invalidate, dirty victim included. An instruction-cache hit
-operation takes its miss time on a hit, and Hit Writeback I charges nothing
-for its transfer.
+cached one. Hit Invalidate D takes seven clocks on a hit, as the other
+invalidates of a clean line. Create Dirty Exclusive on another line takes
+the same as a writeback invalidate, dirty victim included. Hit Writeback I
+takes its miss time on a hit and charges nothing for its transfer. Dirty hit
+writebacks share the service of the indexed operation above, which agrees
+with HWI1 and slows only trains longer than it measured. The longer
+uncached read that HWI1 finds after four adjacent dirty lines isn't modeled.
 
 The comparison isolates the CACHE cost. Using the earlier operand for
 OR and the retained Count for SUBU distinguishes the four and three
@@ -3362,8 +3375,8 @@ fallback write-back costs follow ares, which charges a write-back apart from
 the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/dcache.cpp#L6-L17)),
 at CEN64's fill magnitude. The same ares
 [CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
-calls that timed write-back on dirty hits for both explicit operations.
-Keep that estimate for Hit Writeback D only.
+calls that timed write-back on dirty hits for both explicit operations,
+where the console takes far less.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill (superseded here) and 40 for a data fill.
