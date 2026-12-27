@@ -190,6 +190,7 @@ pub(super) struct Editor {
     // The Slint model is shared with the UI. Keep command authorization private.
     choices: Vec<(Action, usize)>,
     moved: u32,
+    unknown: std::sync::Arc<[String]>,
     view: GamepadView,
 }
 
@@ -206,6 +207,7 @@ impl Editor {
             focus: None,
             choices: Vec::new(),
             moved: 0,
+            unknown: Default::default(),
             view: GamepadView {
                 pad_warning: !settings.pads,
                 stick_warning: !settings.sticks,
@@ -349,6 +351,11 @@ impl Editor {
                     }
                     self.dirty = true;
                 }
+                // These have no port. A page that is about the ports goes on.
+                if self.unknown != view.unknown_controllers {
+                    self.unknown = view.unknown_controllers.clone();
+                    self.dirty |= matches!(self.view.page, Page::Home | Page::Assignments);
+                }
                 if self.dirty {
                     self.project(player, now);
                 }
@@ -428,6 +435,8 @@ impl Editor {
         let ui = &mut self.view;
         self.serial += 1;
         ui.key = self.serial.to_string().into();
+        let unknown = self.unknown.iter().map(SharedString::from);
+        ui.unknown = ModelRc::new(VecModel::from(unknown.collect::<Vec<_>>()));
         ui.pause_on_disconnect = now.pause;
         ui.own_buttons = now.own_buttons == Some(true);
         ui.buttons_problem = match now.buttons_problem {

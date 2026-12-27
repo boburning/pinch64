@@ -418,6 +418,16 @@ fn home_gamepads(ui: &AppWindow) {
     draw([None; 4]);
     assert!(shown(none));
     assert!(!shown(tilt));
+    let adapter = "Plain adapter is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    let unnamed = "A controller is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    assert!(!shown(adapter));
+    ui.set_gamepads(GamepadView {
+        unknown: ["Plain adapter".into(), "".into()].into(),
+        ..ui.get_gamepads()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert!(shown(adapter) && shown(unnamed));
+    assert!(!shown(none));
     draw([Some("Pad A"), None, Some(""), None]);
     assert!(shown("Controller 1 · Keyboard + Pad A"));
     assert!(shown("Controller 3 · Gamepad"));
@@ -1204,6 +1214,21 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         ..Default::default()
     });
     inside(ui, "Close");
+    // A paused game's page names an unusable controller too.
+    let page = ui.get_gamepads();
+    ui.set_gamepads(GamepadView {
+        focus_row: -1,
+        unknown: ["Plain adapter".into()].into(),
+        ..page.clone()
+    });
+    settle();
+    let unusable = "Plain adapter is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, unusable)
+            .next()
+            .is_some()
+    );
+    ui.set_gamepads(page);
     settle();
     route(vec![TogglePause]);
     assert!(!ui.get_gamepads().showing);

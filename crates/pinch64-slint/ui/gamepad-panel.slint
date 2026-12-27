@@ -50,6 +50,8 @@ export struct GamepadView {
     buttons-problem: ButtonsProblem,
     pause-on-disconnect: bool,
     devices: [GamepadDevice],
+    // Names of connected controllers whose buttons Pinch64 doesn't know.
+    unknown: [string],
     missing: bool,
     can-select: bool,
     reconnect: int,
@@ -507,11 +509,20 @@ export component GamepadPanel inherits Rectangle {
                                 color: Theme.text;
                             }
                         }
-                        Explanation {
+                        if root.connected || root.gamepads.unknown.length == 0 : Explanation {
                             text: root.connected
                                 ? @tr("Tilt a left stick to identify its gamepad.")
                                 : @tr("No gamepad found. Connect one and it appears here.");
                             color: root.connected ? Theme.secondary : Theme.text;
+                        }
+                    }
+                    if root.gamepads.unknown.length > 0 && (root.page == GamepadPage.home || root.overview) : VerticalLayout {
+                        spacing: 9px;
+                        for name in root.gamepads.unknown : Explanation {
+                            text: name == ""
+                                ? @tr("A controller is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.")
+                                : @tr("{} is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.", name);
+                            color: Theme.text;
                         }
                     }
                     if !root.overview || root.gamepads.reconnect < 0 : Explanation { text: root.help(); }
