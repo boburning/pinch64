@@ -90,6 +90,12 @@ impl Clock {
         self.remaining
     }
 
+    /// End early for a reference action. Neither fractional time nor RSP
+    /// work already owed belongs to the unused part of the slice.
+    pub fn end_slice(&mut self) {
+        self.remaining = 0;
+    }
+
     /// Time already charged to the CPU short of the next whole tick.
     pub fn cpu_quarters(&self) -> u32 {
         self.quarters
