@@ -1028,6 +1028,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Play with another player…",
         "Gamepads…",
         "Controls…",
+        "Settings…",
         "Diagnostics…",
     ] {
         draw(&ui);
@@ -2904,4 +2905,176 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     settle();
     assert!(!visible(opens) && !visible(offline));
     ui.hide().unwrap();
+}
+
+#[test]
+fn the_keyboard_reaches_every_setting_on_home() {
+    use crate::SettingsView;
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.on_move_focus({
+        let ui = ui.as_weak();
+        move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+    });
+    let home = Screen {
+        home: true,
+        speed_editable: true,
+        launch_editable: true,
+        display_editable: true,
+        volume: 100,
+        slow_speed: 50,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    ui.show().unwrap();
+    let find = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    for (width, height) in [(1060., 690.), (420., 400.)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_settings(SettingsView {
+            showing: true,
+            return_focus: false,
+        });
+        ui.set_screen(home.clone());
+        draw(&ui);
+        draw(&ui);
+        assert!(find("Open game").is_none());
+        requests.take();
+        // From the first row to Back, with the arrow key.
+        for intent in [
+            Intent::Volume,
+            Intent::Background,
+            Intent::ResumeGames,
+            Intent::ReopenLast,
+            Intent::PictureSize,
+            Intent::PictureCrop,
+            Intent::PictureScaling,
+            Intent::PictureLines,
+            Intent::PictureFlashing,
+            Intent::PictureResolution,
+            Intent::FastLimit,
+            Intent::SlowSpeed,
+            Intent::FastAudio,
+            Intent::Rewind,
+            Intent::Back,
+        ] {
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [intent]);
+            keystroke(&ui, Key::DownArrow);
+        }
+        keystroke(&ui, Key::Escape);
+        assert_eq!(requests.take(), [Intent::Back]);
+        // A result has its place above the list.
+        ui.set_screen(Screen {
+            status: "Couldn’t save the setting.".into(),
+            ..home.clone()
+        });
+        draw(&ui);
+        assert!(find("Couldn’t save the setting.").is_some());
+        // The row that opened the page has the focus again.
+        ui.set_settings(SettingsView {
+            showing: false,
+            return_focus: true,
+        });
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::Settings]);
+    }
+}
+
+#[test]
+fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
+    use crate::SettingsView;
+    let ui = compact();
+    ui.on_move_focus({
+        let ui = ui.as_weak();
+        move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let home = Screen {
+        home: true,
+        speed_editable: true,
+        launch_editable: true,
+        display_editable: true,
+        volume: 100,
+        slow_speed: 50,
+        ..Default::default()
+    };
+    let messages = ui.global::<crate::PlayerMessages>();
+    let volume = messages.get_volume_not_saved();
+    let picture = messages.get_display_not_saved();
+    ui.show().unwrap();
+    for (text, width, height) in [
+        (0., 1060., 690.),
+        (0., 420., 400.),
+        (28., 420., 400.),
+        (56., 420., 400.),
+    ] {
+        ui.set_text_size(text);
+        ui.window().set_size(LogicalSize::new(width, height));
+        for steps in [0, 5, 6, 7, 13] {
+            ui.set_screen(home.clone());
+            ui.set_settings(SettingsView::default());
+            draw(&ui);
+            ui.set_settings(SettingsView {
+                showing: true,
+                return_focus: false,
+            });
+            draw(&ui);
+            draw(&ui);
+            for _ in 0..steps {
+                keystroke(&ui, Key::DownArrow);
+                draw(&ui);
+            }
+            let case = format!("{text}px in {width}x{height}, row {steps}");
+            // A second problem can follow without a pause between them.
+            for problem in [&volume, &picture] {
+                ui.set_screen(Screen {
+                    status: problem.clone(),
+                    ..home.clone()
+                });
+                draw(&ui);
+                draw(&ui);
+                let back = button(&ui, "Back");
+                assert!(
+                    back.absolute_position().y + back.size().height <= height - 12.,
+                    "Back is cut off with {case}"
+                );
+                let message = ElementHandle::find_by_accessible_label(&ui, problem)
+                    .next()
+                    .unwrap_or_else(|| panic!("no message with {case}"));
+                let title = ElementHandle::find_by_accessible_label(&ui, "Settings")
+                    .next()
+                    .unwrap();
+                let top = message.absolute_position().y;
+                assert!(
+                    top >= title.absolute_position().y + title.size().height
+                        && top + 20. < back.absolute_position().y,
+                    "the message is out of view with {case}"
+                );
+                // A row in view acts at once. In large text the message takes
+                // the list, and the first press shows the row again.
+                requests.take();
+                keystroke(&ui, Key::Space);
+                if requests.borrow().is_empty() {
+                    assert_ne!(text, 0., "{case}");
+                    draw(&ui);
+                    keystroke(&ui, Key::Space);
+                }
+                assert_eq!(requests.borrow().len(), 1, "{case}");
+            }
+            // Without the message, the row that was used is still in view.
+            ui.set_screen(home.clone());
+            draw(&ui);
+            draw(&ui);
+            requests.take();
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.borrow().len(), 1, "after a problem, {case}");
+        }
+    }
 }

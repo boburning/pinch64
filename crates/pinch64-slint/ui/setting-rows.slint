@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ActionViewport } from "button.slint";
+import { MenuButton } from "picture-rows.slint";
+import { Intent, Screen } from "screen.slint";
+
+// What another window, an opened game and the start of Pinch64 do.
+export component PlayRows inherits VerticalLayout {
+    in property <Screen> screen;
+    in property <bool> enabled;
+    in property <ActionViewport> viewport;
+    callback reveal(length, length);
+    callback request(Intent);
+    spacing: 8px;
+
+    MenuButton {
+        caption: root.screen.background ? @tr("In another window · Keep playing")
+            : @tr("In another window · Pause");
+        enabled: root.enabled && root.screen.speed-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.background); }
+    }
+    MenuButton {
+        caption: root.screen.resumes ? @tr("When a game opens · Continue where you left off")
+            : @tr("When a game opens · Start from the beginning");
+        enabled: root.enabled && root.screen.launch-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.resume-games); }
+    }
+    MenuButton {
+        caption: root.screen.reopens ? @tr("When Pinch64 starts · Continue in your last game")
+            : @tr("When Pinch64 starts · Show Home");
+        enabled: root.enabled && root.screen.launch-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.reopen-last); }
+    }
+}
+
+// Fast-forward, slow motion and rewind.
+export component SpeedRows inherits VerticalLayout {
+    in property <Screen> screen;
+    in property <bool> enabled;
+    // The row that gets the focus.
+    in property <Intent> preferred;
+    in property <ActionViewport> viewport;
+    callback reveal(length, length);
+    callback request(Intent);
+    spacing: 8px;
+
+    MenuButton {
+        caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")
+            : @tr("Fast-forward limit · {}%", root.screen.fast-limit);
+        enabled: root.enabled && root.screen.speed-editable;
+        preferred: root.preferred == Intent.fast-limit;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.fast-limit); }
+    }
+    MenuButton {
+        caption: @tr("Slow-motion speed · {}%", root.screen.slow-speed);
+        enabled: root.enabled && root.screen.speed-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.slow-speed); }
+    }
+    MenuButton {
+        caption: root.screen.fast-audio ? @tr("Fast-forward sound · On")
+            : @tr("Fast-forward sound · Muted");
+        enabled: root.enabled && root.screen.speed-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.fast-audio); }
+    }
+    MenuButton {
+        caption: root.screen.rewind ? @tr("Rewind · Last 30 seconds")
+            : @tr("Rewind · Off");
+        enabled: root.enabled && root.screen.speed-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.rewind); }
+    }
+}

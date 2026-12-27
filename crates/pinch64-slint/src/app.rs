@@ -50,6 +50,7 @@ mod recent;
 mod recovery;
 mod reopen;
 mod room;
+mod settings;
 mod setup;
 mod shot;
 mod switch;
@@ -125,6 +126,7 @@ pub struct Desktop {
     display_readable: bool,
     /// The pause menu row whose setting is being saved.
     row_saving: Option<Intent>,
+    settings: settings::Settings,
     /// A quick save or load in progress.
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
@@ -347,6 +349,7 @@ impl Desktop {
             next: None,
             display_readable: settings.display,
             row_saving: None,
+            settings: settings::Settings::default(),
             quick: None,
             notice: None,
             told: (SharedString::default(), false),
@@ -780,11 +783,13 @@ impl Desktop {
             && !self.setup.showing()
             && !self.library.showing()
             && !self.rooms.showing()
+            && !self.settings.showing()
     }
 
     /// Focus no longer returns to the row that opened the last panel.
     fn clear_panel_focus(&mut self) {
         self.library.clear_focus();
+        self.settings.clear_focus();
         self.diagnostics.clear_focus();
         self.keyboard.clear_focus();
         self.setup.clear_focus();
@@ -1048,7 +1053,11 @@ impl Desktop {
         }
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
-        if (self.progress.confirming() || self.progress.page == progress::Page::SaveDetails)
+        if self.settings.showing() {
+            if !settings::offers(intent) {
+                return;
+            }
+        } else if (self.progress.confirming() || self.progress.page == progress::Page::SaveDetails)
             && intent != Intent::Back
             || self.progress.page == progress::Page::Progress
                 && !matches!(
@@ -1077,6 +1086,11 @@ impl Desktop {
                 self.closing = true;
                 true
             }
+            Intent::Settings if self.idle() => {
+                self.settings.open();
+                true
+            }
+            Intent::Back if self.settings.showing() => self.settings.back(),
             Intent::Setup => self.setup.open(&self.view),
             Intent::Paks => self.setup.open_paks(&self.view),
             Intent::Cheats => self.setup.open_cheats(&self.view),
@@ -1416,6 +1430,7 @@ impl Desktop {
             self.gamepads.clear_focus();
             self.setup.clear_focus();
             self.library.clear_focus();
+            self.settings.clear_focus();
             self.rooms.clear_focus();
         }
         if let Some(pads) = self.gamepads.observe(&mut self.player, &next, devices) {
@@ -1435,6 +1450,7 @@ impl Desktop {
         self.keyboard
             .reconcile(&mut self.player, &self.profile, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
+        self.settings.reconcile(&next, self.closing);
         if next.pending != Pending::SavingSettings
             && let Some(row) = self.row_saving.take()
         {
@@ -1557,6 +1573,7 @@ impl Desktop {
             || self.setup.showing()
             || self.library.showing()
             || self.rooms.showing()
+            || self.settings.showing()
             || self.diagnostics.showing()
             || ui.get_showing_controls()
             || ui.get_report().step != crate::ReportStep::Closed;
@@ -1648,6 +1665,9 @@ impl Desktop {
         let changed = view.save_blocked && feedback::progress_changed(view);
         let status = if !self.message.is_empty() {
             self.message.clone()
+        } else if self.settings.showing() {
+            // Not why a game didn't open, which Home still says.
+            self.volume_status(ui)
         } else if changed {
             text.get_save_conflict()
         } else if view.save_blocked {
@@ -1800,6 +1820,9 @@ impl Desktop {
         self.updates.project(ui);
         self.open_with.project(ui);
         if self.rooms.project(ui) {
+            self.menu.invalidate();
+        }
+        if self.settings.project(ui) {
             self.menu.invalidate();
         }
         if self.library.project(ui, self.window_active(ui)) {

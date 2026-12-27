@@ -253,3 +253,19 @@ Feature: Change speed, picture and capture without changing the game
         | condition                               | message                      |
         | the game has not shown a picture yet    | No picture to save yet       |
         | the screenshots folder can't be written | Couldn’t save the screenshot |
+
+  Rule: The settings for every game need no open game
+
+    @implemented
+    Scenario: Set the player up before the first game
+      Given no game is open
+      When I choose "Settings…" on Home and change the picture size
+      Then the choice is saved at once
+      And the next game that I open uses it, unless it has its own picture settings
+
+    @implemented @edge
+    Scenario: A setting can't be saved
+      Given the profile folder can't be written
+      When I change a setting on Home
+      Then the page says that it couldn't be saved
+      And the setting keeps its value

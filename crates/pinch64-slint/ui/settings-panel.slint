@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ActionList } from "button.slint";
+import { MenuButton, PictureRows } from "picture-rows.slint";
+import { PlayRows, SpeedRows } from "setting-rows.slint";
+import { Intent, Screen, VolumeText } from "screen.slint";
+import { Theme } from "theme.slint";
+
+export struct SettingsView {
+    showing: bool,
+    // Home's row gets the focus back.
+    return-focus: bool,
+}
+
+component Line inherits Text {
+    horizontal-alignment: Theme.reading;
+    min-width: 0px;
+    wrap: word-wrap;
+    color: Theme.secondary;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+component Problem inherits Line {
+    color: Theme.error;
+}
+
+component Heading inherits Line {
+    color: Theme.text;
+    font-weight: 700;
+}
+
+// The settings for every game, on Home.
+export component SettingsPanel inherits Rectangle {
+    in property <Screen> screen;
+    // Some settings could not be read.
+    in property <string> warning;
+    in property <bool> enabled;
+    callback request(Intent);
+    // A long message in large text would leave no room for the list and Back.
+    private property <bool> roomy: self.height >= 20rem;
+    private property <string> problem: root.screen.status;
+    changed problem => {
+        if (!root.roomy && root.problem != "") { scroll.content-y = 0px; }
+    }
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+
+    VerticalLayout {
+        // The window gives the panel its size. What the panel holds depends
+        // on that, so it must not ask for one.
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        padding: 18px;
+        spacing: 12px;
+        Heading {
+            text: @tr("Settings");
+            font-size: 22px;
+        }
+        // In view wherever the list is.
+        if root.roomy && root.problem != "" : Problem {
+            text: root.problem;
+        }
+        scroll := ActionList {
+            vertical-stretch: 1;
+            // A message in the list comes first.
+            follow: root.roomy || root.problem == "" ? rows.preferred-height : 0px;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: scroll.visible-width;
+                padding: 4px;
+                padding-right: 18px;
+                spacing: 8px;
+                alignment: start;
+                if !root.roomy && root.problem != "" : Problem {
+                    text: root.problem;
+                    init => { scroll.content-y = 0px; }
+                }
+                if root.warning != "" : Problem {
+                    text: root.warning;
+                }
+                Line {
+                    text: @tr("For every game. The pause menu has these settings too.");
+                }
+                MenuButton {
+                    caption: VolumeText.row(root.screen.volume, root.screen.muted);
+                    enabled: root.enabled;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    init => { self.focus(); }
+                    clicked => { root.request(Intent.volume); }
+                }
+                PlayRows {
+                    screen: root.screen;
+                    enabled: root.enabled;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+                Heading {
+                    text: @tr("Picture");
+                }
+                Line {
+                    text: @tr("A game with its own picture settings keeps them.");
+                }
+                PictureRows {
+                    screen: root.screen;
+                    enabled: root.enabled;
+                    // No game is open.
+                    scoped: false;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+                Heading {
+                    text: @tr("Speed and rewind");
+                }
+                SpeedRows {
+                    screen: root.screen;
+                    enabled: root.enabled;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: Theme.rtl ? LayoutAlignment.start : LayoutAlignment.end;
+            MenuButton {
+                width: 320px;
+                caption: @tr("Back");
+                enabled: root.enabled;
+                clicked => { root.request(Intent.back); }
+            }
+        }
+    }
+}
