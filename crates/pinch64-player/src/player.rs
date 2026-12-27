@@ -32,6 +32,7 @@ use pinch64_host::{
 use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as DisplaySettings};
 use pinch64_sdl::game_ports::GamePorts;
+use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
 use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
@@ -526,6 +527,11 @@ pub struct Observation {
     /// Why the game's own display settings can't be used. No display setting
     /// can change then, until [`Player::repair_own_display`].
     pub display_problem: Option<Unusable>,
+    /// Where the open game starts when it opens next. None without a game, or
+    /// if its file can't be used, so it starts like every other.
+    pub game_start: Option<GameStart>,
+    /// Why the game's own choice for that can't be used.
+    pub game_start_problem: Option<Unusable>,
     /// The open game asked for double resolution, but its renderer could
     /// only start at the original one.
     pub double_refused: bool,
@@ -809,6 +815,22 @@ enum Start {
     /// beginning if it never ended. That waits for the window if there is one
     /// to wait for.
     Resume(Option<Receiver<()>>),
+    /// As above or from its beginning, whichever the game's own choice is, or
+    /// else the one for every game.
+    Chosen(LaunchSettings, Option<Receiver<()>>),
+}
+
+impl Start {
+    fn resolved(self, own: Option<GameStart>) -> Self {
+        match self {
+            Self::Chosen(shared, wait) if own.unwrap_or_default().resumes(shared) => {
+                Self::Resume(wait)
+            }
+            Self::Chosen(_, Some(wait)) => Self::AwaitWindow(wait),
+            Self::Chosen(_, None) => Self::Play,
+            start => start,
+        }
+    }
 }
 
 pub struct OpenGame {
@@ -1133,6 +1155,8 @@ struct Output {
     game_ports_problem: Option<Unusable>,
     game_ports_uncertain: bool,
     pub(crate) game_display: GameDisplay,
+    game_start: Option<GameStart>,
+    game_start_problem: Option<Unusable>,
     double_refused: bool,
     game_buttons: GameButtons,
     game_card_available: bool,
@@ -1599,7 +1623,7 @@ pub struct Player {
     pub(crate) pad_bindings: PadBindings,
     pub(crate) display: DisplaySettings,
     pub(crate) volume: Volume,
-    pub(crate) launch_settings: pinch64_sdl::launch::Settings,
+    pub(crate) launch_settings: LaunchSettings,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1811,6 +1835,15 @@ impl Player {
     }
 
     /// How the open game overrides the display settings, and its digest.
+    pub(crate) fn game_start(&self) -> (Option<GameStart>, Option<Unusable>, [u8; 32]) {
+        let output = self.exchange.output.lock().unwrap();
+        (
+            output.game_start,
+            output.game_start_problem,
+            output.save_digest,
+        )
+    }
+
     pub(crate) fn game_display(&self) -> (GameDisplay, [u8; 32]) {
         let output = self.exchange.observation();
         (output.game_display, output.save_digest)
@@ -1883,15 +1916,16 @@ impl Player {
         self.launch(game, add_on, profile, None, start, false)
     }
 
-    /// Open a game where it ended last, as [`Self::open_left_off`] does with
-    /// whatever game the file has now, or play it from its beginning if there
-    /// is no such point. With `startup`, that waits for the window, as in
+    /// Open a game as the player chose for it, or for every game: from its
+    /// beginning, or where it ended last, as [`Self::open_left_off`] does with
+    /// whatever game the file has now. Without such a point it plays from its
+    /// beginning. With `startup`, that waits for the window, as in
     /// [`Self::open_during_startup`].
     ///
     /// If the game or this process stopped soon after it last went on this
     /// way, it stays paused at its beginning with
     /// [`StateResult::WentWrong`], so it can't fail the same way each time.
-    pub fn open_resuming(
+    pub fn open_as_chosen(
         &mut self,
         game: PathBuf,
         add_on: Option<AddOn>,
@@ -1899,7 +1933,7 @@ impl Player {
         startup: bool,
     ) -> bool {
         let (ready, wait) = startup.then(mpsc::channel).unzip();
-        let start = Start::Resume(wait);
+        let start = Start::Chosen(self.launch_settings, wait);
         let accepted = self.launch(game, add_on, profile, None, start, false);
         if accepted {
             self.startup = ready;
@@ -2788,6 +2822,11 @@ impl Player {
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::Launch { next, .. } => self.launch_settings = next,
+                        Change::GameStart { next, .. } => output.game_start = Some(next),
+                        Change::RepairStart { .. } => {
+                            output.game_start = Some(GameStart::default());
+                            output.game_start_problem = None;
+                        }
                         Change::Display { next, .. } => self.display = next,
                         Change::GameDisplay { next, .. } => output.game_display.saved = Some(next),
                         Change::RepairPorts { .. } => {
@@ -2874,6 +2913,8 @@ impl Player {
                         .then_some(output.game_display.uses_own()),
                     own_display_kept: output.game_display.saved.is_some_and(|game| !game.in_use),
                     display_problem: output.game_display.problem,
+                    game_start: output.game_start,
+                    game_start_problem: output.game_start_problem,
                     double_refused: output.double_refused,
                     own_buttons: output
                         .game_buttons
@@ -3827,6 +3868,8 @@ struct Opened {
     game_ports: Option<GamePorts>,
     game_ports_problem: Option<Unusable>,
     game_display: GameDisplay,
+    game_start: Option<GameStart>,
+    game_start_problem: Option<Unusable>,
     double_refused: bool,
     game_buttons: GameButtons,
     cheats: Option<Arc<GameCheats>>,
@@ -3894,6 +3937,8 @@ impl Opened {
         output.game_ports_problem = self.game_ports_problem;
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
+        output.game_start = self.game_start;
+        output.game_start_problem = self.game_start_problem;
         output.double_refused = self.double_refused;
         output.changed_boot_code = self.active.session.has_changed_boot_code();
         output.may_be_cut_off = self.active.session.may_be_cut_off();
@@ -3956,6 +4001,17 @@ fn load_game_ports(profile: &Path, digest: [u8; 32]) -> (Option<GamePorts>, Opti
         Err(error) => {
             report_error!("read the game's connections and Paks: {error}");
             (None, Some(GamePorts::unusable(profile, digest)))
+        }
+    }
+}
+
+/// Where the player chose for a game to start, or why that can't be used.
+fn load_game_start(profile: &Path, digest: [u8; 32]) -> (Option<GameStart>, Option<Unusable>) {
+    match GameStart::load(profile, digest) {
+        Ok(start) => (Some(start), None),
+        Err(error) => {
+            report_error!("read where the game starts: {error}");
+            (None, Some(GameStart::unusable(profile, digest)))
         }
     }
 }
@@ -4129,6 +4185,7 @@ impl Active {
         let (game_ports, game_ports_problem) = load_game_ports(&request.profile, image.sha256());
         let game_display = GameDisplay::load(&request.profile, image.sha256());
         let game_buttons = GameButtons::load(&request.profile, image.sha256());
+        let (game_start, game_start_problem) = load_game_start(&request.profile, image.sha256());
         let LaunchPorts {
             presence,
             paks,
@@ -4215,6 +4272,8 @@ impl Active {
             game_ports,
             game_ports_problem,
             game_display,
+            game_start,
+            game_start_problem,
             double_refused,
             game_buttons,
             cheats,
@@ -5289,8 +5348,10 @@ fn run(
                         request.eeprom_mode == EepromMode::Buffered,
                     );
                     board = plan.save_board;
-                    Active::open(image, &request, plan, &mut renderer_refusal)
-                        .map(|opened| (opened, plan.expansion_use, request.start))
+                    Active::open(image, &request, plan, &mut renderer_refusal).map(|opened| {
+                        let start = request.start.resolved(opened.game_start);
+                        (opened, plan.expansion_use, start)
+                    })
                 });
                 // Before a request runs, and before anyone sees the session.
                 let went_on = match &mut result {

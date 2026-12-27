@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, GameResolution, GameStart, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -1245,14 +1245,16 @@ export component AppWindow inherits Window {
                                         }
                                         clicked => { root.open-recent(index); }
                                     }
+                                    private property <bool> resumes: game.start == GameStart.left-off
+                                        || (game.start != GameStart.beginning && root.screen.resumes);
                                     if game.continues : WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 0;
                                         width: min(self.unwrapped-width, home.visible-width / 2);
                                         // Whichever the name beside it doesn't do.
-                                        caption: root.screen.resumes ? @tr("Start over") : @tr("Continue");
-                                        description: root.screen.resumes ? @tr("Start {} from its beginning, with your save", parent.name)
+                                        caption: resumes ? @tr("Start over") : @tr("Continue");
+                                        description: resumes ? @tr("Start {} from its beginning, with your save", parent.name)
                                             : @tr("Go on from where you left off in {}", parent.name);
                                         enabled: !root.busy;
                                         watch-hover: true;
@@ -1262,7 +1264,7 @@ export component AppWindow inherits Window {
                                             if (self.has-focus) { root.look-at-recent(index); }
                                         }
                                         clicked => {
-                                            if (root.screen.resumes) { root.start-recent(index); }
+                                            if (resumes) { root.start-recent(index); }
                                             else { root.continue-recent(index); }
                                         }
                                     }

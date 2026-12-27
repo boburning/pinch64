@@ -3,7 +3,7 @@
 import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, VolumeText } from "screen.slint";
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -475,6 +475,22 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.resume-games); }
+                }
+                if root.menu && root.screen.paused : MenuButton {
+                    caption: root.screen.game-start == GameStart.like-others ? @tr("When this game opens · Like every game")
+                        : root.screen.game-start == GameStart.left-off ? @tr("When this game opens · Continue where you left off")
+                        : root.screen.game-start == GameStart.beginning ? @tr("When this game opens · Start from the beginning")
+                        : root.screen.game-start == GameStart.unreadable ? @tr("When this game opens · Can’t be read")
+                        : @tr("When this game opens · Reset its unusable setting");
+                    description: root.screen.game-start == GameStart.damaged
+                        ? @tr("The setting of this game is damaged, so it opens like every game. The file stays in the profile folder under another name.")
+                        : root.screen.game-start == GameStart.newer
+                        ? @tr("A newer version of Pinch64 saved the setting of this game, so it opens like every game. The file stays in the profile folder under another name.")
+                        : "";
+                    enabled: root.idle && root.screen.game-start-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.game-start); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
                     caption: root.screen.reopens ? @tr("When Pinch64 starts · Continue in your last game")

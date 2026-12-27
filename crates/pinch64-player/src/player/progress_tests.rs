@@ -921,6 +921,8 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             game_ports: None,
             game_ports_problem: None,
             game_display: GameDisplay::load(profile, digest),
+            game_start: None,
+            game_start_problem: None,
             double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
@@ -1066,6 +1068,8 @@ fn a_game_whose_saved_paks_are_unusable_can_follow_the_profile_again() {
             game_ports,
             game_ports_problem,
             game_display: GameDisplay::default(),
+            game_start: None,
+            game_start_problem: None,
             double_refused: false,
             game_buttons: GameButtons::default(),
             cheats: None,
@@ -1164,6 +1168,8 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
             game_ports: None,
             game_ports_problem: None,
             game_display: GameDisplay::default(),
+            game_start: None,
+            game_start_problem: None,
             double_refused: false,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
@@ -2741,6 +2747,8 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         game_ports: None,
         game_ports_problem: None,
         game_display: GameDisplay::default(),
+        game_start: None,
+        game_start_problem: None,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -2776,6 +2784,8 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         game_ports: None,
         game_ports_problem: None,
         game_display: GameDisplay::default(),
+        game_start: None,
+        game_start_problem: None,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -3788,6 +3798,8 @@ fn opened(active: Active) -> Opened {
         game_ports: None,
         game_ports_problem: None,
         game_display: GameDisplay::default(),
+        game_start: None,
+        game_start_problem: None,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -4026,6 +4038,92 @@ fn only_a_point_that_was_tried_can_go_wrong() {
         active
     });
     wait_for(&mut player, &|_| !mark.exists());
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_game_starts_where_the_player_chose_for_it() {
+    let scratch = Scratch::new("game-start");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let mut game = opened(flash_guest(profile, 0xff));
+        (game.game_start, game.game_start_problem) = load_game_start(profile, digest);
+        let own = game.game_start;
+        let mut output = player.exchange.output.lock().unwrap();
+        game.publish(&mut output);
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        own
+    };
+    let change = |player: &mut Player| {
+        assert!(player.change_game_start(profile));
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        let view = player.observe(false);
+        assert_eq!(view.edit_result, Some(EditResult::Saved));
+        assert_eq!(view.game_start_problem, None);
+        view.game_start.unwrap()
+    };
+    let off = LaunchSettings::default();
+    let on = off.toggle_resume();
+    let goes_on = |own, shared| match Start::Chosen(shared, None).resolved(own) {
+        Start::Resume(None) => true,
+        Start::Play => false,
+        _ => panic!("another start"),
+    };
+    assert!(!player.change_game_start(profile), "no game");
+    assert_eq!(player.observe(false).game_start, None);
+
+    // Its own choice holds from the next start, whatever the shared one is.
+    let own = play(&mut player);
+    assert_eq!(own, Some(GameStart::LikeOthers));
+    assert!(goes_on(own, on) && !goes_on(own, off));
+    assert_eq!(change(&mut player), GameStart::LeftOff);
+    let own = play(&mut player);
+    assert!(goes_on(own, on) && goes_on(own, off));
+    assert_eq!(change(&mut player), GameStart::Beginning);
+    let own = play(&mut player);
+    assert!(!goes_on(own, on) && !goes_on(own, off));
+    assert_eq!(player.launch_settings(), off);
+
+    // Both ways to start wait for the window if there is one to wait for.
+    for (own, resumes) in [(GameStart::LeftOff, true), (GameStart::Beginning, false)] {
+        let (_ready, wait) = mpsc::channel();
+        match Start::Chosen(on, Some(wait)).resolved(Some(own)) {
+            Start::Resume(Some(_)) => assert!(resumes),
+            Start::AwaitWindow(_) => assert!(!resumes),
+            _ => panic!("another start"),
+        }
+    }
+
+    // With an unusable file the game starts like the others until the player
+    // sets it aside.
+    let path = profile.join(format!("launch-{}.bin", "07".repeat(32)));
+    for (bytes, problem, kept) in [
+        (&b"damaged"[..], Unusable::Damaged, "unusable"),
+        (b"P64LCG\xff and more", Unusable::Newer, "unusable-2"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let own = play(&mut player);
+        assert!(own.is_none() && goes_on(own, on) && !goes_on(own, off));
+        assert_eq!(player.observe(false).game_start_problem, Some(problem));
+        assert_eq!(change(&mut player), GameStart::LikeOthers);
+        assert_eq!(fs::read(path.with_extension(kept)).unwrap(), bytes);
+        assert_eq!(change(&mut player), GameStart::LeftOff);
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    play(&mut player);
+    assert_eq!(
+        player.observe(false).game_start_problem,
+        Some(Unusable::Unread)
+    );
+    assert!(!player.change_game_start(profile));
     player.finish().unwrap();
 }
 

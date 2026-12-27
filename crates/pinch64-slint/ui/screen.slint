@@ -2,7 +2,7 @@
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, state-slot, capture, load, undo-load, undo-save, restart, gamepads, keyboard, controls, setup, paks, cheats,
-    copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background, resume-games, reopen-last, switch-games,
+    copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background, resume-games, reopen-last, game-start, switch-games,
     picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing, picture-resolution,
     quick-save, quick-load, continue-game, next-slot, previous-slot, screenshot,
     mute, quieter, louder, volume }
@@ -96,6 +96,10 @@ export enum MissingFile { none, game, patch, cheats }
 
 // A game that recently started a session. `found` is false while one of its
 // files is missing, such as on an unplugged drive.
+// Where a game starts when it opens: like every other, where the player left
+// it or from its beginning. The rest say why its own choice can't be used.
+export enum GameStart { like-others, left-off, beginning, damaged, newer, unreadable }
+
 export struct RecentGame {
     label: string,
     // Where the game is, or where the missing file was.
@@ -107,6 +111,7 @@ export struct RecentGame {
     found: bool,
     // Whether to offer going on from where the player left it.
     continues: bool,
+    start: GameStart,
 }
 
 // A game to switch to, and its row in the recent games.
@@ -201,6 +206,9 @@ export struct Screen {
     /// when the player starts, and whether either can change.
     resumes: bool,
     reopens: bool,
+    // Only for a paused game that is played alone.
+    game-start: GameStart,
+    game-start-editable: bool,
     launch-editable: bool,
     // How the window draws the picture: its size, the percentage left out
     // at each edge, whether enlarging keeps hard pixel edges, how dark the

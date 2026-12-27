@@ -224,7 +224,7 @@ return from a game or from the games folder.
 left off, as **Continue where you left off** does on the [pause
 menu](#manage-progress). The game doesn't start from its beginning first, so
 nothing that it saves as it starts can get in the way. Choose the game's name to
-start it as usual. If games [continue by themselves](#manage-progress), the name
+start it as usual. If the game [continues by itself](#manage-progress), the name
 does that, and the button says **Start over**. **Continue** shows only if
 Pinch64 kept that point, can still read it, and nothing was saved since in the
 game or on the cards it used. It doesn't show for a point with a Game Boy
@@ -1311,10 +1311,18 @@ Home, the games folder, a file chooser, a dropped file or the command line, also
 with a patch or cheats. **Open paused…**, **Open buffered…** and games with
 another player always start as before.
 
+**When this game opens**, the row below it, is for the open game alone. It is
+**Like every game** by default. **Continue where you left off** and **Start from
+the beginning** hold for this game whatever you choose for every game, also with
+its cheats. A patched game has its own choice. If a damaged file or a newer
+version of Pinch64 left a choice that can't be used, the game opens like every
+game, and the row offers to reset it. The file stays in the profile folder under
+a name that ends in `unusable`.
+
 - A game that has no such point plays from its beginning.
 - If the point can't be used, such as when your save has changed, the game waits
   at its beginning and the pause menu says why. **Resume** plays from your save.
-- On Home, the button beside a recent game then says **Start over**, which plays
+- On Home, the button beside a game that continues says **Start over**, which plays
   it from its beginning with your save. **Restart game…** in **Game progress…**
   does the same for an open game.
 - If the game or Pinch64 stops within ten seconds of emulated time after it went

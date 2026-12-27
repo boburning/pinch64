@@ -2158,6 +2158,34 @@ fn repeated_setting_changes_stay_on_their_row() {
         row.invoke_accessible_default_action();
         assert_eq!(requests.take(), [intent][..usize::from(launch_editable)]);
     }
+    // The open game has its own choice, or a way back to the shared one.
+    for (game_start, editable, label) in [
+        (GameStart::LikeOthers, true, "Like every game"),
+        (GameStart::LeftOff, true, "Continue where you left off"),
+        (GameStart::Beginning, true, "Start from the beginning"),
+        (GameStart::Damaged, true, "Reset its unusable setting"),
+        (GameStart::Newer, true, "Reset its unusable setting"),
+        (GameStart::Unreadable, false, "Can’t be read"),
+    ] {
+        ui.set_screen(Screen {
+            game_start,
+            game_start_editable: editable,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("When this game opens · {label}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap();
+        assert_eq!(row.accessible_enabled(), Some(editable));
+        let told = row.accessible_description().unwrap_or_default();
+        let unusable = matches!(game_start, GameStart::Damaged | GameStart::Newer);
+        assert_eq!(told.contains("under another name"), unusable, "{told}");
+        row.invoke_accessible_default_action();
+        assert_eq!(
+            requests.take(),
+            [Intent::GameStart][..usize::from(editable)]
+        );
+    }
     show(Page::Picture, Intent::PictureScope);
     // Without a readable shared file a game can still get its own settings.
     ui.set_screen(Screen {

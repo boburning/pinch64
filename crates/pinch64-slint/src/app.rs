@@ -22,8 +22,8 @@ use crate::flashing::Limiter;
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
-    AppWindow, GameResolution, Intent, PictureScope, PictureSize, Question, Rewinding, Screen,
-    TelevisionLines, video,
+    AppWindow, GameResolution, GameStart, Intent, PictureScope, PictureSize, Question, Rewinding,
+    Screen, TelevisionLines, video,
 };
 
 mod artwork;
@@ -1107,6 +1107,10 @@ impl Desktop {
                 let accepted = self.player.change_launch(&self.profile, next);
                 self.save_row(intent, accepted)
             }
+            Intent::GameStart if self.row_saving.is_none() => {
+                let accepted = self.player.change_game_start(&self.profile);
+                self.save_row(intent, accepted)
+            }
             Intent::ReopenLast if self.launch_readable && self.row_saving.is_none() => {
                 let next = self.player.launch_settings().toggle_reopen();
                 let accepted = self.player.change_launch(&self.profile, next);
@@ -1741,6 +1745,18 @@ impl Desktop {
             speed_editable: self.speed_readable && self.row_saving.is_none(),
             resumes: self.player.launch_settings().resume,
             reopens: self.player.launch_settings().reopen,
+            game_start: match (view.game_start, view.game_start_problem) {
+                (Some(start), _) => start.into(),
+                (None, Some(Unusable::Damaged)) => GameStart::Damaged,
+                (None, Some(Unusable::Newer)) => GameStart::Newer,
+                (None, Some(Unusable::Unread) | None) => GameStart::Unreadable,
+            },
+            game_start_editable: self.row_saving.is_none()
+                && (view.game_start.is_some()
+                    || matches!(
+                        view.game_start_problem,
+                        Some(Unusable::Damaged | Unusable::Newer)
+                    )),
             can_switch: self.can_switch(),
             keeps_place: self.keeps_place(),
             launch_editable: self.launch_readable && self.row_saving.is_none(),
