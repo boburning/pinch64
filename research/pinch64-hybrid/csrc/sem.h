@@ -862,7 +862,8 @@ AI int op_2e(FIELDS) {
 AI int op_2f(FIELDS) {
   DECODE
   // Match integer_ir::supported_cache_op before translating the operand.
-  // Index Load Tag I, Fill I and Hit Write Back I leave no line changes.
+  // Index Load Tag I, Fill I and Hit Write Back I leave no line changes, and
+  // Fill I takes no time here.
   const u64 supported = OP(0) | OP(1) | OP(4) | OP(5) | OP(8) | OP(9) |
                         OP(0x0d) | OP(0x10) | OP(0x11) | OP(0x14) |
                         OP(0x15) | OP(0x18) | OP(0x19);
@@ -874,22 +875,30 @@ AI int op_2f(FIELDS) {
   if (sx((u32)va) == va && ((u32)va >> 30) == 2) pa = (u32)va & 0x1fffffff;
   else if (!readable(c, va, &pa)) return 0;
   u32 *const code = &c->fetched[(u32)va >> 5 & 511], *const data = &c->data[(u32)va >> 4 & 511];
+  const u32 held = *data & ~CHANGED, changed = *data & CHANGED, line = (pa >> 4) + 1;
   switch (rt) {
-    case 0x00: stall(c, 5);  // Index Invalidate, and then as Index Store Tag
-    case 0x08: *code = 0; break;
-    case 0x05: stall(c, 5); break;  // Index Load Tag
-    case 0x10: if (*code == (pa >> 5) + 1) *code = 0; break;  // Hit Invalidate
+    case 0x00: stall(c, 5); *code = 0; break;  // Index Invalidate
+    case 0x04: stall(c, 6); break;             // Index Load Tag I
+    case 0x05: stall(c, 5); break;             // Index Load Tag D
+    case 0x08: stall(c, 6); *code = 0; break;  // Index Store Tag I
+    case 0x09: stall(c, 5); *data = 0; break;  // Index Store Tag D
+    // Hit Invalidate I and Hit Writeback I.
+    case 0x10: case 0x18:
+      stall(c, 5);
+      if (rt == 0x10 && *code == (pa >> 5) + 1) *code = 0;
+      break;
     // Index Writeback Invalidate. The core takes 10 for a changed line on its
     // own and 17 for each of a row of them with a loop of four instructions.
-    case 0x01: stall(c, *data & CHANGED ? 17 : 6); *data = 0; break;
-    case 0x09: *data = 0; break;
-    case 0x0d: *data = ((pa >> 4) + 1) | CHANGED; break;  // Create Dirty Exclusive
+    case 0x01: stall(c, changed ? 17 : held ? 6 : 4); *data = 0; break;
+    case 0x0d:  // Create Dirty Exclusive
+      stall(c, changed && held != line ? 10 : 6);
+      *data = line | CHANGED;
+      break;
     // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback.
     case 0x11: case 0x15: case 0x19:
-      if ((*data & ~CHANGED) != (pa >> 4) + 1) break;
-      if (rt == 0x15) stall(c, *data & CHANGED ? 10 : 6);
-      if (rt == 0x19 && *data & CHANGED) stall(c, 44);
-      *data = rt == 0x19 ? *data & ~CHANGED : 0;
+      if (held != line) { stall(c, 4); break; }
+      stall(c, !changed || rt == 0x11 ? 6 : rt == 0x15 ? 10 : 44);
+      *data = rt == 0x19 ? held : 0;
       break;
   }
   return 1;

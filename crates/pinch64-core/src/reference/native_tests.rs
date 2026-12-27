@@ -1271,6 +1271,30 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         let mut native = NativeCpu::default();
         let start = machine.cpu.time.ticks();
 
+        // An event inside the walk stops it before the first iteration that
+        // cannot finish at least a clock before it, its CACHE stall included.
+        let clocks = 4 + if discard_walk { 6 } else { 4 };
+        for ticks in 1..=2 * clocks + 1 {
+            let request = RunRequest {
+                event_at: Some(GuestTime::from_ticks(start + ticks)),
+                ..budget(100)
+            };
+            let mut walked = copy(&machine);
+            walked.device_deadlines = walked.next_device_deadlines();
+            let mut expected = copy(&reference);
+            let retired = 4 * ((ticks - 1) / clocks);
+            assert_eq!(
+                walked.try_native_loop(&request, 0, edge, &mut native),
+                (retired > 0).then_some(retired),
+                "{operation:#x}, event after {ticks}"
+            );
+            if retired > 0 {
+                assert_eq!(expected.run(budget(retired)).retired, retired);
+            }
+            assert_eq!(walked.state_digest(), expected.state_digest());
+        }
+        let mut native = NativeCpu::default();
+
         // The first three generated iterations cover 0x2fd0 through 0x2ff0.
         assert_eq!(
             machine.try_native_loop(&budget(100), 0, edge, &mut native),

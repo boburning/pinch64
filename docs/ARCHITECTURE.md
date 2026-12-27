@@ -3155,10 +3155,10 @@ Index Writeback Invalidate of an invalid line, six for either tag operation
 and seven for Create Dirty Exclusive on a line it already holds. The
 instruction cache takes six for Index Invalidate and for a hit operation
 that misses, and seven for either tag operation. Accu64's seven for both
-writeback invalidates of a clean line fits: a data-cache operation on a
-line that is there takes two clocks more than on one that is not.
+writeback invalidates of a clean line fits: a data-cache hit operation or
+writeback invalidate takes two clocks more on a line that is there.
 
-By inference, Hit Invalidate and a clean Hit Writeback D take those seven
+By inference, uncached operand addresses take the same. Hit Invalidate and a clean Hit Writeback D take those seven
 clocks on a hit. Create Dirty Exclusive on a miss takes the same as a
 writeback invalidate, dirty victim included. An instruction-cache hit
 operation takes its miss time on a hit, and Hit Writeback I charges nothing
