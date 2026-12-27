@@ -217,7 +217,7 @@ jobs:
           cargo clippy --locked -p pinch64-headless --features native-rsp --all-targets -- -D warnings
       - name: Lint the opt-in network room command
         run: cargo clippy --locked -p pinch64-headless --features room --all-targets -- -D warnings
-      - name: Lint the opt-in whole-function compiler and CPU interpreter
+      - name: Lint the opt-in whole-function compiler and interpreters
         run: |
           cargo clippy --locked -p pinch64-headless --features hybrid --all-targets -- -D warnings
           cargo clippy --locked --manifest-path research/pinch64-hybrid/Cargo.toml --all-targets -- -D warnings
@@ -273,14 +273,17 @@ jobs:
           grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/headless-room.log"
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
-      - name: Check the opt-in CPU interpreter, ordinary headless selection and plan compilation
+      - name: Check the opt-in CPU and RSP interpreters, ordinary headless selection and plan compilation
         shell: bash
         run: |
           cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
           cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib | tee "$RUNNER_TEMP/context.log"
           grep -Fxq 'test ffi::checks_every_context_field_against_c ... ok' "$RUNNER_TEMP/context.log"
+          grep -Fxq 'test rsp::ffi::checks_every_context_field_against_c ... ok' "$RUNNER_TEMP/context.log"
           cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid | tee "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cpu_tests::m0_matches_the_reference_after_every_word_and_as_one_burst ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test rsp_tests::reference::live_words_match_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test rsp_tests::a_live_slot_survives_a_refused_word_and_imem_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test native::tests::a_transfer_at_the_split_keeps_its_slot ... ok' "$RUNNER_TEMP/hybrid.log"
           cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
           python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
