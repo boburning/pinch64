@@ -1266,7 +1266,7 @@ The library has its own manifest and lock. The headless tests use the
 workspace lock and the separate `hybrid` target.
 
 ```sh
-cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib -- --exact ffi::checks_every_context_field_against_c
 cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::
 ```
 
