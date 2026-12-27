@@ -26,13 +26,16 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+pinch64-hybrid = { path = "../../research/pinch64-hybrid", optional = true }
+
 [dev-dependencies]
 # Authored BPS patches in the `--patch` tests.
 crc32fast.workspace = true
 
 [features]
 # Separate headless research command. The ordinary CLI stays unchanged.
-hybrid = []
+hybrid = ["dep:pinch64-hybrid"]
 native-cpu = ["pinch64-host/native-cpu"]
 # Compiled RSP blocks, as in the player frontends. Opt-in here so reference
 # builds need no Cranelift. With it, blocks run by default on x86-64;

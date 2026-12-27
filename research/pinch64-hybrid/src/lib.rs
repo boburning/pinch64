@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! CPU interpreter for the opt-in headless research runtime.
+//! The caller owns the guest state, instruction budget and reference step.
+
+#![deny(unsafe_code)]
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+compile_error!("the research CPU interpreter requires Linux x86-64");
+
+#[allow(unsafe_code)]
+mod ffi;
+
+const PAGE: usize = 4096;
+const REFUSE: u32 = 1 | 2;
+const UNFILLED: u32 = REFUSE | 4;
+
+/// The caller can withhold an access altogether, or for deferred drawing.
+/// In the latter case `clear` decides for the particular doubleword.
+#[derive(Clone, Copy)]
+pub enum Access {
+    Ready,
+    Refuse,
+    Deferred,
+}
+
+impl Access {
+    fn flags(self, refuse: u32) -> u32 {
+        match self {
+            Self::Ready => 0,
+            Self::Refuse => refuse,
+            Self::Deferred => refuse | (refuse << 3),
+        }
+    }
+}
+
+/// A whole page of installed RDRAM, as seen through a virtual mapping.
+#[derive(Clone, Copy)]
+pub struct Page {
+    pub physical: u32,
+    pub read: Access,
+    pub write: Access,
+}
+
+impl Page {
+    fn entry(self, bytes: u32) -> u32 {
+        if !self.physical.is_multiple_of(PAGE as u32) || self.physical >= bytes {
+            return REFUSE;
+        }
+        self.physical | self.read.flags(1) | self.write.flags(2)
+    }
+}
+
+/// State borrowed for one CPU request. On return `pc` names the next word.
+/// A nonempty `slot` holds the branch PC and where to resume after this word.
+pub struct Burst<'a> {
+    pub gpr: &'a mut [u64; 32],
+    pub fpr: &'a mut [u64; 32],
+    pub hi: &'a mut u64,
+    pub lo: &'a mut u64,
+    pub fcsr: &'a mut u32,
+    pub cop1: bool,
+    pub full_fpr: bool,
+    /// The caller knows an earlier operation omitted the Inexact flag.
+    pub inexact_missing: bool,
+    pub pc: u64,
+    pub slot: Option<(u64, u64)>,
+    pub ram: &'a mut [u8],
+    /// One value per halfword and one written bit per physical page.
+    pub hidden: &'a mut [u8],
+    pub written: &'a mut [u64],
+    /// Return the mapping for the page containing a virtual byte address.
+    /// None, misaligned bases and pages outside RAM all refuse access.
+    pub fill: &'a mut dyn FnMut(u32) -> Option<Page>,
+    /// True if an aligned physical doubleword is clear for a load or store.
+    pub clear: &'a dyn Fn(u32, bool) -> bool,
+    /// Instruction and data cache line records, indexed by virtual address.
+    pub fetched: &'a mut [u32; 512],
+    pub data: &'a mut [u32; 512],
+    pub fill_cost: u32,
+    pub data_fill_cost: u32,
+    /// Time in instruction units. A fill, stall or final slot may pass zero.
+    pub budget: u32,
+    /// Retire at most one word. A branch leaves any live slot for next time.
+    pub single: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Exit {
+    Quantum,
+    /// The word at PC requires the reference machine.
+    Step,
+    /// An unconditional idle loop with a no-op slot.
+    Idle,
+    /// Publish deferred output first, then retry at PC.
+    Publish {
+        physical: u32,
+        store: bool,
+    },
+}
+
+/// Counts for this request only. Retirements exclude fills and waits.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Report {
+    pub exit: Exit,
+    pub left: i64,
+    pub retired: u64,
+    pub fills: u64,
+    pub data_fills: u64,
+    pub stalls: u64,
+    pub inexact_reads: u64,
+}
+
+/// One machine's translations. No guest pointers survive a call.
+pub struct Interpreter {
+    bytes: u32,
+    map: Box<[u32]>,
+    no_code: Box<[u8]>,
+}
+
+impl Interpreter {
+    /// RAM must consist of whole pages and fit in the direct-mapped segment.
+    pub fn new(bytes: usize) -> Self {
+        assert!((PAGE..=0x2000_0000).contains(&bytes) && bytes.is_multiple_of(PAGE));
+        ffi::check_layout();
+        Self {
+            bytes: bytes as u32,
+            map: vec![UNFILLED; 1 << 20].into_boxed_slice(),
+            // sem.h checks page and line flags before every store. There is
+            // no prepared code. Both tables can share immutable zeros.
+            no_code: vec![0; bytes / 32].into_boxed_slice(),
+        }
+    }
+
+    /// Forget cached translations, including refusals. Call after restoring
+    /// state or changing address translations, permissions or deferred pages.
+    pub fn invalidate(&mut self) {
+        self.map.fill(UNFILLED);
+    }
+
+    /// Interpret live words. The callbacks must not panic or change mappings
+    /// within a request. The RAM and its side tables must describe the same
+    /// installation as at construction.
+    pub fn run(&mut self, burst: &mut Burst<'_>) -> Report {
+        ffi::run(self, burst)
+    }
+}

@@ -1215,10 +1215,14 @@ interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
 for a passing case specific to each native feature. The network room
 stays in Tests with the other headless and player work.
-The Linux lint and test jobs also select the [opt-in whole-function
-compiler](../tools/bench/README.md#compile-a-native-function-plan) explicitly.
-The test job runs the ordinary CLI by default, then compiles a synthetic plan
-with Clang and checks the output without loading it.
+The Linux lint and test jobs select the [opt-in whole-function
+compiler](../tools/bench/README.md#compile-a-native-function-plan) and
+[CPU interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter)
+explicitly. The interpreter library is outside the workspace. Check its own
+manifest and lock for formatting, dependency policy, lint and C/Rust layout.
+The headless tests compare M0 with the reference after each instruction.
+The test job also runs the ordinary CLI by default, compiles a synthetic
+plan with Clang and checks the output without loading it.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,

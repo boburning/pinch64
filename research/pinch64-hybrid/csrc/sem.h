@@ -861,6 +861,12 @@ AI int op_2e(FIELDS) {
 }
 AI int op_2f(FIELDS) {
   DECODE
+  // Match integer_ir::supported_cache_op before translating the operand.
+  // Index Load Tag I, Fill I and Hit Write Back I leave no line changes.
+  const u64 supported = OP(0) | OP(1) | OP(4) | OP(5) | OP(8) | OP(9) |
+                        OP(0x0d) | OP(0x10) | OP(0x11) | OP(0x14) |
+                        OP(0x15) | OP(0x18) | OP(0x19);
+  if (!(supported & OP(rt))) return 0;
   // CACHE: memory is coherent under this contract, so apart from a bad
   // address only the records of lines held can change.
   const u64 va = a + imm;
