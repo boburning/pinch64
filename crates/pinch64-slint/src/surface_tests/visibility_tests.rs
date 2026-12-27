@@ -2130,6 +2130,9 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
         let rows = [
             "Soften flashing",
             "Television lines",
@@ -2140,7 +2143,19 @@ fn repeated_setting_changes_stay_on_their_row() {
         ];
         for (row, value) in rows.into_iter().zip(values) {
             let label = format!("{row} · {value}");
-            let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            // Accessibility queries omit scrolled-off rows. The longer
+            // warning can put the last picture choices below the viewport.
+            let direction = if row == "Soften flashing" {
+                -100_000.
+            } else {
+                100_000.
+            };
+            wheel(&ui, &list, false, direction);
+            let mut row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            if row.is_none() {
+                wheel(&ui, &list, false, -direction);
+                row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            }
             let row = row.unwrap_or_else(|| panic!("no {label}"));
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
