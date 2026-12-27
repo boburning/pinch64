@@ -250,7 +250,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
 | `rpkg-config` 0.1.4 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://codeberg.org/maia/rpkg-config-rs) |
-| `cc` (build) | `pinch64-rdp`, optional `pinch64-hybrid` and SDL through `cmake` | Compiles the pinned paraLLEl-RDP export and C ABI shim, or the [research interpreter](../research/pinch64-hybrid/build.rs) | `pinch64-rdp` requests `parallel` (adds `jobserver`, `libc`). Cargo unifies this with other build uses in a combined graph. The interpreter alone uses the defaults. | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
+| `cc` (build) | `pinch64-rdp`, optional `pinch64-hybrid` and SDL through `cmake` | Compiles the pinned paraLLEl-RDP export and C ABI shim, or the [research CPU and RSP interpreters](../research/pinch64-hybrid/build.rs) | `pinch64-rdp` requests `parallel` (adds `jobserver`, `libc`). Cargo unifies this with other build uses in a combined graph. The interpreter library alone uses the defaults. | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
   `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the

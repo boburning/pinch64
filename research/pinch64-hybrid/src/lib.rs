@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! CPU interpreter for the opt-in headless research runtime.
+//! CPU and RSP interpreters for the opt-in headless research runtime.
 //! The caller owns the guest state, instruction budget and reference step.
 
 #![deny(unsafe_code)]
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-compile_error!("the research CPU interpreter requires Linux x86-64");
+compile_error!("the research interpreters require Linux x86-64");
 
 #[allow(unsafe_code)]
 mod ffi;
+pub mod rsp;
 
 const PAGE: usize = 4096;
 const REFUSE: u32 = 1 | 2;

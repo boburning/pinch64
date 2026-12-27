@@ -95,11 +95,13 @@ Document the safety obligations of interfaces still present.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
-The [opt-in research interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter)
-owns the [C boundary](../research/pinch64-hybrid/src/ffi.rs) in its separate
-library. Each request borrows one machine's registers and memory. Only checked
-translations enter its private page table. The headless binary retains its
-unsafe-code prohibition.
+The opt-in research library owns the C boundaries for the
+[CPU](../research/pinch64-hybrid/src/ffi.rs) and
+[RSP](../research/pinch64-hybrid/src/rsp/ffi.rs). Each request borrows one
+machine's registers and memory. Only checked translations enter the CPU's
+private page table. The RSP entry checks host SIMD support and IMEM offsets
+before running live words. The headless binary retains its unsafe-code
+prohibition.
 
 Keep OS-specific files, executable-memory APIs, windows, audio and graphics in the
 owning host integration. Default distributables must not silently inherit the
