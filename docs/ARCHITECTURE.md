@@ -4638,8 +4638,8 @@ these 64ths more:
   here.
 - Otherwise the kind of draw matters on the console and not here. In v45, with
   mode 0 at 640 bytes, one-cycle triangles with opaque texture and fills take 15%
-  longer in a color image 320 pixels wide and 5% in one 640 wide. Those with
-  depth or blending take 9 to 11%.
+  longer in a color image 320 pixels wide and 5% in one 640 wide. Blended
+  one-cycle triangles and two-cycle ones with depth take 9 to 11%.
   Draws that fail the depth test lose about a third of what passing ones do
   (`rdp_timing_005`, mode 2).
 - `rdp_timing_005` also has mode 2 at 640 bytes inside a picture. Most

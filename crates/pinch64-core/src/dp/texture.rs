@@ -599,7 +599,8 @@ mod tests {
         // Both draw 128 pixels on 128 lines.
         let triangle = [0x0880_0200_0200_0000, 0, 0, 128 << 48];
         let rectangle = [0xf620_0200_0000_0000, 0, 0, 0];
-        // The console's sky takes 1.052 times as long, other rows of the study
+        let texture_rectangle = [0xe420_0200_0000_0000, 0, 0, 0];
+        // The console's sky takes 1.052 times as long, other rows of v88
         // 1.10 to 1.14.
         let (sky, others) = (1.04..1.06, 1.10..1.14);
         for (draw, modes, expected) in [
@@ -609,6 +610,7 @@ mod tests {
             (triangle, 0xef10_0000_0000_0020, &others),
             (triangle, 0xef10_0000_0000_0030, &others),
             (rectangle, 0xef10_0000_0000_0000, &others),
+            (texture_rectangle, 0xef10_0000_0000_0000, &others),
         ] {
             let ratio = end(draw, modes, Some(&vi)) as f64 / end(draw, modes, None) as f64;
             assert!(expected.contains(&ratio), "{draw:x?} {modes:x}: {ratio}");
