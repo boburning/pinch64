@@ -555,11 +555,11 @@ Preview build from `main`, qualified by the automated [release checks]({REPOSITO
 | Windows (64-bit) | {get(f"Pinch64-{v}-Windows-x64.zip")} |
 | Linux (64-bit) | {get(IMAGE_NAME.format(v=v))} |
 
-- **Windows:** extract the whole ZIP into a new folder and run `pinch64.exe`.
-- **Linux AppImage:** run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage --profile "$HOME/Pinch64 test"`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
+- **Windows:** extract the whole ZIP into a new folder and double-click `pinch64.exe`.
+- **Linux AppImage:** allow it to run as a program in its file properties and double-click it, or run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
 - **Linux without FUSE:** download {get(f"Pinch64-{v}-Linux-x64.tar.gz")}, extract it and run `./bin/pinch64`. It contains the same player. The runtime source download is for rebuilding, not a FUSE installation package.
 
-You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. Use `--profile` with a new writable folder to try the preview separately, and keep using that path to see the same progress. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers host requirements, setup, controls, saves and display troubleshooting.
+You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. If you already use an older version, add `--profile` with a new writable folder to try this one separately, and keep using that path to see the same progress. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) has a quick start and covers host requirements, controls, saves and display troubleshooting.
 
 ### Using RetroArch or another libretro frontend?
 
