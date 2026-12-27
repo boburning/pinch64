@@ -17,7 +17,7 @@ player = [
     "dep:clap", "dep:dirs", "dep:find-msvc-tools", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
     "dep:i-slint-compiler", "dep:image",
     "dep:async-io", "dep:futures-lite", "dep:url", "dep:x11rb", "dep:zbus",
-    "dep:windows", "dep:windows-core",
+    "dep:fragile", "dep:windows", "dep:windows-core",
     "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
     "dep:rustls", "dep:ureq",
 ]
@@ -55,13 +55,14 @@ x11rb = { version = "0.13.2", optional = true, features = ["dpms", "screensaver"
 zbus = { version = "5.19.0", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", optional = true, features = [
-    "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem",
-    "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Power",
-    "Win32_System_Registry", "Win32_System_SystemServices", "Win32_System_Threading",
-    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+fragile = { version = "3.0.0", default-features = false, optional = true }
+windows = { version = "0.101.0", optional = true, features = [
+    "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi", "Win32_Security",
+    "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Ole",
+    "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemServices",
+    "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core = { version = "0.62.2", optional = true }
+windows-core = { version = "0.101.0", optional = true }
 
 [build-dependencies]
 find-msvc-tools = { version = "0.1.18", optional = true }
