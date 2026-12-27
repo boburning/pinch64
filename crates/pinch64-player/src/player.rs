@@ -252,6 +252,8 @@ pub enum Problem {
     ArchiveLimit,
     ArchiveNoGame,
     ArchiveChanged,
+    /// No Vulkan driver was found.
+    NoGraphicsDriver,
     OptionalExpansionRenderer,
     UnmatchedSave,
     SaveSize,
@@ -406,6 +408,13 @@ pub struct VulkanDevice {
 }
 
 impl VulkanDevice {
+    /// The computer's processor draws the picture, without a graphics card.
+    #[must_use]
+    pub fn is_software(&self) -> bool {
+        // VK_PHYSICAL_DEVICE_TYPE_CPU
+        self.device_type == 4
+    }
+
     fn attached(session: &CartridgeSession) -> Option<Self> {
         let device = session.renderer_device()?;
         Some(Self {
@@ -1019,6 +1028,13 @@ pub struct PacingHealth {
 }
 
 impl PacingHealth {
+    /// Most of this game's fields came late, after enough of them to leave its
+    /// start behind.
+    #[must_use]
+    pub fn runs_slowly(&self) -> bool {
+        self.requests >= 300 && self.late_requests > self.requests / 2
+    }
+
     fn step(&mut self, decision: PaceDecision, work: Duration) {
         self.requests += 1;
         self.late_requests += u64::from(!decision.late.is_zero());
@@ -4216,7 +4232,7 @@ impl Active {
             // Loader and device discovery precede RDRAM setup. A smaller
             // guest memory setting cannot make Vulkan available.
             match error {
-                RdpError::LoaderUnavailable | RdpError::NoDevice => Problem::Renderer,
+                RdpError::LoaderUnavailable | RdpError::NoDevice => Problem::NoGraphicsDriver,
                 RdpError::Capability(reason) => {
                     *renderer_refusal = Some(reason);
                     Problem::Renderer

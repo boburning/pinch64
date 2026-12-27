@@ -198,6 +198,9 @@ in your browser, and downloads or installs nothing itself.
 - If a library is missing, install it from the list above. If the picker is
   unavailable, check the session's desktop portal and its file chooser or pass
   a game on the command line.
+- If Pinch64 finds no graphics driver, or says that a game runs slowly because
+  your graphics card isn't in use, install or update the card's driver from its
+  maker. On Linux it is the Vulkan driver from the list above.
 
 For display trouble, close the player and try a software-rendered interface
 in a new terminal. The game renderer still needs Vulkan. On Linux run

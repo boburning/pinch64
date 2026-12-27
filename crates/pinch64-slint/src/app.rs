@@ -133,6 +133,8 @@ pub struct Desktop {
     notice: Option<(SharedString, Instant)>,
     /// The player's first game started and has not said its keys yet.
     first_keys: bool,
+    /// The player was told why games run slowly without a graphics card.
+    told_software: bool,
     /// The latest hotkey result for screen readers, and which of two
     /// announcers speaks it.
     told: (SharedString, bool),
@@ -178,6 +180,7 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ReadGame => text.get_read_game(),
         Problem::Boot => text.get_boot(),
         Problem::Renderer => text.get_renderer(),
+        Problem::NoGraphicsDriver => text.get_no_graphics_driver(),
         Problem::GameStopped => text.get_game_stopped(),
         Problem::ReadSave => text.get_read_save(),
         Problem::WriteSave => text.get_write_save(),
@@ -355,6 +358,7 @@ impl Desktop {
             quick: None,
             notice: None,
             first_keys: false,
+            told_software: false,
             told: (SharedString::default(), false),
             picture: None,
             state_picture: None,
@@ -1553,6 +1557,7 @@ impl Desktop {
         self.warn_unwritable();
         self.settle_volume(ui, Instant::now());
         self.show_first_keys(ui);
+        self.warn_software(ui);
         self.awake.set(keeps_screen_on(
             self.view.phase,
             self.view.hold.is_some(),

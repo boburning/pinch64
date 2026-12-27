@@ -24,6 +24,8 @@ const NOTICE: Duration = Duration::from_secs(2);
 pub(super) const OFFER: Duration = Duration::from_secs(6);
 /// The same for the first keys, which take a while to find.
 const FIRST_KEYS: Duration = Duration::from_secs(10);
+/// The same for what to do about slow games.
+const SOFTWARE: Duration = Duration::from_secs(10);
 
 /// Where these two are among the keyboard's controls.
 const A: usize = 8;
@@ -508,6 +510,19 @@ impl super::Desktop {
         }
     }
 
+    /// Say once why games run slowly on a computer without a working graphics
+    /// driver, after any other notice. A room says itself who is slow.
+    pub(super) fn warn_software(&mut self, ui: &AppWindow) {
+        let slow = self.view.phase == Phase::Playing
+            && self.view.room.is_none()
+            && self.view.pacing_health.runs_slowly()
+            && self.view.vulkan.is_some_and(|device| device.is_software());
+        if slow && !self.told_software && !self.first_keys && self.notice().is_empty() {
+            self.told_software = true;
+            self.tell_for(ui.global::<PlayerMessages>().get_software(), SOFTWARE);
+        }
+    }
+
     /// A notice over the game during play and in a room's menu, or the
     /// pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {
@@ -802,6 +817,53 @@ mod tests {
             desktop.view.phase = Phase::Playing;
             desktop.show_first_keys(&ui);
             assert_eq!(desktop.notice(), "");
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
+    }
+
+    #[test]
+    fn a_slow_game_without_a_graphics_card_says_why_once() {
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let (ui, app) =
+            super::super::setup::folder::tests::connect(&root.path().join("profile"), false, None);
+        {
+            let desktop = &mut *app.borrow_mut();
+            let device = |device_type| {
+                Some(pinch64_player::VulkanDevice {
+                    device_type,
+                    ..Default::default()
+                })
+            };
+            let mut see = |device_type, requests, late_requests| {
+                desktop.view.phase = Phase::Playing;
+                desktop.view.vulkan = device(device_type);
+                desktop.view.pacing_health.requests = requests;
+                desktop.view.pacing_health.late_requests = late_requests;
+                desktop.warn_software(&ui);
+                desktop.notice()
+            };
+            assert_eq!(see(4, 299, 299), "", "still starting");
+            assert_eq!(see(4, 1000, 500), "", "fast enough");
+            assert_eq!(see(2, 1000, 1000), "", "a graphics card");
+            let told = "The game runs slowly because your graphics card isn’t in use. \
+                        Install or update its driver.";
+            desktop.first_keys = true;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "");
+            desktop.first_keys = false;
+            desktop.view.vulkan = device(4);
+            desktop.tell("Something else".into());
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "Something else");
+            desktop.notice = None;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), told);
+            assert_eq!(desktop.told.0, told);
+            desktop.notice = None;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "", "only once");
             desktop.view.phase = Phase::Home;
         }
         super::super::Desktop::finish(app).unwrap();
