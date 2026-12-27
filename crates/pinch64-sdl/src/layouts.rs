@@ -338,8 +338,8 @@ pub struct Capture {
     step: usize,
     /// The input that has to be released before the next control.
     held: Option<Source>,
-    /// An input that was skipped while held. It says nothing until released.
-    ignored: Option<Source>,
+    /// Inputs that say nothing until they are released.
+    ignored: Vec<Source>,
     sources: [Option<Source>; CONTROLS],
 }
 
@@ -350,7 +350,7 @@ impl Capture {
             rest,
             step: 0,
             held: None,
-            ignored: None,
+            ignored: Vec::new(),
             sources: [None; CONTROLS],
         }
     }
@@ -379,10 +379,16 @@ impl Capture {
         if self.control().is_some() {
             if let Some(held) = self.held.take() {
                 self.sources[self.step] = None;
-                self.ignored = Some(held);
+                self.ignored.push(held);
             }
             self.step += 1;
         }
+    }
+
+    /// Take an axis as it is. If that is away from its rest, nobody pushed it,
+    /// so it says nothing until it was at its rest.
+    pub fn settle(&mut self, axis: u8, value: i16) {
+        self.ignored.extend(self.pressed(Input::Axis(axis, value)));
     }
 
     /// Correct where an axis rests, which some controllers tell only once it
@@ -394,6 +400,16 @@ impl Capture {
     }
 
     pub fn hear(&mut self, input: Input) -> Heard {
+        let mut ignored = std::mem::take(&mut self.ignored);
+        ignored.retain(|&ignored| match (ignored, input) {
+            // This can be a stick's direction, so either way counts.
+            (Source::Axis(index, _), Input::Axis(axis, value)) => {
+                let rest = self.rest.get(usize::from(axis)).copied().unwrap_or(0);
+                index != axis || (i32::from(value) - i32::from(rest)).abs() >= RELEASED
+            }
+            _ => !self.is_released(ignored, input),
+        });
+        self.ignored = ignored;
         if let Some(held) = self.held {
             if self.is_released(held, input) {
                 self.held = None;
@@ -403,15 +419,9 @@ impl Capture {
             return Heard::Nothing;
         }
         let (Some(control), Some(mut source)) = (self.control(), self.pressed(input)) else {
-            if self
-                .ignored
-                .is_some_and(|ignored| self.is_released(ignored, input))
-            {
-                self.ignored = None;
-            }
             return Heard::Nothing;
         };
-        if self.ignored.is_some_and(|ignored| ignored.overlaps(source)) {
+        if self.ignored.iter().any(|ignored| ignored.overlaps(source)) {
             return Heard::Nothing;
         }
         if control.is_stick() {
@@ -652,9 +662,24 @@ mod tests {
         assert_eq!(capture.control(), Some(Control::B));
         // It doesn't answer for the next control until it was released.
         assert_eq!(capture.hear(Input::Axis(0, 32000)), Heard::Nothing);
-        press(&mut capture, 1);
+        assert_eq!(capture.hear(Input::Button(1, true)), Heard::Learned);
         assert_eq!(capture.hear(Input::Axis(0, 0)), Heard::Nothing);
+        assert_eq!(capture.hear(Input::Button(1, false)), Heard::Released);
         assert_eq!(capture.hear(Input::Axis(0, 32767)), Heard::Learned);
+    }
+
+    #[test]
+    fn axes_that_begin_away_from_their_rest_wait_for_it() {
+        let mut capture = Capture::new(vec![0, 0]);
+        capture.settle(0, -32768);
+        capture.settle(1, -32768);
+        assert_eq!(capture.hear(Input::Axis(0, -32768)), Heard::Nothing);
+        assert_eq!(capture.hear(Input::Axis(0, 128)), Heard::Nothing);
+        assert_eq!(capture.hear(Input::Axis(1, -32768)), Heard::Nothing);
+        press(&mut capture, 1);
+        tilt(&mut capture, 0, -32768);
+        assert_eq!(capture.hear(Input::Axis(1, 128)), Heard::Nothing);
+        tilt(&mut capture, 1, -32768);
     }
 
     #[test]

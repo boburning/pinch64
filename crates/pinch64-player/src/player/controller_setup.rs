@@ -13,6 +13,8 @@ pub(super) struct Setup {
     device: Joystick,
     capture: Capture,
     heard: Heard,
+    /// SDL reads the axes after opening the controller, in the next pump.
+    settled: bool,
     /// Where the result goes.
     profile: PathBuf,
 }
@@ -58,11 +60,31 @@ impl Setup {
             device,
             capture: Capture::new(rest),
             heard: Heard::Nothing,
+            settled: false,
             profile: profile.to_owned(),
         })
     }
 
+    /// Begin to listen, once the first events have come. An axis that already
+    /// reads as pushed then isn't: some report an end until they first move,
+    /// and SDL doesn't correct that on a controller with only two.
+    pub(super) fn settle(&mut self) {
+        if std::mem::replace(&mut self.settled, true) {
+            return;
+        }
+        for axis in 0..self.device.num_axes() {
+            let value = self.device.axis(axis).unwrap_or(0);
+            let axis = axis as u8;
+            let rest = initial(self.id, axis).unwrap_or(value);
+            self.capture.set_rest(axis, rest);
+            self.capture.settle(axis, value);
+        }
+    }
+
     fn hear(&mut self, input: Input) {
+        if !self.settled {
+            return;
+        }
         if let Input::Axis(axis, _) = input
             && let Some(rest) = initial(self.id, axis)
         {

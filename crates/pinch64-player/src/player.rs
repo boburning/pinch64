@@ -3794,6 +3794,9 @@ impl DesktopIo {
                 }
             }
         }
+        if let Some(setup) = &mut self.setup {
+            setup.settle();
+        }
         // The queue is drained, so the live state matches the last event.
         // This also follows a pad that was attached or swapped.
         let pads = self.gamepads.as_ref();
@@ -7299,6 +7302,7 @@ mod tests {
         let begin = |io: &mut DesktopIo| {
             io.setup = controller_setup::Setup::open(&io.sdl, id, Path::new(""));
             assert!(io.setup.is_some());
+            pump(io);
         };
         // Both edges can wait in one drain.
         let press = |io: &mut DesktopIo, button| {
@@ -7356,6 +7360,7 @@ mod tests {
             .unwrap();
         pump(io);
         io.setup = controller_setup::Setup::open(&io.sdl, trigger.id(), Path::new(""));
+        pump(io);
         let pull = joysticks.open(trigger.id()).unwrap();
         for value in [i16::MIN, i16::MAX, i16::MIN] {
             pull.set_virtual_axis(0, value).unwrap();
@@ -7370,6 +7375,55 @@ mod tests {
         io.setup = None;
         drop(pull);
         drop(trigger);
+        pump(io);
+
+        // SDL takes two axes to rest at the center, and doesn't correct an
+        // end that they report until their first motion.
+        let stick = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Only a stick")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South])
+                    .with_axes([sdl3::gamepad::Axis::LeftX, sdl3::gamepad::Axis::LeftY]),
+            )
+            .unwrap();
+        pump(io);
+        io.setup = controller_setup::Setup::open(&io.sdl, stick.id(), Path::new(""));
+        let raw_stick = joysticks.open(stick.id()).unwrap();
+        let both = |x, y| {
+            raw_stick.set_virtual_axis(0, x).unwrap();
+            raw_stick.set_virtual_axis(1, y).unwrap();
+            joysticks.update();
+        };
+        both(i16::MIN, i16::MIN);
+        pump(io);
+        both(-32000, -32000);
+        pump(io);
+        let control = |io: &DesktopIo| io.setup.as_ref().unwrap().control();
+        // The first button brings the real center with it.
+        raw_stick.set_virtual_button(0, true).unwrap();
+        both(128, 128);
+        raw_stick.set_virtual_button(0, false).unwrap();
+        joysticks.update();
+        pump(io);
+        assert_eq!(control(io), Some(Control::B));
+        while control(io) != Some(Control::StickRight) {
+            io.setup.as_mut().unwrap().skip();
+        }
+        both(i16::MAX, 128);
+        both(128, 128);
+        both(128, i16::MIN);
+        both(128, 128);
+        pump(io);
+        assert_eq!(control(io), Some(Control::Back));
+        let setup = io.setup.as_mut().unwrap();
+        while setup.skip() {}
+        let mapping = setup.finish().unwrap().mapping();
+        assert!(mapping.contains(",*,a:b0,leftx:a0,lefty:a1,"), "{mapping}");
+        io.setup = None;
+        drop(raw_stick);
+        drop(stick);
         pump(io);
 
         begin(io);
@@ -7424,6 +7478,7 @@ mod tests {
         assert_eq!(player.controller_setup(), None);
 
         assert!(player.set_up_controller(&profile, 0));
+        service(&mut player);
         for down in [true, false] {
             raw.set_virtual_button(1, down).unwrap();
             joysticks.update();
