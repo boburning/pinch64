@@ -146,6 +146,8 @@ pub(super) struct Recents {
     starting: Option<(Played, bool)>,
     /// The game in play, if it is one to come back to.
     playing: Option<Played>,
+    /// The list was empty when this game joined it.
+    first: bool,
     /// Remembering a game waits for storage, so it runs off the event
     /// thread. One write at a time keeps the order of sessions.
     writing: Option<JoinHandle<()>>,
@@ -184,6 +186,7 @@ impl Recents {
             search: false,
             starting: None,
             playing: None,
+            first: false,
             writing: None,
             rows: Rc::default(),
             others: Rc::default(),
@@ -466,6 +469,7 @@ impl Recents {
                 let patch = game.add_on.as_ref().and_then(AddOn::patch);
                 game.patched = patch.map(|_| view.save_digest);
                 self.playing = Some(game.clone());
+                self.first = self.games().is_empty();
                 self.recent = self.recent.with(&game);
                 // It has just been read, whatever an older look still finds.
                 for file in files(&game) {
@@ -493,6 +497,11 @@ impl Recents {
                 answered
             }
         }
+    }
+
+    /// True once, when a player's first game has started.
+    pub(super) fn take_first(&mut self) -> bool {
+        std::mem::take(&mut self.first)
     }
 
     /// Come back to the game in play with these cheats.
@@ -826,14 +835,17 @@ mod tests {
         // An archive with several games has no single content.
         assert_eq!(recents.games(), [at(&game)]);
         assert_eq!(rows(&recents), [("game.z64".into(), true)]);
+        assert!(recents.take_first());
         // A restart in the same session adds nothing new.
         assert!(!recents.observe(profile, &seen(Phase::Playing, Pending::None)));
+        assert!(!recents.take_first());
         // The game is written off the event thread.
         recents.finish();
         assert_eq!(load(profile).games(), [at(&game)]);
         recents.opening(Some(at(&game)));
         assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
         assert_eq!(recents.games()[0].digest, Some(ID));
+        assert!(!recents.take_first());
         recents.finish();
     }
 
