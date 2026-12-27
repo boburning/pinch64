@@ -4510,32 +4510,44 @@ and image read, all taken from the state at the command.
 - Shade, texture and filter commands add under 3% there. The triangle
   cases were not fitted. Opaque ones are within 16%.
 - Those rectangles lie on top of each other. Triangles spread over the
-  picture cost more per line and once each when they read the image or use
-  depth, so in those 16-bit modes a triangle adds 34 to 50 RCP clocks and
-  2.5 to 18.5 more for each line with pixels. Both numbers come from
-  N64Research's
-  [v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt)
-  triangles 1 to 8 pixels wide and
-  [v104](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v104_ntsc_001.txt)
-  strips 1 to 12 wide, and stay within 12% of each. Upright, adjacent and
-  pointed triangles 4 and 12 pixels wide in
-  [v24](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v24_ntsc_002.txt),
-  not used for them, are within 4%. Modes with only depth or only image
-  read were measured at three lines and, in one cycle, as strips. Triangles
-  that pass a depth test on top of each other are up to 31% too long.
+  picture cost more for each line with pixels when they read the image or
+  use depth. In 16-bit modes such a line adds 12 RCP clocks with image read,
+  10 with depth and 8 with both. 32-bit color was not measured and adds none.
+- These three come from N64Research's console times of game triangles grouped
+  by mode and height
+  ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt),
+  [v107](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v107_ntsc_001.txt))
+  and of strips 1 to 8 pixels wide (v107). Strips are within 15%. The game
+  triangles of v88 take 0.83 of the console's time without the extra and
+  0.89 with it, and 0.95 to 1.03 up to 8 lines high. The part of them that
+  passes the depth test and reads the image is still 14 to 21% short.
+- There is no cost for each triangle: strips fit best with 20 to 40 clocks
+  less, single triangles at random places
+  ([v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt))
+  with about 50 more. Blended depth triangles of v22 therefore stay 8 to 30%
+  short at 2 to 16 lines and about 40% at one line. In two cycles, modes
+  with only depth or only image read were measured at a single height.
+- Upright, slanted and pointed triangles 4 and 12 pixels wide in
+  [v23](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v23_ntsc_002.txt),
+  not used for the rates, are 6 to 15% short, against 14 to 24% without the
+  extra. Triangles that pass a depth test on top of each other are up to 18%
+  too long in N64Research's cases and up to 55% in v23.
 - The same study keeps the
   [triangles of whole graphics tasks](https://github.com/Nekokabu/N64Research/tree/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/rdp_timing/replay_v36)
-  of three games, with the time from a model whose task totals are within
-  about 2% of the console. For the triangles of its four logs the rates
-  here give 0.94 to 1.08 of that time, against 0.81 to 0.94 without the
-  extra cost. Modes range from 0.82, for opaque one-cycle triangles, to
-  1.26. Opaque triangles in one cycle are therefore still charged too little,
-  which their own strips do not explain.
+  with the time from its own tuned model, whose task totals are within about
+  2% of the console. Against that, the triangles of the v87, v97 and v103
+  logs take 0.91, 1.01 and 0.89, and took 0.85, 0.94 and 0.81 without the
+  extra. The first two are one game, the third mostly another. The logs count
+  slightly more lines and pixels than this model would, so its own ratios are
+  a few points lower. Opaque triangles in one cycle keep 0.82, which their
+  own strips do not explain.
 - Accu64 [#1131](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#repeated-opaque-triangles)
   and [#1132](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#framebuffer-reads-and-z-traffic)
-  are a second source of blended depth triangles. The model gives 17%
-  less than the console for their 16-line minus 4-line contrast, and 34%
-  less for image read at 16 lines. Their own placements differ by about 11%.
+  are a second source of blended depth triangles. The model gives 19%
+  less than the console for their 16-line minus 4-line contrast. For #1132's
+  image read with depth on, it gives 29% less at 16 lines and 35% less at 4.
+  Their color and depth images share a megabyte, which v24 also finds slower.
+  Their own placements differ by about 11%.
 - Lines and widths are clipped to the scissor, including its interlace
   field. A triangle's span is taken at the middle of each line, or the
   nearest quarter line covered. A line whose edges coincide costs the
@@ -4548,8 +4560,11 @@ and image read, all taken from the state at the command.
 Without the pixels, the model cannot tell which depth tests fail and
 charges each as a pass. Of the modeled time, the cases that fail all of
 them mostly take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles
-at 16 bits. Scenes with much hidden overdraw are charged too much.
-Compare-only and update-only depth are charged as both, and 4- and 8-bit
+at 16 bits. Small blended triangles that fail are charged 7 to 38% too much
+at 3 to 8 lines (v22, v24). Scenes with much hidden overdraw are charged too
+much.
+Compare-only and update-only depth are charged as both, 5% and 15 to 17% too
+much for small triangles (v24), and 4- and 8-bit
 color images as 16-bit. Lines outside the scissor, or whose edges cross by
 a quarter pixel or more, are charged nothing, which was not measured. In fill cycle, triangles and
 texture rectangles still take only issue time. Active VI and other RDRAM

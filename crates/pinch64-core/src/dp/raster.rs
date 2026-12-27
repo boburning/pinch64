@@ -26,20 +26,17 @@ const ROWS: [[[[Row; 2]; 2]; 2]; 2] = [
 /// The `copy` cases in the same way, at 16 bits. Within 18%.
 const COPY: Row = (320, 13);
 
-/// What a triangle in a mode that uses depth or reads the image takes over
-/// [`ROWS`], in sixteenths of a tick: once, then per line with pixels. The
-/// rectangles behind `ROWS` lie on top of each other, which spares the
-/// console most of this. Indexed by `[two-cycle][depth][image read]`.
+/// What a line with pixels costs a triangle over [`ROWS`] when it uses depth
+/// or reads a 16-bit image, in sixteenths of a tick. Indexed by
+/// `[depth][image read]`. The rectangles behind `ROWS` lie on top of each
+/// other, which costs the console less.
 ///
-/// Fitted to N64Research ac4def44, VI off, within 12% of each: v22's
-/// triangles 1 to 8 pixels wide at random places, and task_timing v104's
-/// one-cycle strips 1 to 12 wide. The first number is shared by both cycle
-/// types. Wider v22 triangles overlap and fail some depth tests. Write-only
-/// triangles showed no such cost per line. 32-bit color was not measured.
-const TRIANGLE: [[[Row; 2]; 2]; 2] = [
-    [[(0, 0), (984, 312)], [(816, 444), (1_200, 300)]],
-    [[(0, 0), (984, 60)], [(816, 372), (1_200, 288)]],
-];
+/// 12, 10 and 8 RCP clocks, chosen between N64Research ac4def44's console
+/// times of game triangles by mode and height (task_timing v88, v107) and of
+/// strips 1 to 8 pixels wide (v107). Those and single triangles at random
+/// places (v22) disagree about a fixed cost for each triangle, from 40 clocks
+/// less to 50 more, so there is none. 32-bit color was not measured.
+const TRIANGLE_LINE: [[u64; 2]; 2] = [[0, 288], [240, 192]];
 
 /// Time after issue for a triangle or rectangle. `edges` holds a triangle's
 /// first four doublewords and only the first is used for a rectangle.
@@ -62,13 +59,12 @@ pub(super) fn extra_ticks(
     let clip = Clip::new(scissor);
     let (rows, pixels, extra) = if edges[0][0] >> 24 & 0x30 == 0 {
         let (rows, pixels, covered) = triangle(edges, &clip);
-        let extra = if cycle < 2 && wide == 0 && covered > 0 {
-            let (once, line) = TRIANGLE[cycle][depth][read];
-            once + covered * line
+        let line = if cycle < 2 && wide == 0 {
+            TRIANGLE_LINE[depth][read]
         } else {
             0
         };
-        (rows, pixels, extra)
+        (rows, pixels, covered * line)
     } else {
         let (rows, pixels) = rectangle(edges[0], cycle == 2, &clip);
         (rows, pixels, 0)
@@ -279,74 +275,73 @@ mod tests {
         // N64Research rdp_timing_005 cases 366-369 and 378-381, none of
         // them used for the rates. Median clocks less case 0, for `k` draws.
         // All lie at one place, where depth costs the console less than at
-        // the places behind `TRIANGLE`: the model is up to 31% long there.
-        for (modes, size, k, clocks, percent) in [
-            (OPAQUE, 8, 32, 4_909 - 97, 20),
-            (OPAQUE, 32, 32, 26_785 - 97, 20),
-            (OPAQUE, 128, 7, 63_601 - 97, 20),
-            (OPAQUE, 240, 2, 60_961 - 97, 20),
-            (DEPTH, 8, 32, 15_505 - 97, 19),
-            (DEPTH, 32, 32, 78_181 - 97, 32),
-            (DEPTH, 128, 7, 182_269 - 97, 13),
-            (DEPTH, 240, 2, 174_265 - 97, 6),
+        // the places behind `TRIANGLE_LINE`: the model is up to 18% long there.
+        for (modes, size, k, clocks) in [
+            (OPAQUE, 8, 32, 4_909 - 97),
+            (OPAQUE, 32, 32, 26_785 - 97),
+            (OPAQUE, 128, 7, 63_601 - 97),
+            (OPAQUE, 240, 2, 60_961 - 97),
+            (DEPTH, 8, 32, 15_505 - 97),
+            (DEPTH, 32, 32, 78_181 - 97),
+            (DEPTH, 128, 7, 182_269 - 97),
+            (DEPTH, 240, 2, 174_265 - 97),
         ] {
             let ticks = extra_ticks(&right_triangle(size), RGBA16, modes, SCREEN);
-            within(ticks, clocks * 3 / 2 / k, percent);
+            within(ticks, clocks * 3 / 2 / k, 20);
         }
     }
 
-    /// Eight lines, `top` pixels wide on the first and wider by `growth` on
-    /// each next one.
-    fn eight_lines(top: u32, growth: u32) -> [[u32; 2]; 4] {
-        let first = [0x0f80_0000 | (24 * 4), ((24 * 4) << 16) | (16 * 4)];
+    /// A triangle `rows` lines high, `top` pixels wide on the first line and
+    /// wider by `growth` on each next one.
+    fn upright(rows: u32, top: u32, growth: u32) -> [[u32; 2]; 4] {
+        let end = (16 + rows) * 4;
+        let first = [0x0f80_0000 | end, (end << 16) | (16 * 4)];
         let left = [40 << 16, 0];
         [first, left, left, [(40 + top) << 16, growth << 16]]
     }
 
     #[test]
-    fn small_triangles_match_the_console_at_random_places() {
-        // N64Research v22 (VI off): clocks per triangle at random places,
-        // for the narrowest and widest used and the flattest and tallest.
-        let modes = |two_cycle: u32, other| [OPAQUE[0] | two_cycle << 20, other];
-        for (two_cycle, other, width, rows, clocks) in [
-            (0_u32, 0x70_u32, 1_u32, 1_u32, 115),
-            (0, 0x70, 8, 1, 145),
-            (0, 0x70, 1, 16, 1_222),
-            (0, 0x70, 8, 16, 1_597),
-            (1, 0x70, 1, 1, 126),
-            (1, 0x70, 8, 1, 149),
-            (1, 0x70, 1, 16, 1_232),
-            (1, 0x70, 8, 16, 1_598),
-            (0, 0x30, 2, 3, 221),
-            (0, 0x30, 8, 3, 256),
-            (1, 0x30, 2, 3, 219),
-            (1, 0x30, 8, 3, 256),
-            (1, 0x40, 2, 3, 161),
-            (1, 0x40, 8, 3, 190),
+    fn triangle_strips_match_the_console() {
+        // N64Research task_timing v107, one-cycle, VI off: RCP clocks for
+        // strips of 30 and 8 lines, 1 and 8 pixels wide.
+        for (other, narrow, wide, short_narrow, short_wide) in [
+            (0x40, 1_313, 1_732, 324, 441),
+            (0x70, 1_960, 2_596, 493, 669),
+            (0x30, 1_689, 2_282, 431, 593),
         ] {
-            let end = (16 + rows) * 4;
-            let first = [0x0f80_0000 | end, (end << 16) | (16 * 4)];
-            let left = [40 << 16, 0];
-            let triangle = [first, left, left, [(40 + width) << 16, 0]];
-            let ticks = extra_ticks(&triangle, RGBA16, modes(two_cycle, other), SCREEN);
-            within(ticks, clocks * 3 / 2, 12);
+            for (rows, width, clocks) in [
+                (30, 1, narrow),
+                (30, 8, wide),
+                (8, 1, short_narrow),
+                (8, 8, short_wide),
+            ] {
+                let modes = [OPAQUE[0], other];
+                let ticks = extra_ticks(&upright(rows, width, 0), RGBA16, modes, SCREEN);
+                within(ticks, clocks * 3 / 2, 15);
+            }
         }
-        // v24, not used for the rates: two-cycle, blended, depth. Upright at
-        // random places and side by side, then with an apex on top.
-        for (triangle, clocks) in [
-            (eight_lines(4, 0), 710),
-            (eight_lines(4, 0), 685),
-            (eight_lines(12, 0), 927),
-            (eight_lines(12, 0), 916),
-            (eight_lines(0, 1), 692),
-            (eight_lines(0, 3), 901),
+    }
+
+    #[test]
+    fn flat_triangles_at_random_places_stay_undercharged() {
+        // N64Research v23 and v22, not used for the rates: RCP clocks per
+        // two-cycle blended depth triangle, 8 lines high. A flatter one
+        // costs the console more for each line than the model charges.
+        for (top, growth, clocks) in [
+            (4, 0, 719),  // upright, random places
+            (12, 0, 935), // the same
+            (4, 0, 685),  // side by side
+            (12, 0, 916), // the same
+            (0, 1, 692),  // with an apex
+            (0, 3, 901),  // the same
         ] {
-            within(
-                extra_ticks(&triangle, RGBA16, modes(1, 0x70), SCREEN),
-                clocks * 3 / 2,
-                6,
-            );
+            let modes = [OPAQUE[0] | 1 << 20, 0x70];
+            let ticks = extra_ticks(&upright(8, top, growth), RGBA16, modes, SCREEN);
+            within(ticks, clocks * 3 / 2, 13);
         }
+        let flat = extra_ticks(&upright(1, 4, 0), RGBA16, [OPAQUE[0], 0x70], SCREEN);
+        within(flat, 134 * 3 / 2, 42);
+        assert!(flat < 134 * 3 / 2);
     }
 
     #[test]
@@ -366,10 +361,10 @@ mod tests {
             64 * extra_ticks(&triangle, RGBA16, [0xef88_2c3f, modes], scissor)
         };
         let tall = draws(16, 0x0055_2078);
-        within(tall - draws(4, 0x0055_2078), 2 * 122_649, 18);
-        // The extra time of `TRIANGLE` is larger without the image read, so
-        // this difference is further off than the total.
-        within(tall - draws(16, 0x0055_2038), 2 * 42_843, 35);
+        within(tall - draws(4, 0x0055_2078), 2 * 122_649, 20);
+        // `TRIANGLE_LINE` is larger without the image read, so this
+        // difference is further off than the total.
+        within(tall - draws(16, 0x0055_2038), 2 * 42_843, 30);
     }
 
     #[test]
