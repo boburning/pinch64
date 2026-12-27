@@ -448,7 +448,8 @@ This organization does not attach website approval labels or qualify an announce
    the build's absolute paths, so `--remap-path-prefix` and
    `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory
    to `/target` and Cargo home to `/cargo`. `SOURCE_DATE_EPOCH` is the commit
-   time and `LC_ALL` is `C`. The script drops environment variables that would
+   time, `LC_ALL` is `C` and `PINCH64_COMMIT` is the commit, whose first 12
+   digits the core adds to the version it reports. The script drops environment variables that would
    change the build: `RUSTC`, `RUSTFLAGS`, compiler wrappers,
    `RUSTUP_TOOLCHAIN`, `RUSTC_BOOTSTRAP`, `CARGO_UNSTABLE_*`,
    `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_INCREMENTAL`,

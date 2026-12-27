@@ -49,8 +49,9 @@ mod voice;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
 use core::mem::MaybeUninit;
+use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use pinch64_core::{
     AudioBatch, CartridgeClock, CartridgeImage, SnapshotBuild, VideoError, VideoFrame,
@@ -2034,11 +2035,16 @@ const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
 /// The frontend still owns device resampling and rate control.
 const CARTRIDGE_SAMPLE_RATE: (u32, u16) = (host::OUTPUT_RATE, 1);
 const LIBRARY_NAME: &CStr = c"Pinch64";
-const LIBRARY_VERSION: &CStr =
-    match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
-        Ok(version) => version,
-        Err(_) => panic!("the package version contains a NUL"),
-    };
+/// The package version, and the start of the commit that the package tool
+/// (`tools/package/libretro.py`) built. Previews share one package version.
+static LIBRARY_VERSION: LazyLock<CString> = LazyLock::new(|| {
+    let mut version = env!("CARGO_PKG_VERSION").to_owned();
+    if let Some(commit) = option_env!("PINCH64_COMMIT") {
+        version.push(' ');
+        version.extend(commit.chars().take(12));
+    }
+    CString::new(version).expect("neither part contains a NUL")
+});
 const EXTENSIONS: &CStr = c"z64|n64|v64|bin|ndd|d64|m3u";
 
 // The exported signatures must match the declarations generated from the pinned
