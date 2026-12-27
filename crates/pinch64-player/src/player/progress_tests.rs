@@ -4115,6 +4115,25 @@ fn a_game_with_changed_boot_code_plays_and_restarts() {
 }
 
 #[test]
+fn only_a_game_of_an_odd_size_may_be_cut_off() {
+    fn sized<const SIZE: usize>(profile: &Path) -> Active {
+        let mut bytes = counting_game();
+        bytes.resize(SIZE, 0);
+        boot(profile, "game.z64", bytes)
+    }
+    for (open, cut_off) in [
+        (sized::<0x11_0000> as fn(&Path) -> Active, true),
+        (sized::<0x20_0000>, false),
+    ] {
+        let scratch = Scratch::new("cut-off");
+        let mut player = play(&scratch.0, open);
+        let view = wait_for(&mut player, &|view| view.revision.field >= 2);
+        assert_eq!(view.may_be_cut_off, cut_off);
+        assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    }
+}
+
+#[test]
 fn a_point_that_cannot_load_is_not_offered() {
     // Closing during a save is refused, and the game stays open.
     let scratch = Scratch::new("left-off-refused");

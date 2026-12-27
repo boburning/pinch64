@@ -170,6 +170,12 @@ code refused it: the start of the game doesn't match the checksum in its
 header. A console refuses such a file too. It can be damaged, or edited by
 a tool that didn't correct the checksum. End the game and try another copy.
 
+If a game stops and Pinch64 says **Its file may be incomplete**, its size isn't
+that of a cartridge, which holds whole megabytes. A download that ended early
+can be the reason, so try another copy. Homebrew often has such a size and is
+complete: it plays as usual, and only a stop shows the message. A patched game
+never shows it, because the patch has checked it.
+
 Some hacks and translations change that boot code itself, usually to turn the
 check off. A console refuses their cartridge, because its boot chip doesn't
 know the code. Pinch64 starts such a file. It can't tell a change from damage,

@@ -1,3 +1,5 @@
+<!-- Title and squash message: https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#pr-titles-and-commit-messages -->
+
 ## Problem and resulting behavior
 
 [Describe the intended change](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#specify-the-change),

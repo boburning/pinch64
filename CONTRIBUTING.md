@@ -17,6 +17,7 @@ ownership, dependencies, and acceptance.
    and use [focused tests](docs/TESTING.md#choose-the-smallest-useful-boundary)
    with independent expectations.
 3. Open a linked PR using the [PR template](.github/PULL_REQUEST_TEMPLATE.md).
+   Follow the [title and commit message convention](docs/DEVELOPMENT.md#pr-titles-and-commit-messages).
    Use `Refs #…` while any owning issue's acceptance remains open.
 4. Follow [independent review](docs/DEVELOPMENT.md#independent-review) and
    [CI and merge](docs/DEVELOPMENT.md#ci-and-merge-contract) under the accepted

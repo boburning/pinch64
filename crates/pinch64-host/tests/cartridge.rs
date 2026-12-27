@@ -413,6 +413,27 @@ fn session_ticks(session: &CartridgeSession) -> u64 {
 }
 
 #[test]
+fn only_a_size_that_no_cartridge_has_may_be_cut_off() {
+    let game = Guest::default().idle().image();
+    for (size, cut_off) in [
+        (4 << 20, false),
+        (12 << 20, false),
+        ((4 << 20) - 4, true),
+        ((2 << 20) + (64 << 10), true),
+    ] {
+        let mut bytes = game.clone();
+        bytes.resize(size, 0xff);
+        let image = pinch64_core::CartridgeImage::from_bytes(bytes).unwrap();
+        // Either size boots and plays.
+        let mut session =
+            CartridgeSession::boot_image(image, None, LaunchHardware::default(), None).unwrap();
+        session.run_field(ControllerState::default());
+        assert!(session.halted().is_none());
+        assert_eq!(session.may_be_cut_off(), cut_off, "{size}");
+    }
+}
+
+#[test]
 fn only_a_session_to_play_starts_changed_boot_code_and_resets_it() {
     let good = Guest::default().write_sram().idle().image();
     let mut hack = good.clone();
