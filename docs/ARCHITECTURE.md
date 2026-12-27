@@ -4326,9 +4326,8 @@ raise raw MI.DP 158–184 Count after END for a list with one 33-entry load,
 which leaves 51–103 ticks for the fixed part. Its midpoint also reproduces the
 whole lists of cases 402 and 403, so it may hold part of the unmodeled
 LoadSync time. In v34d each load, with a LoadSync before it and a PipeSync and
-SyncTile after it, takes about 40 ticks more than the model, which lacks the
-46 ticks a SyncTile takes beyond its issue (case 406). Visible scanout does not
-lengthen cases 402 and 403. A load of 45 rows stopped the console, and with S
+SyncTile after it, takes 6 or 7 ticks less than the model. Visible scanout does
+not lengthen cases 402 and 403. A load of 45 rows stopped the console, and with S
 reversed it loaded nothing but took roughly 600 ticks (#1119, #1120). Both
 kinds keep their issue time, as do images of other sizes and more than 256
 entries.
@@ -4440,6 +4439,10 @@ give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
 NoOps. All six stopped [FPS1 contrasts](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-pipesync-overlap)
 include that value, even with no draws. SFR1's PipeSync, NoOp, SyncFull
 takes 99.5 Count here and 92–114 on hardware.
+
+A SyncTile occupies 50 CPU ticks including issue, from case 406 of the same
+file: 8,448 extra clocks for 256 of them. After texture loads, N64Research
+v34b and v34d measure 46 ticks. A LoadSync still takes only its issue time.
 
 Estimate the service of whole-pixel RGBA16 and RGBA32 fills without
 interlace, depth access or image reads, using the state at the command.
