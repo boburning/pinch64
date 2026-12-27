@@ -209,7 +209,10 @@ addresses with stray upper bits
 ([#2205](https://github.com/boburning/pinch64/issues/2205)), all fixed at
 this commit. The
 [original VR4300 probes](../vr4300-delay-slot/README.md) can still capture
-both nested branch cases on a console.
+an untaken `BEQ` or `BGEZAL` in a `J` delay slot on a console.
+
+The ROM's default build runs only its Base tests. Its Timing, Cycle and
+other levels are Cargo features, which this walk leaves off.
 
 ## Provenance and license
 
