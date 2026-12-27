@@ -659,8 +659,8 @@ mod tests {
             assert!(!desktop.going_on && desktop.quick.is_none());
 
             for (result, told) in [
-                (StateResult::ProtectProgress, "Your save is newer"),
-                (StateResult::ProtectControllerPak, "Your save is newer"),
+                (StateResult::ProtectProgress, "Your save has changed"),
+                (StateResult::ProtectControllerPak, "Your save has changed"),
                 (StateResult::TakePakOut, "remove its Pak"),
                 (StateResult::DifferentPaks, "needs the same cards"),
                 (StateResult::OtherVersion, "Another version"),

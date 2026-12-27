@@ -1312,8 +1312,8 @@ with a patch or cheats. **Open paused…**, **Open buffered…** and games with
 another player always start as before.
 
 - A game that has no such point plays from its beginning.
-- If the point can't be used, such as when your save is newer, the game waits at
-  its beginning and the pause menu says why. **Resume** plays from your save.
+- If the point can't be used, such as when your save has changed, the game waits
+  at its beginning and the pause menu says why. **Resume** plays from your save.
 - On Home, the button beside a recent game then says **Start over**, which plays
   it from its beginning with your save. **Restart game…** in **Game progress…**
   does the same for an open game.

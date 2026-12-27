@@ -94,7 +94,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
         : progress.status == PointStatus.loaded-other-version ? @tr("State loaded. Another version of Pinch64 saved it, so if the game goes wrong, undo the load.")
         : progress.status == PointStatus.undone ? @tr("Load undone. Resume from the pause menu.")
-        : progress.status == PointStatus.save-undone ? @tr("Slot {} has its earlier state again. Choose Load state to go there.", progress.slot)
+        : progress.status == PointStatus.save-undone ? @tr("Slot {} has its earlier state again. Your game didn’t change.", progress.slot)
         : progress.status == PointStatus.save-redone ? @tr("Slot {} has its newer state again.", progress.slot)
         : progress.status == PointStatus.slot-changed ? @tr("Another window changed slot {}, so nothing was undone yet. Check the slot, then choose again.", progress.slot)
         : progress.status == PointStatus.earlier-unreadable ? @tr("The earlier state of slot {} is damaged or can’t be read. The slot’s own state was kept.", progress.slot)
