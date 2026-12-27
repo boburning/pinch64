@@ -33,11 +33,15 @@ impl MipsInterface {
         match physical.0 & 0xfff0_000f {
             0x0430_0000 if word & 0x0600 == 0 => {
                 // ClearDP (bit 11) is applied to the DPC by the machine.
-                self.repeat_count = word as u8 & 0x7f;
-                if word & 0x100 != 0 {
-                    self.repeat = true;
-                } else if word & 0x80 != 0 {
-                    self.repeat = false;
+                // Setting and clearing Repeat together changes nothing, and
+                // only a set takes the count.
+                match word & 0x180 {
+                    0x100 => {
+                        self.repeat = true;
+                        self.repeat_count = word as u8 & 0x7f;
+                    }
+                    0x80 => self.repeat = false,
+                    _ => {}
                 }
                 if word & 0x2000 != 0 {
                     self.upper = true;

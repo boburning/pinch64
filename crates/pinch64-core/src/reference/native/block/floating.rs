@@ -147,6 +147,7 @@ impl Block {
             ram: Rdram {
                 data: &mut machine.ram,
                 hidden: machine.hidden_rdram.as_mut(),
+                repeat: None,
             },
             layout,
             rdp: machine.dp.as_ref(),

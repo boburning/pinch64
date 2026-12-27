@@ -1506,7 +1506,9 @@ as the guest initializes them. The [pinned SM5 reconstruction](https://github.co
 zeroes external RAM, clears the checksum command before the waiting phase
 and clears the command at termination. The pinned ares comparator leaves
 earlier checksum command bits until termination. The reference follows
-the SM5 reconstruction for the initial word. The boot watchdog and live
+the SM5 reconstruction for the initial word. The words below offset `0x24`
+read as zero before the guest writes them. This is inferred: the PIF zeroes
+its RAM, and boot uses it only from the CIC seeds there on. Later unwritten words stop the load. The boot watchdog and live
 CIC exchanges remain outside this profile.
 
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
@@ -2087,7 +2089,8 @@ to another ID. Cached accesses, including LL/SC and reverse-endian ones,
 use these lines like any other, and MI Upper does not gate them, as for
 answered RAM. Create Dirty Exclusive for such a line, instruction cache
 fills, instruction fetch, uncached reverse-endian accesses, uncached
-accesses during MI Upper, and any access during MI Repeat stay uncovered
+accesses during MI Upper, and cached fills, writebacks and uncached
+accesses during MI Repeat stay uncovered
 and stop with an unsupported exit.
 The reference always reads zero; the page's unverified report of stray
 nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
@@ -2227,8 +2230,9 @@ bits of its AckWinDelay, ReadDelay, AckDelay and WriteDelay fields fixed
 at 3, 3, 2 and 3, as in pinned ares: 0x2b3b1a0b after the IPL3
 broadcast, which the pinned Nemu probe records on hardware. RefInterval,
 MinInterval, AddressSelect and the six reserved words read zero. The
-model accepts no store to them or to a directed Delay, so they keep the
-reset value; those stores stop as unsupported.
+model accepts no store that changes them or a directed Delay, so they keep
+the reset value. Those stores stop as unsupported, except a store that MI
+Repeat spends on the reserved words.
 
 Without MI Upper or Repeat, CPU loads of any width see the same bus
 words: LB, LH and LWL take lanes of the addressed word, and LD reads
@@ -2268,7 +2272,7 @@ hardware description warns about odd-word lane loss and about readback
 before calibration. The boot program reads Mode before calibration and
 reads the description after calibration. The digital reference uses the
 comparator's description and RAS register readback once the chip is enabled. Uncached ordinary RAM accesses with Upper, other
-device register operations, combining MI Repeat with these chip registers,
+device register operations, MI Repeat into chip registers that hold state,
 per-chip current programming, live addressing changes for RDRAM data,
 physical RAS/refresh timing and analog calibration remain outside the
 covered slice. The
@@ -4104,8 +4108,8 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 [ares MI registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/io.cpp).
 
 MI_MODE exposes RepeatCount in bits 6:0 and the armed Repeat flag in
-read bit 7. Write bits 7 and 8 clear and set the flag, with set taking
-precedence. For an uncached CPU store to installed RDRAM, RepeatCount+1
+read bit 7. Write bits 7 and 8 clear and set the flag. Writing both or
+neither changes nothing, and only a set takes the count. For an uncached CPU store to installed RDRAM, RepeatCount+1
 counts bytes from the aligned doubleword base. The store's starting lane
 masks the preceding bytes, and the burst wraps within the starting 2 KiB
 row. An SD supplies the full eight-byte pattern. SW repeats its low word
@@ -4113,10 +4117,29 @@ in both halves, and SB and SH shift the full low GPR word into the
 selected SysAD lane before duplication. Each covered store validates the
 whole destination before writing and consumes Repeat on success, even if
 all lanes are masked. Other MMIO, including PI domain register stores,
-leaves Repeat armed. RAM reads, merge stores and cached data or cache
-writeback operations stay outside the covered Repeat behavior. The store
-uses the existing guest instruction boundary. EBus mode and physical
-burst timing remain open. See the [pinned Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/mi/repeat.rs),
+leaves Repeat armed.
+
+A dirty data-cache line written back while Repeat is armed consumes it,
+whether a miss or a CACHE operation evicts it. Its last doubleword repeats
+from the line's address. SWL repeats its shifted word from the addressed
+byte and SWR from the aligned word. SDL and SDR drive one word at a time
+unless they store the whole doubleword. The first word repeats, then any
+second word is written normally. A successful SC or SCD repeats like SW or
+SD. A failed one leaves Repeat armed, as do uncached RAM loads, data-cache
+fills and cache hits. A store to the read-only DeviceManufacturer or the
+reserved registers after it consumes Repeat and changes nothing else.
+
+These stop before any effect: a repeated store that reaches other RDRAM
+registers, except the Delay broadcast; SC, SCD or a two-word SDL or SDR to
+any RDRAM register; and an instruction fetch, fill or writeback through
+RDRAM. The probes found fills inconsistent on hardware.
+They also leave open whether DMA consumes Repeat. Pinch64 leaves it armed.
+Loads other than LW follow LW by inference, and Create Dirty Exclusive
+follows the measured evictions. MI Upper does not change a repeated
+writeback, also by inference. A repeated writeback takes the time of an ordinary
+one, which nothing measures. The store uses the existing guest instruction
+boundary. EBus mode and physical burst timing remain open. See the
+[Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs),
 [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 

@@ -1168,7 +1168,9 @@ impl Si {
             }
             return Some((u32::from_be_bytes(bytes), wait_until(upload.due.ticks())?));
         }
-        if cartridge.written_words & (1 << (offset / 4)) == 0 {
+        // The PIF zeroes its RAM at power-on and boot uses it from the CIC
+        // seeds at 0x24 on. What boot leaves there isn't settled.
+        if offset >= 0x24 && cartridge.written_words & (1 << (offset / 4)) == 0 {
             return None;
         }
         let (frame, wait) = if let Some(transfer) = &self.pending {

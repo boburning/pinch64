@@ -506,7 +506,7 @@ fn cold_chip_discovery_replays_the_sin_sout_chain_and_upper_mode() {
         ExecutionExit::BudgetExhausted
     );
     let cpu = machine.observe_cpu();
-    for (reg, value) in [(17, 0x200), (18, 0)] {
+    for (reg, value) in [(17, 0x20f), (18, 0)] {
         assert_eq!(cpu.register(reg), Some(value), "r{reg}");
     }
     let programmed = machine.snapshot();
@@ -527,7 +527,7 @@ fn cold_chip_discovery_replays_the_sin_sout_chain_and_upper_mode() {
             (24, 0),
             (25, 0x0800_0000),
             (26, 0),
-            (27, 0),
+            (27, 0x0f), // RepeatCount from the Delay setup
         ] {
             assert_eq!(cpu.register(reg), Some(value), "r{reg}");
         }
@@ -536,6 +536,61 @@ fn cold_chip_discovery_replays_the_sin_sout_chain_and_upper_mode() {
         machine = Machine::new(VirtualAddress(0));
         machine.restore(&programmed);
         assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn stores_to_read_only_chip_registers_use_up_repeat() {
+    // nemu64-test 2084333b, RdramRegisterWrite and RdramRegisterStoreWidths.
+    let arm = [
+        0xad4c_0008, // apply Delay and consume Repeat
+        0x3c0e_a3f0, // t6 = device registers
+        0x3c0f_a000, // t7 = RDRAM
+        0x340b_010f,
+        0xad2b_0000, // arm 16-byte MI Repeat
+    ];
+    for (store, address) in [
+        (0xadcb_0024_u32, None), // sw t3, DeviceManufacturer(t6)
+        (0xa1cb_0024, None),     // sb
+        (0xa5cb_0024, None),     // sh
+        (0xfdcb_0028, None),     // sd to reserved words
+        (0xa9cb_0025, None),     // swl
+        (0xb9cb_0026, None),     // swr
+        // These bursts would reach registers that hold state.
+        (0xadcb_000c, Some(0xffff_ffff_a3f0_000c)),
+        (0xfdcb_0038, Some(0xffff_ffff_a3f0_0038)),
+    ] {
+        let mut machine = load(
+            &[
+                DELAY_SETUP.as_slice(),
+                &arm,
+                &[store, 0x8d22_0000, 0xadeb_0100], // lw v0, MI_MODE; sw t3, $100(t7)
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            run(&mut machine, (DELAY_SETUP.len() + arm.len()) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let digest = machine.state_digest();
+        if let Some(address) = address {
+            assert_eq!(
+                run(&mut machine, 1).exit,
+                ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(address),
+                    access: Access::Store,
+                }
+            );
+            assert_eq!(machine.state_digest(), digest);
+            continue;
+        }
+        assert_eq!(run(&mut machine, 3).retired, 3, "{store:08x}");
+        assert_eq!(machine.observe_cpu().register(2), Some(0x0f), "{store:08x}");
+        assert_eq!(
+            [0x100, 0x104].map(|at| machine.observe_word(PhysicalAddress(at))),
+            [Some(0x10f), Some(0)],
+            "{store:08x}"
+        );
     }
 }
 

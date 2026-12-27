@@ -1,8 +1,8 @@
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
-index fb58fdd..841c6b0 100644
+index 13a6ea8..b474c89 100644
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -708,10 +708,24 @@ pub fn run() {
+@@ -714,10 +714,24 @@ pub fn run() {
              Level::_COUNT => panic!("Don't use _COUNT as Level"),
          };
  

@@ -105,6 +105,8 @@ impl HiddenRdram {
 pub(crate) struct Rdram<'a> {
     pub(crate) data: &'a mut [u8],
     pub(crate) hidden: Option<&'a mut HiddenRdram>,
+    /// The MI, where a data-cache writeback may use up an armed Repeat.
+    pub(crate) repeat: Option<&'a mut crate::mi::MipsInterface>,
 }
 
 /// Updates `hidden` after a single masked transfer wrote `ram[range]`.

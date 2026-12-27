@@ -3049,6 +3049,37 @@ fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
 }
 
 #[test]
+fn pif_ram_that_boot_never_uses_reads_zero() {
+    // The PIF zeroes its RAM and boot uses it from the CIC seeds on.
+    let words = [
+        0x0000_000d,
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x240a_ffff,
+        0x8d2a_0000, // lw t2, 0(t1)
+        0x240b_ffff,
+        0x8d2b_0020, // lw t3, $20(t1)
+        0x8d2c_0024, // lw t4, $24(t1), the seeds
+    ];
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let report = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2400 + 4 * 8)),
+        event_at: None,
+        instruction_budget: 2_000_000,
+    });
+    assert_eq!(
+        report.exit,
+        ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_bfc0_07e4),
+            access: pinch64_core::Access::Load,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!((cpu.register(10), cpu.register(11)), (Some(0), Some(0)));
+}
+
+#[test]
 fn production_ipl3_charges_settled_pif_word_read_time() {
     // The settled LW controls in Accu64's PIF read history bracket about
     // 1,000 Count. Use 2,000 CPU ticks for the nominal warmed LW.
