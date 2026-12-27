@@ -270,10 +270,18 @@ impl Recents {
         })
     }
 
-    /// Whether it isn't known yet which of them are there and can go on.
-    pub(super) fn looking_at_others(&self) -> bool {
-        let mut files = self.others().flat_map(|row| files(&self.games()[row]));
-        self.going_on_look.is_some() || files.any(|file| self.checks.looking(file))
+    /// Whether it isn't known yet which of them is the first that is there,
+    /// and whether it can go on. The games after it don't matter.
+    pub(super) fn looking_at_first_other(&self) -> bool {
+        let looking = |row: &usize| {
+            let mut files = files(&self.games()[*row]);
+            files.any(|file| self.checks.looking(file))
+        };
+        let first = self.first_other();
+        let mut until_first = self
+            .others()
+            .take_while(|row| first.is_none_or(|first| *row <= first));
+        self.going_on_look.is_some() || until_first.any(|row| looking(&row))
     }
 
     pub(super) fn playing(&self) -> Option<&Played> {
@@ -1044,6 +1052,24 @@ mod tests {
         assert_eq!(looks.load(Ordering::SeqCst), 3);
         assert_eq!(rows(&recents), [("gone.z64".into(), false)]);
         assert_eq!(recents.missing, [profile.join("gone.z64")]);
+    }
+
+    #[test]
+    fn a_dead_drive_holds_up_a_switch_only_to_its_own_game() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path();
+        let (mut recents, _release, _) = stuck(profile);
+        recents.going_on_look = None;
+        assert!(recents.looking_at_first_other());
+        // With the stuck game in play, only the missing one is left.
+        recents.playing = Some(recents.games()[0].clone());
+        assert!(!recents.looking_at_first_other());
+        recents.playing = None;
+        // A game before the stuck one is there.
+        Recent::add(profile, &at(&profile.join("here.z64"))).unwrap();
+        recents.recent = Recent::load(profile).unwrap();
+        assert_eq!(recents.first_other(), Some(0));
+        assert!(!recents.looking_at_first_other());
     }
 
     #[test]

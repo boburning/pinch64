@@ -1372,9 +1372,11 @@ paused…** or **Open buffered…**, or when a launcher started Pinch64 with
 `--exit-after-game`.
 
 On the first gamepad, holding Back and pressing up on the D-pad during play
-switches straight to the first game in that list. If you couldn't continue the
-open game later, or no other game is there, the game pauses on **Switch games…**
-instead, so that you can decide.
+switches straight to the first game in that list whose file is there. The game
+pauses on **Switch games…** instead, so that you can decide, if you couldn't
+continue it later, if none of the listed files is there, or if finding them takes
+more than five seconds. A key, a click or a gamepad button before then also
+leaves the choice to you.
 
 To go on in your last game as soon as you start Pinch64, set **When Pinch64
 starts** in the pause menu or in **Settings…** on Home to **Continue in your

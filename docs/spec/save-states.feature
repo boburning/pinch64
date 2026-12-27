@@ -140,7 +140,7 @@ Feature: Save and load the exact point of a game
     Scenario: Go straight to the previous game with a gamepad
       Given I played two games for more than a minute each
       When I hold Back and press up on the D-pad during play
-      Then it is as if I had chosen the first game in "Switch games…"
+      Then it is as if I had chosen the first game in "Switch games…" whose file is there
 
     @implemented @edge
     Scenario: The shortcut leaves the choice to me

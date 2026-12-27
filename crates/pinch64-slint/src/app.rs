@@ -863,6 +863,7 @@ impl Desktop {
         self.pointer_event(ui, event);
         if acts(event) {
             self.reopen.give_up();
+            self.previous = None;
         }
         if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
             self.ensure_timer(ui);
@@ -1579,6 +1580,7 @@ impl Desktop {
         self.reopen.observe(&self.view);
         if !self.view.menu_commands.is_empty() {
             self.reopen.give_up();
+            self.previous = None;
         }
         self.follow_going_on();
         self.advance_quick(ui);

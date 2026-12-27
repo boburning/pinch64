@@ -3,12 +3,15 @@
 //! Switch games: end the open game as End game does, then open another one
 //! of the recent games.
 
+use std::time::Instant;
+
 use pinch64_player::{Action, KEEPS_END_TICKS, Pending, Phase, Played, Problem};
 use slint::ComponentHandle;
 
 use super::Desktop;
 use super::launch::{GameOpen, StartFullscreen};
 use super::progress::Page;
+use super::reopen::PATIENCE;
 use crate::{AppWindow, Intent, PlayerMessages};
 
 /// The game to open once the open one has ended.
@@ -24,8 +27,9 @@ pub(super) struct Next {
 #[derive(Clone, Copy)]
 pub(super) enum Previous {
     Pausing,
-    /// Switch games is open while the player looks which games are there.
-    Looking,
+    /// Switch games is open while Pinch64 looks which game is there. This is
+    /// since when.
+    Looking(Instant),
 }
 
 impl Desktop {
@@ -81,6 +85,7 @@ impl Desktop {
         let Some(game) = self.recents.games().get(row).cloned() else {
             return;
         };
+        self.previous = None;
         self.begin_switch(ui, row, game);
         self.observe(ui, false);
     }
@@ -109,7 +114,12 @@ impl Desktop {
             return false;
         }
         if !self.has_other() {
-            self.tell(ui.global::<PlayerMessages>().get_no_other_game());
+            let messages = ui.global::<PlayerMessages>();
+            self.tell(if self.recents.others().next().is_none() {
+                messages.get_no_other_game()
+            } else {
+                messages.get_no_switch()
+            });
             return true;
         }
         if !self.player.request(Action::Pause) {
@@ -130,8 +140,9 @@ impl Desktop {
     }
 
     /// Follow the steps to the previous game. They end on Switch games if
-    /// the open game couldn't be continued later or no other one is there,
-    /// so that the player decides.
+    /// the open game couldn't be continued later, no other one is there or
+    /// the look takes long, so that the player decides. Any key, click or
+    /// gamepad command ends them, too.
     fn follow_previous(&mut self, ui: &AppWindow) {
         let Some(step) = self.previous.take() else {
             return;
@@ -146,12 +157,14 @@ impl Desktop {
         match step {
             Previous::Pausing => {
                 if self.show_switch() {
-                    self.previous = Some(Previous::Looking);
+                    self.previous = Some(Previous::Looking(Instant::now()));
                 }
             }
-            Previous::Looking if self.progress.page != Page::Switch => {}
-            Previous::Looking if self.recents.looking_at_others() => self.previous = Some(step),
-            Previous::Looking => {
+            Previous::Looking(_) if self.progress.page != Page::Switch => {}
+            Previous::Looking(since) if self.recents.looking_at_first_other() => {
+                self.previous = (since.elapsed() <= PATIENCE).then_some(step);
+            }
+            Previous::Looking(_) => {
                 if self.keeps_place()
                     && let Some(row) = self.recents.first_other()
                 {
@@ -205,8 +218,9 @@ impl Desktop {
 fn another_recent_game_takes_the_place_of_the_open_one() {
     use super::setup::folder::tests::connect;
     use crate::{SettingsPage, guest};
-    use pinch64_player::StateResult;
+    use pinch64_player::{MenuCommand, StateResult};
     use slint::Model;
+    use slint::winit_030::winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
     i_slint_backend_testing::init_no_event_loop();
     let folder = tempfile::tempdir().unwrap();
     let profile = folder.path().join("profile");
@@ -364,14 +378,20 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     // which couldn't be continued.
     assert!(app.borrow_mut().player.request(Action::Resume));
     until(&|app| still(app, Phase::Playing));
-    ui.invoke_request(Intent::PreviousGame);
+    super::menu::navigate(
+        &ui,
+        Phase::Playing,
+        Pending::None,
+        vec![MenuCommand::PreviousGame],
+    );
+    assert!(app.borrow().previous.is_some());
     until(&|app| app.previous.is_none());
     assert!(still(&app.borrow(), Phase::Paused) && app.borrow().next.is_none());
     assert_eq!(ui.get_progress().settings, SettingsPage::Switch);
     let shortcut = |played| {
         let app = &mut *app.borrow_mut();
         app.view.guest_ticks = played;
-        app.previous = Some(Previous::Looking);
+        app.previous = Some(Previous::Looking(Instant::now()));
         app.follow_games(&ui);
         app.next.is_some()
     };
@@ -382,6 +402,28 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     // Leaving the page takes the shortcut back.
     pause();
     assert!(!shortcut(KEEPS_END_TICKS));
+    // So does anything else that the player does, or a long look.
+    ui.invoke_request(Intent::SwitchGames);
+    {
+        let app = &mut *app.borrow_mut();
+        let looking = Some(Previous::Looking(Instant::now()));
+        app.previous = looking;
+        app.recents.look();
+        app.follow_games(&ui);
+        assert!(app.previous.is_some() && app.next.is_none());
+        let click = WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        };
+        app.event(&ui, &click);
+        assert!(app.previous.is_none());
+        app.previous = looking.map(|_| Previous::Looking(Instant::now() - PATIENCE * 2));
+        app.follow_games(&ui);
+        assert!(app.previous.is_none() && app.next.is_none());
+        assert_eq!(app.progress.page, Page::Switch);
+    }
+    ui.invoke_request(Intent::Back);
 
     // A switch waits for the answer if the point couldn't be written. That
     // takes a minute of play, so the player's refusal is only set here.
