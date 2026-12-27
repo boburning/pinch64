@@ -4442,7 +4442,19 @@ takes 99.5 Count here and 92–114 on hardware.
 
 A SyncTile occupies 50 CPU ticks including issue, from case 406 of the same
 file: 8,448 extra clocks for 256 of them. After texture loads, N64Research
-v34b and v34d measure 46 ticks. A LoadSync still takes only its issue time.
+v34b and v34d measure 46 ticks. Both syncs have a flat cost, but the console
+absorbs much of it after blended depth draws. With its SetTile, a SyncTile adds
+33–37 clocks after write-only rectangles of up to 320x8 and 5–29 after blended
+depth ones ([r6_b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/r6_b.txt)),
+where this model charges 36. A SetTile, SetTileSize and SyncTile before each
+blended depth triangle add −6 to +9 clocks
+([v24](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v24_ntsc_002.txt)),
+where it charges 39, and a PipeSync adds 4 to 21, where it charges 50. Those
+triangles take 710–1,350 clocks each and are themselves undercharged (below).
+
+A LoadSync takes 25 clocks alone (case 407), but only its issue time here. The
+upload cost was fitted to lists with a LoadSync before each load and holds part
+of it, so charging both would make those loads too long.
 
 Estimate the service of whole-pixel RGBA16 and RGBA32 fills without
 interlace, depth access or image reads, using the state at the command.

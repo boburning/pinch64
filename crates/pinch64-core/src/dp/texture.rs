@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP: issue, PipeSync, draws, ordinary
-//! texture and palette uploads and the SyncFull drain. Command fetch
-//! and RDRAM publication still happen at the submitting write.
+//! Incremental guest time to raw MI.DP: issue, PipeSync, SyncTile,
+//! draws, ordinary texture and palette uploads and the SyncFull drain.
+//! Command fetch and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
@@ -38,7 +38,8 @@ const PIPE_SYNC_EXTRA: u64 = 75 - COMMAND_TICKS;
 /// The same for 256 SyncTiles from RDRAM (case 406): 8,448 RCP clocks, 33 or
 /// 49.5 ticks each. After a texture load v34b and v34d give 46 ticks, issue
 /// included: 1,113.06 clocks per LoadTile with a SyncTile and 1,082.43
-/// without.
+/// without. Both syncs cost less after blended depth draws, which is not
+/// modeled (docs/ARCHITECTURE.md).
 const TILE_SYNC_EXTRA: u64 = 50 - COMMAND_TICKS;
 
 /// Further guest CPU ticks before a SyncFull completes, over its command
@@ -666,10 +667,19 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_sync_takes_its_console_time_after_a_load() {
+    fn a_tile_sync_takes_its_console_time_alone_and_after_a_load() {
+        // rdp_timing_005 case 406: 8,448 RCP clocks for 256.
+        let mut syncs = vec![0x2800_0000_0000_0000; 256];
+        syncs.push(0x2900_0000_0000_0000);
+        let alone = submitted(&syncs).next_due().unwrap()
+            - submitted(&[0x2900_0000_0000_0000]).next_due().unwrap();
+        let console = 8_448 * 3 / 2;
+        assert!(alone.abs_diff(console) * 100 < console * 2, "{alone}");
+
         // N64Research v34b and v34d: 512 loads of a 32x32 RGBA16 tile, each
         // after LoadSync, Set Texture Image and SetTile, take 569,886 RCP
-        // clocks with a SyncTile after every load and 554,202 without.
+        // clocks with a SyncTile after every load and 554,202 without. That
+        // is 46 ticks each, so the model is 9% long here.
         let list = |sync: Option<u64>| {
             let one = [0x2600_0000_0000_0000, RGBA16, 0x3510_1000_0700_0000];
             let one = one.into_iter().chain([tile(32, 32)]).chain(sync);
