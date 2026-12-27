@@ -140,8 +140,12 @@ To try an upgrade with existing progress, close the player and work with
 a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
-Save in the game before you upgrade. If the new version refuses an old
-state or stops offering **Continue where you left off**, use the game's
+Save in the game before you upgrade. **Save states from Preview 16 and
+earlier cannot load in the new save-state format.** Keep the old version's
+executable and a full copy of its stopped profile if you rely on those states.
+Later versions can load states from other builds with the same layout, but
+there is no promise that every state will load. If the new version refuses an
+old state or stops offering **Continue where you left off**, use the game's
 own saves to pick up where you last saved.
 
 **Quick save** (F2 by default) replaces the selected state without asking,
