@@ -2984,3 +2984,77 @@ fn the_keyboard_reaches_every_setting_on_home() {
         assert_eq!(requests.take(), [Intent::Settings]);
     }
 }
+
+#[test]
+fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
+    use crate::SettingsView;
+    let ui = compact();
+    ui.on_move_focus({
+        let ui = ui.as_weak();
+        move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let home = Screen {
+        home: true,
+        speed_editable: true,
+        launch_editable: true,
+        display_editable: true,
+        volume: 100,
+        slow_speed: 50,
+        ..Default::default()
+    };
+    let problem = ui.global::<crate::PlayerMessages>().get_volume_not_saved();
+    ui.show().unwrap();
+    for (text, width, height) in [
+        (0., 1060., 690.),
+        (0., 420., 400.),
+        (28., 420., 400.),
+        (56., 420., 400.),
+    ] {
+        ui.set_text_size(text);
+        ui.window().set_size(LogicalSize::new(width, height));
+        for steps in [0, 5, 6, 7, 13] {
+            ui.set_screen(home.clone());
+            ui.set_settings(SettingsView::default());
+            draw(&ui);
+            ui.set_settings(SettingsView {
+                showing: true,
+                return_focus: false,
+            });
+            draw(&ui);
+            draw(&ui);
+            for _ in 0..steps {
+                keystroke(&ui, Key::DownArrow);
+                draw(&ui);
+            }
+            ui.set_screen(Screen {
+                status: problem.clone(),
+                ..home.clone()
+            });
+            draw(&ui);
+            draw(&ui);
+            let case = format!("{text}px in {width}x{height}, row {steps}");
+            let back = button(&ui, "Back");
+            assert!(
+                back.absolute_position().y + back.size().height <= height - 12.,
+                "Back is cut off with {case}"
+            );
+            let message = ElementHandle::find_by_accessible_label(&ui, &problem)
+                .next()
+                .unwrap_or_else(|| panic!("no message with {case}"));
+            assert!(
+                message.absolute_position().y + 20. < back.absolute_position().y,
+                "the message is out of view with {case}"
+            );
+            // A row in view acts at once. In large text the message takes the
+            // list, and the first press shows the row again.
+            requests.take();
+            keystroke(&ui, Key::Space);
+            if text == 0. {
+                assert_eq!(requests.borrow().len(), 1, "{case}");
+            }
+        }
+    }
+}

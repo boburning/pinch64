@@ -2,7 +2,7 @@
 
 //! The settings for every game, on Home. The pause menu has the same rows.
 
-use pinch64_player::{Observation, Pending, Phase};
+use pinch64_player::{Observation, Pending, Phase, Problem};
 
 use crate::{AppWindow, Intent, SettingsView};
 
@@ -53,10 +53,11 @@ impl Settings {
         self.view.return_focus = false;
     }
 
-    /// Something else takes the place of Home.
+    /// Something else takes the place of Home, which also says why the
+    /// session stopped.
     pub(super) fn reconcile(&mut self, view: &Observation, closing: bool) {
         let saving = matches!(view.pending, Pending::None | Pending::SavingSettings);
-        if closing || view.phase != Phase::Home || !saving {
+        if closing || view.phase != Phase::Home || !saving || view.problem == Problem::Worker {
             self.view = SettingsView::default();
         }
     }
@@ -75,6 +76,7 @@ impl Settings {
 #[test]
 fn the_settings_for_every_game_change_on_home() {
     use super::setup::folder::tests::{connect, press};
+    use slint::ComponentHandle;
     i_slint_backend_testing::init_no_event_loop();
     let folder = tempfile::tempdir().unwrap();
     let profile = folder.path().join("profile");
@@ -156,7 +158,8 @@ fn the_settings_for_every_game_change_on_home() {
     ui.invoke_request(Intent::Rewind);
     saved();
     assert!(ui.get_settings().showing);
-    assert!(!ui.get_screen().status.is_empty());
+    let messages = ui.global::<crate::PlayerMessages>();
+    assert_eq!(ui.get_screen().status, messages.get_speed_not_saved());
     assert_eq!(app.borrow().player.speed(), speed);
     std::fs::remove_file(&profile).unwrap();
     std::fs::rename(&away, &profile).unwrap();

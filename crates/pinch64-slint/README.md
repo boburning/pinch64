@@ -635,7 +635,9 @@ what happens in another window, when a game opens and when Pinch64 starts, the
 picture, and speed and rewind. The pause menu has them too. A change is saved at
 once and the next game uses it. A game with its own [picture
 settings](#controls) keeps them. If a setting can't be saved, the page says so
-and nothing changes. **Back**, Escape or the gamepad's Back returns to Home.
+and nothing changes, except that a new volume lasts until you close Pinch64.
+**Back**, Escape or the gamepad's Back returns to Home. A dropped file opens
+only on Home itself.
 
 **Speed and rewind…** in the pause menu holds the choices for the controls
 below. **Back to pause menu**, Escape or the gamepad's Back leaves the page.
