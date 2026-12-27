@@ -4690,11 +4690,11 @@ part below, 0.053.
   log](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/bar_tasklog_hw_005_normal_frames.txt)
   of a game's intro that gives no number here, matched frame by frame, drawing
   ends 2 to 9% too early in means of 20 frames over the first 160. Without the
-  picture's part it was 7 to 15%. Alone with the VI off, five of those lists
-  end 2 to 6% early in [rdp_timing
-  v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt):
-  triangles take 4 to 11% too little and fill rectangles 39% too much. Texture
-  loads agree.
+  picture's part it was 7 to 15%. Both were with triangle widths from the
+  middle of the line and the earlier extras. With the widths and extras above, five of those lists
+  alone with the VI off end between 3% too early and 3% too late in
+  [rdp_timing v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt).
+  Texture loads agree within 1% and fills within 2%.
 - Not included: the kind of command in work, where in RDRAM the transfer lies,
   mode 3 and widths that v56 leaves out, PAL's own factors, instruction fills
   from the megabyte that the VI reads (1.57 times in modes 0 and 1 and 1.24 to
