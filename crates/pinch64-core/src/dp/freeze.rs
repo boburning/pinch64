@@ -161,6 +161,8 @@ impl Dpc {
             self.stall_cmd(now);
             self.syncs.clear();
             self.load_through = u64::MAX;
+            // Finished work may or may not have dropped its pictures yet.
+            self.scan = None;
             self.hold = Hold::Stalled;
         } else if self.load_through > now {
             let at = self.tmem_rise_after(now).map_or(now, |rise| rise - 1);
@@ -173,7 +175,9 @@ impl Dpc {
         match self.hold {
             Hold::None => true,
             Hold::Paused { .. } => self.freeze,
-            Hold::Stalled => self.syncs.is_empty() && self.load_through == u64::MAX,
+            Hold::Stalled => {
+                self.syncs.is_empty() && self.load_through == u64::MAX && self.scan.is_none()
+            }
         }
     }
 
@@ -494,6 +498,43 @@ mod tests {
         let expected = future(untouched);
         assert_eq!(future(advanced), expected);
         assert_eq!(future(restored), expected);
+    }
+
+    #[test]
+    fn a_stall_after_the_work_ended_forgets_its_pictures() {
+        // TMEM_BUSY outlasts the upload, the list's last work, by 89 ticks.
+        let list = [IMAGE, TILE, LOAD_SYNC, LOAD_BLOCK];
+        let vi = crate::vi::Vi::showing(0x1_3016, 0, 18, true);
+        let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+        let submit = |dpc: &mut Dpc, register, value, tick| {
+            let source = crate::dp::Source {
+                submitter: Submitter::Cpu,
+                vi: Some(&vi),
+            };
+            let time = GuestTime::from_ticks(tick);
+            assert!(dpc.write(register, value, time, fetch, source, None));
+            dpc.stage = crate::dp::OutputStage::Idle;
+        };
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        submit(&mut dpc, 0, 0, 100);
+        submit(&mut dpc, 4, 32, 100);
+        assert!(dpc.scan.is_some());
+        let ended = dpc.work_end() + 20;
+        let mut restored = dpc.snapshot(GuestTime::from_ticks(ended));
+        assert!(restored.scan.is_none());
+        let digests = [&mut dpc, &mut restored].map(|dpc| {
+            use sha2::Digest;
+            submit(dpc, 0x0c, SET_FREEZE, ended + 20);
+            assert!(dpc.stalled());
+            assert!(dpc.valid_completion(ended + 20));
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(ended + 20));
+            hash.finalize()
+        });
+        assert_eq!(digests[0], digests[1]);
     }
 
     #[test]
