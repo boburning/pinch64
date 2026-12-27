@@ -181,10 +181,12 @@ and buttons are saved at once.
 - **Gamepad buttons:** choose **Gamepads…**, then **Controller 1 controls**.
   Choose an N64 button, then pick the gamepad button for it from the list.
 - **A stick that drifts:** on the same page, raise **Left stick dead zone**.
+- **A gamepad on the wrong controller:** in **Gamepads…** select it, for example
+  with **Select gamepad 2**, and choose where it goes. Pinch64 doesn't remember
+  this for the next start.
 
 While a game is paused, **Keyboard…** and **Gamepads…** in the menu do the same.
-There you can also give one game its own gamepad buttons or move a gamepad to
-another controller. Pinch64 doesn't remember such a move for the next start.
+There you can also give one game its own gamepad buttons.
 
 If a gamepad does nothing, open **Gamepads…** on Home:
 
@@ -196,8 +198,8 @@ If a gamepad does nothing, open **Gamepads…** on Home:
   for, or choose **Skip this one** if the gamepad has none. Pinch64 remembers
   them for the next time you connect it.
 - **It is listed:** tilt its left stick to see which entry it is. A game for one
-  player uses controller 1. If yours is on another one, open a game, pause it
-  and move the gamepad to controller 1 in **Gamepads…**.
+  player uses controller 1. If yours is on another one, select it and move it to
+  controller 1, or swap it with the gamepad there.
 
 ## Keep progress safe
 
