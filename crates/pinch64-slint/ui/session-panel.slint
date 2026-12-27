@@ -66,7 +66,7 @@ export component SessionPanel inherits FocusScope {
         : @tr("This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.");
     private property <image> shown-picture: root.switch-page ? root.recent-picture.picture : root.state-picture;
     private property <string> start-problem: root.screen.game-start == GameStart.damaged
-            ? @tr("This game’s own setting is damaged, so it opens like every game. The row below resets it, so you can choose again, and keeps the file under another name.")
+            ? @tr("This game’s own setting is damaged, so it opens like every game. Reset it to choose again. The file is kept under another name.")
         : root.screen.game-start == GameStart.newer
             ? @tr("A newer version of Pinch64 saved this game’s own setting, so it opens like every game. Update Pinch64 to use it. Or reset it: the file gets another name, and the newer version won’t find it either.")
         : root.screen.game-start == GameStart.unreadable
