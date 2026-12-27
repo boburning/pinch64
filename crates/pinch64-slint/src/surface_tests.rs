@@ -12,6 +12,28 @@ use super::*;
 use i_slint_backend_testing::ElementHandle;
 use slint::{LogicalSize, Model, ModelRc, StandardListViewItem, VecModel};
 
+// Optional, local inspection of the actual rendered fixtures. Keep ordinary
+// tests file-free and refuse to overwrite a previous comparison.
+pub(super) fn capture(ui: &AppWindow, name: &str) {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    let Some(folder) = std::env::var_os("PINCH64_UI_CAPTURE_DIR").filter(|dir| !dir.is_empty())
+    else {
+        return;
+    };
+    let path = std::path::PathBuf::from(folder).join(format!("{name}.png"));
+    let file = std::fs::File::create_new(&path)
+        .unwrap_or_else(|e| panic!("create {}: {e}", path.display()));
+    let image = ui.window().take_snapshot().unwrap();
+    PngEncoder::new(file)
+        .write_image(
+            image.as_bytes(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+}
+
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_enabled().is_some());

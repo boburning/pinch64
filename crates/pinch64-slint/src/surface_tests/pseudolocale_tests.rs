@@ -14,7 +14,11 @@ fn draw(ui: &AppWindow, translated: bool) {
         .find_all();
     let mut named = 0;
     for element in elements {
-        if element.computed_opacity() == 0. {
+        // ButtonFace paints over a transparent, accessible Fluent button.
+        // Its label and bounds still have to obey the same layout rules.
+        if element.computed_opacity() == 0.
+            && element.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)
+        {
             continue;
         }
         let Some(label) = element.accessible_label().filter(|s| !s.is_empty()) else {
