@@ -21,7 +21,8 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
    choose **Games folder…**.
 3. **Play.** The arrow keys move the stick. X is A, C is B, Z is Z and Enter is
    Start. A connected gamepad works too. **Controls…** on Home shows your
-   keys and the usual gamepad buttons.
+   keys and the usual gamepad buttons. You can
+   [change both](#change-the-controls).
 4. **Pause** with Escape, or Back on the gamepad. The menu has **Resume**,
    **End game** and the settings.
 5. **Save inside the game**, as on the console. Pinch64 keeps that save for the
@@ -168,6 +169,38 @@ menu can start play.
 Save in the game, wait for writes to finish and close normally. Reopen
 the same game with the same profile. An archive entry and its equivalent raw
 image share cartridge saves.
+
+## Change the controls
+
+You can change the controls on Home, before you open a game. Changes to keys
+and buttons are saved at once.
+
+- **Keys:** choose **Controls…**, then **Change keys…**. Choose a control and
+  press the new key. **Left-hand keys** and **Right-hand keys** put the whole
+  game within reach of one hand.
+- **Gamepad buttons:** choose **Gamepads…**, then **Controller 1 controls**.
+  Choose an N64 button, then pick the gamepad button for it from the list.
+- **A stick that drifts:** on the same page, raise **Left stick dead zone**.
+- **A gamepad on the wrong controller:** in **Gamepads…** tilt its left stick to
+  see which one it is. Select it, for example with **Select gamepad 2**, and
+  choose where it goes. Pinch64 remembers which of two different gamepads comes
+  first.
+
+While a game is paused, **Keyboard…** and **Gamepads…** in the menu do the same.
+There you can also give one game its own gamepad buttons.
+
+If a gamepad does nothing, open **Gamepads…** on Home:
+
+- **It isn't listed:** Pinch64 hasn't found it. Connect it again, and check that
+  your computer sees it.
+- **The page says that Pinch64 doesn't know its buttons:** if the gamepad has a
+  mode switch or button, such as X and D, try the other position. Otherwise
+  choose **Set up** and its name. Each time, press the button that Pinch64 asks
+  for, or choose **Skip this one** if the gamepad has none. Pinch64 remembers
+  them for the next time you connect it.
+- **It is listed:** tilt its left stick to see which entry it is. A game for one
+  player uses controller 1. If yours is on another one, select it and move it to
+  controller 1, or swap it with the gamepad there.
 
 ## Keep progress safe
 
