@@ -546,8 +546,10 @@ impl Progress {
             left_off: view.left_off.as_deref().unwrap_or_default().into(),
             undo: view.undo_load != UndoLoad::Nothing,
             redo: view.undo_load == UndoLoad::Redo,
-            undo_save: view.undo_save != UndoSave::Nothing,
-            redo_save: view.undo_save == UndoSave::Redo,
+            // Finishing a write can enable Undo while the next question
+            // is open. Its hidden row must not interrupt a press on Cancel.
+            undo_save: review.is_none() && view.undo_save != UndoSave::Nothing,
+            redo_save: review.is_none() && view.undo_save == UndoSave::Redo,
             unkept: view.slot_unkept,
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
@@ -1302,6 +1304,39 @@ mod tests {
         ));
         assert!(progress.review_action(&view, key, after).is_none());
         assert_eq!(progress.focus, Intent::EndGame);
+    }
+
+    #[test]
+    fn a_write_enables_undo_without_interrupting_cancel() {
+        use crate::{AppWindow, app::menu::Menu};
+        use pinch64_player::MenuCommand::{Activate, TogglePause};
+        use slint::winit_030::winit::keyboard::ModifiersState;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        let mut view = paused();
+        for (wake, command) in [(false, Activate), (true, TogglePause)] {
+            let mut menu = Menu::default();
+            let mut progress = reviewing(&view, Question::Replace, Instant::now());
+            progress.review.as_mut().unwrap().delay = Duration::MAX;
+            view.undo_save = UndoSave::Nothing;
+            menu.project(&ui, progress.project(&view), Some(&[]));
+            menu.sample(true, true, ModifiersState::empty(), &mut vec![]);
+            // The previous write finishes as this question becomes ready.
+            view.undo_save = UndoSave::Undo;
+            progress.reconcile(&view, false);
+            progress.review.as_mut().unwrap().delay = Duration::ZERO;
+            if wake {
+                menu.project(&ui, progress.project(&view), None);
+            }
+            let mut batch = vec![command];
+            menu.project(&ui, progress.project(&view), Some(&batch));
+            menu.sample(true, true, ModifiersState::empty(), &mut batch);
+            assert_eq!(batch, [command]);
+            assert!(!ui.get_progress().ready);
+            assert!(progress.back());
+            assert!(progress.project(&view).undo_save);
+        }
     }
 
     #[test]
