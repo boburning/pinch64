@@ -4694,6 +4694,7 @@ fn native_fills_outside_deferred_rdp_output_proceed() {
     // line, so every load misses.
     let make_with = |program: &[u32]| {
         let mut machine = deferred_draw(program);
+        machine.dp.as_mut().unwrap().outlast(1 << 40);
         machine.cpu_stall = Some(Default::default());
         machine.cpu.gpr[13] = DATA;
         machine.cpu.gpr[14] = 12_000;
@@ -4713,16 +4714,27 @@ fn native_fills_outside_deferred_rdp_output_proceed() {
     assert_eq!(report.exit, ExecutionExit::ReachedPc);
     assert!(native.rdp_output_deferred());
     assert!(engine.stats().data_fills > 1_000, "{:?}", engine.stats());
+    // Each load's fill and at least the loop's first line delay the draw,
+    // alike in every engine.
+    let owed = |machine: &Machine| machine.dp.as_ref().unwrap().owed();
+    let fills = 12_000 * crate::dp::contention::DATA_FILL;
+    let lines = crate::dp::contention::INSTRUCTION_FILL..=100;
+    assert!(
+        lines.contains(&(owed(&native) - fills)),
+        "{}",
+        owed(&native)
+    );
     assert_eq!(reference.run(to_end), report);
     assert_eq!(stepped.run_integer_ir(to_end).run, report);
     for other in [&reference, &stepped] {
         assert_eq!(other.observe_cpu(), native.observe_cpu());
         assert_eq!(other.state_digest(), native.state_digest());
+        assert_eq!(owed(other), owed(&native));
     }
 
     // The same loop run up to the draw's color page stops for the output
     // at its first load there in every engine, after native fills below.
-    let fills = engine.stats().data_fills;
+    let before = engine.stats().data_fills;
     for machine in [&mut native, &mut reference, &mut stepped] {
         machine.cpu.pc = LOOP;
         machine.cpu.gpr[13] = COLOR - 0x100;
@@ -4731,7 +4743,7 @@ fn native_fills_outside_deferred_rdp_output_proceed() {
     let report = native.run_native(to_end, &mut engine);
     assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
     assert_eq!(native.cpu.gpr[13], COLOR);
-    assert!(engine.stats().data_fills > fills);
+    assert!(engine.stats().data_fills > before);
     assert_eq!(reference.run(to_end), report);
     assert_eq!(stepped.run_integer_ir(to_end).run, report);
     for other in [&reference, &stepped] {
@@ -4759,6 +4771,52 @@ fn native_fills_outside_deferred_rdp_output_proceed() {
     assert_eq!(stepped.run_integer_ir(passes).run, report);
     assert_eq!(stepped.observe_cpu(), reference.observe_cpu());
     assert_eq!(stepped.state_digest(), reference.state_digest());
+    assert!(owed(&reference) > fills);
+    assert_eq!(owed(&stepped), owed(&reference));
+}
+
+/// A store that waits for the output returns its line, so its fill delays
+/// the draw only once the store runs.
+#[test]
+fn a_refused_store_takes_its_instruction_fill_back_from_the_rdp() {
+    use crate::RdpWrite;
+
+    let mut program = [0u32; 9];
+    program[0] = 0xad0a_0000; // sw t2, DPC_START(t0)
+    program[1] = 0xad0b_0004; // sw t3, DPC_END(t0)
+    program[8] = 0xadac_0000; // sw t4, 0(t5), first in its line
+    let make = || {
+        let mut machine = deferred_draw(&program);
+        machine.dp.as_mut().unwrap().outlast(1 << 40);
+        machine.cpu_stall = Some(Default::default());
+        machine.cpu.gpr[13] = 0xffff_ffff_a010_0000;
+        machine
+    };
+    let owed = |machine: &Machine| machine.dp.as_ref().unwrap().owed();
+    let mut native = NativeCpu::default();
+    let mut runs: [Box<dyn FnMut(&mut Machine, u64) -> RunReport>; 3] = [
+        Box::new(|machine, words| machine.run(budget(words))),
+        Box::new(|machine, words| machine.run_integer_ir(budget(words)).run),
+        Box::new(|machine, words| machine.run_native(budget(words), &mut native)),
+    ];
+    for run in &mut runs {
+        let mut machine = make();
+        assert_eq!(run(&mut machine, 8).exit, ExecutionExit::BudgetExhausted);
+        let before = owed(&machine);
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, 1).exit, ExecutionExit::RdpOutputPending);
+            assert_eq!(owed(&machine), before);
+        }
+        machine
+            .complete_rdp(&[RdpWrite {
+                address: 0x10_0000,
+                bytes: &[0xaa; 4],
+            }])
+            .unwrap();
+        assert_eq!(run(&mut machine, 1).exit, ExecutionExit::BudgetExhausted);
+        let fill = crate::dp::contention::INSTRUCTION_FILL;
+        assert_eq!(owed(&machine), before + fill);
+    }
 }
 
 /// A fill whose dirty victim is a line the deferred draw writes stops for

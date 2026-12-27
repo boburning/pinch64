@@ -154,6 +154,18 @@ impl Dpc {
         self.debt = Debt::default();
     }
 
+    /// Keeps the work in progress busy until `tick`.
+    #[cfg(test)]
+    pub(crate) fn outlast(&mut self, tick: u64) {
+        self.load_through = tick;
+    }
+
+    /// What the work in progress owes.
+    #[cfg(test)]
+    pub(crate) fn owed(&self) -> u32 {
+        self.debt.work
+    }
+
     /// Held work owes nothing, and what the work owes DPC_CURRENT owes too.
     pub(super) fn valid_debt(&self) -> bool {
         self.debt == Debt::default()

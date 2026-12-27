@@ -4259,7 +4259,7 @@ the clock origin or starting a transfer. The pinned
 writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
 It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
 Counter state survives restore and depends only on guest time.
-General memory contention, depth-dependent raster timing and counter accuracy
+Memory contention other than below, depth-dependent raster timing and counter accuracy
 during unqualified fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 **Texture uploads and completion.** On an 8-, 16- or 32-bit Set Texture Image,
@@ -4589,8 +4589,8 @@ Compare-only and update-only depth are charged as both. That is up to 3% and
 compare-only triangles in v89. 4- and 8-bit color images are charged as
 16-bit. Lines outside the scissor, or whose edges cross by a quarter pixel
 or more, are charged nothing, which was not measured. In fill cycle,
-triangles and texture rectangles still take only issue time. RDRAM traffic
-other than the picture's, which slows the console further, is not included.
+triangles and texture rectangles still take only issue time. What the
+picture and other RDRAM traffic take is added separately (below).
 
 **Drawing while a picture is shown.** Fills, copies, triangles and other
 rectangles take longer while the VI reads a picture from RDRAM. The costs
@@ -4633,6 +4633,40 @@ these 64ths more:
   same shares, but its console loses more: 1.18 against 1.12 in mode 0 at 640
   bytes ([v15b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15b_pal_001.txt)) and about 1.15
   against 1.04 in mode 2 at 1,280 bytes.
+
+**Memory traffic beside the RDP.** A cache line transfer or an RSP DMA that
+starts while command work is outstanding makes that work end later. The costs
+are averages over whole game lists on an NTSC console with the VI off, in RCP
+clocks for each transfer:
+
+| Transfer | Pinch64 | Console, [v42](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v42_ntsc_001.txt), ten lists | Console, [v56](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v56_ntsc_001.txt), four lists |
+| --- | ---: | ---: | ---: |
+| Data cache fill | 10.7 | 8.5 to 11.8, mean 10.4 | 8.4 to 11.5, mean 10.2 |
+| Instruction cache fill | 6.7 | 5.1 to 8.0, mean 6.4 | 5.5 to 7.1, mean 6.3 |
+| Data cache fill and writeback | 14.0 | 12.1 to 15.0, mean 13.8 | 11.9 to 14.4, mean 13.5 |
+| RSP DMA, 64 bytes | 10.7 | 8.1 to 10.4 | |
+| RSP DMA, 168 bytes | 25.3 | | 25.6 to 30.3, mean 27.9 |
+| RSP DMA, 344 bytes | 49.3 | | 44.7 to 50.5, mean 47.2 |
+| RSP DMA, 512 bytes | 72.7 | 69.0 to 73.7 | |
+
+The costs were chosen from v42 and [v57](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v57_ntsc_001.txt). v56 repeats
+some of their lists on another run. A real task that was not used, frame 2316
+in the study's [section on v20b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md), loses 0.057 of a field to its
+1,164 RSP DMAs of 262 bytes on average. These costs give 0.043.
+
+- A CACHE operation's data writeback costs what one with a fill adds.
+- The cost is a debt until guest time reaches the next SyncFull or a DPC write
+  arrives. Then all later edges move by it. Until then STATUS, DPC_TMEM and
+  DPC_CURRENT follow the old schedule. DPC_CURRENT moves only at a DPC write,
+  so nothing the CPU does without one changes what an RSP lead reads.
+- Work that FREEZE holds and idle time take no cost.
+- Not included: the kind of command in work (part 34 of the study measured
+  almost nothing for a fill beside loads and state commands), where in RDRAM
+  the transfer lies, the picture, which raises these costs by a fifth to a
+  half in v56, uncached CPU accesses (2.7 for a word store in v42), CACHE Fill
+  I, PI, SI and AI DMA, and the time that the CPU and the RSP lose to the RDP.
+- The research runtime `research/pinch64-hybrid` counts its own cache fills
+  and does not charge them.
 
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the
