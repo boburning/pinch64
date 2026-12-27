@@ -518,13 +518,16 @@ def change_notes(changes):
         all_changes.append(f"- {markdown_text(row['message'].splitlines()[0])} ({link})")
         # A short plain-text Release-note line can be reviewed in the normal PR
         # description and retained in its squash commit; no nightly approval.
-        for line in row["message"].splitlines():
-            if line.startswith("Release-note: ") and line.removeprefix("Release-note: ").strip():
-                highlights.append(f"- {markdown_text(line.removeprefix('Release-note: ').strip())} ({link})")
-    selected = highlights if highlights else all_changes
-    summary = "\n".join(selected[-6:])
-    if len(selected) > 6:
-        summary += f"\n\n{len(selected) - 6} more entries are available in the full comparison."
+        # It can wrap: the note goes on until the next blank line or note.
+        for note in re.findall(r"^Release-note: (.*(?:\n(?!Release-note: )[^\n]*\S[^\n]*)*)",
+                               "\n".join(row["message"].splitlines()), re.M):
+            if note.strip():
+                highlights.append(f"- {markdown_text(' '.join(note.split()))} ({link})")
+    # Every reviewed line counts: one can warn about an upgrade.
+    selected = highlights if highlights else all_changes[-6:]
+    summary = "\n".join(selected)
+    if not highlights and len(all_changes) > 6:
+        summary += f"\n\n{len(all_changes) - 6} more entries are available in the full comparison."
     expanded = "\n".join(all_changes[-30:])
     if len(all_changes) > 30:
         expanded = f"Showing the last 30 of {len(all_changes)} commits; see the full comparison.\n\n" + expanded

@@ -355,6 +355,17 @@ class Changes(unittest.TestCase):
         self.assertNotIn("[guessing](https", summary)
         self.assertIn(f"/compare/{B}...{A}", summary)
 
+    def test_every_reviewed_line_is_shown_whole(self):
+        commits = [{"sha": f"{number:040x}", "message": f"Change\n\nRelease-note: Note {number}."}
+                   for number in range(1, 12)]
+        commits[0]["message"] = "Change\n\nRelease-note: Old states\ncannot load.\nRelease-note: Next.\n\nRefs #1"
+        summary, _ = release.change_notes({**CHANGES, "commits": commits})
+        self.assertIn("- Old states cannot load. (", summary)
+        self.assertIn("- Next. (", summary)
+        self.assertNotIn("Refs", summary)
+        self.assertEqual(sum(line.startswith("- ") for line in summary.splitlines()), 12)
+        self.assertNotIn("more entries", summary)
+
     def test_ordinary_commit_subjects_are_a_concrete_fallback(self):
         changes = {**CHANGES, "commits": [{"sha": A, "message": "Correct the AppImage filename example\n\nDetails."}]}
         summary, _ = release.change_notes(changes)
