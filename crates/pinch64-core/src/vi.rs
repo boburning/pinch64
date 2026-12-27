@@ -106,7 +106,8 @@ impl Scan {
         if since as u64 >= self.picture {
             return 0;
         }
-        // Reading the megabyte that is drawn to costs more.
+        // Reading the megabyte that is drawn to costs more, except when the
+        // VI reads so little that no share was measured.
         let same = self.share != 0 && image >> 20 & 0xf == self.origin >> 20;
         (ticks * (self.share + 2 * u64::from(same)) + 32) / 64
     }
@@ -641,7 +642,7 @@ mod tests {
             // v45: means of eight kinds, in another and the same megabyte.
             (0x3242, 640, 0x20_0000, 1.028, true),
             (0x3242, 640, 0x40_0000, 1.056, true),
-            // v15 and v40.
+            // v15 and v43.
             (0x3302, 640, 0x20_0000, 1.036, true),
             (0x3302, 320, 0x20_0000, 1.005, true),
         ] {
@@ -674,7 +675,7 @@ mod tests {
                 for _ in 0..4 * 263 {
                     let line = later.next_tick;
                     later.advance(line, false);
-                    let reads = scan.draw_ticks(line + 10, 64, 0x10_0000) != 0;
+                    let reads = scan.draw_ticks(line + 100, 64, 0x10_0000) != 0;
                     assert_eq!(reads, later.picture_line(), "{now} {line}");
                 }
             }
@@ -690,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn any_register_values_leave_a_scan_usable() {
+    fn any_sync_values_leave_a_scan_usable() {
         // A line is under way when the geometry shrinks or grows.
         for (v_sync, h_sync) in [
             (0, 0),

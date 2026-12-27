@@ -4601,11 +4601,12 @@ these 64ths more:
 | --- | ---: | ---: | --- |
 | 0 or 1 | 8 | 24 | 1.10 to 1.14 at 640 ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)), 1.32 to 1.34 at 1,280 ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
 | 2, resampling only | 2 | 2 | 1.02 to 1.04 at 1,280 ([v45](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v45_ntsc_001.txt)) |
-| 3, replicated | 0 | 2 | 1.003 to 1.007 at 640 ([v40](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v40_ntsc_001.txt)), 1.034 to 1.038 at 1,280 (v15) |
+| 3, replicated | 0 | 2 | 1.003 to 1.007 at 640 ([v43](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v43_ntsc_001.txt)), 1.034 to 1.038 at 1,280 (v15) |
 
-- Between the two widths the share grows evenly, which is assumed.
-- It takes 2 more when the picture starts in the megabyte that is drawn to.
-  In v45 that costs 1 to 5%.
+- Between the two widths the share grows evenly in whole 64ths, which is
+  assumed. Below and above them it stays the same.
+- Where the share is not 0, it takes 2 more when the picture starts in the
+  megabyte that is drawn to. In v45 that costs 1 to 5%.
 - The v88 rows are parts of four lists of one game and lie mostly inside a
   picture. The v15 lists also run through the vertical blanking, where
   traces of [task_timing v26](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v26_ntsc_001.txt) show almost no loss.
@@ -4630,7 +4631,8 @@ these 64ths more:
   move them.
 - A 32-bit picture counts by its bytes, which was not measured. PAL takes the
   same shares, but its console loses more: 1.18 against 1.12 in mode 0 at 640
-  bytes ([v15b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15b_pal_001.txt)) and about 1.14 in mode 2.
+  bytes ([v15b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15b_pal_001.txt)) and about 1.15
+  against 1.04 in mode 2 at 1,280 bytes.
 
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the
