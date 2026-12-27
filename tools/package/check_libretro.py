@@ -230,6 +230,10 @@ extensions = b"z64|n64|v64|bin|ndd|d64|m3u"
 if info.library_name != b"Pinch64" or info.valid_extensions != extensions:
     sys.exit(f"unexpected libretro system info: {info.library_name!r}, "
              f"{info.valid_extensions!r}")
+commit = info.library_version.decode().partition(" ")[2]
+if commit != sys.argv[2][:12]:
+    sys.exit(f"the core's version {info.library_version!r} does not name "
+             f"the package's commit {sys.argv[2]}")
 """
 
 
@@ -267,7 +271,9 @@ def check(package, boot=None):
             env.pop(name, None)
         # Exiting the child releases the DLL before the extracted files are removed.
         result = subprocess.run(
-            [sys.executable, "-I", "-c", PROBE, str(directory / core)],
+            [
+                sys.executable, "-I", "-c", PROBE, str(directory / core), manifest["commit"],
+            ],
             cwd=directory,
             env=env,
         )

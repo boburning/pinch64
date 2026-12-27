@@ -46,6 +46,11 @@ named `core_info.refresh` in **Core Info** (no `.txt` suffix). RetroArch
 To build a reproducible archive with notices and a manifest, use
 [tools/package](../../tools/package/README.md).
 
+A core from a release shows its version and the start of its commit, such as
+`0.1.0 0123456789ab`, in RetroArch's window title. The release page
+names the same commit. Include both in a problem report. A core you built with
+Cargo shows only the version.
+
 Restart RetroArch and select **Load Core → Nintendo - Nintendo 64 (Pinch64)**.
 The info file identifies the system as `nintendo_64`. Without it, querying
 `GET_STATUS` during play crashed Linux RetroArch 1.20.0 in a clean profile.
