@@ -5533,6 +5533,15 @@ wrapping, focus and held feedback. Match the host, fonts, viewport and theme
 when comparing renders. Use the assertions for regressions and inspect the
 affected journey in the native player for real input and presentation.
 
+When changing a shared action, check focus separately from invocation.
+On a fresh Home, ask AT-SPI (`Component.GrabFocus`) or Windows UI Automation
+(`SetFocus`) to focus Game setup. Read back the focused node and inspect
+the ring. A successful call alone can leave focus on Open game. Hold Enter,
+move focus to Games folder through the same API and release Enter. Neither
+panel should open. Invoke Games folder once via the accessible action.
+Check focus on Choose folder, then on Games folder after Done. Exercise
+keyboard traversal separately and record actual speech when testing a reader.
+
 Use the [player build prerequisites](../tools/package/README.md#build-the-desktop-player)
 and run from the repository root. These are separate development builds.
 Keep both features and their environment variables out of ordinary builds

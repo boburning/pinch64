@@ -185,7 +185,8 @@ export component Button inherits ReleaseScope {
     callback clicked();
 
     revision: root.text;
-    focus-on-click: false;
+    // Slint 1.19 delivers AccessKit focus requests as pointer focus.
+    // Leave that enabled even though ButtonPointer handles actual clicks.
     request-view => { root.reveal(root.absolute-position.y, root.height); }
     activate => { root.clicked(); }
     accessible-role: button;
