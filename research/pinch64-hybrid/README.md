@@ -158,11 +158,13 @@ that runs only when nothing else wants its CPU, repeat up to 12 of every 300 fie
 runtime plays, with each interpreted CPU instruction and RSP stretch done again by the
 core's own step. When they differ, when the runtime halts, or when the ordinary machine
 draws where the runtime stood still for 300 fields, or for 5 seconds when each field takes far too
-long, the game goes back 5 seconds and on
-from there on the ordinary machine until it closes, further back if it crashes
-again or stands still where the ordinary machine draws from there. A state from before the game last saved is never entered. The second session draws
-nothing and has no renderer. It looks into a standstill after 120 fields, so that its answer
-is mostly there at 300. It needs a second machine in memory and 31 kept states, which share the
+long, the game goes back 5 seconds and on from there on the ordinary machine until it
+closes. For the next 20 seconds it goes further back if it crashes, or if it stands still
+where the ordinary machine, started from further back, draws. The input is played again by
+field, so a pause that moves can still be taken for a fault. A state from before the game
+last saved is never entered. The second session draws nothing and has no renderer. It looks
+into a standstill after 120 fields, so that its answer about the first one is mostly there at
+300. Later ones take longer, because it starts further back. It needs a second machine in memory and 31 kept states, which share the
 RDRAM pages that did not change, sees about 4% of the play, and can't prove a kept state
 clean. `crates/pinch64-player/src/player/guard.rs` has the numbers.
 

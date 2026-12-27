@@ -25,7 +25,7 @@ const CHECK_US: u64 = 3_000_000;
 /// Fields between two kept states, and how many are kept.
 const SPACING: u64 = 60;
 const KEPT: usize = 31;
-/// How far to go back, then further if the game stands still again.
+/// How far to go back, and then further, see [`WATCH`].
 const BACK: [u64; 3] = [300, 900, 1740];
 /// A way back never loses more play than this, 35 seconds. A standstill is not
 /// play.
@@ -306,9 +306,9 @@ impl Active {
     pub(super) fn before_field(&mut self, ports: Ports) {
         let Some(guard) = &self.guard else { return };
         let ordinary = self.measure.ordinary(&mut self.session, guard.barred);
-        // On the ordinary machine for good, only a new way back needs a state.
-        let needed = !guard.barred || guard.way.is_some();
-        let state = (needed && guard.field.is_multiple_of(SPACING))
+        // After a way back the next one needs what is further back, however long
+        // it takes to find that out, and nothing of what comes now.
+        let state = (!guard.barred && guard.field.is_multiple_of(SPACING))
             .then(|| {
                 let last = guard.kept.back().map(|kept| kept.ram.clone());
                 self.session.thin_snapshot(&last.unwrap_or_default())
@@ -317,7 +317,7 @@ impl Active {
             .map(|(snapshot, ram)| (self.point_of(snapshot), ram));
         let guard = self.guard.as_mut().expect("looked at above");
         guard.ordinary = ordinary;
-        if !needed {
+        if guard.barred && guard.way.is_none() {
             guard.kept.clear();
         }
         if let Some((state, ram)) = state {
@@ -444,12 +444,6 @@ impl Active {
         guard.barred = true;
         let now = guard.field;
         let played = if found.is_some() { guard.drew } else { now };
-        // What the game came back to does not draw either.
-        let until = if found.is_some() && guard.way.is_some() {
-            guard.drew
-        } else {
-            now
-        };
         let wanted = if let Some(found) = &found {
             // It may be too long ago to be among the kept ones still.
             let after = guard.kept.partition_point(|kept| kept.field <= found.field);
@@ -464,8 +458,7 @@ impl Active {
             eprintln!("guard: field {now}, no state to go back to");
             return false;
         };
-        let after = guard.kept.range(wanted..);
-        let after: Vec<Kept> = after.filter(|kept| kept.field < until).cloned().collect();
+        let after: Vec<Kept> = guard.kept.range(wanted..).cloned().collect();
         let chosen = found.into_iter().chain(after).find(|kept| {
             !self.save_blocked
                 && kept.field + LONGEST >= played

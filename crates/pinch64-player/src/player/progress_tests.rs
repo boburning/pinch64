@@ -3345,7 +3345,9 @@ fn a_game_goes_further_back_only_where_the_ordinary_machine_draws_from_there() {
     let mut code = guest::vi_ntsc(0x2000);
     code.extend([0x1000_ffff, 0]);
     let scratch = Scratch::new("guard-further");
-    for damaged in [false, true] {
+    // Whether it draws, in which look, and how many fields the first answer takes. The
+    // state that it needs has to be there still after a long one.
+    for (damaged, looks, delay) in [(false, 2, 0), (true, 1, 0), (true, 2, 900)] {
         let mut active = boot_with(
             &scratch.0,
             "wait.z64",
@@ -3370,21 +3372,51 @@ fn a_game_goes_further_back_only_where_the_ordinary_machine_draws_from_there() {
             .unwrap();
         active.step(&exchange, &|| {}, true);
         assert_eq!(active.guard.as_ref().unwrap().seen(), (1080, true));
-        // It never draws, and from 500 the ordinary machine does or doesn't.
-        let mut asks = 0;
-        for _ in 0..700 {
+        // It never draws, and from the state at 480 the ordinary machine does or
+        // does not.
+        let (mut asks, mut due, mut left) = (0, None, 0);
+        for step in 0..1300 {
+            let before = active.guard.as_ref().unwrap().seen().0;
             active.step(&exchange, &|| {}, true);
+            if active.guard.as_ref().unwrap().seen().0 < before {
+                left = 1299 - step;
+            }
             if let Ok((play, guard::Job::Retrace { drew, from, .. })) = jobs.try_recv() {
                 asks += 1;
                 assert_eq!((play, drew, from.len()), (1, 1080, 1));
-                let state = damaged.then(|| from[0].0.clone());
-                let found = guard::Found::Retraced(drew, state);
+                let state = (damaged && asks == looks).then(|| from[0].0.clone());
+                let wait = if asks == 1 { delay } else { 0 };
+                due = Some((step + wait, play, guard::Found::Retraced(drew, state)));
+            }
+            if let Some((_, play, found)) = due.take_if(|(at, ..)| *at <= step) {
                 answer.send((play, found)).unwrap();
             }
         }
         let (field, _) = active.guard.as_ref().unwrap().seen();
-        // Back at 300 fields without a drawing, to the state at 480.
-        assert_eq!(asks, if damaged { 1 } else { 2 });
-        assert_eq!(field, if damaged { 480 + 700 - 300 } else { 1780 });
+        assert_eq!(asks, looks);
+        // On and on, or from that state for the fields that are left.
+        assert_eq!(field, if damaged { 480 + left } else { 1080 + 1300 });
+    }
+}
+
+#[cfg(feature = "hybrid")]
+#[test]
+fn a_new_second_session_starts_on_the_machine_that_it_was_told() {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let scratch = Scratch::new("guard-machine");
+    let rom = guest::rom(code);
+    let mut active = boot_with(&scratch.0, "wait.z64", rom, Fitted::default());
+    active.session.set_flat_engine(
+        || Box::new(pinch64_hybrid::Hybrid::new(Default::default())),
+        pinch64_hybrid::Options::default().contract,
+    );
+    for held in [false, true] {
+        let mut twin = active.session.twin()().unwrap();
+        twin.hold_flat(held);
+        for _ in 0..3 {
+            twin.run_field_with_ports(Default::default());
+        }
+        assert_eq!(twin.flat_stats().unwrap().bursts == 0, held);
     }
 }
