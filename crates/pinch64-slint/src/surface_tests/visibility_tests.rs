@@ -2097,6 +2097,17 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Scope::Unreadable => "couldn’t open",
                 _ => "",
             };
+            if label.starts_with("Soften flashing") {
+                assert_eq!(
+                    why,
+                    "The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you."
+                );
+                assert!(
+                    ElementHandle::find_by_accessible_label(&ui, &why)
+                        .next()
+                        .is_some()
+                );
+            }
             if label.starts_with("Picture settings") {
                 assert!(why.contains(expected) && why.is_empty() == expected.is_empty());
                 if !why.is_empty() {
