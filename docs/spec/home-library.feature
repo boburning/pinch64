@@ -78,6 +78,19 @@ Feature: Find games again on Home
       And copies of the same game are one entry
       And the files stay as they are
 
+    @implemented
+    Scenario: Drop the first games folder on Home
+      Given no games folder is set
+      When I drop a folder on Home
+      Then it becomes the games folder and its games are listed
+
+    @implemented @edge
+    Scenario: Drop another folder on Home
+      Given a games folder is set
+      When I drop another folder on Home
+      Then the games folder stays the same
+      And Home says how to choose the other one
+
     @implemented @nfr @edge
     Scenario Outline: Bound the search
       Given a games folder that <shape>

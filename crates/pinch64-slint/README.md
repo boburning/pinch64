@@ -151,7 +151,9 @@ where available and uses a square focus outline.
    Native Wayland windows do not support file drops. A [BPS
    patch](#play-a-game-with-a-patch) or a [cheat
    file](#play-a-game-with-cheats) works in both places: choose the game it is
-   for next.
+   for next. The first folder that you drop on Home becomes your games
+   folder. A save from another emulator isn't a game: Home says where to
+   import it.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it or Escape to leave the list.
    An archive containing a single game opens directly.

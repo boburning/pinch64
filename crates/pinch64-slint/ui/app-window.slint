@@ -91,6 +91,9 @@ export global PlayerMessages {
     out property <string> patch-kind: @tr("Pinch64 can’t use this kind of patch. Only BPS patches work.");
     out property <string> patch-alone: @tr("This file is a patch. Choose Open game, pick the patch, then the game it is for.");
     out property <string> cheats-alone: @tr("This is a cheat file. Choose Open game, pick the file, then the game its cheats are for.");
+    out property <string> save-alone: @tr("This is a save, not a game. To use it, choose Game setup…, then Import cartridge save…, or Controller Pak files… for a memory card.");
+    out property <string> folder-alone: @tr("This is a folder. To see the games in it, choose Games folder… and pick it there.");
+    out property <string> other-folder: @tr("Pinch64 already has a games folder. To use this one instead, choose Games folder… and pick it there.");
     out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
     out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line, or a RetroArch .cht file.");
     pure public function cheat-line(line: int) -> string { return @tr("The game can’t use line {} of this cheat file. Correct or remove that line, or choose another file.", line); }
