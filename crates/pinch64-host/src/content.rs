@@ -623,7 +623,7 @@ fn zip<'a>(
 fn read_footer(source: &mut Source<'_>) -> Result<(Vec<u8>, Range<u64>, usize), Error> {
     const END: usize = 22;
     const LOCATOR: usize = 20;
-    // zip 9.9.0's ZipIterable searches a 64 KiB comment range plus
+    // The pinned ZipIterable searches a 64 KiB comment range plus
     // the in-memory end record and its magic. Freeze even the locator
     // immediately before the earliest record it could consider.
     const READER_SEARCH: usize =
