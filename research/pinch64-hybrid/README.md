@@ -157,7 +157,8 @@ without a window.
 that runs only when nothing else wants its CPU, repeat up to 12 of every 300 fields that the
 runtime plays, with each interpreted CPU instruction and RSP stretch done again by the
 core's own step. When they differ, when the runtime halts, or when the ordinary machine
-draws where the runtime stood still for 300 fields, the game goes back 5 seconds and on
+draws where the runtime stood still for 300 fields, or for 5 seconds when each field takes far too
+long, the game goes back 5 seconds and on
 from there on the ordinary machine until it closes, further back if it stands still
 again. A state from before the game last saved is never entered. The second session draws
 nothing and has no renderer. It looks into a standstill after 120 fields, so that its answer
