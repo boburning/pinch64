@@ -309,11 +309,12 @@ These problems are known, so you don't need to report them:
 - **Mario Kart 64:** the sound breaks off a few times, for about 0.05 seconds
   each, while a course loads and before the race starts.
 - **Some games are less smooth in places than in Preview 17.** Examples are the
-  file and name screens of Ocarina of Time, the entrance to the village in
-  Banjo-Tooie and the crowded start in F-Zero X. They show fewer new pictures,
-  and some games may also run slower there. Pinch64's drawing time now follows
-  more of the published measurements of a real N64, but none of them covers
-  these scenes. If you notice it in another game, a report helps.
+  entrance to the village in Banjo-Tooie and the crowded start in F-Zero X. They
+  show fewer new pictures, and some games may also run slower there. Pinch64's
+  drawing time now follows more of the published measurements of a real N64, but
+  none of them covers these scenes. If you notice it in another game, a report
+  helps. The file screen of Ocarina of Time also shows about half as many new
+  pictures as before, but there recordings of a real N64 show the same.
 - **Nintama Rantarou 64 Game Gallery:** the picture can freeze soon after you
   start a game in it, while the sound goes on.
 
