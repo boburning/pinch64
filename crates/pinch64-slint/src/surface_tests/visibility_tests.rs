@@ -2340,6 +2340,24 @@ fn the_other_games_say_how_they_would_open() {
     keystroke(&ui, Key::Space);
     assert_eq!(chosen.take(), [2]);
     show(SettingsPage::None, true, true);
+    // Back takes the focus from a game that goes missing, each time.
+    let backs = Rc::new(RefCell::new(0));
+    let seen = backs.clone();
+    ui.on_request(move |intent| *seen.borrow_mut() += i32::from(intent == Intent::Back));
+    for times in 1..=2 {
+        let mut other = rows.row_data(1).unwrap();
+        (other.game.found, other.first) = (true, true);
+        rows.set_row_data(1, other.clone());
+        show(SettingsPage::Switch, true, true);
+        (other.game.found, other.first) = (false, false);
+        rows.set_row_data(1, other);
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        assert!(chosen.take().is_empty());
+        assert_eq!(*backs.borrow(), times);
+        show(SettingsPage::None, true, true);
+    }
     // The page says what becomes of the open game, and whose picture it is.
     ui.window().set_size(LogicalSize::new(1060., 690.));
     ui.set_recent_picture(RecentPicture {
@@ -2349,10 +2367,7 @@ fn the_other_games_say_how_they_would_open() {
         ..Default::default()
     });
     for (keeps, text) in [
-        (
-            true,
-            "This game ends first. You can continue it from here later.",
-        ),
+        (true, "This game ends first. You can continue it later."),
         (
             false,
             "This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.",

@@ -58,8 +58,11 @@ export component SessionPanel inherits FocusScope {
     private property <bool> picture-page: !root.asking && root.progress.settings == SettingsPage.picture;
     private property <bool> speed-page: !root.asking && root.progress.settings == SettingsPage.speed;
     private property <bool> switch-page: !root.asking && root.progress.settings == SettingsPage.switch;
+    // The game that had the focus is gone.
+    private property <bool> focus-back;
     private property <string> switch-note: root.screen.keeps-place
-        ? @tr("This game ends first. You can continue it from here later.")
+        ? @tr("This game ends first. You can continue it later.")
+        : root.progress.programming ? @tr("This game ends first, and Pinch64 doesn’t keep this point of it.")
         : @tr("This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.");
     private property <image> shown-picture: root.switch-page ? root.recent-picture.picture : root.state-picture;
     private property <bool> alert: root.menu && root.screen.save-alert;
@@ -530,6 +533,8 @@ export component SessionPanel inherits FocusScope {
                             self.focus();
                         }
                     }
+                    property <bool> there: other.game.found;
+                    changed there => { if (!self.there && self.has-focus) { root.focus-back = true; } }
                     watch-hover: true;
                     changed hovered => { if (self.hovered) { root.look-at-recent(other.row); } }
                     changed has-focus => { if (self.has-focus) { root.look-at-recent(other.row); } }
@@ -658,7 +663,12 @@ export component SessionPanel inherits FocusScope {
                 caption: @tr("Back to pause menu");
                 enabled: root.idle;
                 preferred: root.progress.focus == Intent.back;
-                init => { if (self.preferred) { scroll.content-y = 0px; } }
+                property <bool> wanted: root.focus-back;
+                changed wanted => { if (self.wanted) { root.focus-back = false; self.focus(); } }
+                init => {
+                    root.focus-back = false;
+                    if (self.preferred) { scroll.content-y = 0px; }
+                }
                 description: !root.progress.showing ? "" : root.feedback != "" ? root.feedback : root.point;
                 clicked => { root.request(Intent.back); }
             }

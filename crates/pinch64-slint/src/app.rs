@@ -1816,6 +1816,11 @@ impl Desktop {
         }
         if screen.paused || screen.interrupted {
             let mut progress = self.progress.project(view);
+            if self.progress.page == progress::Page::Switch && self.recents.first_other().is_none()
+            {
+                // No row can take the focus.
+                progress.focus = Intent::Back;
+            }
             if self.progress.page == progress::Page::SaveDetails {
                 progress.details = feedback::details(ui, &self.profile, view);
             }
