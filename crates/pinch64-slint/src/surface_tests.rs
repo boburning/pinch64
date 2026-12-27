@@ -1303,12 +1303,13 @@ fn gamepad_shortcuts(ui: &AppWindow) {
             .next()
             .is_some()
     );
-    // Each page that changes buttons says which games and controller it is for.
+    // Changing or resetting N64 buttons names the games and the controller. A
+    // game that keeps its own without using them follows the shared ones too.
     for (own, page, told) in [
         (
             false,
             GamepadPage::Source,
-            "N64 A on controller 3, in every game without its own buttons.",
+            "N64 A on controller 3, in this game and every other one that isn’t using its own buttons.",
         ),
         (
             true,
@@ -1318,7 +1319,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         (
             false,
             GamepadPage::Reset,
-            "for controller 3 in every game without its own buttons?",
+            "for controller 3 in this game and every other one that isn’t using its own buttons?",
         ),
         (true, GamepadPage::Reset, "for controller 3 in this game?"),
     ] {
