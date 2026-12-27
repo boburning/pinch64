@@ -202,7 +202,11 @@ export component Button inherits ReleaseScope {
         accessible-role: none;
     }
     min-width: root.wrap-label ? 0px : max(32px, root.unwrapped-width);
-    min-height: root.wrap-label ? 32px : max(32px, single-line.preferred-height + 10px);
+    // A caller may raise the minimum touch target. Keep the preferred
+    // height tied to the font when large text needs even more space.
+    private property <length> natural-height: root.wrap-label ? 32px : max(32px, single-line.preferred-height + 10px);
+    min-height: root.natural-height;
+    preferred-height: root.natural-height;
     out property <length> wrapped-height: max(36px, label.preferred-height + 12px);
     // The width that keeps a wrapping label on one line.
     out property <length> unwrapped-width: label.preferred-width + 24px;

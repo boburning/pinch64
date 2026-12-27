@@ -1201,6 +1201,33 @@ fn a_hidden_key_mapping_cannot_begin_capture() {
 }
 
 #[test]
+fn enlarged_keyboard_rows_scroll_once_per_tab() {
+    let ui = compact();
+    ui.window().set_size(LogicalSize::new(420., 500.));
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 19])),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    // One whole row fits. A second scroll can push it past the top.
+    for label in ["Left-hand keys", "Right-hand keys", "Stick left · F"] {
+        keystroke(&ui, Key::Tab);
+        within_scroll(&ui, "KeyboardPanel", label);
+    }
+    keystroke(&ui, Key::Backtab);
+    within_scroll(&ui, "KeyboardPanel", "Right-hand keys");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_saved_layout_keeps_focus_on_its_button() {
     let ui = compact();
     ui.set_screen(Screen {

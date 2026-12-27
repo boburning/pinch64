@@ -235,7 +235,6 @@ export component KeyboardPanel inherits Rectangle {
                     // Return focus here when this layout's save ends.
                     private property <bool> choosing: root.saving && root.keyboard.layout == index + 1;
                     changed choosing => { if (!self.choosing && root.keyboard.showing) { self.focus(); } }
-                    changed has-focus => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     revision: root.keyboard.key;
                     clicked => {
                         root.action(index == 0 ? KeyboardAction.left-hand : KeyboardAction.right-hand, 0, root.keyboard.key);
@@ -256,7 +255,6 @@ export component KeyboardPanel inherits Rectangle {
                             scroll.reveal(self.absolute-position.y, self.height);
                         }
                     }
-                    changed has-focus => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     revision: root.keyboard.key;
                     clicked => { root.action(KeyboardAction.choose, index, root.keyboard.key); }
                 }

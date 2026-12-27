@@ -2463,7 +2463,7 @@ fn home_button_releases() {
     assert!(seen.take().is_empty());
     release(Key::Space);
     assert_eq!(seen.take(), [Intent::Setup]);
-    // The hover observer must leave activation to the underlying control.
+    // One pointer press activates the button exactly once, on release.
     for (label, intent) in [
         ("Open game", Intent::OpenGame),
         ("Game setup…", Intent::Setup),
