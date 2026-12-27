@@ -4194,7 +4194,7 @@ status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
 allows it. Each framed command takes four guest CPU ticks to issue after
-the preceding work finishes. PipeSync, triangles, rectangles and texture
+the preceding work finishes. PipeSync, SyncTile, triangles, rectangles and texture
 uploads can add service. SYNC_FULL drains for 116 more ticks and raises
 MI source 5 when that ends, never at the END store itself. Later commands
 wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
@@ -4419,7 +4419,7 @@ the SyncFull edges read as of the hold point. FREEZE
 set while the modeled TMEM_BUSY is set stalls the DPC: that window and
 any open CMD_BUSY interval never end, PIPE_BUSY stays set with
 START_GCLK clear, no later work runs or raises MI.DP, and a later START
-or END stops. The hold point of PipeSync, fill and drain service other
+or END stops. The hold point of PipeSync, SyncTile, fill and drain service other
 than TFR1's NoOp drain, of palette, 8-bit and 32-bit loads (which stand still
 at the write), and FREEZE in an upload window's fall delay are extrapolated. The model's LoadSync list drains early (above), so an
 early FREEZE written 55 Count or more after END, still inside TFR1's
@@ -4431,7 +4431,7 @@ no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
 the pipe counter.
 
-**Fill-cycle rectangles and PipeSync.** A PipeSync occupies 75 CPU ticks
+**Fill-cycle rectangles and pipeline syncs.** A PipeSync occupies 75 CPU ticks
 including issue. On both RDRAM and XBUS the
 [NTSC measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L420-L434)
 give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
