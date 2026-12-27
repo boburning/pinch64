@@ -447,10 +447,18 @@ export component SessionPanel inherits FocusScope {
                 if root.menu && root.screen.paused : MenuButton {
                     caption: root.screen.resumes ? @tr("When a game opens · Continue where you left off")
                         : @tr("When a game opens · Start from the beginning");
-                    enabled: root.idle && root.screen.resumes-editable;
+                    enabled: root.idle && root.screen.launch-editable;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.resume-games); }
+                }
+                if root.menu && root.screen.paused : MenuButton {
+                    caption: root.screen.reopens ? @tr("When Pinch64 starts · Continue in your last game")
+                        : @tr("When Pinch64 starts · Show Home");
+                    enabled: root.idle && root.screen.launch-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.reopen-last); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");

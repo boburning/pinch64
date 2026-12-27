@@ -1316,6 +1316,21 @@ another player always start as before.
   **Resume** to play from your save, or **Continue where you left off** to go
   back there.
 
+To go on in your last game as soon as you start Pinch64, set **When Pinch64
+starts** in the pause menu to **Continue in your last game**. It is **Show Home**
+by default. Pinch64 then does what **Continue** beside the first recent game
+does, without your asking.
+
+- Home shows instead if that game has no such point, isn't where it was, or takes
+  more than five seconds to find. A key or a click before then also stays on
+  Home.
+- A game on the command line, or one that you open with Pinch64 from your
+  desktop, always comes first.
+- Only one window does this at a time. A second one shows Home.
+- If the game or Pinch64 stops before the game has played for ten seconds, the
+  next start shows Home and says why. Choose the game there to play it. Once a
+  game has played for ten seconds, Pinch64 opens the last one by itself again.
+
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then
 takes that back. Only the last load can be undone. It uses none of the slots,
