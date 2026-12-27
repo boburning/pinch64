@@ -9,9 +9,11 @@ use pinch64_core::{
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
 const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 const SP_CLEAR_REQUESTED: VirtualAddress = VirtualAddress(0xffff_ffff_a400_03d4);
-/// Sync Pipe sets no RDP state and reads no RDRAM: a reference submission of
-/// the same length that records the same state as a rendered fill rectangle.
-const SYNC_PIPE: u32 = 0x2700_0000;
+/// No_Op sets no RDP state and reads no RDRAM: a reference submission of the
+/// same length that records the same state as a rendered fill rectangle. It
+/// also takes as long as a rectangle drawn before any scissor is set, which
+/// covers nothing, so cache fills wait beside either list alike.
+const NO_OP: u32 = 0;
 const FIRST_CHIP_CURRENT_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_04dc);
 
 #[test]
@@ -1536,7 +1538,7 @@ fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
     // DMA advances it every second tick and the guest submits two RDP commands
     // that the host seeded at the payload's entry. The rendered list ends with
     // FILL_RECTANGLE, which waits for the host; the reference list ends with
-    // SET_FILL_COLOR, which does not. The program then clears the list, so after
+    // No_Op, which does not. The program then clears the list, so after
     // completion the machines differ only if the rest of the store's tick
     // (timers, devices, DMA and then the RSP clock) ran differently. The RSP
     // loop spans nine CPU ticks and DMA beats two, so a host-seeded skip into a
@@ -1652,7 +1654,7 @@ fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
         let rest = run(&mut rendered);
         assert_eq!(rest.exit, ExecutionExit::ReachedPc, "skip {skip}");
 
-        let mut reference = start(SYNC_PIPE, skip);
+        let mut reference = start(NO_OP, skip);
         let straight = run(&mut reference);
         assert_eq!(straight.exit, ExecutionExit::ReachedPc, "skip {skip}");
         assert_eq!(held.retired + rest.retired, straight.retired, "skip {skip}");
@@ -1669,7 +1671,7 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
     // The CPU copies a host-seeded two-command list into DMEM and releases an
     // RSP that submits it over XBUS through COP0 $c8–$c11 and then counts in
     // a loop until the run stops. The rendered list ends with FILL_RECTANGLE
-    // and waits for the host; the reference ends with SET_FILL_COLOR. The RSP's
+    // and waits for the host; the reference ends with No_Op. The RSP's
     // move is the last work of its tick, so after completion nothing is owed:
     // once the CPU clears the list, both machines must match exactly. The
     // counter and the loop's PC parity expose any RSP step lost or repeated
@@ -1770,7 +1772,7 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
     let rest = run(&mut rendered);
     assert_eq!(rest.exit, ExecutionExit::ReachedPc);
 
-    let mut reference = start(SYNC_PIPE);
+    let mut reference = start(NO_OP);
     let straight = run(&mut reference);
     assert_eq!(straight.exit, ExecutionExit::ReachedPc);
     assert_eq!(reference.take_rdp_commands().unwrap().commands.len(), 2);

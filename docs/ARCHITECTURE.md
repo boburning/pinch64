@@ -2780,6 +2780,10 @@ retires owes stall ticks for its accesses:
 | I-cache Index Invalidate and Hit Writeback (CACHE 0x00 and 0x18) | 5 |
 | I-cache Hit Invalidate (CACHE 0x10) | 5 on a miss, 7 on a hit |
 
+A demand fill also waits while the RDP works (5 or 6 ticks, see "Memory
+traffic beside the RDP" under [MI and DPC](#mi-and-dpc)). An explicit Fill
+does not.
+
 The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
 measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
 and 1,918–1,922 in IMEM. At two clocks per Count, 1,920 implies 30
@@ -4695,12 +4699,33 @@ part below, 0.053.
   alone with the VI off end between 3% too early and 3% too late in
   [rdp_timing v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt).
   Texture loads agree within 1% and fills within 2%.
+- The CPU waits too. A demand fill of a cache line that starts beside command
+  work takes 5 CPU cycles longer, or 6 while the VI reads the picture.
+  [task_timing v96](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v96_ntsc_001.txt)
+  times fills at uneven intervals beside two game lists. The study's
+  [report](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)
+  puts the average wait of a data and an instruction fill at 4.8 and 4.6 cycles
+  beside drawing with the VI off, 3.7 and 4.5 beside other commands, and 5.6 to
+  5.95 while the VI reads the picture in anti-aliasing mode 0. A store with a
+  writeback waits like a data fill. So 5 is up to 1.3 too high beside other
+  commands with the VI off.
+- Not used for these values: mode 2 at 1,280 bytes, where a loop with one fill
+  takes this much longer a round, in Count (2 cycles). Here the
+  wait is 3, and the loop adds some of its own: by the study's model about 0.15
+  to 0.35 with a data fill or a store and 0.4 to 0.65 with an instruction fill.
+  That fits beside drawing and is too long beside other commands.
+
+  | The VI reads | Beside drawing | Beside other commands |
+  | --- | ---: | ---: |
+  | The megabyte drawn to ([v100](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v100_ntsc_001.txt)) | 3.28 to 3.53 | 2.87 to 3.30 |
+  | Another one ([v101](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v101_ntsc_001.txt)) | 2.97 to 3.13 | 2.49 to 3.11 |
 - Not included: the kind of command in work, where in RDRAM the transfer lies,
   mode 3 and widths that v56 leaves out, PAL's own factors, instruction fills
   from the megabyte that the VI reads (1.57 times in modes 0 and 1 and 1.24 to
   1.38 in mode 2, in v56), uncached CPU accesses (2.7 for a word store in v42),
   CACHE Fill I, Hit Writeback I and Create Dirty Exclusive, PI, SI and AI DMA,
-  and the time that the CPU and the RSP lose to the RDP. With the VI off and
+  and the time that Fill I, uncached CPU accesses, writebacks without a fill
+  and RSP DMA lose to the RDP. With the VI off and
   mostly loads and state commands in work, the study's patches 0059 and 0060
   have 1.7 to 6.3 for a data fill, 1.7 to 7.1 for an instruction fill and 6.9
   to 7.5 for a fill with its writeback.

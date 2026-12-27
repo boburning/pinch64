@@ -2195,7 +2195,7 @@ impl Machine {
             };
             self.fetch_instruction(target)?;
         }
-        debug_assert_eq!(self.stall_accrued, cpu_stall::INSTRUCTION_LINE_FILL);
+        debug_assert!(cpu_stall::instruction_fill(self.stall_accrued));
         self.cpu_stall.as_mut().expect("timed Count").pending = self.stall_accrued;
         Ok(true)
     }
@@ -3373,7 +3373,7 @@ impl Machine {
         }
         let range = self.instruction_line_range(address, physical, access)?;
         self.publish_before_access(&range, Access::Load)?;
-        self.charge_stall(cpu_stall::INSTRUCTION_LINE_FILL);
+        self.charge_stall(cpu_stall::INSTRUCTION_LINE_FILL + self.fill_wait());
         let displaced_row = self
             .ri
             .as_mut()
@@ -3407,6 +3407,13 @@ impl Machine {
     fn contend_rdp(&mut self, ticks: u32) -> u32 {
         let now = self.cpu.time.ticks();
         self.dp.as_mut().map_or(0, |dp| dp.contend(now, ticks))
+    }
+
+    /// What a cache line fill at the current time waits for the RDP.
+    #[inline]
+    fn fill_wait(&self) -> u32 {
+        let now = self.cpu.time.ticks();
+        self.dp.as_ref().map_or(0, |dp| dp.fill_wait(now))
     }
 
     fn refund_rdp(&mut self, ticks: u32) {
@@ -5279,6 +5286,7 @@ impl LineTiming<'_> {
         rdp: Option<&mut crate::dp::Dpc>,
     ) -> u32 {
         use dcache::LineService;
+        let mut rdp_wait = 0;
         if let Some(rdp) = rdp {
             use crate::dp::contention::{DATA_FILL, WRITE_BACK};
             let ticks = match service {
@@ -5288,7 +5296,10 @@ impl LineTiming<'_> {
                     DATA_FILL + WRITE_BACK
                 }
             };
-            rdp.contend(now, ticks);
+            if ticks != 0 {
+                rdp.contend(now, ticks);
+                rdp_wait = rdp.fill_wait(now);
+            }
         }
         let stall = match service {
             LineService::Hit => 0,
@@ -5320,6 +5331,7 @@ impl LineTiming<'_> {
                 cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
             }
         };
+        let stall = stall + rdp_wait;
         debug_assert!(stall <= cpu_stall::MAX_DATA_LINE_STALL);
         stall
     }

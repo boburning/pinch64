@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What other RDRAM traffic costs the RDP work in progress.
+//! What other RDRAM traffic costs the RDP work in progress, and what cache
+//! line fills wait for it.
 //!
 //! Nekokabu/N64Research ac4def44, `3_DK64_Desync`, NTSC with the VI off, in
 //! RCP clocks that a game list's end moves for each transfer beside it:
@@ -27,7 +28,8 @@
 //! commands, patch 0060 of the study has 6.9 to 7.5 for a fill with its
 //! writeback), where in RDRAM the transfer lies, the writebacks of Create
 //! Dirty Exclusive and Hit Writeback I, Fill I, uncached CPU accesses, PI, SI
-//! and AI DMA, and the time the other side loses.
+//! and AI DMA, and the time that Fill I, writebacks without a fill, uncached
+//! accesses and RSP DMA wait for the RDP.
 
 use super::{Dpc, freeze::Hold};
 
@@ -37,6 +39,20 @@ pub(crate) const DATA_FILL: u32 = 16;
 pub(crate) const INSTRUCTION_FILL: u32 = 10;
 /// CPU ticks for one 16-byte data cache writeback.
 pub(crate) const WRITE_BACK: u32 = 5;
+
+/// CPU ticks that a cache line fill waits for the RDP's work, and one more while
+/// the VI reads the picture. N64Research ac4def44 times fills at uneven
+/// intervals beside two game lists (`hw/task_timing_v96_ntsc_001.txt`). Its
+/// report puts the average wait of a data and an instruction fill, in CPU
+/// cycles, at:
+///
+/// - VI off: 4.8 and 4.6 beside drawing, 3.7 and 4.5 beside other commands;
+/// - the VI reading the picture: 5.95 and 5.95, 5.6 and 5.9.
+///
+/// A store with a writeback waits like a data fill. One value for all of them
+/// is up to 1.3 too high beside other commands with the VI off.
+const FILL_WAIT: u32 = 5;
+pub(crate) const MAX_FILL_WAIT: u32 = FILL_WAIT + 1;
 
 /// CPU ticks for an RSP DMA started with `length` in SP_RD_LEN or SP_WR_LEN.
 pub(crate) fn sp_dma(length: u32) -> u32 {
@@ -99,6 +115,21 @@ impl Dpc {
         self.load_through.saturating_add(self.debt.work.into())
     }
 
+    /// Whether command work is in progress. Held work uses no RDRAM.
+    #[inline]
+    fn working(&self, now: u64) -> bool {
+        self.work_end() > now && self.hold == Hold::None
+    }
+
+    /// CPU ticks that a cache line fill at `now` waits for the work in progress.
+    #[inline]
+    pub(crate) fn fill_wait(&self, now: u64) -> u32 {
+        if !self.working(now) {
+            return 0;
+        }
+        FILL_WAIT + u32::from(self.scan.is_some_and(|scan| scan.reads(now)))
+    }
+
     /// A cache transfer starts at `now` and takes `ticks` from the work in
     /// progress, or more beside a picture. Returns what it took, for
     /// [`Self::refund`].
@@ -115,7 +146,7 @@ impl Dpc {
 
     #[inline]
     fn take(&mut self, now: u64, ticks: u32, dma: bool) -> u32 {
-        if self.work_end() <= now || self.hold != Hold::None {
+        if !self.working(now) {
             return 0;
         }
         let ticks = self
@@ -458,6 +489,19 @@ mod tests {
     }
 
     #[test]
+    fn fills_wait_only_for_work_in_progress() {
+        let mut dp = drawing(&SCREEN);
+        assert_eq!(dp.fill_wait(1), FILL_WAIT);
+        // Held work leaves RDRAM alone.
+        let mut held = dp.clone();
+        write(&mut held, 0xc, 8, 1, &SCREEN);
+        assert_eq!(held.fill_wait(2), 0);
+        let end = finish(&mut dp);
+        assert_eq!(drawing(&SCREEN).fill_wait(end - 1), FILL_WAIT);
+        assert_eq!(dp.fill_wait(end), 0);
+    }
+
+    #[test]
     fn traffic_costs_more_only_while_the_picture_is_read() {
         // Lines 18 to 255 of a field that began at tick 0.
         let vi = crate::vi::Vi::showing(0x1_3016, 0x30_0000, 18, true);
@@ -478,6 +522,11 @@ mod tests {
         dp.stage = OutputStage::Idle;
         assert_eq!(dp.contend(10 * LINE, DATA_FILL), 16);
         assert_eq!(dp.contend(100 * LINE, DATA_FILL), 22);
+        // Before, in and after the picture.
+        assert_eq!(
+            [10, 100, 258].map(|line| dp.fill_wait(line * LINE)),
+            [5, 6, 5]
+        );
         assert_eq!(dp.contend(100 * LINE, INSTRUCTION_FILL), 13);
         let owed = dp.owed();
         dp.contend_dma(100 * LINE, 0x157);
