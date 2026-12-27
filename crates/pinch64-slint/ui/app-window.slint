@@ -517,6 +517,9 @@ export component AppWindow inherits Window {
     private property <string> hold-text: root.screen.held-blank
         ? root.no-field-text(root.screen.held-fields)
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields) + " " + root.advance-steps;
+    private property <string> compact-hold-text: root.screen.held-blank
+        ? @tr("{n} field. No field this step." | "{n} fields. No field this step." % root.screen.held-fields)
+        : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields);
     private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
     private property <string> rewind-text: root.screen.rewinding == Rewinding.off ? @tr("Rewind is off. Turn it on in the pause menu.")
@@ -718,10 +721,7 @@ export component AppWindow inherits Window {
                     height: self.below ? max(self.preferred-height, min(reserve.preferred-height, self.limit))
                         : self.preferred-height;
                     horizontal-alignment: Theme.reading;
-                    text: !self.compact ? self.accessible-label
-                        : root.screen.held-blank
-                            ? @tr("{n} field. No field this step." | "{n} fields. No field this step." % root.screen.held-fields)
-                            : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields);
+                    text: self.compact ? root.compact-hold-text : self.accessible-label;
                     color: Theme.text;
                     wrap: word-wrap;
                     accessible-role: text;
@@ -847,25 +847,39 @@ export component AppWindow inherits Window {
                 }
                 // Fullscreen hides the header. Keep the badge in a corner,
                 // clear of most of the picture that frame advance inspects.
-                if root.screen.playing && root.screen.holding && root.screen.full : Rectangle {
+                hold-badge := Rectangle {
+                    visible: root.screen.playing && root.screen.holding && root.screen.full;
                     x: 8px;
                     y: 8px;
                     width: min(badge.preferred-width + 16px, stage.width - 16px);
                     height: badge.preferred-height + 8px;
                     background: #18151ce6;
+                    // At large desktop text sizes, reserve space for a
+                    // short temporary notice even when one is not showing.
+                    // The compact caption preserves the field and step
+                    // result, with the complete instructions accessible.
+                    full-hold := Text {
+                        visible: false;
+                        text: root.hold-text;
+                        width: stage.width - 32px;
+                        wrap: word-wrap;
+                    }
                     badge := Text {
                         x: 8px;
                         width: parent.width - 16px;
-                        text: root.hold-text;
+                        text: full-hold.preferred-height + max(64px, 3rem) + 28px > stage.height
+                            ? root.compact-hold-text : root.hold-text;
                         wrap: word-wrap;
                         color: #f7ecdf;
                         accessible-role: text;
-                        accessible-label: self.text;
+                        accessible-label: root.hold-text;
                     }
                 }
-                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no || root.screen.notice != "" || root.room.waiting) : Rectangle {
+                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no || root.screen.notice != "" || root.room.waiting) : feedback-badge := Rectangle {
                     x: 8px;
-                    y: 8px;
+                    // Temporary feedback must not cover the frame status,
+                    // including when a step reaches no field and wraps.
+                    y: hold-badge.visible ? hold-badge.y + hold-badge.height + 4px : 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
                     height: fast.preferred-height + 8px;
                     background: #18151ce6;
