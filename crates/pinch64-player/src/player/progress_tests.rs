@@ -3783,14 +3783,94 @@ fn an_end_that_cannot_be_kept_is_reported() {
     assert!(!lost(active));
     let mut active = waiting_game(&scratch.0);
     play_a_minute(&mut active);
-    active.keep_left_off();
-    assert!(lost(active));
+    assert!(!active.keep_left_off());
+    // The question before the end has said it already.
+    assert!(!lost(active));
 
     fs::remove_file(scratch.0.join("states")).unwrap();
     let mut active = waiting_game(&scratch.0);
     play_a_minute(&mut active);
     active.keep_left_off();
     assert!(!lost(active));
+}
+
+#[test]
+fn a_game_stays_open_until_its_end_is_written_or_given_up() {
+    let scratch = Scratch::new("end-unkept");
+    let states = scratch.0.join("states");
+    let away = scratch.0.join("states-away");
+    let mut active = waiting_game(&scratch.0);
+    play_a_minute(&mut active);
+    assert!(active.keep_left_off());
+    drop(active);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    // Paused after a minute of play, with a file where the folder belongs.
+    let at_a_minute = || {
+        let mut player = play(&scratch.0, waiting_game);
+        for action in [Action::Pause, Action::Continue] {
+            assert!(player.request(action));
+            wait_for(&mut player, &idle);
+        }
+        fs::rename(&states, &away).unwrap();
+        fs::write(&states, b"").unwrap();
+        player
+    };
+    let mend = || {
+        fs::remove_file(&states).unwrap();
+        fs::rename(&away, &states).unwrap();
+    };
+    let refused = |player: &mut Player, times| {
+        assert!(player.request(Action::End { lose_place: false }));
+        let view = wait_for(player, &idle);
+        assert_eq!((view.phase, view.unkept_ends), (Phase::Paused, times));
+        assert_eq!((view.problem, view.state_unkept), (Problem::None, 0));
+        assert!(!view.save_blocked);
+        view.guest_ticks
+    };
+    let ended = |mut player: Player, action| {
+        assert!(player.request(action));
+        let home = wait_for(&mut player, &|view| view.phase == Phase::Home);
+        assert_eq!(home.unkept_ends, 0);
+        player.finish().unwrap();
+        home.state_unkept
+    };
+    let kept = || fs::read(kept_state(&scratch.0)).unwrap();
+    let first = kept();
+
+    let mut player = at_a_minute();
+    let ticks = refused(&mut player, 1);
+    assert_eq!(refused(&mut player, 2), ticks);
+    // The game plays on, and the next end is kept.
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.guest_ticks > ticks);
+    assert!(
+        !player.request(Action::End { lose_place: false }),
+        "in play"
+    );
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &idle);
+    mend();
+    assert_eq!(ended(player, Action::End { lose_place: false }), 0);
+    let second = kept();
+    assert!(second != first);
+
+    // Giving it up ends the game without a report, and the earlier one stays.
+    let mut player = at_a_minute();
+    refused(&mut player, 1);
+    assert_eq!(ended(player, Action::End { lose_place: true }), 0);
+    mend();
+    assert!(kept() == second);
+
+    // Nobody was asked here, so Home says it.
+    let end = Action::Return {
+        discard_programming: false,
+    };
+    assert_ne!(ended(at_a_minute(), end), 0);
+    // A game that leaves no point yet ends at once.
+    let mut player = play(&scratch.0, waiting_game);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &idle);
+    assert_eq!(ended(player, Action::End { lose_place: false }), 0);
 }
 
 #[test]

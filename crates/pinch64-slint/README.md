@@ -1311,6 +1311,12 @@ point. Continuing or loading a state restores the elapsed time in the game.
 If the game has already run for a minute, even a short visit can replace
 the point when you quit.
 
+If Pinch64 can't write the point, such as on a full drive, **End game** and
+**Switch games…** leave the game open and ask. **Cancel** stays in the game, so
+that you can make room and end it again. **End game anyway** ends it without a
+new point. Saves from inside the game are already written by then. Closing the
+window doesn't ask.
+
 **Continue where you left off** appears only when the point can load. An update
 that changes what a state holds, changed saves or different Paks or cards can
 prevent this. If the only change is a Rumble Pak or Controller Pak where
@@ -1357,10 +1363,9 @@ plays on where you left off or starts from its beginning. The open game ends
 first, as with **End game**, so you can also switch back later. A line at the
 top says whether you can continue it later. You can't in the first minute of
 play, during a save or with a Game Boy cartridge in a Transfer Pak. If its
-progress can't be written, or you cancel the question about a save that is still
-being written, you stay in the game. If something else needs your attention,
-such as a point that couldn't be kept, Home says so instead of opening the other
-game. The row isn't there without another recent game, with another player,
+progress can't be written, or you cancel a question about the end, you stay in
+the game. If something else needs your attention, such as a save state that
+couldn't be written, Home says so instead of opening the other game. The row isn't there without another recent game, with another player,
 after **Open paused…** or **Open buffered…**, or when a launcher started Pinch64
 with `--exit-after-game`.
 
