@@ -9,7 +9,6 @@ use slint::ComponentHandle;
 use super::Desktop;
 use super::launch::{GameOpen, StartFullscreen};
 use super::progress::Page;
-use super::recent::goes_by_content;
 use crate::{AppWindow, Intent, PlayerMessages};
 
 /// The game to open once the open one has ended.
@@ -33,13 +32,13 @@ impl Desktop {
             && self.recents.others().next().is_some()
     }
 
-    /// Whether Home and this menu will offer to go on from here if the game
-    /// ends now, as [`pinch64_player::can_go_on`] decides.
+    /// Whether the player can go on from here later if the game ends now, as
+    /// [`pinch64_player::can_go_on`] decides. The lists don't offer it for one
+    /// of several games in an archive, but its pause menu does.
     pub(super) fn keeps_place(&self) -> bool {
         self.view.guest_ticks >= KEEPS_END_TICKS
             && !self.view.save_programming
             && self.view.game_boy_saves.iter().all(Option::is_none)
-            && self.recents.playing().is_some_and(goes_by_content)
     }
 
     pub(super) fn show_switch(&mut self) -> bool {
@@ -276,9 +275,9 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     app.borrow_mut().view.game_boy_saves[1] = Some("".into());
     assert!(!app.borrow().keeps_place());
     app.borrow_mut().view.game_boy_saves[1] = None;
-    // The page opens on Back, too, if every other game goes missing just then.
-    app.borrow_mut().show_switch();
+    // Or if every other game goes missing just then.
     std::fs::rename(&b, b.with_extension("away")).unwrap();
+    app.borrow_mut().show_switch();
     until(&|app| app.recents.first_other().is_none());
     assert_eq!(ui.get_progress().focus, Intent::Back);
     std::fs::rename(b.with_extension("away"), &b).unwrap();
