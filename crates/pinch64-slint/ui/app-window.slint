@@ -1078,6 +1078,7 @@ export component AppWindow inherits Window {
                         return-to-picture: root.screen.paused && root.progress.focus == Intent.picture;
                         stopped: root.screen.interrupted;
                         status: root.screen.status;
+                        status-odd: root.screen.status-odd;
                         notice: root.screen.paused ? root.screen.notice : "";
                         reconnect: root.screen.paused && root.screen.pad-missing ? root.reconnect-hint : "";
                         enabled: !root.busy;
