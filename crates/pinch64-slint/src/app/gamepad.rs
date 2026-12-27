@@ -443,14 +443,11 @@ impl Editor {
         ui.press_modes = ModelRc::new(VecModel::from(modes.to_vec()));
         match ui.page {
             Page::Home => {
-                let devices = devices(player, now);
-                ui.connected = devices.iter().any(|device| device.connected);
-                ui.devices = devices.into();
+                ui.devices = devices(player, now).into();
                 add(Action::TogglePause, 0);
             }
             Page::Assignments => {
                 let devices = devices(player, now);
-                ui.connected = devices.iter().any(|device| device.connected);
                 ui.missing = now.missing != 0;
                 ui.can_select = false;
                 for index in 0..PORTS {

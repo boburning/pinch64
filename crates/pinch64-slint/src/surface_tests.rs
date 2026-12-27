@@ -404,7 +404,6 @@ fn home_gamepads(ui: &AppWindow) {
     };
     let draw = |names: [Option<&str>; 4]| {
         ui.set_gamepads(GamepadView {
-            connected: names.iter().any(Option::is_some),
             devices: names
                 .map(|name| GamepadDevice {
                     connected: name.is_some(),
@@ -426,6 +425,15 @@ fn home_gamepads(ui: &AppWindow) {
     inside(ui, "Pause on disconnect · Off");
     assert!(!shown(none));
     assert!(!shown("Controller 2 · No gamepad"));
+    let moved = "Left stick moved on controller 3.";
+    assert!(!shown(moved));
+    ui.set_gamepads(GamepadView {
+        moved_count: 1,
+        moved_ports: "3".into(),
+        ..ui.get_gamepads()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert!(shown(moved));
     ui.set_gamepads(before);
 }
 

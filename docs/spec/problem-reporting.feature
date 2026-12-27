@@ -43,7 +43,7 @@ Feature: Understand and report a problem
     Scenario: No audio device
       Given the computer has no working playback device
       When I play a game
-      Then "Audio unavailable" is shown and the game goes on
+      Then "No sound. Check your system’s playback device." is shown and the game goes on
       And the player keeps trying to open a device
 
     @implemented @edge

@@ -1431,10 +1431,10 @@ Keep games, personal saves and local paths private. For the meanings of
 individual measurements, see the
 [report reference](../pinch64-player/README.md#reading-a-desktop-report).
 
-If you see **Audio unavailable**, check the system’s default playback
-device. Once the desktop services start, the player keeps trying to open
-the device while the game is running or paused. When the warning clears,
-resume the game to check what you hear.
+If you see **No sound**, check the system’s default playback device. Once the
+desktop services start, the player keeps trying to open the device while the
+game is running or paused. When the warning clears, resume the game to check
+what you hear.
 
 For startup and display help, see the
 [downloaded player instructions](../../tools/package/PLAYER.md).

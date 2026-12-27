@@ -174,10 +174,19 @@ fn a_disconnected_gamepad_leaves_room_for_a_save_conflict_while_stepping() {
 }
 
 #[test]
-fn a_save_warning_does_not_cover_the_missing_picture_message() {
+fn a_warning_does_not_cover_the_missing_picture_message() {
     let ui = compact();
     ui.show().unwrap();
-    for (size, stacked) in [(26., false), (14., true), (28., false), (35., true)] {
+    let sizes = [(26., false), (14., true), (28., false), (35., true)];
+    for (silent, (size, stacked)) in [false, true]
+        .into_iter()
+        .flat_map(|silent| sizes.map(|size| (silent, size)))
+    {
+        let alert = if silent {
+            "No sound. Check your system’s playback device."
+        } else {
+            "Progress changed outside Pinch64. Pause for recovery steps."
+        };
         ui.set_text_size(size);
         let render = |no_picture, refused| {
             ui.set_screen(Screen {
@@ -186,8 +195,9 @@ fn a_save_warning_does_not_cover_the_missing_picture_message() {
                 held_blank: true,
                 no_picture,
                 refused,
-                save_blocked: true,
-                conflict: true,
+                save_blocked: !silent,
+                conflict: !silent,
+                no_audio: silent,
                 pad_missing: stacked,
                 primary_missing: stacked,
                 memory_conflict: stacked,
@@ -210,12 +220,9 @@ fn a_save_warning_does_not_cover_the_missing_picture_message() {
             let polite = Some(i_slint_backend_testing::AccessibleLiveness::Polite);
             let spoken = shown.iter().any(|e| e.accessible_live_region() == polite);
             assert_eq!((shown.is_empty(), spoken), (false, refused));
-            let warning = ElementHandle::find_by_accessible_label(
-                &ui,
-                "Progress changed outside Pinch64. Pause for recovery steps.",
-            )
-            .next()
-            .unwrap();
+            let warning = ElementHandle::find_by_accessible_label(&ui, alert)
+                .next()
+                .unwrap();
             // Only the waiting message changed. Look for bright text above
             // the warning background and no trace of text behind it.
             let top = (warning.absolute_position().y - 8.).round() as usize;
@@ -227,11 +234,11 @@ fn a_save_warning_does_not_cover_the_missing_picture_message() {
                     .iter()
                     .zip(before)
                     .any(|(a, b)| a.r.abs_diff(b.r) > 90),
-                "{size}px: waiting message is missing"
+                "{size}px, silent {silent}: waiting message is missing"
             );
             assert!(
                 banner == original,
-                "{size}px: waiting message behind warning"
+                "{size}px, silent {silent}: waiting message behind warning"
             );
         }
     }

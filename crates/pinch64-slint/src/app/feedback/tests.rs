@@ -58,7 +58,18 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
         app.view.audio_unavailable = true;
         app.project(&ui);
         assert!(!ui.get_screen().conflict);
-        assert!(visible("Audio unavailable"));
+        assert!(visible("No sound. Check your system’s playback device."));
+        app.view.phase = Phase::Paused;
+        app.project(&ui);
+        let silent =
+            "No sound. Check your system’s playback device. Sound starts by itself once one works.";
+        assert!(visible(silent));
+        app.view.audio_unavailable = false;
+        app.project(&ui);
+        assert!(!visible(silent));
+        app.view.phase = Phase::Playing;
+        app.project(&ui);
+        assert!(!visible("No sound. Check your system’s playback device."));
         app.view.phase = Phase::Paused;
         app.project(&ui);
         assert!(visible("Paused · Check clock"));
