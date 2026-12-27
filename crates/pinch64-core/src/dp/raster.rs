@@ -26,6 +26,20 @@ const ROWS: [[[[Row; 2]; 2]; 2]; 2] = [
 /// The `copy` cases in the same way, at 16 bits. Within 18%.
 const COPY: Row = (320, 13);
 
+/// What a line with pixels costs a triangle over [`ROWS`] when it uses depth
+/// or reads a 16-bit image, in sixteenths of a tick. Indexed by
+/// `[two-cycle][depth][image read]`. The rectangles behind `ROWS` lie on top
+/// of each other, which costs the console less.
+///
+/// Whole RCP clocks (24 sixteenths), chosen for N64Research ac4def44's game
+/// triangles in their own lists (task_timing v89 two-cycle, v107 one-cycle)
+/// and its strips (v107). The smallest game triangles leave no room for a
+/// fixed cost beside it. 32-bit color was not measured.
+const TRIANGLE_LINE: [[[u64; 2]; 2]; 2] = [
+    [[0, 12 * 24], [12 * 24, 6 * 24]],
+    [[0, 12 * 24], [6 * 24, 4 * 24]],
+];
+
 /// Time after issue for a triangle or rectangle. `edges` holds a triangle's
 /// first four doublewords and only the first is used for a rectangle.
 pub(super) fn extra_ticks(
@@ -38,18 +52,24 @@ pub(super) fn extra_ticks(
     let read = usize::from(modes[1] & 0x40 != 0);
     // Smaller color images were not measured. Charge them as 16-bit.
     let wide = usize::from(color[0] >> 19 & 3 == 3);
-    let cost = match modes[0] >> 20 & 3 {
-        cycle @ 0..=1 => ROWS[cycle as usize][wide][depth][read],
+    let cycle = (modes[0] >> 20 & 3) as usize;
+    let cost = match cycle {
+        0..=1 => ROWS[cycle][wide][depth][read],
         2 => COPY,
         _ => return 0,
     };
     let clip = Clip::new(scissor);
-    let (rows, pixels) = if edges[0][0] >> 24 & 0x30 == 0 {
-        triangle(edges, &clip)
+    if edges[0][0] >> 24 & 0x30 != 0 {
+        let (rows, pixels) = rectangle(edges[0], cycle == 2, &clip);
+        return (rows * cost.0 + pixels * cost.1 + 8) / 16;
+    }
+    let line = if cycle < 2 && wide == 0 {
+        TRIANGLE_LINE[cycle][depth][read]
     } else {
-        rectangle(edges[0], modes[0] >> 20 & 3 == 2, &clip)
+        0
     };
-    (rows * cost.0 + pixels * cost.1 + 8) / 16
+    let (rows, pixels, covered) = triangle(edges, &clip);
+    (rows * cost.0 + pixels * cost.1 + covered * line + 8) / 16
 }
 
 /// The scissor in whole pixels, ends exclusive.
@@ -98,10 +118,11 @@ fn rectangle([far, near]: [u32; 2], inclusive: bool, clip: &Clip) -> (u64, u64) 
     (rows, rows * width as u64)
 }
 
-/// The same for a triangle, from its edges at the middle of each line, or
-/// at the nearest quarter line that a partial first or last line covers.
+/// The same for a triangle, and how many of its rows have pixels. Its edges
+/// are taken at the middle of each line, or at the nearest quarter line that
+/// a partial first or last line covers.
 /// XH and XM hold at the top of YH's line, XL at YM (Commands rev. 5947).
-fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
+fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64, u64) {
     // Signed fields: 14-bit lines in quarters, 28-bit columns with 16
     // fraction bits and 30-bit changes of those per line.
     let line = |word: u32| i64::from((word << 18) as i32 >> 18);
@@ -116,7 +137,7 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
     };
     let top = high & !3;
     let bounds = [clip.x[0] << 16, clip.x[1] << 16];
-    let mut total = (0, 0);
+    let mut total = (0, 0, 0);
     if high >= low || clip.x[0] >= clip.x[1] {
         return total;
     }
@@ -139,8 +160,10 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
         // whole quarter pixels and the scissor's left limit is inclusive.
         if left >> 14 <= right >> 14 && right >= bounds[0] && left < bounds[1] {
             let width = right.min(bounds[1]) - left.max(bounds[0]);
+            let pixels = ((width + 0x8000) >> 16).max(0) as u64;
             total.0 += 1;
-            total.1 += ((width + 0x8000) >> 16).max(0) as u64;
+            total.1 += pixels;
+            total.2 += u64::from(pixels > 0);
         }
     }
     total
@@ -251,6 +274,8 @@ mod tests {
     fn rectangle_rates_carry_over_to_console_triangles() {
         // N64Research rdp_timing_005 cases 366-369 and 378-381, none of
         // them used for the rates. Median clocks less case 0, for `k` draws.
+        // All lie at one place, where depth costs the console less than at
+        // the places behind `TRIANGLE_LINE`: the model is up to 21% long there.
         for (modes, size, k, clocks) in [
             (OPAQUE, 8, 32, 4_909 - 97),
             (OPAQUE, 32, 32, 26_785 - 97),
@@ -262,7 +287,77 @@ mod tests {
             (DEPTH, 240, 2, 174_265 - 97),
         ] {
             let ticks = extra_ticks(&right_triangle(size), RGBA16, modes, SCREEN);
-            within(ticks, clocks * 3 / 2 / k, 20);
+            within(ticks, clocks * 3 / 2 / k, 22);
+        }
+    }
+
+    /// A triangle `rows` lines high, `top` pixels wide on the first line and
+    /// wider by `growth` on each next one.
+    fn upright(rows: u32, top: u32, growth: u32) -> [[u32; 2]; 4] {
+        let end = (16 + rows) * 4;
+        let first = [0x0f80_0000 | end, (end << 16) | (16 * 4)];
+        let left = [40 << 16, 0];
+        [first, left, left, [(40 + top) << 16, growth << 16]]
+    }
+
+    #[test]
+    fn triangle_strips_are_near_the_console() {
+        // N64Research task_timing v107, one-cycle, VI off: RCP clocks for
+        // strips of 30 and 8 lines, 1 and 8 pixels wide. They were measured
+        // against No_Ops in the strips' place, so the 20 or 22 No_Ops of
+        // 2.67 clocks each are added back.
+        for (other, narrow, wide, short_narrow, short_wide) in [
+            (0x40, 1_313 + 53, 1_732 + 53, 324 + 53, 441 + 53),
+            (0x70, 1_960 + 59, 2_596 + 59, 493 + 59, 669 + 59),
+            (0x30, 1_689 + 59, 2_282 + 59, 431 + 59, 593 + 59),
+        ] {
+            for (rows, width, clocks) in [
+                (30, 1, narrow),
+                (30, 8, wide),
+                (8, 1, short_narrow),
+                (8, 8, short_wide),
+            ] {
+                let modes = [OPAQUE[0], other];
+                let ticks = extra_ticks(&upright(rows, width, 0), RGBA16, modes, SCREEN);
+                within(ticks, clocks * 3 / 2, 18);
+            }
+        }
+    }
+
+    #[test]
+    fn small_triangles_at_random_places_stay_undercharged() {
+        // N64Research v23, not used for the rates: RCP clocks per two-cycle
+        // blended depth triangle, 8 lines high.
+        let two_cycle = [OPAQUE[0] | 1 << 20, 0x70];
+        for (top, growth, clocks) in [
+            (4, 0, 719),  // upright
+            (12, 0, 935), // the same
+            (0, 1, 692),  // with an apex
+            (0, 3, 901),  // the same
+        ] {
+            let ticks = extra_ticks(&upright(8, top, growth), RGBA16, two_cycle, SCREEN);
+            within(ticks, clocks * 3 / 2, 18);
+            assert!(ticks < clocks * 3 / 2);
+        }
+        // v22: three lines high and 8 wide, with only image read or depth.
+        for (other, clocks, percent) in [(0x40, 190, 3), (0x30, 255, 23)] {
+            let modes = [two_cycle[0], other];
+            let ticks = extra_ticks(&upright(3, 8, 0), RGBA16, modes, SCREEN);
+            within(ticks, clocks * 3 / 2, percent);
+        }
+        // v22: blended with depth in one cycle, one line high.
+        let flat = extra_ticks(&upright(1, 4, 0), RGBA16, [OPAQUE[0], 0x70], SCREEN);
+        within(flat, 134 * 3 / 2, 45);
+        assert!(flat < 134 * 3 / 2);
+    }
+
+    #[test]
+    fn opaque_and_32_bit_triangles_cost_what_a_rectangle_does() {
+        let block = rectangle([40, 48], [16, 24]);
+        let rgba32 = [RGBA16[0] | 1 << 19, 0];
+        for (color, other) in [(RGBA16, 0), (rgba32, 0x40), (rgba32, 0x70)] {
+            let cost = |edges| extra_ticks(edges, color, [OPAQUE[0], other], SCREEN);
+            assert_eq!(cost(&upright(8, 8, 0)), cost(&block));
         }
     }
 
@@ -283,8 +378,10 @@ mod tests {
             64 * extra_ticks(&triangle, RGBA16, [0xef88_2c3f, modes], scissor)
         };
         let tall = draws(16, 0x0055_2078);
-        within(tall - draws(4, 0x0055_2078), 2 * 122_649, 25);
-        within(tall - draws(16, 0x0055_2038), 2 * 42_843, 26);
+        within(tall - draws(4, 0x0055_2078), 2 * 122_649, 21);
+        // `TRIANGLE_LINE` is larger without the image read, so this
+        // difference is further off than the total.
+        within(tall - draws(16, 0x0055_2038), 2 * 42_843, 37);
     }
 
     #[test]
