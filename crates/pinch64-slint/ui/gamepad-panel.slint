@@ -41,6 +41,8 @@ export struct GamepadView {
     key: string,
     commands: [GamepadCommand],
     focus-row: int,
+    // No game is open, so every choice is for all of them.
+    home: bool,
     status: GamepadStatus,
     pad-warning: bool,
     stick-warning: bool,
@@ -280,7 +282,8 @@ export component GamepadPanel inherits Rectangle {
         if (action == GamepadAction.edit) {
             let pad = root.gamepads.devices[index];
             // The game counts the players of both computers.
-            return root.in-room ? @tr("Controller {} on this computer", index + 1)
+            return root.gamepads.home ? @tr("Controller {} controls", index + 1)
+                : root.in-room ? @tr("Controller {} on this computer", index + 1)
                 : pad.empty ? @tr("Controller {} controls · Empty in game", index + 1)
                 : pad.forced ? @tr("Controller {} controls · Connected in game", index + 1)
                 : @tr("Controller {} controls", index + 1);
@@ -347,7 +350,7 @@ export component GamepadPanel inherits Rectangle {
     }
 
     pure function help() -> string {
-        if (root.overview) {
+        if (root.overview || (root.page == GamepadPage.home && root.gamepads.selected >= 0)) {
             return root.gamepads.selected == 0
                 ? @tr("The keyboard stays on controller 1. Use it or the mouse for menus after moving this gamepad. Paks stay in place.")
                 : root.gamepads.selected >= 0
@@ -363,16 +366,24 @@ export component GamepadPanel inherits Rectangle {
         return root.page == GamepadPage.setup
             ? @tr("Skip what this controller doesn’t have. Use the keyboard or mouse to skip or cancel.")
             : root.page == GamepadPage.home
-            ? @tr("Pause during solo play if the gamepad on port 1 disconnects. To assign gamepads or edit their controls, pause an open game.")
+            ? (root.gamepads.can-select
+                ? @tr("Pause during solo play if the gamepad on port 1 disconnects. Select a gamepad to move it to another controller or swap it.")
+                : @tr("Pause during solo play if the gamepad on port 1 disconnects."))
             : root.page == GamepadPage.source && root.gamepads.binding >= root.actions.length
             ? @tr("Choose what to press while holding Back for {}. Choosing one that another shortcut uses swaps them. Without Back it stays a game control.", root.shortcuts[root.gamepads.binding - root.actions.length])
             : root.page == GamepadPage.source
             ? (root.gamepads.own-buttons
                 ? @tr("Choose an input for N64 {} on controller {}, in this game only. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding], root.gamepads.port + 1)
+                : root.gamepads.home
+                ? @tr("Choose an input for N64 {} on controller {}, in every game that isn’t using its own buttons. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding], root.gamepads.port + 1)
                 : @tr("Choose an input for N64 {} on controller {}, in this game and every other one that isn’t using its own buttons. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding], root.gamepads.port + 1))
             : root.page == GamepadPage.reset
             ? (root.gamepads.own-buttons
                 ? @tr("Restore the default buttons for controller {} in this game? Everything else will stay the same, and so will the buttons for every other game.", root.gamepads.port + 1)
+                : root.gamepads.home && root.gamepads.port == 0
+                ? @tr("Restore the default buttons for controller 1 in every game that isn’t using its own buttons? Stick settings, toggle and repeat buttons, Back shortcuts and the other controllers will stay the same.")
+                : root.gamepads.home
+                ? @tr("Restore the default buttons for controller {} in every game that isn’t using its own buttons? Stick settings, toggle and repeat buttons and the other controllers will stay the same.", root.gamepads.port + 1)
                 : root.gamepads.port == 0
                 ? @tr("Restore the default buttons for controller 1 in this game and every other one that isn’t using its own buttons? Stick settings, toggle and repeat buttons, Back shortcuts and the other controllers will stay the same.")
                 : @tr("Restore the default buttons for controller {} in this game and every other one that isn’t using its own buttons? Stick settings, toggle and repeat buttons and the other controllers will stay the same.", root.gamepads.port + 1))
@@ -527,7 +538,7 @@ export component GamepadPanel inherits Rectangle {
                     spacing: 9px;
                     padding: 4px;
                     padding-right: 18px;
-                    if root.gamepads.pad-warning && !root.gamepads.own-buttons && (root.overview || root.page == GamepadPage.controls) : Explanation {
+                    if root.gamepads.pad-warning && !root.gamepads.own-buttons && (root.overview || root.page == GamepadPage.home || root.page == GamepadPage.controls) : Explanation {
                         text: @tr("Using default buttons. Check gamepads.bin in the profile folder.");
                         color: Theme.error;
                     }
@@ -544,7 +555,7 @@ export component GamepadPanel inherits Rectangle {
                             : @tr("Pinch64 couldn’t open this game’s own buttons. Using the ones for every game, which can’t change here. Check the profile folder, then end the game and open it again.");
                         color: Theme.error;
                     }
-                    if root.gamepads.stick-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {
+                    if root.gamepads.stick-warning && (root.overview || root.page == GamepadPage.home || root.page == GamepadPage.controls) : Explanation {
                         text: @tr("Using default stick settings. Check sticks.bin in the profile folder.");
                         color: Theme.error;
                     }
@@ -613,7 +624,7 @@ export component GamepadPanel inherits Rectangle {
                         overflow: elide;
                         color: Theme.text;
                     }
-                    if root.page == GamepadPage.controls && root.gamepads.devices[root.gamepads.port].connected : Explanation {
+                    if root.page == GamepadPage.controls && !root.gamepads.home && root.gamepads.devices[root.gamepads.port].connected : Explanation {
                         text: root.gamepads.has-stick
                             ? @tr("Release the left stick before capturing its center. Center and travel corrections follow this gamepad until disconnect, remapping or game exit.")
                             : @tr("This gamepad does not report both left stick axes.");

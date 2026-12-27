@@ -167,6 +167,12 @@ Feature: Play and navigate with a keyboard or gamepads
       And each Pak stays in its original port
 
     @implemented
+    Scenario: Move a gamepad before the first game
+      Given Home is open and my gamepad is on controller 2
+      When I select it in "Gamepads…" and move it to controller 1, or swap it with the one there
+      Then the next game starts with it on controller 1
+
+    @implemented
     Scenario: Connect a controller whose buttons are unknown
       Given I connected a controller that Pinch64 has no button layout for
       When I open "Gamepads…"
@@ -187,6 +193,12 @@ Feature: Play and navigate with a keyboard or gamepads
       Given I am setting up a controller
       When I cancel or disconnect the controller
       Then its buttons are as they were before
+
+    @implemented
+    Scenario: Change the controls before the first game
+      Given Home is open
+      When I change a connected gamepad's buttons in "Gamepads…" or a key in "Controls…"
+      Then the next game uses the change without opening the pause menu
 
     @implemented
     Scenario: Swap two gamepads

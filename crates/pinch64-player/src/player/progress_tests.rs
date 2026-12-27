@@ -557,6 +557,7 @@ fn settings_reserve_the_paused_session_through_the_ui_handoff() {
     })
     .unwrap();
     let swap = Some((0, 1));
+    player.exchange.observation().phase = Phase::Playing;
     assert!(!player.change_pad(profile, 1, swap));
     player.exchange.observation().phase = Phase::Paused;
     assert!(!player.change_stick(profile, 0, 100, 5));
@@ -609,7 +610,7 @@ fn settings_reserve_the_paused_session_through_the_ui_handoff() {
 }
 
 #[test]
-fn keyboard_changes_belong_to_an_idle_paused_session() {
+fn keyboard_changes_need_home_or_a_paused_game() {
     use crate::EditResult;
 
     let scratch = Scratch::new("keyboard");
@@ -622,10 +623,11 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
     let original = *player.keys();
     let edit = Some((8, b'9'));
     assert_ne!(original[8], b'9');
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_key(&scratch.0, edit));
     assert_eq!(*player.keys(), original);
     assert!(!map.exists());
-    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    player.exchange.output.lock().unwrap().phase = Phase::Home;
     assert!(player.change_key(&scratch.0, edit));
     wake.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(!player.change_key(&scratch.0, None));
@@ -637,7 +639,7 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
     for (phase, pending) in [
         (Phase::Paused, Pending::Resuming),
         (Phase::Playing, Pending::None),
-        (Phase::Home, Pending::None),
+        (Phase::Home, Pending::Opening),
     ] {
         {
             let mut output = player.exchange.output.lock().unwrap();
@@ -653,7 +655,7 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
 }
 
 #[test]
-fn one_handed_layouts_and_toggles_save_only_while_paused() {
+fn one_handed_layouts_and_toggles_never_save_during_play() {
     use crate::EditResult;
     use pinch64_sdl::keyboard::Layout;
 
@@ -668,6 +670,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     let original = *player.keys();
     assert_eq!(player.toggle_mask(0), Some(0));
     assert_eq!(player.toggle_mask(4), None);
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_toggles(&scratch.0, 1, 0x8000, 0));
     assert!(!player.choose_key_layout(&scratch.0, Layout::LeftHand));
     assert!(!toggles.exists());
@@ -1222,9 +1225,11 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
     };
     assert_eq!(shown(&mut player), (None, [0, 0]));
     assert!(!player.toggle_own_buttons(profile), "no game");
-    play(&mut player);
+    // The shared ones can change before any game.
     let accepted = player.change_pad(profile, 0, Some((0, 14)));
     settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (None, [14, 0]));
+    play(&mut player);
     assert_eq!(shown(&mut player), (Some(false), [14, 0]));
     let shared = PadBindings::load(profile).unwrap();
 

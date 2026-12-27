@@ -77,6 +77,15 @@ fn devices(player: &Player, now: Observed) -> [GamepadDevice; PORTS] {
     })
 }
 
+/// The page that lists every controller.
+fn overview(phase: Phase) -> Page {
+    if phase == Phase::Home {
+        Page::Home
+    } else {
+        Page::Assignments
+    }
+}
+
 fn assignment(
     devices: &[GamepadDevice; PORTS],
     index: usize,
@@ -109,6 +118,21 @@ fn assignment(
         .enumerate()
         .any(|(i, other)| i != index && (other.connected || !other.empty));
     (device.connected && destination).then_some(Action::Select)
+}
+
+/// What Home offers for each controller.
+fn home_rows(devices: &[GamepadDevice; PORTS], selected: Option<usize>) -> Vec<(Action, usize)> {
+    (0..PORTS)
+        .flat_map(|index| {
+            // Controller 1's toggles and repeats also apply to its keys.
+            let edit = (index == 0 || devices[index].connected).then_some(Action::Edit);
+            let assign = assignment(devices, index, selected, None);
+            [edit, assign]
+                .into_iter()
+                .flatten()
+                .map(move |action| (action, index))
+        })
+        .collect()
 }
 
 fn limits(action: Action, [dead, full]: [u8; 2]) -> Option<[u8; 2]> {
@@ -244,11 +268,7 @@ impl Editor {
         }
         self.observed = Some(observed);
         self.view.showing = true;
-        self.view.page = if observed.phase == Phase::Home {
-            Page::Home
-        } else {
-            Page::Assignments
-        };
+        self.view.page = overview(observed.phase);
         self.dirty = true;
         true
     }
@@ -303,7 +323,14 @@ impl Editor {
                 && now.revision == previous.revision
             {
                 if now != previous {
-                    if now.phase == Phase::Paused
+                    // Home keeps a setup's result, but not a move's.
+                    let moving = self.selected.is_some()
+                        || matches!(
+                            self.view.status,
+                            Status::Moved | Status::Swapped | Status::Changed
+                        );
+                    if (self.view.page != Page::Home || moving)
+                        && self.view.page != Page::Setup
                         && (now.assignments != previous.assignments
                             || now.missing != previous.missing
                             || now.presence != previous.presence)
@@ -336,7 +363,8 @@ impl Editor {
                     }
                     // Hotplug can retire a control during the save. Stay
                     // at Assignments in that case, but still report errors.
-                    let changed = self.view.page == Page::Assignments;
+                    let changed = self.view.page == Page::Assignments
+                        || self.view.page == Page::Home && saved != Status::SetUp;
                     // These change in place. A repair or deletion can't be
                     // tried again once the file has its other name or none.
                     if !changed
@@ -434,12 +462,13 @@ impl Editor {
             // A successful guarded move itself advances the SDL revision.
             return;
         }
+        let overview = overview(now.phase);
         let interrupted = self.selected.is_some()
-            || self.view.page != Page::Assignments
+            || self.view.page != overview
             || (self.dirty && self.view.status == Status::Changed);
         self.focus = None;
         self.selected = None;
-        self.view.page = Page::Assignments;
+        self.view.page = overview;
         // A worker wake and an SDL poll can both arrive before one paint.
         // Keep a save warning until the next accepted action.
         if self.save_warning() {
@@ -497,6 +526,7 @@ impl Editor {
             };
             ui.setup_not_stick = step.heard == Heard::NotStick;
         }
+        ui.home = now.phase == Phase::Home;
         ui.pause_on_disconnect = now.pause;
         ui.own_buttons = now.own_buttons == Some(true);
         ui.buttons_problem = match now.buttons_problem {
@@ -521,7 +551,13 @@ impl Editor {
         ui.press_modes = ModelRc::new(VecModel::from(modes.to_vec()));
         match ui.page {
             Page::Home => {
-                ui.devices = devices(player, now).into();
+                let devices = devices(player, now);
+                let rows = home_rows(&devices, self.selected);
+                ui.can_select = rows.iter().any(|&(action, _)| action == Action::Select);
+                for (action, index) in rows {
+                    add(action, index);
+                }
+                ui.devices = devices.into();
                 if !ui.layout_warning {
                     for index in 0..self.unknown.len() {
                         add(Action::SetUp, index);
@@ -562,7 +598,8 @@ impl Editor {
                     ui.has_stick = player.has_left_stick(port);
                     ui.centered = player.has_stick_center(port);
                     ui.measured = player.has_stick_travel(port);
-                    if ui.has_stick {
+                    // These corrections end with the game.
+                    if ui.has_stick && now.phase == Phase::Paused {
                         add(Action::CaptureCenter, port);
                         if ui.centered {
                             add(Action::ClearCenter, port);
@@ -683,7 +720,7 @@ impl Editor {
                 self.view.return_focus = true;
             }
             Page::Controls => {
-                self.view.page = Page::Assignments;
+                self.view.page = self.observed.map_or(Page::Home, |now| overview(now.phase));
                 self.focus = Some((Action::Edit, port));
             }
             Page::Setup => {
@@ -769,6 +806,7 @@ impl Editor {
         match cmd.action {
             Action::Back => self.back(player),
             Action::SetUp | Action::SetUpAgain => {
+                self.selected = None;
                 let started = if cmd.action == Action::SetUp {
                     // The row was drawn for the controllers known then.
                     observation.unknown_controllers == self.unknown
@@ -794,7 +832,7 @@ impl Editor {
                 self.selected = None;
                 self.port = index;
                 self.view.page = Page::Controls;
-                let first = if player.has_left_stick(index) {
+                let first = if now.phase == Phase::Paused && player.has_left_stick(index) {
                     Action::CaptureCenter
                 } else {
                     Action::DeadZone

@@ -149,6 +149,27 @@ fn home_controls(ui: &AppWindow) {
     for action in [KeyboardAction::Choose, KeyboardAction::Reset] {
         ui.invoke_keyboard_action(action, 0, guide.key.clone());
     }
+    // The keys change on a page of their own, which leads back to the guide.
+    button(ui, "Change keys…").invoke_accessible_default_action();
+    let editor = ui.get_keyboard();
+    assert!(editor.showing && !editor.controls);
+    inside(ui, "Reset all keys");
+    ui.invoke_keyboard_action(KeyboardAction::Choose, 8, editor.key);
+    button(ui, "Cancel").invoke_accessible_default_action();
+    button(ui, "Done").invoke_accessible_default_action();
+    assert!(ui.get_showing_controls());
+    inside(ui, "Back");
+    // The button that led there has the focus again.
+    press(Key::Return);
+    release(Key::Return);
+    assert!(!ui.get_showing_controls() && ui.get_keyboard().showing);
+    inside(ui, "Done");
+    button(ui, "Done").invoke_accessible_default_action();
+    button(ui, "Back").invoke_accessible_default_action();
+    inside(ui, "Controls…");
+    button(ui, "Controls…").invoke_accessible_default_action();
+    inside(ui, "Back");
+    let guide = ui.get_keyboard();
     ui.invoke_request(Intent::OpenGame);
     ui.invoke_request(Intent::Keyboard);
     ui.invoke_report_action(ReportAction::Show, "".into());
@@ -498,7 +519,9 @@ fn gamepad_controls(ui: &AppWindow) {
             .next()
             .is_none()
     );
-    let stale = ui.get_gamepads().commands.row_data(0).unwrap();
+    let stale = ui.get_gamepads().commands.row_data(1).unwrap();
+    assert_eq!(stale.action, GamepadAction::TogglePause);
+    tap(Key::Tab);
     tap(Key::Tab);
     let active = |state| window_activation(ui, state);
     let down = || {
@@ -3083,8 +3106,10 @@ fn desktop_controls_on_the_semantic_backend() {
     // Room for the Controls row without scrolling.
     ui.window().set_size(LogicalSize::new(420., 480.));
     home_controls(&ui);
-    ui.window().set_size(LogicalSize::new(420., 400.));
+    // Room for every row of Gamepads… too, also with Windows's font.
+    ui.window().set_size(LogicalSize::new(420., 560.));
     gamepad_controls(&ui);
+    ui.window().set_size(LogicalSize::new(420., 400.));
     report_preview(&ui);
     assert!(!profile.exists());
     setup_controls(&ui, &profile);
