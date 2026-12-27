@@ -4708,10 +4708,12 @@ part below, 0.053.
   beside drawing with the VI off, 3.7 and 4.5 beside other commands, and 5.6 to
   5.95 while the VI reads the picture in anti-aliasing mode 0. A store with a
   writeback waits like a data fill. So 5 is up to 1.3 too high beside other
-  commands.
+  commands with the VI off.
 - Not used for these values: mode 2 at 1,280 bytes, where a loop with one fill
-  takes this much longer a round, in Count (2 cycles). Here it is 3 without the
-  loop's own part, which is 0.15 to 0.55.
+  takes this much longer a round, in Count (2 cycles). Here the
+  wait is 3, and the loop adds some of its own: by the study's model about 0.15
+  to 0.35 with a data fill or a store and 0.4 to 0.65 with an instruction fill.
+  That fits beside drawing and is too long beside other commands.
 
   | The VI reads | Beside drawing | Beside other commands |
   | --- | ---: | ---: |

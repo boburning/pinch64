@@ -11,8 +11,8 @@ const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 const SP_CLEAR_REQUESTED: VirtualAddress = VirtualAddress(0xffff_ffff_a400_03d4);
 /// No_Op sets no RDP state and reads no RDRAM: a reference submission of the
 /// same length that records the same state as a rendered fill rectangle. It
-/// also takes as long as one that no scissor lets through, so cache fills wait
-/// beside either list alike.
+/// also takes as long as a rectangle drawn before any scissor is set, which
+/// covers nothing, so cache fills wait beside either list alike.
 const NO_OP: u32 = 0;
 const FIRST_CHIP_CURRENT_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_04dc);
 
