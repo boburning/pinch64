@@ -411,6 +411,7 @@ impl Desktop {
             && settings.text_size
             && settings.launch
             && settings.layouts
+            && settings.pad_order
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()

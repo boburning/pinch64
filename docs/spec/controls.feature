@@ -208,6 +208,20 @@ Feature: Play and navigate with a keyboard or gamepads
       And button settings and Paks stay with their ports
 
     @implemented
+    Scenario: Keep the order of two gamepads
+      Given I swapped two different gamepads
+      When Pinch64 starts again, or I connect both again on Home
+      Then they are in the order I gave them
+      And one of them connected alone plays controller 1
+      And if the first one is disconnected on Home, the other one plays controller 1 until it returns
+
+    @implemented @edge
+    Scenario: A game keeps its gamepads where they are
+      Given a gamepad that comes first is not connected
+      When I connect it during a game
+      Then the gamepads that were there keep their controllers
+
+    @implemented
     Scenario: Change a gamepad's buttons
       Given the game is paused
       When I choose an input for an N64 button that another button already uses

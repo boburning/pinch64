@@ -15,6 +15,7 @@ pub mod launch;
 pub mod layouts;
 pub mod library;
 pub mod pad_bindings;
+pub mod pad_order;
 mod portable;
 pub mod recent;
 pub mod setup;

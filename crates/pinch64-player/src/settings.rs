@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
     Unusable, display, game_ports::GamePorts, keyboard, launch, layouts::Layouts, pad_bindings,
-    setup::Setup, speed, stick_settings, text_size::TextSize, toggles, volume::Volume,
+    pad_order::Order, setup::Setup, speed, stick_settings, text_size::TextSize, toggles,
+    volume::Volume,
 };
 
 use crate::{Action, Player};
@@ -120,6 +121,10 @@ pub(crate) enum Change {
         old: TextSize,
         next: TextSize,
     },
+    PadOrder {
+        old: Order,
+        next: Order,
+    },
     Launch {
         old: launch::Settings,
         next: launch::Settings,
@@ -170,6 +175,7 @@ impl SettingsWrite {
             Change::Toggles { old, next } => next.save(&self.profile, *old),
             Change::Layouts { old, next } => next.save(&self.profile, old),
             Change::TextSize { old, next } => next.save(&self.profile, *old),
+            Change::PadOrder { old, next } => next.save(&self.profile, old),
             Change::Launch { old, next } => next.save(&self.profile, *old),
             Change::GameStart { old, next, digest } => next.save(&self.profile, *digest, *old),
             Change::Speed { old, next } => next.save(&self.profile, *old),
@@ -212,6 +218,8 @@ pub struct SettingsStatus {
     pub launch: bool,
     /// Layouts of controllers that the player set up.
     pub layouts: bool,
+    /// Which gamepads come first.
+    pub pad_order: bool,
     pub hardware: bool,
 }
 
@@ -227,6 +235,7 @@ impl Player {
         let text_size = TextSize::load(profile);
         let launch = launch::Settings::load(profile);
         let layouts = Layouts::load(profile);
+        let pad_order = Order::load(profile);
         let status = SettingsStatus {
             keyboard: keys.is_ok(),
             pads: pads.is_ok(),
@@ -238,6 +247,7 @@ impl Player {
             text_size: text_size.is_ok(),
             launch: launch.is_ok(),
             layouts: layouts.is_ok(),
+            pad_order: pad_order.is_ok(),
             hardware: self.load_setup(profile),
         };
         self.key_bindings = keys.unwrap_or_default();
@@ -250,6 +260,7 @@ impl Player {
         self.text_size = text_size.unwrap_or_default();
         self.launch_settings = launch.unwrap_or_default();
         self.set_layouts(layouts.unwrap_or_default());
+        self.set_pad_order(pad_order.unwrap_or_default());
         status
     }
 

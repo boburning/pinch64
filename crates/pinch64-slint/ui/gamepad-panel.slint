@@ -16,7 +16,7 @@ export enum GamepadStatus {
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
     incomplete, canceled, saving, shortcut-saved, toggles-saved, not-together,
     own-buttons, shared-buttons, repaired, not-repaired, deleted-own,
-    set-up, setup-canceled, setup-empty, setup-lost,
+    set-up, setup-canceled, setup-empty, setup-lost, order-unsaved,
 }
 // Why the buttons that the open game has for itself can't be used.
 export enum ButtonsProblem { none, damaged, newer, unreadable }
@@ -57,6 +57,8 @@ export struct GamepadView {
     unknown: [string],
     // controllers.bin is unusable, so none can be set up.
     layout-warning: bool,
+    // gamepad-order.bin is unusable, so no order of gamepads is kept.
+    order-warning: bool,
     // The controller being set up, the control asked for by its place in
     // the order of the setup, and what the last input did.
     setup-name: string,
@@ -433,6 +435,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.repaired ? @tr("Repaired. This game uses the buttons for every game.")
             : result == GamepadStatus.deleted-own ? @tr("Deleted. This game uses the buttons for every game.")
             : result == GamepadStatus.not-repaired ? @tr("Couldn’t repair the buttons, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.")
+            : result == GamepadStatus.order-unsaved ? @tr("The gamepad moved, but only until you close Pinch64. Check the profile folder and other open windows.")
             : result == GamepadStatus.not-together ? @tr("You can’t edit controls while you play with another player.")
             : result == GamepadStatus.toggles-saved ? @tr("Toggle and repeat buttons saved.")
             : result == GamepadStatus.restored ? @tr("Default buttons restored.")
@@ -571,6 +574,10 @@ export component GamepadPanel inherits Rectangle {
                         text: @tr("Controllers you set up can’t be used. Check controllers.bin in the profile folder.");
                         color: Theme.error;
                     }
+                    if root.gamepads.order-warning && (root.overview || root.page == GamepadPage.home) : Explanation {
+                        text: @tr("Pinch64 can’t remember which gamepad comes first. Check gamepad-order.bin in the profile folder.");
+                        color: Theme.error;
+                    }
                     if root.page == GamepadPage.setup : VerticalLayout {
                         spacing: 9px;
                         Explanation {
@@ -662,7 +669,7 @@ export component GamepadPanel inherits Rectangle {
                 text: root.feedback();
                 color: root.gamepads.status == GamepadStatus.unconfirmed || root.gamepads.status == GamepadStatus.unchanged
                     || root.gamepads.status == GamepadStatus.changed || root.gamepads.status == GamepadStatus.unavailable
-                    || root.gamepads.status == GamepadStatus.release || root.gamepads.status == GamepadStatus.not-repaired || root.gamepads.status == GamepadStatus.not-together || root.gamepads.status == GamepadStatus.incomplete
+                    || root.gamepads.status == GamepadStatus.release || root.gamepads.status == GamepadStatus.not-repaired || root.gamepads.status == GamepadStatus.order-unsaved || root.gamepads.status == GamepadStatus.not-together || root.gamepads.status == GamepadStatus.incomplete
                     ? Theme.error : Theme.text;
             }
             HorizontalLayout {
