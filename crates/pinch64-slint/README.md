@@ -801,8 +801,14 @@ either page, tilt the left stick to identify the pad. Moving it leaves the
 keyboard on controller 1 and keeps each Pak in its original port.
 
 Some controllers and adapters don't tell a program which button is which.
-**Gamepads…** names such a controller and says that it can't be used. Many have
-a mode switch or button, such as X and D, and work in the other position.
+**Gamepads…** names such a controller. Many have a mode switch or button, such
+as X and D, and work in the other position. For the others, choose **Set up…**
+in **Gamepads…** on Home. Pinch64 asks for one N64 control after another. Press
+the matching button, or choose **Skip this one** if there is none. The last
+question is for the button that opens the pause menu. The controller works right
+after that, also the next time you connect it. **Set up again…** corrects a
+mistake. The keyboard and mouse work all the time, and **Cancel** changes
+nothing.
 
 If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**

@@ -13,6 +13,8 @@ pub(super) struct Setup {
     device: Joystick,
     capture: Capture,
     heard: Heard,
+    /// Where the result goes.
+    profile: PathBuf,
 }
 
 /// What a controller's setup asks for now.
@@ -29,7 +31,7 @@ pub struct SetupStep {
 }
 
 impl Setup {
-    pub(super) fn open(sdl: &Sdl, id: JoystickId) -> Option<Self> {
+    pub(super) fn open(sdl: &Sdl, id: JoystickId, profile: &Path) -> Option<Self> {
         let device = sdl.joystick().ok()?.open(id).ok()?;
         let rest = (0..device.num_axes())
             .map(|axis| device.axis(axis).unwrap_or(0))
@@ -39,6 +41,7 @@ impl Setup {
             device,
             capture: Capture::new(rest),
             heard: Heard::Nothing,
+            profile: profile.to_owned(),
         })
     }
 
@@ -133,27 +136,32 @@ impl DesktopIo {
 }
 
 impl Player {
-    fn begin_setup(&mut self, find: impl FnOnce(&DesktopIo) -> Option<JoystickId>) -> bool {
+    fn begin_setup(
+        &mut self,
+        profile: &Path,
+        find: impl FnOnce(&DesktopIo) -> Option<JoystickId>,
+    ) -> bool {
         let output = self.exchange.observation();
         let home = output.phase == Phase::Home && output.pending == Pending::None;
         drop(output);
         let Some(io) = self.sdl.as_mut().filter(|_| home) else {
             return false;
         };
-        io.setup = find(io).and_then(|id| Setup::open(&io.sdl, id));
+        io.setup = find(io).and_then(|id| Setup::open(&io.sdl, id, profile));
         io.setup.is_some()
     }
 
     /// Start to set up the controller at `index` of
     /// [`Observation::unknown_controllers`], on Home.
-    pub fn set_up_controller(&mut self, index: usize) -> bool {
-        self.begin_setup(|io| io.unknown.get(index).map(|&(id, _)| id))
+    pub fn set_up_controller(&mut self, profile: &Path, index: usize) -> bool {
+        self.begin_setup(profile, |io| io.unknown.get(index).map(|&(id, _)| id))
     }
 
     /// Start to set up the gamepad on `port` again, on Home, if the player
     /// set it up before.
-    pub fn set_up_again(&mut self, port: usize) -> bool {
-        self.was_set_up(port) && self.begin_setup(|io| io.gamepads.as_ref()?.pad(port)?.id().ok())
+    pub fn set_up_again(&mut self, profile: &Path, port: usize) -> bool {
+        self.was_set_up(port)
+            && self.begin_setup(profile, |io| io.gamepads.as_ref()?.pad(port)?.id().ok())
     }
 
     /// Whether the player set up the kind of gamepad on `port`.
@@ -175,7 +183,7 @@ impl Player {
             name: setup.device.name(),
             control: setup.capture.control(),
             held: setup.capture.is_held(),
-            heard: setup.heard,
+            heard: setup.heard(),
         })
     }
 
@@ -204,18 +212,17 @@ impl Player {
     /// End the setup and save what it learned. The controller works once
     /// the file is written. On acceptance, wait for
     /// [`Observation::edit_result`] before another edit.
-    pub fn finish_setup(&mut self, profile: &Path) -> bool {
-        let layout = self
-            .sdl
-            .as_mut()
-            .and_then(|io| io.setup.take())
-            .and_then(|setup| setup.finish());
-        let Some(layout) = layout.filter(|_| self.can_edit_settings()) else {
+    pub fn finish_setup(&mut self) -> bool {
+        let Some(setup) = self.sdl.as_mut().and_then(|io| io.setup.take()) else {
+            return false;
+        };
+        let Some(layout) = setup.finish().filter(|_| self.can_edit_settings()) else {
             return false;
         };
         let old = self.layouts.clone();
         let next = old.with(layout);
-        self.queue_settings(profile, crate::settings::Change::Layouts { old, next })
+        let change = crate::settings::Change::Layouts { old, next };
+        self.queue_settings(&setup.profile, change)
     }
 
     /// Use the layouts that the profile keeps.

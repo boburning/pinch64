@@ -7293,7 +7293,7 @@ mod tests {
         pump(io);
         let id = io.unknown[0].0;
         let begin = |io: &mut DesktopIo| {
-            io.setup = controller_setup::Setup::open(&io.sdl, id);
+            io.setup = controller_setup::Setup::open(&io.sdl, id, Path::new(""));
             assert!(io.setup.is_some());
         };
         // Both edges can wait in one drain.
@@ -7352,6 +7352,87 @@ mod tests {
         assert!(io.gamepads.as_ref().unwrap().pad(0).is_some());
         drop(again);
         pump(io);
+    }
+
+    /// The service writes the layout, uses it, and has it after a restart.
+    fn check_setup_is_kept(io: DesktopIo) -> DesktopIo {
+        use pinch64_sdl::layouts::Control;
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let profile =
+            std::env::temp_dir().join(format!("pinch64-controller-setup-{}", std::process::id()));
+        assert!(!profile.exists());
+        let joysticks = io.sdl.joystick().unwrap();
+        // Another name makes it another kind than the one above.
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Kept by the profile")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South, Button::East]),
+            )
+            .unwrap();
+        let raw = joysticks.open(connection.id()).unwrap();
+        let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(settings.layouts);
+        player.sdl = Some(io);
+        let service = |player: &mut Player| {
+            player
+                .sdl
+                .as_mut()
+                .unwrap()
+                .pump(Some(ControllerMenu::Home), false, None, false);
+        };
+        service(&mut player);
+        assert!(!player.set_up_controller(&profile, 1));
+        assert!(player.set_up_controller(&profile, 0));
+        // Nothing learned leaves nothing to save.
+        assert!(!player.setup_learned());
+        player.cancel_setup();
+        assert_eq!(player.controller_setup(), None);
+
+        assert!(player.set_up_controller(&profile, 0));
+        for down in [true, false] {
+            raw.set_virtual_button(1, down).unwrap();
+            joysticks.update();
+            service(&mut player);
+            let step = player.controller_setup().unwrap();
+            assert_eq!(step.name, "Kept by the profile");
+            assert_eq!(step.held, down);
+            let asked = if down { Control::A } else { Control::B };
+            assert_eq!(step.control, Some(asked));
+        }
+        while player.controller_setup().unwrap().control.is_some() {
+            player.skip_control();
+        }
+        assert!(player.setup_learned());
+        assert!(player.finish_setup());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while player.observe(false).edit_result.is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        service(&mut player);
+        assert!(player.was_set_up(0));
+        assert!(player.set_up_again(&profile, 0));
+        player.cancel_setup();
+        let io = player.sdl.take().unwrap();
+        player.finish().unwrap();
+
+        let (player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(settings.layouts);
+        assert_eq!(player.layouts.iter().count(), 1);
+        player.finish().unwrap();
+        std::fs::write(profile.join("controllers.bin"), b"damaged").unwrap();
+        let (player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(!settings.layouts);
+        player.finish().unwrap();
+        std::fs::remove_dir_all(profile).unwrap();
+        drop(raw);
+        drop(connection);
+        let mut io = io;
+        io.pump(Some(ControllerMenu::Home), false, None, false);
+        io
     }
 
     fn check_menu_repeat(io: &mut DesktopIo) {
@@ -8223,6 +8304,7 @@ mod tests {
         check_menu_repeat(&mut io);
         check_unknown_controller(&mut io);
         check_controller_setup(&mut io);
+        let mut io = check_setup_is_kept(io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);

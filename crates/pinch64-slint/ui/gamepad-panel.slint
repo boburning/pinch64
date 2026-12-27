@@ -3,19 +3,20 @@
 import { ActionList, ActionViewport, ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum GamepadPage { home, assignments, controls, source, reset, travel, toggles, repair, delete-own }
+export enum GamepadPage { home, assignments, controls, source, reset, travel, toggles, repair, delete-own, setup }
 export enum GamepadAction {
     back, toggle-pause, edit, select, deselect, move, swap, replace, reconnect, cancel-reconnect,
     choose, bind, ask-reset, confirm-reset, dead-zone, full-travel, reset-stick,
     capture-center, clear-center, begin-travel, apply-travel, clear-travel,
     open-toggles, toggle, clear-toggles, button-scope, ask-repair, confirm-repair,
-    ask-delete, confirm-delete,
+    ask-delete, confirm-delete, set-up, set-up-again, skip-control,
 }
 export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
     incomplete, canceled, saving, shortcut-saved, toggles-saved, not-together,
     own-buttons, shared-buttons, repaired, not-repaired, deleted-own,
+    set-up, setup-canceled, setup-empty, setup-lost,
 }
 // Why the buttons that the open game has for itself can't be used.
 export enum ButtonsProblem { none, damaged, newer, unreadable }
@@ -52,6 +53,15 @@ export struct GamepadView {
     devices: [GamepadDevice],
     // Names of connected controllers whose buttons Pinch64 doesn't know.
     unknown: [string],
+    // controllers.bin is unusable, so none can be set up.
+    layout-warning: bool,
+    // The controller being set up, the control asked for by its place in
+    // the order of the setup, and what the last input did.
+    setup-name: string,
+    setup-control: int,
+    setup-held: bool,
+    setup-used: int,
+    setup-not-stick: bool,
     missing: bool,
     can-select: bool,
     reconnect: int,
@@ -218,6 +228,35 @@ export component GamepadPanel inherits Rectangle {
         @tr("Top face button"), @tr("Right trigger")
     ];
 
+    // What a setup asks for, in its order. The last one is Back.
+    private property <[string]> setup-controls: [
+        @tr("A"), @tr("B"), @tr("Z"), @tr("Start"), @tr("L"), @tr("R"),
+        @tr("C up"), @tr("C down"), @tr("C left"), @tr("C right"),
+        @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
+        @tr("Stick right"), @tr("Stick up"), @tr("Pause menu")
+    ];
+
+    pure function setup-prompt() -> string {
+        let control = root.gamepads.setup-control;
+        return root.gamepads.setup-held ? @tr("Now let go.")
+            : control == 14 ? @tr("Push the stick all the way right.")
+            : control == 15 ? @tr("Push the stick all the way up.")
+            : control == 16 ? @tr("Press a button that should open the pause menu.")
+            : @tr("Press N64 {}.", root.setup-controls[control]);
+    }
+
+    pure function controller-name(name: string) -> string {
+        return name == "" ? @tr("the controller") : name;
+    }
+
+    pure function unknown-notice(name: string) -> string {
+        return root.page == GamepadPage.home && !root.gamepads.layout-warning
+            ? @tr("{} is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position first. Otherwise set it up here.", name == "" ? @tr("A controller") : name)
+            : root.page == GamepadPage.home
+            ? @tr("{} is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.", name == "" ? @tr("A controller") : name)
+            : @tr("{} is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position. You can also end the game and set it up with Gamepads… on Home.", name == "" ? @tr("A controller") : name);
+    }
+
     pure function device-name(index: int) -> string {
         let name = root.gamepads.devices[index].name;
         return name == "" ? @tr("Gamepad") : name;
@@ -268,6 +307,15 @@ export component GamepadPanel inherits Rectangle {
                 ? @tr("{} · Used for {}", root.inputs[index], root.shortcuts[owner - root.actions.length])
                 : @tr("{} · Assigned to N64 {}", root.inputs[index], root.actions[owner]);
         }
+        if (action == GamepadAction.set-up) {
+            return @tr("Set up {}…", root.controller-name(root.gamepads.unknown[index]));
+        }
+        if (action == GamepadAction.set-up-again) {
+            return @tr("Set up {} again…", root.device-name(index));
+        }
+        if (action == GamepadAction.skip-control) {
+            return @tr("Skip this one");
+        }
         return action == GamepadAction.toggle-pause
             ? (root.gamepads.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off"))
             : action == GamepadAction.select ? @tr("Select gamepad {}", index + 1)
@@ -312,7 +360,9 @@ export component GamepadPanel inherits Rectangle {
                 : root.in-room ? @tr("Connect a gamepad to see its assignment.")
                 : @tr("Connect a gamepad to see its assignment. You can edit controls for any port.");
         }
-        return root.page == GamepadPage.home
+        return root.page == GamepadPage.setup
+            ? @tr("Skip what this controller doesn’t have. Use the keyboard or mouse to skip or cancel.")
+            : root.page == GamepadPage.home
             ? @tr("Pause during solo play if the gamepad on port 1 disconnects. To assign gamepads or edit their controls, pause an open game.")
             : root.page == GamepadPage.source && root.gamepads.binding >= root.actions.length
             ? @tr("Choose what to press while holding Back for {}. Choosing one that another shortcut uses swaps them. Without Back it stays a game control.", root.shortcuts[root.gamepads.binding - root.actions.length])
@@ -381,6 +431,10 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.center-cleared ? @tr("Left stick center correction cleared.")
             : result == GamepadStatus.measured ? @tr("Left stick travel measured.")
             : result == GamepadStatus.travel-cleared ? @tr("Left stick travel correction cleared.")
+            : result == GamepadStatus.set-up ? @tr("The controller is set up and works now.")
+            : result == GamepadStatus.setup-canceled ? @tr("Setup canceled. Nothing changed.")
+            : result == GamepadStatus.setup-empty ? @tr("Every control was skipped, so nothing changed.")
+            : result == GamepadStatus.setup-lost ? @tr("The controller is disconnected or can’t be opened. Nothing changed.")
             : result == GamepadStatus.canceled ? @tr("Measurement canceled.")
             : "";
     }
@@ -450,7 +504,9 @@ export component GamepadPanel inherits Rectangle {
             spacing: 10px;
             Explanation {
                 text: root.overview || root.page == GamepadPage.home
-                    ? @tr("Controllers") : @tr("Controller {} controls", root.gamepads.port + 1);
+                    ? @tr("Controllers")
+                    : root.page == GamepadPage.setup ? @tr("Set up {}", root.controller-name(root.gamepads.setup-name))
+                    : @tr("Controller {} controls", root.gamepads.port + 1);
                 color: Theme.text;
                 font-size: 22px;
                 font-weight: 700;
@@ -500,6 +556,30 @@ export component GamepadPanel inherits Rectangle {
                         text: @tr("Using default Back shortcuts. Check speed.bin in the profile folder.");
                         color: Theme.error;
                     }
+                    if root.gamepads.layout-warning && root.page == GamepadPage.home : Explanation {
+                        text: @tr("Controllers you set up can’t be used. Check controllers.bin in the profile folder.");
+                        color: Theme.error;
+                    }
+                    if root.page == GamepadPage.setup : VerticalLayout {
+                        spacing: 9px;
+                        Explanation {
+                            text: root.setup-prompt();
+                            color: Theme.text;
+                            font-size: 18px;
+                            accessible-live-region: AccessibleLiveness.assertive;
+                        }
+                        if root.gamepads.setup-used >= 0 : Explanation {
+                            text: @tr("That already gives {}. Use another one or skip this.", root.setup-controls[root.gamepads.setup-used]);
+                            color: Theme.error;
+                        }
+                        if root.gamepads.setup-not-stick : Explanation {
+                            text: @tr("That isn’t a stick. Push the stick or skip this.");
+                            color: Theme.error;
+                        }
+                        Explanation {
+                            text: @tr("{} of {}", root.gamepads.setup-control + 1, root.setup-controls.length);
+                        }
+                    }
                     if root.page == GamepadPage.home : VerticalLayout {
                         for pad[port] in root.gamepads.devices : VerticalLayout {
                             // A port without a gamepad has no line or gap.
@@ -519,9 +599,7 @@ export component GamepadPanel inherits Rectangle {
                     if root.gamepads.unknown.length > 0 && (root.page == GamepadPage.home || root.overview) : VerticalLayout {
                         spacing: 9px;
                         for name in root.gamepads.unknown : Explanation {
-                            text: name == ""
-                                ? @tr("A controller is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.")
-                                : @tr("{} is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.", name);
+                            text: root.unknown-notice(name);
                             color: Theme.text;
                         }
                     }
@@ -584,7 +662,7 @@ export component GamepadPanel inherits Rectangle {
                     key: root.gamepads.key;
                     current: root.gamepads.showing && root.current == -1;
                     label: root.overview || root.page == GamepadPage.home ? @tr("Close")
-                        : root.page == GamepadPage.reset || root.page == GamepadPage.repair || root.page == GamepadPage.delete-own || root.page == GamepadPage.travel ? @tr("Cancel") : @tr("Back");
+                        : root.page == GamepadPage.reset || root.page == GamepadPage.repair || root.page == GamepadPage.delete-own || root.page == GamepadPage.travel || root.page == GamepadPage.setup ? @tr("Cancel") : @tr("Back");
                     pointer-generation: root.pointer-generation;
                     cancel-press => { root.pointer-generation += 1; }
                     activate => { root.pointer-generation += 1; root.activate(-1); }

@@ -174,6 +174,21 @@ Feature: Play and navigate with a keyboard or gamepads
       And it suggests another position of the controller's mode switch
 
     @implemented
+    Scenario: Set up a controller whose buttons are unknown
+      Given such a controller is connected and Home is open
+      When I choose to set it up in "Gamepads…"
+      Then Pinch64 asks for one N64 control after another
+      And I can skip a control that the controller doesn't have
+      And an input that another control already uses is refused with its name
+      And the controller works after the last control and whenever I connect it again
+
+    @implemented
+    Scenario: Leave the setup of a controller
+      Given I am setting up a controller
+      When I cancel or disconnect the controller
+      Then its buttons are as they were before
+
+    @implemented
     Scenario: Swap two gamepads
       Given gamepads are connected on controllers 1 and 2 and the game is paused
       When I select gamepad 1 and choose to swap it with gamepad 2

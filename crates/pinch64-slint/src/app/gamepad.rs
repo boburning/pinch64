@@ -4,8 +4,8 @@ use std::path::Path;
 
 use pinch64_player::speed::Shortcut;
 use pinch64_player::{
-    ACTION_BUTTONS, EditResult, Observation, PORTS, Pending, Phase, Player, Presence, Problem,
-    Revision, SettingsStatus, Unusable,
+    ACTION_BUTTONS, Control, EditResult, Heard, Observation, PORTS, Pending, Phase, Player,
+    Presence, Problem, Revision, SettingsStatus, SetupStep, Unusable,
 };
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -191,6 +191,7 @@ pub(super) struct Editor {
     choices: Vec<(Action, usize)>,
     moved: u32,
     unknown: std::sync::Arc<[String]>,
+    setup: Option<SetupStep>,
     view: GamepadView,
 }
 
@@ -208,11 +209,13 @@ impl Editor {
             choices: Vec::new(),
             moved: 0,
             unknown: Default::default(),
+            setup: None,
             view: GamepadView {
                 pad_warning: !settings.pads,
                 stick_warning: !settings.sticks,
                 speed_warning: !settings.speed,
                 toggle_warning: !settings.toggles,
+                layout_warning: !settings.layouts,
                 ..GamepadView::default()
             },
         }
@@ -251,6 +254,8 @@ impl Editor {
         let Some(previous) = self.observed.take() else {
             return;
         };
+        player.cancel_setup();
+        self.setup = None;
         if previous.phase == Phase::Paused {
             player.cancel_stick_travel();
             player.reconnect_gamepad(None, previous.assignments);
@@ -265,6 +270,7 @@ impl Editor {
             stick_warning: self.view.stick_warning,
             speed_warning: self.view.speed_warning,
             toggle_warning: self.view.toggle_warning,
+            layout_warning: self.view.layout_warning,
             ..GamepadView::default()
         };
         self.dirty = true;
@@ -318,7 +324,8 @@ impl Editor {
                             | Status::OwnButtons
                             | Status::SharedButtons
                             | Status::Repaired
-                            | Status::DeletedOwn => {}
+                            | Status::DeletedOwn
+                            | Status::SetUp => {}
                             // This says nothing about the shared buttons.
                             _ if view.own_buttons == Some(true) => {}
                             _ => self.view.pad_warning = false,
@@ -335,7 +342,8 @@ impl Editor {
                                 && result == EditResult::Unsynced)
                         && !matches!(
                             saved,
-                            Status::RangeSaved
+                            Status::SetUp
+                                | Status::RangeSaved
                                 | Status::TogglesSaved
                                 | Status::OwnButtons
                                 | Status::SharedButtons
@@ -351,6 +359,7 @@ impl Editor {
                     }
                     self.dirty = true;
                 }
+                self.follow_setup(player);
                 // These have no port. A page that is about the ports goes on.
                 if self.unknown != view.unknown_controllers {
                     self.unknown = view.unknown_controllers.clone();
@@ -370,6 +379,37 @@ impl Editor {
             }
         }
         std::mem::take(&mut self.dirty).then(|| self.view.clone())
+    }
+
+    /// Show what a controller's setup asks for, and save it at the end.
+    fn follow_setup(&mut self, player: &mut Player) {
+        if self.view.page != Page::Setup {
+            return;
+        }
+        let step = player.controller_setup();
+        if step.as_ref().is_some_and(|step| step.control.is_none()) {
+            let learned = player.setup_learned();
+            self.setup = None;
+            self.view.page = Page::Home;
+            self.dirty = true;
+            if player.finish_setup() {
+                self.submitted(true, Status::SetUp);
+            } else {
+                self.view.status = if learned {
+                    Status::Unchanged
+                } else {
+                    Status::SetupEmpty
+                };
+            }
+        } else if step.is_none() {
+            self.setup = None;
+            self.view.page = Page::Home;
+            self.view.status = Status::SetupLost;
+            self.dirty = true;
+        } else if step != self.setup {
+            self.setup = step;
+            self.dirty = true;
+        }
     }
 
     fn save_warning(&self) -> bool {
@@ -437,6 +477,18 @@ impl Editor {
         ui.key = self.serial.to_string().into();
         let unknown = self.unknown.iter().map(SharedString::from);
         ui.unknown = ModelRc::new(VecModel::from(unknown.collect::<Vec<_>>()));
+        if let Some(step) = &self.setup {
+            let place = |control| Control::ALL.iter().position(|&other| other == control);
+            let index = |control| place(control).map_or(-1, |index| index as i32);
+            ui.setup_name = step.name.as_str().into();
+            ui.setup_control = step.control.map_or(-1, index);
+            ui.setup_held = step.held;
+            ui.setup_used = match step.heard {
+                Heard::Used(control) => index(control),
+                _ => -1,
+            };
+            ui.setup_not_stick = step.heard == Heard::NotStick;
+        }
         ui.pause_on_disconnect = now.pause;
         ui.own_buttons = now.own_buttons == Some(true);
         ui.buttons_problem = match now.buttons_problem {
@@ -462,6 +514,14 @@ impl Editor {
         match ui.page {
             Page::Home => {
                 ui.devices = devices(player, now).into();
+                if !ui.layout_warning {
+                    for index in 0..self.unknown.len() {
+                        add(Action::SetUp, index);
+                    }
+                    for index in (0..PORTS).filter(|&port| player.was_set_up(port)) {
+                        add(Action::SetUpAgain, index);
+                    }
+                }
                 add(Action::TogglePause, 0);
             }
             Page::Assignments => {
@@ -567,6 +627,7 @@ impl Editor {
                 }
             }
             Page::Travel => add(Action::ApplyTravel, port),
+            Page::Setup => add(Action::SkipControl, 0),
         }
         ui.focus_row = self
             .focus
@@ -616,6 +677,12 @@ impl Editor {
             Page::Controls => {
                 self.view.page = Page::Assignments;
                 self.focus = Some((Action::Edit, port));
+            }
+            Page::Setup => {
+                player.cancel_setup();
+                self.setup = None;
+                self.view.page = Page::Home;
+                self.view.status = Status::SetupCanceled;
             }
             Page::Travel => {
                 player.cancel_stick_travel();
@@ -693,6 +760,22 @@ impl Editor {
         }
         match cmd.action {
             Action::Back => self.back(player),
+            Action::SetUp | Action::SetUpAgain => {
+                let started = if cmd.action == Action::SetUp {
+                    // The row was drawn for the controllers known then.
+                    observation.unknown_controllers == self.unknown
+                        && player.set_up_controller(profile, index)
+                } else {
+                    player.set_up_again(profile, index)
+                };
+                if started {
+                    self.view.page = Page::Setup;
+                    self.focus = Some((Action::SkipControl, 0));
+                } else {
+                    self.view.status = Status::SetupLost;
+                }
+            }
+            Action::SkipControl => player.skip_control(),
             Action::TogglePause => player.set_pause_on_disconnect(!now.pause),
             // A room saves only picture settings in the profile.
             Action::Edit if observation.room.is_some() => {
