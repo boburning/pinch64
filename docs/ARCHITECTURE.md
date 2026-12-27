@@ -510,8 +510,9 @@ The pinned VR4300 probes above establish shared readback and full-source
 MTC0 capture on unused registers. The pinned ares comparator applies
 full-source capture to both transfer widths across COP0 destinations.
 
-In 32-bit kernel mode an address whose upper half fails to sign-extend
-bit 31 raises AdEL or AdES before translation or bus access. Address
+With 32-bit addressing, an address with bit 31 set whose upper half fails
+to sign-extend it raises AdEL or AdES before translation or bus access.
+With bit 31 clear, [any upper half reaches the TLB](#narrow-addresses). Address
 errors update Context and XContext with the failed address's page
 fields and preserve the configured PTE bases, including on nested
 entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
@@ -519,8 +520,8 @@ and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a
 
 NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. Pinch64
 records the fault address's region and VPN2 in EntryHi and preserves ASID
-for address errors in 64-bit mode and for sign-extended addresses in
-32-bit mode. A failed 32-bit sign-extension check leaves EntryHi unchanged.
+for every address error, including a failed 32-bit sign-extension check.
+Narrow user addresses [record their low word](#narrow-addresses) instead.
 TLB faults update EntryHi in both modes as specified. The
 [pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
 checks the tag with ASID zero.
@@ -533,8 +534,10 @@ reads `0420a09c` after a [seed of `0051e09c`](https://github.com/rcombs/Accu64/b
 An existing EXL preserves the earlier EPC and BD while the tag changes.
 Using the full tag across fetch, load and store errors is an inference
 from the two probes and [shared capture in ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp#L208-L236).
-The upper bits in 32-bit mode and the malformed-address case still need
-direct hardware checks.
+The user-mode probes [below](#narrow-addresses) measure the tag after a
+misaligned address and after a failed sign-extension check. Changing the
+tag after a failed check in 32-bit kernel or supervisor mode is an
+inference from them, as are its upper bits after any address error there.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
@@ -1285,8 +1288,8 @@ User accesses use the mapped
 low segment. Supervisor also has the mapped `0xFFFFFFFFC0000000` through
 `0xFFFFFFFFDFFFFFFF` segment and, with SX set, `0x4000000000000000`
 through `0x400000FFFFFFFFFF`. UX and SX extend the low virtual segment
-to 40 bits. In 32-bit addressing, virtual addresses must sign-extend
-bit 31. Protected accesses raise AdEL or AdES before TLB lookup.
+to 40 bits. In 32-bit addressing, virtual addresses with bit 31 set must
+sign-extend it. Protected accesses raise AdEL or AdES before TLB lookup.
 In user and supervisor modes, a clear CU0 raises CpU with CE=0 on COP0
 and CACHE before instruction operand effects. Integer doubleword opcodes
 and doubleword moves between CPU and coprocessor registers require an
@@ -1296,6 +1299,22 @@ the [pinned ares interpreter](https://github.com/ares-emulator/ares/tree/99a40a4
 does not apply those restrictions. See NEC §§5.2.1–4, §6.3.5, §§6.4.7,
 6.4.12–13, the instruction descriptions, and the
 [ares address map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+
+<a id="narrow-addresses"></a>
+With 32-bit addressing and bit 31 clear, the upper half selects no address
+error. Kernel and supervisor accesses match the full address, so EntryHi
+bits 63:62 and 39:13 take part and bits 61:40 don't. User accesses, and
+those under the reserved KSU=3, match the low word alone. After such a user
+fault, BadVAddr keeps bits 61:40 and 31:0 of the address, while Context,
+XContext and EntryHi describe the low word. Other faults record the full
+address. The [upper-bit probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/address_error_exception/mod.rs),
+[privilege probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/privilege/mod.rs)
+and [kernel fetch probe](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/tlb/exceptions.rs)
+measure LW in every mode, and SW and an instruction fetch in kernel mode.
+They read the fault registers in user mode only. The same rules for other
+accesses, CACHE and the fault registers under KSU=3 are inferences, as are
+the full-address fault registers in kernel and supervisor mode. With ERL
+set, such an address stops as unsupported because nothing measures it.
 
 MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept

@@ -2987,8 +2987,11 @@ impl Machine {
         }
         let layout = self.rdram_map();
         if !cached {
+            // With 32-bit addressing the TLB maps an address in XKPHYS.
+            let xkphys = address.0 >> 62 == 2
+                && self.cop0.as_ref().is_some_and(|cop0| cop0.address_mode().1);
             let direct_data_index =
-                operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+                operation == 1 && (address.direct_physical(true).is_some() || xkphys);
             let kseg1_instruction_cache =
                 matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
             // Match the physical tag through the direct uncached alias.
@@ -4867,24 +4870,44 @@ impl Machine {
                 cached: false,
             });
         }
-        if !extended && !address.is_sign_extended_32() {
-            return Err(ExecutionExit::AddressError { address, access });
-        }
-        if mode != OperatingMode::Kernel {
-            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
-            let lower_end = if extended {
-                0x0000_00ff_ffff_ffff
+        // The TLB compares this address, which a narrow user access replaces.
+        let mut compared = address;
+        if !extended {
+            if address.0 as u32 >> 31 == 0 {
+                // The upper half doesn't have to extend a clear bit 31.
+                // `Cop0::fault_addresses` gives the matching fault registers.
+                if cop0.error_level() {
+                    // Nothing measures ERL's unmapped segment with upper bits.
+                    return Err(unsupported);
+                }
+                if mode == OperatingMode::User {
+                    compared = VirtualAddress(u64::from(address.0 as u32));
+                }
             } else {
-                0x7fff_ffff
-            };
+                // NEC Tables 5-1 and 5-2.
+                let segment = match mode {
+                    OperatingMode::User => false,
+                    OperatingMode::Supervisor => {
+                        matches!(address.0 as u32, 0xc000_0000..=0xdfff_ffff)
+                    }
+                    OperatingMode::Kernel => true,
+                };
+                if !segment || !address.is_sign_extended_32() {
+                    return Err(ExecutionExit::AddressError { address, access });
+                }
+            }
+        } else if mode != OperatingMode::Kernel {
+            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
             let supervisor_segment = mode == OperatingMode::Supervisor
-                && (matches!(address.0, 0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff)
-                    || extended
-                        && matches!(address.0, 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff));
-            if address.0 > lower_end && !supervisor_segment {
+                && matches!(
+                    address.0,
+                    0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff
+                        | 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff
+                );
+            if address.0 > 0x0000_00ff_ffff_ffff && !supervisor_segment {
                 return Err(ExecutionExit::AddressError { address, access });
             }
-        } else if extended {
+        } else {
             // NEC Table 5-4. Compatibility KSEG0/1 were translated above.
             match address.0 {
                 0x0000_0000_0000_0000..=0x0000_00ff_ffff_ffff
@@ -4902,7 +4925,7 @@ impl Machine {
                 _ => return Err(ExecutionExit::AddressError { address, access }),
             }
         }
-        match cop0.tlb.translate_cached(address, access) {
+        match cop0.tlb.translate_cached(compared, access) {
             Translation::Mapped(mapped) => Ok(mapped),
             Translation::UnsupportedPageMask => Err(unsupported),
             Translation::MultipleMatches => {
