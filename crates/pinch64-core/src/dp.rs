@@ -619,21 +619,20 @@ pub(crate) enum Submitter {
     Rsp,
 }
 
-/// Who wrote a DPC register, and what the VI was doing then.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Source {
+/// Who wrote a DPC register, and the VI that slows the work it starts.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
     pub(crate) submitter: Submitter,
-    /// The VI scans a picture line ([`crate::vi::Vi::picture_line`]).
-    pub(crate) scanout: bool,
+    pub(crate) vi: Option<&'a crate::vi::Vi>,
 }
 
 /// A write with scanout closed.
 #[cfg(test)]
-impl From<Submitter> for Source {
+impl From<Submitter> for Source<'_> {
     fn from(submitter: Submitter) -> Self {
         Self {
             submitter,
-            scanout: false,
+            vi: None,
         }
     }
 }
@@ -747,10 +746,10 @@ impl Dpc {
         value: u32,
         time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
-        source: Source,
+        source: Source<'_>,
         completion: Completion<'_, '_>,
     ) -> bool {
-        let Source { submitter, scanout } = source;
+        let Source { submitter, vi } = source;
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
         // The next fetched doubleword begins a transfer.
@@ -884,7 +883,7 @@ impl Dpc {
             return false;
         }
         let shift = |tick| thaw.map_or(tick, |thaw| thaw.shift(tick));
-        let Some(plan) = self.plan(fetched, time, scanout, shift(self.load_through)) else {
+        let Some(plan) = self.plan(fetched, time, vi, shift(self.load_through)) else {
             return false;
         };
         let transfers = fetched
@@ -1585,7 +1584,7 @@ impl crate::Machine {
                 time: self.cpu.time,
                 source: Source {
                     submitter: Submitter::Rsp,
-                    scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
+                    vi: self.vi.as_ref(),
                 },
                 devices: self.rdp_defer_active.then_some(DeviceDma {
                     pi: self.pi.as_ref(),
@@ -1715,8 +1714,8 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
-    /// The RSP, and whether the VI scans a picture line at `time`.
-    source: Source,
+    /// The RSP, and the VI at `time`.
+    source: Source<'a>,
     /// Present while RDP output may be deferred.
     devices: Option<DeviceDma<'a>>,
 }

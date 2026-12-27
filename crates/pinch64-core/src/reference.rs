@@ -3757,7 +3757,6 @@ impl Machine {
             let fetch = |address: u32, xbus: bool| {
                 crate::dp::fetch_doubleword(address, xbus, dmem, ram, layout)
             };
-            let scanout = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
             let dp = self.dp.as_mut().expect("checked");
             if dp.write(
                 register,
@@ -3766,7 +3765,7 @@ impl Machine {
                 fetch,
                 crate::dp::Source {
                     submitter: crate::dp::Submitter::Cpu,
-                    scanout,
+                    vi: self.vi.as_ref(),
                 },
                 deferral.as_ref(),
             ) {
