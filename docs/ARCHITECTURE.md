@@ -4963,8 +4963,8 @@ such as addresses, CPU observations and controller state,
 expose their Serde derives. The layout follows
 the Rust types, so `Snapshot::from_bytes` refuses bytes from any other core
 build as incompatible rather than reinterpreting them; they are pre-release
-states, not a compatibility promise. `Snapshot::from_any_build`, which only the
-standalone player uses, also accepts another build whose layout digest is the
+states, not a compatibility promise. `Snapshot::from_any_build`, which the
+standalone player and libretro's ordinary state loads use, also accepts another build whose layout digest is the
 same, and reports which it was. The
 [build script](../crates/pinch64-core/build/layout.rs) computes that digest
 over the definitions that the snapshot reaches: serialized fields and variants

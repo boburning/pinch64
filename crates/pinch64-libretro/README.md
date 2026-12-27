@@ -83,8 +83,8 @@ Reset and successful state loads can reuse guarded CPU blocks within the
 same loaded game. Only blocks that retired instructions on the previous
 timeline can survive. Unloading the game drops the cache. A rejected
 state leaves it intact.
-States contain no generated code and require the same core sources and
-features. Switching builds can invalidate states. Keep the original core
+States contain no generated code. They load in this version and in some
+[other versions](#states-from-another-version). Keep the original core
 and its states together. Ordinary save files keep their [layout](#save-file-layout).
 
 ### Keep ZIP games and their saves together
@@ -164,7 +164,7 @@ This crate only translates between the core and libretro callbacks:
 | Audio | Stereo PCM goes through `audio_sample_batch`, the guest's first halfword as left. Cartridges report a fixed 48 kHz from load. The [host resampler](../pinch64-host/src/audio.rs) uses cubic interpolation at ratio 1. When the AI rate changes, it keeps the interpolation history and the fraction of an output period left until the next sample. The core never sends `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` for such a change, so frontends such as RetroArch can keep their audio device and recording open. The frontend still owns buffering and rate control. A reset, or a field in which the guest produced no PCM, restarts the resampler from silence, so input it held from before a guest gap is not played after it. Direct-load programs pass guest PCM unresampled for sample-exact checks: their guest rate (`clock_hz / clocks_per_sample`) is announced with `SET_SYSTEM_AV_INFO` once audio arrives, and before that `retro_get_system_av_info` reports a provisional 32 kHz. |
 | Input | RetroPad → N64: B→A, Y→B, L2→Z, Start, D-pad, L, R. The left stick becomes signed bytes (Y inverted). Cartridges apply the [shared gameplay range](../pinch64-player/README.md#cartridge-stick-range) after frontend processing. See [Left stick dead zone](#left-stick-dead-zone). Direct-load diagnostic programs retain the raw signed bytes. The right stick past half deflection and [four independent buttons](#c-buttons) both drive C. Input descriptors are announced for ports 1–4, plus port 1's Select and L3 for the [word picker](#voice-recognition-unit) when the Voice Recognition Unit option is on. |
 | Controller ports | `RETRO_ENVIRONMENT_SET_CONTROLLER_INFO` offers N64 Controller and None on all four cartridge ports. As libretro specifies, every port holds a controller until `retro_set_controller_port_device` sets `RETRO_DEVICE_NONE`; any other device id, subclassed or not, is a controller. `retro_init` connects all four again. Ports past 4 are ignored. The guest sees a change at the next `retro_run`. A controller plugged into an empty port starts with a centered stick origin. Each port keeps its own Pak slot when disconnected, and disconnect stops its rumble (see Controller Pak options). RetroArch sends None for every port no active user maps, so games see four controllers only with Max Users at 4 or more. A connected port accepts only controller commands (Info, Reset, poll and Pak transfers), unless the [Voice Recognition Unit](#voice-recognition-unit) or [N64 Mouse](#n64-mouse) option puts that device there. A game that sends another device's commands to a connected port stops with an unsupported-operation halt, where an empty port would answer no device. |
-| `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. **Cartridges:** `pinch64-host`'s `CartridgeSnapshot::to_bytes` (v5 header with tag, launch hardware including EEPROM mode, optional renderer continuation, the optional SHA-256 of the active [cheats](#cheats) and length, SHA-256 of that header and the core's CRC-32 trailer, then the core's snapshot bytes, which name the image and PIF ROM by SHA-256 and carry that trailer), with an optional [in-progress write prefix](#controller-pak-checks) before the header and zero padding at the end. Earlier envelopes are refused. Game Boy ROMs are named by digest too and must be mounted. The size is fixed at load: the state measured then plus 1 MiB for what can grow later (run-time Controller Paks, a renderer continuation, captured RDP commands). This margin is a best effort, not a proven bound: a state that outgrows it, a renderer stopped by an error, and RDP output still unfinished refuse the save, logged. A state restores only in a core built from the same sources and features, with the same image, PIF ROM, Game Boy ROMs, launch hardware, Pak types, Voice Recognition Unit and mouse ports, debug boards, SD card image, renderer choice and active [cheats](#cheats); anything else is refused and logged. The machine's parts, buffer sizes and save board are checked, but values inside the state are trusted to come from this core's encoder: the checksums detect damage, not crafted bytes, and a crafted state may halt or abort the core. Until the first executing run or successful restore, captures include current frontend bytes for mounted media. Neither a capture, an early reset nor a refused restore prevents the frontend from finishing its save load. A capture after hardware negotiation needs the initial context or an existing renderer continuation. A successful restore takes precedence over later pre-run writes and publishes the restored save at the next run. With a renderer, the restore rebuilds it on the current device (the frontend's, when negotiated) from the machine's RDP state and the saved continuation; a healthy renderer keeps its device and compiled pipelines and replaces only its command processor, which keeps RetroArch's run-ahead from recompiling shaders after every restore; without a context, a rendered state is refused, and a state saved while detached keeps the renderer's continuation. |
+| `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. **Cartridges:** `pinch64-host`'s `CartridgeSnapshot::to_bytes` (v5 header with tag, launch hardware including EEPROM mode, optional renderer continuation, the optional SHA-256 of the active [cheats](#cheats) and length, SHA-256 of that header and the core's CRC-32 trailer, then the core's snapshot bytes, which name the image and PIF ROM by SHA-256 and carry that trailer), with an optional [in-progress write prefix](#controller-pak-checks) before the header and zero padding at the end. Earlier envelopes are refused. Game Boy ROMs are named by digest too and must be mounted. The size is fixed at load: the state measured then plus 1 MiB for what can grow later (run-time Controller Paks, a renderer continuation, captured RDP commands). This margin is a best effort, not a proven bound: a state that outgrows it, a renderer stopped by an error, and RDP output still unfinished refuse the save, logged. A state restores only in a core built from the same sources and features or, for an ordinary load, with [the same state layout](#states-from-another-version), and with the same image, PIF ROM, Game Boy ROMs, launch hardware, Pak types, Voice Recognition Unit and mouse ports, debug boards, SD card image, renderer choice and active [cheats](#cheats); anything else is refused and logged. The machine's parts, buffer sizes and save board are checked, but values inside the state are trusted to come from an encoder of the same layout: the checksums detect damage, not crafted bytes, and a crafted state may halt or abort the core. Until the first executing run or successful restore, captures include current frontend bytes for mounted media. Neither a capture, an early reset nor a refused restore prevents the frontend from finishing its save load. A capture after hardware negotiation needs the initial context or an existing renderer continuation. A successful restore takes precedence over later pre-run writes and publishes the restored save at the next run. With a renderer, the restore rebuilds it on the current device (the frontend's, when negotiated) from the machine's RDP state and the saved continuation; a healthy renderer keeps its device and compiled pipelines and replaces only its command processor, which keeps RetroArch's run-ahead from recompiling shaders after every restore; without a context, a rendered state is refused, and a state saved while detached keeps the renderer's continuation. |
 | `retro_reset` | Reloads the program into a fresh machine, or cold-boots the cartridge with its committed save. If reset interrupts EEPROM programming or a FlashRAM operation during play, the core requests a frontend warning. A halt that already reported the unfinished save does not trigger a second warning on reset. |
 
 ### C buttons
@@ -439,7 +439,8 @@ before saving again. With logging enabled, look for
 On refusal Pinch64 returns false to the frontend. For normal loads and
 frontends without a state context query, it requests one on-screen
 warning on the next video-enabled run. If you successfully load a state
-before then, the pending warning clears. If several attempts fail, the
+before then, the pending warning clears, or gives way to the notice for
+[another version](#states-from-another-version). If several attempts fail, the
 warning describes the last ordinary refusal. The frontend controls
 which warnings you see.
 
@@ -454,6 +455,34 @@ this warning.
 RetroArch reports rewind loads as ordinary loads. The same refusal repeated
 before every run, as while rewind is held, warns only once, until a run
 happens without a refusal before it or a load succeeds.
+
+### States from another version
+
+A state holds the whole console. An ordinary load accepts a state from
+another version of Pinch64 only if both store the console in the same way,
+which many updates leave alone. The screen then shows **State from another
+version**. The emulated console may have changed in between, so if the game
+goes wrong, reset it and go on from the game's own save. If the versions
+store the console differently, the state is refused and the running game
+stays as it is. No version promises to load older states, so save in the
+game too before you update. Up to and including Preview 17, the core loads
+only cartridge states from the same core sources and features. A state of a
+program loaded without a cartridge image depends on that program and the
+state's format instead, and shows no such notice.
+
+[Save protection](#protect-saves-from-state-loads), cheats and Paks are
+checked as for any other state. The frontend must report an ordinary load
+through `RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT`. Netplay, run-ahead and
+frontends that don't answer it need the same core sources and features,
+because their two sides must run the same machine.
+
+RetroArch reports the states inside its input recordings as ordinary
+loads. Play a recording back with the core that made it: another version
+can start it and then go a different way.
+
+If you force netplay on, use the same core on every side. When the host
+loads a state from another version, RetroArch passes that state on and
+the others refuse it and go out of sync.
 
 ### Controller Pak checks
 

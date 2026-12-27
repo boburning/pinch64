@@ -20,6 +20,7 @@
 //! formatted, empty card and takes the frontend's bytes when a file is loaded.
 
 use pinch64_libretro::retro;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::{Mutex, MutexGuard};
@@ -2515,6 +2516,97 @@ fn refused_states_warn_once_on_visible_play() {
         core.run(1);
         assert!(take_state_notices().is_empty());
     }
+}
+
+/// The state as a core with another digest at `at` in its snapshot's header
+/// writes it: of the sources at 20, or of the layout at 52.
+fn from_another_core(state: &[u8], at: usize) -> Vec<u8> {
+    let mut state = state.to_vec();
+    let find = |tag: &[u8]| {
+        let mut windows = state.windows(tag.len());
+        windows.position(|window| window == tag).unwrap()
+    };
+    let host = find(b"pinch64/cartridge-snapshot/");
+    let core = find(b"pinch64/snapshot/");
+    // The host's header ends with the core's length and the digest that
+    // binds the core's trailer. Zero padding follows the core's bytes.
+    let digest = core - 32..core;
+    let length = u64::from_le_bytes(state[core - 40..core - 32].try_into().unwrap());
+    let end = core + usize::try_from(length).unwrap() - 4;
+    state[core + at] ^= 1;
+    let trailer = crc32fast::hash(&state[core..end]).to_le_bytes();
+    state[end..end + 4].copy_from_slice(&trailer);
+    let covered = [&state[host..digest.start], &trailer].concat();
+    state[digest].copy_from_slice(&Sha256::digest(covered));
+    state
+}
+
+#[test]
+fn an_ordinary_load_takes_another_version_with_the_same_layout_and_says_so() {
+    let mut core = Core::load_with(&counter(), || {
+        capture_state_notices(true);
+        *STATE_CONTEXT.lock().unwrap() = Some(0);
+    })
+    .unwrap();
+    core.set_first_word(41);
+    core.run(RUNS);
+    let own = serialize();
+    let expected = record(&core, 3);
+    let other = from_another_core(&own, 20);
+    let ahead = serialize();
+    assert!(ahead != own);
+
+    // Netplay, run-ahead and a frontend that doesn't say what the load is
+    // for need this build.
+    for context in [
+        None,
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(c_uint::MAX >> 1),
+    ] {
+        *STATE_CONTEXT.lock().unwrap() = context;
+        assert!(!unserialize(&other), "{context:?}");
+        assert!(serialize() == ahead, "{context:?}");
+    }
+    *STATE_CONTEXT.lock().unwrap() = Some(0);
+    // Another layout, alone or in another version.
+    for refused in [
+        from_another_core(&own, 52),
+        from_another_core(&from_another_core(&own, 20), 52),
+    ] {
+        assert!(!unserialize(&refused));
+        assert!(serialize() == ahead);
+    }
+    // The state plays on as this build's own does, and a warning still
+    // waiting for the earlier refusals gives way to the new notice.
+    assert!(unserialize(&other));
+    assert!(serialize() == own, "a new state is this version's own");
+    assert!(record(&core, 3) == expected);
+    let notices = take_state_notices();
+    assert_eq!(notices.len(), 1);
+    let first_line = notices[0].text.lines().next();
+    assert_eq!(first_line, Some("State from another version"));
+
+    // This version's own state says nothing, and withdraws the notice.
+    assert!(unserialize(&other));
+    assert!(unserialize(&own));
+    core.run(1);
+    assert!(take_state_notices().is_empty());
+
+    // Save protection still decides.
+    drop(core);
+    let mut newer = Core::load_with(&counter(), || {
+        capture_state_notices(true);
+        *STATE_CONTEXT.lock().unwrap() = Some(0);
+    })
+    .unwrap();
+    newer.set_first_word(70);
+    assert!(!unserialize(&other));
+    newer.run(RUNS);
+    assert_eq!(newer.first_word(), 71);
+    assert_protection_notice("save");
 }
 
 #[test]
