@@ -4450,7 +4450,7 @@ where this model charges 36. A SetTile, SetTileSize and SyncTile before each
 blended depth triangle add −6 to +9 clocks
 ([v24](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v24_ntsc_002.txt)),
 where it charges 39, and a PipeSync adds 4 to 21, where it charges 50. Those
-triangles take 710–1,350 clocks each and are themselves undercharged (below).
+triangles take 710–1,350 clocks each.
 
 A LoadSync takes 25 clocks alone (case 407), but only its issue time here. The
 upload cost was fitted to lists with a LoadSync before each load and holds part
@@ -4508,15 +4508,33 @@ and image read, all taken from the state at the command.
   within 12% of every such case, copy within 18%. The one-pixel-wide
   cases do not follow the line: the model gives 46% less to 27% more.
 - Shade, texture and filter commands add under 3% there. The triangle
-  cases were not fitted. Opaque ones are within 16%, and those passing a
-  depth test within 7%, or 20% less at 8 pixels.
+  cases were not fitted. Opaque ones are within 16%.
+- Those rectangles lie on top of each other. Triangles spread over the
+  picture cost more per line and once each when they read the image or use
+  depth, so in those 16-bit modes a triangle adds 34 to 50 RCP clocks and
+  2.5 to 18.5 more for each line with pixels. Both numbers come from
+  N64Research's
+  [v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt)
+  triangles 1 to 8 pixels wide and
+  [v104](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v104_ntsc_001.txt)
+  strips 1 to 12 wide, and stay within 12% of each. Upright,
+  adjacent and pointed triangles 4 and 12 pixels wide in
+  [v24](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v24_ntsc_002.txt),
+  not used for them, are within 4%. Modes with only depth or only image
+  read were measured at three lines and, in one cycle, as strips. Triangles that pass a depth test on top of each
+  other are up to 31% too long.
+- The same study keeps the
+  [triangles of whole graphics tasks](https://github.com/Nekokabu/N64Research/tree/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/rdp_timing/replay_v36)
+  of three games, with the time from a model whose task totals are within
+  about 2% of the console. For the triangles of its four logs the rates
+  here give 0.94 to 1.08 of that time, against 0.81 to 0.94 without the
+  extra cost. Modes range from 0.82, for opaque one-cycle triangles, to
+  1.26.
 - Accu64 [#1131](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#repeated-opaque-triangles)
   and [#1132](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#framebuffer-reads-and-z-traffic)
-  are a second source of blended depth triangles. The model gives 23%
-  less than the console for their 16-line minus 4-line contrast, and 25%
-  and 31% less for image read at 16 and 4 lines. Small triangles of this
-  kind are therefore charged too little. Their own placements differ by
-  about 11%.
+  are a second source of blended depth triangles. The model gives 17%
+  less than the console for their 16-line minus 4-line contrast, and 34%
+  less for image read at 16 lines. Their own placements differ by about 11%.
 - Lines and widths are clipped to the scissor, including its interlace
   field. A triangle's span is taken at the middle of each line, or the
   nearest quarter line covered. A line whose edges coincide costs the
