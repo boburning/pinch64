@@ -1228,6 +1228,14 @@ impl CartridgeSession {
             .is_some_and(|image| pinch64_core::CartridgeCic::identify(image).is_none())
     }
 
+    /// Whether the image can be the start of a longer one. Cartridges hold
+    /// whole MiB. Homebrew need not, and plays at any size.
+    pub fn may_be_cut_off(&self) -> bool {
+        self.machine
+            .cartridge_image()
+            .is_some_and(|image| !image.bytes().len().is_multiple_of(1 << 20))
+    }
+
     /// Authenticate a 64DD IPL and cold-boot a console with the drive
     /// attached, `disk` inserted if any, and an empty cartridge slot. The
     /// session has no save, and resets boot the same IPL and disk again.

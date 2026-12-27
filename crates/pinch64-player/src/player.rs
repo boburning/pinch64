@@ -556,6 +556,8 @@ pub struct Observation {
     pub expansion_conflict: bool,
     /// See [`CartridgeSession::has_changed_boot_code`].
     pub changed_boot_code: bool,
+    /// See [`CartridgeSession::may_be_cut_off`]. Never for a patched game.
+    pub may_be_cut_off: bool,
     pub save_board: Option<SaveBoard>,
     pub presence: [Presence; gamepad::PORTS],
     pub game_settings: Option<GameSettings>,
@@ -1120,6 +1122,7 @@ struct Output {
     expansion_active: bool,
     expansion_conflict: bool,
     changed_boot_code: bool,
+    may_be_cut_off: bool,
     save_board: Option<SaveBoard>,
     auto_pak_game: AutoPakGame,
     active_presence: [Presence; gamepad::PORTS],
@@ -2888,6 +2891,7 @@ impl Player {
                     expansion_active: output.expansion_active,
                     expansion_conflict: output.expansion_conflict,
                     changed_boot_code: output.changed_boot_code,
+                    may_be_cut_off: output.may_be_cut_off,
                     save_board: output.save_board,
                     presence,
                     game_settings: output.game_ports.map(Into::into),
@@ -3884,6 +3888,7 @@ impl Opened {
         output.game_display = self.game_display;
         output.double_refused = self.double_refused;
         output.changed_boot_code = self.active.session.has_changed_boot_code();
+        output.may_be_cut_off = self.active.session.may_be_cut_off();
         output.game_buttons = self.game_buttons;
         output.cheats = self.cheats;
         output.states = self.active.state_files.found.clone();
@@ -5298,6 +5303,8 @@ fn run(
                 match result {
                     Ok((opened, usage, start)) => {
                         let mut session = opened.publish(&mut output);
+                        // A patch checks what it makes, so that is complete.
+                        output.may_be_cut_off &= patch_digest.is_none();
                         output.input_digest = wanted_input_digest();
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());

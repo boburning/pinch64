@@ -1604,6 +1604,8 @@ impl Desktop {
             SharedString::default()
         } else if view.problem == Problem::GameStopped && view.changed_boot_code {
             text.get_changed_game_stopped()
+        } else if view.problem == Problem::GameStopped && view.may_be_cut_off {
+            text.get_cut_off_game_stopped()
         } else if view.problem != Problem::None {
             problem_message(ui, view.problem)
         } else {
@@ -2030,23 +2032,30 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         assert!(desktop.message.starts_with("This game’s start-up code"));
         desktop.message = SharedString::default();
     }
-    for (changed, status) in [
-        (false, "The game stopped unexpectedly."),
+    const CHANGED: &str =
+        "The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.";
+    for (changed, cut_off, status) in [
+        (false, false, "The game stopped unexpectedly."),
         (
+            false,
             true,
-            "The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.",
+            "The game stopped unexpectedly. Its file may be incomplete. Try another copy of it.",
         ),
+        (true, false, CHANGED),
+        (true, true, CHANGED),
     ] {
         let desktop = &mut *app.borrow_mut();
         desktop.message = SharedString::default();
         desktop.view.phase = Phase::Interrupted;
         desktop.view.problem = Problem::GameStopped;
         desktop.view.changed_boot_code = changed;
+        desktop.view.may_be_cut_off = cut_off;
         desktop.project(&ui);
         assert_eq!(ui.get_screen().status, status);
     }
     app.borrow_mut().view.problem = Problem::None;
     app.borrow_mut().view.changed_boot_code = false;
+    app.borrow_mut().view.may_be_cut_off = false;
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),
