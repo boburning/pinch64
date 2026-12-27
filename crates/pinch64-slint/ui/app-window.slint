@@ -15,6 +15,8 @@ export { FolderAction, FolderStatus, FolderView }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupFault, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupFault, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
+import { SettingsPanel, SettingsView } from "settings-panel.slint";
+export { SettingsView }
 import { SessionPanel } from "session-panel.slint";
 import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
@@ -280,6 +282,7 @@ export component AppWindow inherits Window {
     // Its page with the picture. While the game goes on, the progress is that
     // of the last pause.
     private property <bool> room-picture: root.room.menu && root.screen.paused && root.progress.settings == SettingsPage.picture;
+    in property <SettingsView> settings;
     in property <SetupView> setup;
     private property <bool> configuring: root.setup.page != SetupPage.closed;
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
@@ -572,7 +575,7 @@ export component AppWindow inherits Window {
                     root.request(Intent.cancel-open);
                     return accept;
                 }
-                if ((root.screen.paused || root.screen.interrupted) && !root.busy) {
+                if ((root.screen.paused || root.screen.interrupted || root.settings.showing) && !root.busy) {
                     root.request(Intent.back);
                     return accept;
                 }
@@ -941,6 +944,14 @@ export component AppWindow inherits Window {
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
                 }
+                if root.settings.showing : SettingsPanel {
+                    width: min(stage.width - 32px, 540px);
+                    height: min(stage.height - 24px, 620px);
+                    screen: root.screen;
+                    warning: root.settings-warning;
+                    enabled: !root.busy;
+                    request(intent) => { root.request(intent); }
+                }
                 if root.setting-room : RoomPanel {
                     width: min(stage.width - 32px, 540px);
                     height: min(stage.height - 24px, self.content-height);
@@ -1015,7 +1026,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring
-                    && !root.library.showing && !root.reporting && !root.gamepads.showing && !root.keyboard.showing && !root.setting-room : Rectangle {
+                    && !root.library.showing && !root.reporting && !root.gamepads.showing && !root.keyboard.showing && !root.setting-room
+                    && !root.settings.showing : Rectangle {
                     background: transparent;
                     // The illustration uses spare space beside the unchanged action panel.
                     // Keep the pointing claw facing the panel in either reading direction.
@@ -1157,7 +1169,7 @@ export component AppWindow inherits Window {
                                         enabled: root.screen.home && !root.screen.failed && !root.busy;
                                         private property <bool> preferred: !root.report.return-focus && !root.gamepads.return-focus
                                             && !root.setup.return-focus && !root.keyboard.return-focus && !root.library.return-focus
-                                            && !root.room.return-focus;
+                                            && !root.room.return-focus && !root.settings.return-focus;
                                         init => {
                                             if (self.enabled && self.preferred) { self.focus(); }
                                             if (root.recent-focus == -2) { root.recent-focus = -1; }
@@ -1300,6 +1312,14 @@ export component AppWindow inherits Window {
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Settings…");
+                                    enabled: !root.busy;
+                                    init => { if (root.settings.return-focus) { self.focus(); } }
+                                    clicked => { root.request(Intent.settings); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
                                     caption: @tr("Diagnostics…");
                                     enabled: !root.busy;
                                     init => { if (root.report.return-focus) { self.focus(); } }
@@ -1385,6 +1405,8 @@ export component AppWindow inherits Window {
 
     Announcement { text: root.update-news; }
     Announcement { text: root.open-with-news; }
+    // The focus stays on the row that was used.
+    Announcement { text: root.settings.showing ? root.screen.status : ""; }
     Announcement { text: root.screen.playing && root.screen.refused ? root.refused-text : ""; }
 
     // A hotkey result such as "State saved" is shown over the game or on

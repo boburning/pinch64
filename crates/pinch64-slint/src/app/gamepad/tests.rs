@@ -408,18 +408,17 @@ fn controller_1_lists_its_back_shortcuts() {
     assert_eq!(source.used_by.row_data(16), Some(14));
     assert_eq!(source.used_by.row_data(15), Some(18));
     assert_eq!(source.used_by.row_data(0), Some(-1));
-    // The live service is at Home, so the change is refused and nothing
-    // changes.
-    let refused = press(
+    // The service saves the change.
+    let saving = press(
         &mut editor,
         &mut player,
         &view,
         command(&source, Action::Bind, 15),
     );
-    assert_eq!(refused.status, Status::Unavailable);
-    assert_eq!(player.speed().shortcuts, Shortcut::DEFAULTS);
+    assert_eq!(saving.status, Status::Saving);
     // A completed save returns to the shortcut's row. It says nothing about
-    // gamepads.bin, so its warning stays.
+    // gamepads.bin, so its warning stays. The test's own view follows it,
+    // because the live one is at Home.
     editor.dirty = true;
     editor.submitted(true, Status::ShortcutSaved);
     view.revision.request += 1;
@@ -471,7 +470,8 @@ fn controller_1_lists_its_back_shortcuts() {
     assert!(controls.speed_warning);
     assert_eq!(controls.sources.row_count(), 14);
     player.finish().unwrap();
-    assert!(!profile.exists());
+    assert!(profile.join("speed.bin").exists());
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]

@@ -743,7 +743,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
 }
 
 #[test]
-fn speed_settings_save_only_while_paused_and_apply_once_saved() {
+fn speed_settings_never_save_during_play_and_apply_once_saved() {
     use crate::EditResult;
 
     let scratch = Scratch::new("speed");
@@ -756,10 +756,12 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     let path = scratch.0.join("speed.bin");
     let defaults = SpeedSettings::default();
     let limited = defaults.next_fast_limit();
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_speed(&scratch.0, limited));
     assert!(!path.exists());
 
-    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    // Without a game, and then in a paused one.
+    player.exchange.output.lock().unwrap().phase = Phase::Home;
     assert!(player.change_speed(&scratch.0, limited));
     wake.recv_timeout(timeout).unwrap();
     // Applied only once the event thread takes the result.
@@ -776,6 +778,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     // session keeps its settings.
     let external = b"P64SPD\x01\x00\x00\x19";
     fs::write(&path, external).unwrap();
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
     assert!(player.change_speed(&scratch.0, limited.next_slow_speed()));
     wake.recv_timeout(timeout).unwrap();
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
@@ -784,6 +787,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
 
     for (phase, pending) in [
         (Phase::Paused, Pending::Resuming),
+        (Phase::Home, Pending::Opening),
         (Phase::Playing, Pending::None),
     ] {
         {
@@ -865,7 +869,7 @@ fn the_saved_volume_reaches_the_sound_and_changes_during_play() {
 }
 
 #[test]
-fn display_settings_save_only_while_paused() {
+fn display_settings_never_save_during_play() {
     let scratch = Scratch::new("display");
     let (posted, wake) = mpsc::channel();
     let mut player = Player::new(move || {
@@ -875,9 +879,11 @@ fn display_settings_save_only_while_paused() {
     let path = scratch.0.join("display.bin");
     let defaults = crate::DisplaySettings::default();
     let next = defaults.next_size().toggle_sharp();
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_display(&scratch.0, next));
 
-    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    // Without a game, as in a paused one.
+    player.exchange.output.lock().unwrap().phase = Phase::Home;
     let save = |player: &mut Player, next| {
         assert!(player.change_display(&scratch.0, next));
         wake.recv_timeout(Duration::from_secs(10)).unwrap();

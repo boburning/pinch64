@@ -1114,7 +1114,8 @@ fn report_preview(ui: &AppWindow) {
     use slint::platform::Key;
 
     // Closing Gamepads returned focus to its Home row. Tab past Controls
-    // and let Diagnostics scroll into view in the compact window.
+    // and Settings, and let Diagnostics scroll into view in the compact window.
+    tap_key(ui, Key::Tab);
     tap_key(ui, Key::Tab);
     tap_key(ui, Key::Tab);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));

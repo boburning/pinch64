@@ -208,6 +208,7 @@ impl Desktop {
                     && !desktop.keyboard.showing()
                     && !desktop.setup.showing()
                     && !desktop.library.showing()
+                    && !desktop.settings.showing()
                     && !desktop.rooms.showing()
                     && !desktop.rooms.menu()
                     && desktop.progress.page == super::progress::Page::Menu

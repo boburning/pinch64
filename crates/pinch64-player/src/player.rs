@@ -1867,6 +1867,12 @@ impl Player {
         output.phase == Phase::Paused && output.pending == Pending::None
     }
 
+    /// Settings for every game can change without one, too.
+    pub(crate) fn can_edit_settings(&self) -> bool {
+        let output = self.exchange.observation();
+        matches!(output.phase, Phase::Home | Phase::Paused) && output.pending == Pending::None
+    }
+
     pub fn open(
         &mut self,
         game: PathBuf,
