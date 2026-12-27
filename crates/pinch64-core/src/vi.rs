@@ -712,9 +712,12 @@ mod tests {
         }
         // Without a measurement, modes 2 and 3 treat all draws alike.
         for control in [0x3242, 0x3302] {
-            let scan = Vi::showing(control, 0x20_0000, 18, true).scan().unwrap();
+            let mut vi = Vi::showing(control, 0x20_0000, 18, true);
+            vi.write(12, 0x400); // 1,280 bytes a line, where mode 3 has a share.
+            let scan = vi.scan().unwrap();
             let [light, other] =
                 [true, false].map(|light| scan.draw_ticks(scan.start, 10_000, 0x20_0000, light));
+            assert!(light > 0);
             assert_eq!(light, other);
         }
     }
