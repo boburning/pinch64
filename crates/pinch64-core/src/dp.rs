@@ -22,10 +22,10 @@
 //!
 //! Command fetch runs to END within the register write that allows it;
 //! only the address DPC_CURRENT reports trails it.
-//! Commands issue in sequence. PipeSync, ordinary fill-cycle rectangles
-//! ([`fill`]), other draws ([`raster`]) and texture and palette uploads take
-//! additional time. SyncFull raises MI.DP after its own time and a fixed
-//! drain (see [`texture`]). PIPE_BUSY and START_GCLK span from the
+//! Commands issue in sequence. PipeSync, SyncTile, ordinary fill-cycle
+//! rectangles ([`fill`]), other draws ([`raster`]) and texture and palette
+//! uploads take additional time. SyncFull raises MI.DP after its own time
+//! and a fixed drain (see [`texture`]). PIPE_BUSY and START_GCLK span from the
 //! start of a transfer, even an empty one, until SyncFull completes.
 //! TMEM_BUSY and DPC_TMEM follow a window around each modeled 16-bit
 //! upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow

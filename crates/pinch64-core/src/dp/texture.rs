@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP: issue, PipeSync, draws, ordinary
-//! texture and palette uploads and the SyncFull drain. Command fetch
-//! and RDRAM publication still happen at the submitting write.
+//! Incremental guest time to raw MI.DP: issue, PipeSync, SyncTile,
+//! draws, ordinary texture and palette uploads and the SyncFull drain.
+//! Command fetch and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
@@ -34,6 +34,13 @@ pub(super) const COMMAND_TICKS: u64 = 4;
 /// RDRAM and XBUS, 256 PipeSyncs add 12,800 RCP clocks to BUFBUSY over
 /// the empty list. At 3:2 that is 75 CPU clocks each, including issue.
 const PIPE_SYNC_EXTRA: u64 = 75 - COMMAND_TICKS;
+
+/// The same for 256 SyncTiles from RDRAM (case 406): 8,448 RCP clocks, 33 or
+/// 49.5 ticks each. After a texture load v34b and v34d give 46 ticks, issue
+/// included: 1,113.06 clocks per LoadTile with a SyncTile and 1,082.43
+/// without. Both syncs cost less after blended depth draws, which is not
+/// modeled (docs/ARCHITECTURE.md).
+const TILE_SYNC_EXTRA: u64 = 50 - COMMAND_TICKS;
 
 /// Further guest CPU ticks before a SyncFull completes, over its command
 /// time. Accu64 8dd51ed7 rdp-texture.md, VI stopped: SFR1 raises raw MI.DP
@@ -111,8 +118,7 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64>
 /// gives the whole lists of cases 402 and 403, 3 or 4 ticks per load long
 /// once the empty list's time is taken off. It may therefore hold part of
 /// the LoadSync's unmodeled time. Each v34d load, which also has a PipeSync
-/// and a SyncTile, takes about 40 ticks more, less than the 46 a SyncTile
-/// takes beyond its issue (case 406), which is not modeled either. Visible
+/// and a SyncTile, takes 6 or 7 ticks less than the model. Visible
 /// scanout added nothing to cases 402 and 403.
 ///
 /// A load of 45 rows hung the console (#1119). With S reversed it loaded
@@ -212,6 +218,7 @@ impl Dpc {
             plan.cmd_through = plan.through;
             match opcode {
                 0x27 => plan.through = plan.through.checked_add(PIPE_SYNC_EXTRA)?,
+                0x28 => plan.through = plan.through.checked_add(TILE_SYNC_EXTRA)?,
                 0x08..=0x0f | 0x24 | 0x25 => {
                     let mut edges = [[0; 2]; 4];
                     let command = begun.iter().chain(words.iter().map(|word| &word.words));
@@ -630,13 +637,13 @@ mod tests {
     #[test]
     fn palette_loads_match_two_console_studies() {
         // N64Research v34d: 159 and 418 RCP clocks for each LoadSync, Set
-        // Texture Image, SetTile, LoadTLUT, PipeSync and SyncTile. The
-        // model lacks a SyncTile's service, 46 ticks.
+        // Texture Image, SetTile, LoadTLUT, PipeSync and SyncTile.
         for (entries, clocks) in [(16, 159), (256, 418)] {
             let model = 6 * COMMAND_TICKS
                 + PIPE_SYNC_EXTRA
+                + TILE_SYNC_EXTRA
                 + service(RGBA16, palette(0, entries - 1)).unwrap();
-            assert!((35..46).contains(&(clocks * 3 / 2 - model)), "{entries}");
+            assert!((model - clocks * 3 / 2) < 8, "{entries}: {model}");
         }
         // rdp_timing_005 cases 402 and 403: 673 and 2,749 RCP clocks from END
         // to the end of eight LoadSync and LoadTLUT pairs and a SyncFull.
@@ -657,6 +664,37 @@ mod tests {
             0x2900_0000_0000_0000,
         ];
         assert!(within(submitted(&words).next_due().unwrap(), [158, 184]));
+    }
+
+    #[test]
+    fn a_tile_sync_takes_its_console_time_alone_and_after_a_load() {
+        // rdp_timing_005 case 406: 8,448 RCP clocks for 256.
+        let mut syncs = vec![0x2800_0000_0000_0000; 256];
+        syncs.push(0x2900_0000_0000_0000);
+        let alone = submitted(&syncs).next_due().unwrap()
+            - submitted(&[0x2900_0000_0000_0000]).next_due().unwrap();
+        let console = 8_448 * 3 / 2;
+        assert!(alone.abs_diff(console) * 100 < console * 2, "{alone}");
+
+        // N64Research v34b and v34d: 512 loads of a 32x32 RGBA16 tile, each
+        // after LoadSync, Set Texture Image and SetTile, take 569,886 RCP
+        // clocks with a SyncTile after every load and 554,202 without. That
+        // is 46 ticks each, so the model is 9% long here.
+        let list = |sync: Option<u64>| {
+            let one = [0x2600_0000_0000_0000, RGBA16, 0x3510_1000_0700_0000];
+            let one = one.into_iter().chain([tile(32, 32)]).chain(sync);
+            let words: Vec<_> = std::iter::repeat_n(one, 512)
+                .flatten()
+                .chain([0x2900_0000_0000_0000])
+                .collect();
+            submitted(&words).next_due().unwrap()
+        };
+        let model = list(Some(0x2800_0000_0000_0000)) - list(None);
+        let console = (569_886 - 554_202) * 3 / 2;
+        assert!(
+            model.abs_diff(console) * 100 < console * 10,
+            "{model} {console}"
+        );
     }
 
     #[test]

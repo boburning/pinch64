@@ -4194,7 +4194,7 @@ status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
 allows it. Each framed command takes four guest CPU ticks to issue after
-the preceding work finishes. PipeSync, triangles, rectangles and texture
+the preceding work finishes. PipeSync, SyncTile, triangles, rectangles and texture
 uploads can add service. SYNC_FULL drains for 116 more ticks and raises
 MI source 5 when that ends, never at the END store itself. Later commands
 wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
@@ -4326,9 +4326,8 @@ raise raw MI.DP 158–184 Count after END for a list with one 33-entry load,
 which leaves 51–103 ticks for the fixed part. Its midpoint also reproduces the
 whole lists of cases 402 and 403, so it may hold part of the unmodeled
 LoadSync time. In v34d each load, with a LoadSync before it and a PipeSync and
-SyncTile after it, takes about 40 ticks more than the model, which lacks the
-46 ticks a SyncTile takes beyond its issue (case 406). Visible scanout does not
-lengthen cases 402 and 403. A load of 45 rows stopped the console, and with S
+SyncTile after it, takes 6 or 7 ticks less than the model. Visible scanout does
+not lengthen cases 402 and 403. A load of 45 rows stopped the console, and with S
 reversed it loaded nothing but took roughly 600 ticks (#1119, #1120). Both
 kinds keep their issue time, as do images of other sizes and more than 256
 entries.
@@ -4420,7 +4419,7 @@ the SyncFull edges read as of the hold point. FREEZE
 set while the modeled TMEM_BUSY is set stalls the DPC: that window and
 any open CMD_BUSY interval never end, PIPE_BUSY stays set with
 START_GCLK clear, no later work runs or raises MI.DP, and a later START
-or END stops. The hold point of PipeSync, fill and drain service other
+or END stops. The hold point of PipeSync, SyncTile, fill and drain service other
 than TFR1's NoOp drain, of palette, 8-bit and 32-bit loads (which stand still
 at the write), and FREEZE in an upload window's fall delay are extrapolated. The model's LoadSync list drains early (above), so an
 early FREEZE written 55 Count or more after END, still inside TFR1's
@@ -4432,7 +4431,7 @@ no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
 the pipe counter.
 
-**Fill-cycle rectangles and PipeSync.** A PipeSync occupies 75 CPU ticks
+**Fill-cycle rectangles and pipeline syncs.** A PipeSync occupies 75 CPU ticks
 including issue. On both RDRAM and XBUS the
 [NTSC measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L420-L434)
 give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
@@ -4440,6 +4439,22 @@ give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
 NoOps. All six stopped [FPS1 contrasts](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-pipesync-overlap)
 include that value, even with no draws. SFR1's PipeSync, NoOp, SyncFull
 takes 99.5 Count here and 92–114 on hardware.
+
+A SyncTile occupies 50 CPU ticks including issue, from case 406 of the same
+file: 8,448 extra clocks for 256 of them. After texture loads, N64Research
+v34b and v34d measure 46 ticks. Both syncs have a flat cost, but the console
+absorbs much of it after blended depth draws. With its SetTile, a SyncTile adds
+33–37 clocks after write-only rectangles of up to 320x8 and 5–29 after blended
+depth ones ([r6_b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/r6_b.txt)),
+where this model charges 36. A SetTile, SetTileSize and SyncTile before each
+blended depth triangle add −6 to +9 clocks
+([v24](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v24_ntsc_002.txt)),
+where it charges 39, and a PipeSync adds 4 to 21, where it charges 50. Those
+triangles take 710–1,350 clocks each and are themselves undercharged (below).
+
+A LoadSync takes 25 clocks alone (case 407), but only its issue time here. The
+upload cost was fitted to lists with a LoadSync before each load and holds part
+of it, so charging both would make those loads too long.
 
 Estimate the service of whole-pixel RGBA16 and RGBA32 fills without
 interlace, depth access or image reads, using the state at the command.
