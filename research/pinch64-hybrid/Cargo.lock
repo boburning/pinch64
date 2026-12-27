@@ -419,9 +419,12 @@ dependencies = [
  "crc32fast",
  "pinch64-native",
  "postcard",
+ "proc-macro2",
+ "quote",
  "rustc_apfloat",
  "serde",
  "sha2",
+ "syn",
 ]
 
 [[package]]

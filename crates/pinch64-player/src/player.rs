@@ -2977,6 +2977,8 @@ const KEY_ORDER: [Scancode; 18] = [
 /// The key after those, which holds the stick keys to half their tilt.
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
+#[cfg(feature = "hybrid")]
+mod guard;
 mod readback;
 mod reserve;
 mod rewind;
@@ -3780,6 +3782,8 @@ struct Active {
     mixer: Mixer,
     #[cfg(feature = "measure")]
     measure: crate::measure::Measure,
+    #[cfg(feature = "hybrid")]
+    guard: Option<guard::Guard>,
 }
 
 /// What a step does with its guest audio.
@@ -3940,6 +3944,8 @@ impl Active {
                 requested.contract,
             );
         }
+        #[cfg(feature = "hybrid")]
+        let guard = guard::Guard::from_environment(&session);
         let double_refused = double && session.render_scale() != Some(RenderScale::Double);
         let state_files = StateFiles::new(&progress, &session);
         let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
@@ -3970,6 +3976,8 @@ impl Active {
                 mixer: Mixer::default(),
                 #[cfg(feature = "measure")]
                 measure: crate::measure::Measure::from_environment(),
+                #[cfg(feature = "hybrid")]
+                guard,
             },
             game_ports,
             game_display,
@@ -4092,6 +4100,8 @@ impl Active {
         self.progress.restarted();
         #[cfg(feature = "measure")]
         self.measure.go_back(None);
+        #[cfg(feature = "hybrid")]
+        self.forget_kept();
         self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         self.went_on_from = SnapshotBuild::This;
@@ -4301,6 +4311,8 @@ impl Active {
             (before, self.picture_now())
         });
         self.go_to(state)?;
+        #[cfg(feature = "hybrid")]
+        self.forget_kept();
         self.went_on_from = state.build;
         self.rewind.clear();
         self.seen = None;
@@ -4415,13 +4427,20 @@ impl Active {
         self.session.apply_cheats();
         #[cfg(feature = "measure")]
         self.measure.choose_machine(&mut self.session);
+        #[cfg(feature = "hybrid")]
+        self.before_field(ports);
         #[cfg(feature = "native-cpu")]
         let outcome = self
             .session
             .run_native_field_with_ports(ports, &mut self.native);
         #[cfg(not(feature = "native-cpu"))]
         let outcome = self.session.run_field_with_ports(ports);
+        #[cfg(feature = "hybrid")]
+        let outcome = self.after_field(outcome, exchange);
         let ticks = self.session.machine().observe_cpu().time.ticks();
+        // A way back takes no time of play.
+        #[cfg(feature = "hybrid")]
+        let before = before.min(ticks);
         self.progress.follow_game_card(&self.session);
         self.sync_save();
         let batches = self.session.take_audio();

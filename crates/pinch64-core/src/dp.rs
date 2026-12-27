@@ -1115,6 +1115,8 @@ impl Dpc {
             #[cfg(feature = "flat-runtime")]
             let command = if matches!(opcode, 0x24 | 0x25)
                 && crate::flat::HIDE_RECTANGLES.load(std::sync::atomic::Ordering::Relaxed)
+                || matches!(opcode, 0x08..=0x0f | 0x24 | 0x25 | 0x36)
+                    && crate::flat::HIDE_DRAWS.get()
             {
                 Box::new([0x2700_0000, 0]) // SYNC_PIPE
             } else {

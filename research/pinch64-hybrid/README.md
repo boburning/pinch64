@@ -153,6 +153,16 @@ machine that was to run it, the sound, and every `PINCH64_STEP_STATE` steps the
 machine's digest. The player's `play_script` example plays from a schedule
 without a window.
 
+`PINCH64_HYBRID_GUARD=1` in the test player lets a second session, on a thread
+that runs only when nothing else wants its CPU, repeat up to 12 of every 300 fields that the
+runtime plays, with each interpreted CPU instruction and RSP stretch done again by the
+core's own step. When they differ, when the runtime halts, or when the ordinary machine
+draws where the runtime stood still for 300 fields, the game goes back 5 seconds and on
+from there on the ordinary machine until it closes, further back if it stands still
+again. A state from before the game last saved is never entered. It needs a second machine in memory and
+about 31 kept states, sees about 4% of the play, and can't prove a kept state
+clean. `crates/pinch64-player/src/player/guard.rs` has the numbers.
+
 ## Tests
 
 ```sh

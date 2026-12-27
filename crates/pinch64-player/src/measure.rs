@@ -145,6 +145,16 @@ impl Measure {
         let _ = session;
     }
 
+    /// Whether the ordinary machine runs this step, as `barred` always has it.
+    #[cfg(feature = "hybrid")]
+    pub(crate) fn ordinary(&mut self, session: &mut CartridgeSession, barred: bool) -> bool {
+        if barred {
+            self.ordinary = true;
+            session.hold_flat(true);
+        }
+        self.ordinary
+    }
+
     pub(crate) fn point(&self) -> Point {
         Point {
             step: self.step,
@@ -269,7 +279,7 @@ impl Measure {
 }
 
 /// CPU time of this thread so far, from the scheduler. 0 where unavailable.
-fn thread_cpu_us() -> u64 {
+pub(crate) fn thread_cpu_us() -> u64 {
     std::fs::read_to_string("/proc/thread-self/schedstat")
         .ok()
         .and_then(|text| text.split(' ').next()?.parse::<u64>().ok())

@@ -1261,6 +1261,28 @@ impl CartridgeSession {
         self.flat_engine = Some((engine, contract));
     }
 
+    /// Research only: what makes another session of the same media, hardware
+    /// and accessories, without a renderer, on the thread that calls it. That
+    /// one can run this one's snapshots.
+    #[cfg(feature = "flat-runtime")]
+    pub fn twin(&self) -> impl FnOnce() -> Result<Self, CartridgeLoadError> + Send + 'static {
+        let (media, hardware) = (self.media(), self.hardware);
+        let save = self.save().map(Box::from);
+        let (accessory, extras) = (self.pak_copy(), self.extra_copies());
+        let flat_engine = self.flat_engine;
+        move || {
+            let machine = Self::start(media, save, hardware, accessory)?;
+            let mut twin = Self::with_machine(hardware, machine);
+            for (port, accessory) in (1..).zip(extras) {
+                if accessory.is_some() {
+                    assert!(twin.set_extra_accessory(port, accessory));
+                }
+            }
+            twin.flat_engine = flat_engine;
+            Ok(twin)
+        }
+    }
+
     /// Research only: have the ordinary machine wait for each RSP block it
     /// compiles, as it does without a flat engine.
     #[cfg(feature = "flat-runtime")]

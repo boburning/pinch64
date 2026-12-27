@@ -109,6 +109,108 @@ pub static HIDE_RECTANGLES: std::sync::atomic::AtomicBool =
 /// The guest does not see the change, except in the pixels.
 pub static RESHAPE: std::sync::OnceLock<fn(&mut crate::RdpCapture)> = std::sync::OnceLock::new();
 
+thread_local! {
+    /// Whether the machines on this thread keep what they draw from the
+    /// renderer.
+    pub static HIDE_DRAWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Graphics tasks that the machines on this thread have started.
+    pub static OWN_GRAPHICS_TASKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static AUDIT: std::cell::RefCell<Option<Audit>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Everything that the engine did a second time on the core's own step, with
+/// the results compared.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Audit {
+    pub cpu_instructions: u64,
+    pub rsp_words: u64,
+    /// CPU instructions that could not be compared.
+    pub left_out: u64,
+    pub differences: u64,
+    /// The first differences, for a report.
+    pub first: Vec<String>,
+}
+
+impl Audit {
+    fn found(&mut self, what: String) {
+        self.differences += 1;
+        if self.first.len() < 8 {
+            self.first.push(what);
+        }
+    }
+}
+
+/// From here on, check what engines on this thread do. Takes far longer than
+/// play, and changes nothing that the guest sees.
+pub fn start_audit() {
+    AUDIT.set(Some(Audit::default()));
+}
+
+/// Stop checking, and return what was found.
+pub fn end_audit() -> Audit {
+    AUDIT.take().unwrap_or_default()
+}
+
+fn auditing() -> bool {
+    AUDIT.with_borrow(Option::is_some)
+}
+
+fn audited(note: impl FnOnce(&mut Audit)) {
+    AUDIT.with_borrow_mut(|audit| audit.as_mut().map(note));
+}
+
+/// The engine stops before words that reach the display processor, so the core
+/// only meets one here after a difference. Both refuse.
+struct RefuseDpc;
+
+impl crate::rsp::DpcPort for RefuseDpc {
+    fn read(&mut self, _: u32) -> Option<u32> {
+        None
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: u32,
+        _: &crate::sp_memory::SpLocalMemory,
+        _: [Option<crate::dp::DmaSpan>; 2],
+    ) -> bool {
+        false
+    }
+
+    fn refuse_dma(&mut self, _: crate::dp::DmaSpan) -> bool {
+        true
+    }
+
+    fn output_pending(&self) -> bool {
+        false
+    }
+}
+
+fn audit_rsp(other: &mut crate::rsp::Rsp, engine: &mut crate::rsp::Rsp, words: u64) {
+    let start = other.flat_view(0).map(|view| view.pc);
+    let refused = (0..words).any(|_| other.flat_step(&mut RefuseDpc).is_err());
+    audited(|audit| audit.rsp_words += words);
+    let (Some(a), Some(b)) = (other.flat_view(0), engine.flat_view(0)) else {
+        return;
+    };
+    let same = [
+        a.registers == b.registers,
+        a.vectors == b.vectors,
+        a.accumulator == b.accumulator,
+        (*a.vco, *a.vcc, *a.vce) == (*b.vco, *b.vcc, *b.vce),
+        a.memory == b.memory,
+        (a.pc, a.resume, a.taken) == (b.pc, b.resume, b.taken),
+    ];
+    if refused || same.contains(&false) {
+        audited(|audit| {
+            audit.found(format!(
+                "rsp {start:x?} words {words} refused {refused} same {same:?}"
+            ));
+        });
+    }
+}
+
 const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
 pub const NO_READ: u32 = 1;
@@ -766,6 +868,7 @@ impl Machine {
             if words == 0 {
                 return Ok(());
             }
+            let before = auditing().then(|| rsp.clone());
             if let Some(mut view) = rsp.flat_view(words)
                 && let Some(flat) = self.flat.as_mut()
                 && let Some(engine) = flat.engine.as_mut()
@@ -778,6 +881,9 @@ impl Machine {
                 let (pc, resume, taken) = (view.pc, view.resume, view.taken);
                 let ran = words - view.left;
                 rsp.set_flat_position(pc, resume, taken);
+                if let Some(mut other) = before {
+                    audit_rsp(&mut other, rsp, ran);
+                }
                 self.flat_mode.rsp_time += ran * cost;
                 flat.stats.rsp_runs += 1;
                 flat.stats.rsp_words += ran;
@@ -944,7 +1050,13 @@ impl Machine {
                     flat.stats.slices += 1;
                 }
             }
-            if use_engine && let Some(count) = self.burst_flat(request, retired) {
+            if use_engine
+                && let Some(count) = if auditing() {
+                    self.audited_burst(request, retired)
+                } else {
+                    self.burst_flat(request, retired)
+                }
+            {
                 retired += count;
                 continue;
             }
@@ -1057,6 +1169,92 @@ impl Machine {
             return Some(ExecutionExit::InterruptDelivered);
         }
         None
+    }
+
+    /// Run one instruction, or a branch with its slot, on the engine. Then run
+    /// the same on the core's own step from the same state and compare. The
+    /// machine goes on with what the engine did.
+    fn audited_burst(&mut self, request: &RunRequest, retired: u64) -> Option<u64> {
+        let one = RunRequest {
+            instruction_budget: request.instruction_budget.min(retired + 1),
+            ..*request
+        };
+        let state = |m: &Self| (m.cpu, m.hi_lo, m.cop0, m.cop1, m.cpu_stall);
+        let before = state(self);
+        let pc = self.cpu.pc.0;
+        let words = [pc, pc.wrapping_add(4)].map(|pc| self.flat_word(pc).unwrap_or(0));
+        // The bytes around each address that the two words can reach.
+        let near = words.map(|word| {
+            if word >> 29 < 4 {
+                return None;
+            }
+            let base = self.cpu.gpr[(word >> 21 & 31) as usize];
+            let address = base.wrapping_add(word as i16 as u64);
+            let entry = self.flat.as_ref()?.map[(address as u32 >> 12) as usize];
+            let at = (entry & !0xfff | address as u32 & 0xff0) as usize;
+            (entry & UNFILLED == 0 && at + 16 <= self.ram.len()).then_some(at)
+        });
+        let bytes = |m: &Self| {
+            near.map(|at| at.map(|at| *m.ram[at..].first_chunk::<16>().expect("checked")))
+        };
+        let memory = bytes(self);
+        let ran = |m: &Self| {
+            m.flat
+                .as_ref()
+                .map_or(0, |flat| flat.stats.burst_instructions)
+        };
+        let start = ran(self);
+        let result = self.burst_flat(&one, retired);
+        let count = ran(self) - start;
+        if count == 0 || self.rdp_output_pending() {
+            return result;
+        }
+        // A first store has no filled map entry yet, so it is not compared.
+        let after = state(self);
+        let stored = bytes(self);
+        let put = |m: &mut Self, state: &(_, _, _, _, _), memory: &[Option<[u8; 16]>; 2]| {
+            (m.cpu, m.hi_lo, m.cop0, m.cop1, m.cpu_stall) = *state;
+            for (at, bytes) in near.iter().zip(memory) {
+                if let (Some(at), Some(bytes)) = (at, bytes) {
+                    m.ram[*at..at + 16].copy_from_slice(bytes);
+                }
+            }
+        };
+        put(self, &before, &memory);
+        let missed = [0, 1]
+            .iter()
+            .zip(words)
+            .any(|(i, word)| *i < count && word >> 29 >= 4 && near[*i as usize].is_none());
+        let mut refused = false;
+        for _ in 0..count {
+            refused |= !matches!(self.step::<false, false>(None), Ok(Step::Retired { .. }));
+        }
+        let mut own = state(self);
+        let mut engine = after;
+        // The engine does not keep the Inexact flags.
+        const INEXACT: u32 = 1 << 12 | 1 << 2;
+        let same = !refused
+            && own.0.gpr == engine.0.gpr
+            && own.0.pc == engine.0.pc
+            && own.0.delay_slot.map(|slot| slot.resume_pc.0)
+                == engine.0.delay_slot.map(|slot| slot.resume_pc.0)
+            && (own.1.hi, own.1.lo) == (engine.1.hi, engine.1.lo)
+            && own.3.registers_and_fcsr().0 == engine.3.registers_and_fcsr().0
+            && (*own.3.registers_and_fcsr().1 ^ *engine.3.registers_and_fcsr().1) & !INEXACT == 0
+            && bytes(self) == stored;
+        audited(|audit| {
+            audit.cpu_instructions += count;
+            if missed {
+                audit.left_out += 1;
+            } else if !same {
+                audit.found(format!(
+                    "cpu {pc:x} {:08x} {:08x} refused {refused}",
+                    words[0], words[1]
+                ));
+            }
+        });
+        put(self, &after, &stored);
+        result
     }
 
     /// Run the engine toward the slice's end. Returns how much of the
@@ -1328,7 +1526,7 @@ impl RspProbe {
 
     /// Run one word as the core does. Returns false when it is refused.
     pub fn step(&mut self) -> bool {
-        self.0.flat_step(&mut crate::rsp::NoLocalDpc).is_ok()
+        self.0.flat_step(&mut RefuseDpc).is_ok()
     }
 
     pub fn digest(&self) -> [u8; 32] {

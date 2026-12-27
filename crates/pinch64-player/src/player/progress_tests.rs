@@ -108,6 +108,8 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         mixer: Mixer::default(),
         #[cfg(feature = "measure")]
         measure: crate::measure::Measure::from_environment(),
+        #[cfg(feature = "hybrid")]
+        guard: None,
     }
 }
 
@@ -3203,4 +3205,89 @@ fn a_held_rewind_goes_back_until_release_or_pause() {
     let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
     assert_eq!((paused.phase, paused.rewind), (Phase::Paused, None));
     player.finish().unwrap();
+}
+
+#[cfg(feature = "hybrid")]
+#[test]
+fn a_faulty_runtime_never_takes_a_save_back() {
+    use pinch64_host::Accessory::ControllerPak;
+    type Save = fn(&mut Active);
+    let on_cartridge: Save = |active| {
+        let save = vec![0x31; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(save).unwrap();
+    };
+    let on_pak: Save = |active| {
+        let card = Some(ControllerPak(pinch64_host::new_controller_pak(7)));
+        active.session.reset_with_accessory(card);
+    };
+    // It only waits, which takes little time to run.
+    let game = || {
+        let mut code = guest::vi_ntsc(0x2000);
+        code.extend([0x1000_ffff, 0]);
+        let mut bytes = guest::rom(code);
+        bytes[0x3f] = 0x50;
+        bytes
+    };
+    // The game saves before `saved`, and the check at 600 finds a fault at
+    // about 700. Without a later save, play goes on from 300.
+    for (label, save, saved, expected) in [
+        ("none", None, 0, Some(300)),
+        ("early", Some(on_cartridge), 200, Some(300)),
+        ("cartridge", Some(on_cartridge), 400, Some(420)),
+        ("pak", Some(on_pak), 400, Some(420)),
+        ("late", Some(on_cartridge), 690, None),
+    ] {
+        let scratch = Scratch::new(&format!("guard-{label}"));
+        let profile = &scratch.0;
+        crate::progress::create_card(profile, 42).unwrap();
+        let mut fitted = Fitted::default();
+        fitted.paks[0] = PakChoice::Controller;
+        fitted.cards[0] = Some(0);
+        let mut active = boot_with(profile, "wait.z64", game(), fitted);
+        let blank = vec![0x30; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(blank).unwrap();
+        let (guard, _jobs, answer) = guard::Guard::new();
+        active.guard = Some(guard);
+        let exchange = Exchange::default();
+        exchange.observation().phase = Phase::Playing;
+        for field in 0..700 {
+            if let Some(save) = save
+                && field == saved
+            {
+                save(&mut active);
+            }
+            active.step(&exchange, &|| {}, true);
+        }
+        let progress = |active: &Active| {
+            let card = active.session.controller_pak().unwrap().to_vec();
+            (active.session.save().unwrap().to_vec(), card)
+        };
+        let (kept, ticks) = (progress(&active), exchange.observation().guest_ticks);
+        let audit = pinch64_core::flat::Audit {
+            differences: 1,
+            ..Default::default()
+        };
+        let found = guard::Found::Checked(600, audit);
+        answer.send((0, found)).unwrap();
+        active.step(&exchange, &|| {}, true);
+        let (field, barred) = active.guard.as_ref().unwrap().seen();
+        assert!(barred, "{label}");
+        assert_eq!(field, expected.unwrap_or(701), "{label}");
+        assert_eq!(
+            exchange.observation().guest_ticks < ticks,
+            expected.is_some()
+        );
+        // Play goes on, and nothing older is written when it ends.
+        for _ in 0..90 {
+            active.step(&exchange, &|| {}, true);
+        }
+        assert!(progress(&active) == kept, "{label}");
+        assert!(active.prepare_return(false));
+        drop(active);
+        let mut fitted = Fitted::default();
+        fitted.paks[0] = PakChoice::Controller;
+        fitted.cards[0] = Some(0);
+        let again = boot_with(profile, "wait.z64", game(), fitted);
+        assert!(progress(&again) == kept, "{label}");
+    }
 }

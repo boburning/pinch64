@@ -201,6 +201,10 @@ impl Active {
             rewind.clear();
         }
         self.rewind = rewind;
+        #[cfg(feature = "hybrid")]
+        if entered.is_ok() {
+            self.forget_kept();
+        }
         entered
     }
 
