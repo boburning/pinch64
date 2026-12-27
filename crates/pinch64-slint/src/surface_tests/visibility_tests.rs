@@ -1318,6 +1318,106 @@ fn hidden_home_button_in_a_nested_layout_needs_a_second_press() {
 }
 
 #[test]
+fn a_dated_slot_and_result_keep_the_focused_action_in_sight() {
+    use i_slint_backend_testing::{MotionPreference, set_motion_preference};
+
+    let ui = compact();
+    ui.set_text_size(24.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let requested = Rc::new(std::cell::Cell::new(None));
+    let log = requested.clone();
+    ui.on_request(move |intent| log.set(Some(intent)));
+    ui.show().unwrap();
+    for motion in [MotionPreference::NoPreference, MotionPreference::Reduced] {
+        set_motion_preference(motion);
+        let mut page = ProgressView {
+            showing: true,
+            slot: 2,
+            slots: 5,
+            focus: Intent::Back,
+            ..Default::default()
+        };
+        ui.set_progress(page.clone());
+        inside(&ui, "Back to pause menu");
+        draw(&ui);
+        for _ in 0..2 {
+            tap_key(&ui, Key::Tab);
+            draw(&ui);
+        }
+        within_scroll(&ui, "SessionPanel", "Save state");
+        tap_key(&ui, Key::Return);
+        assert_eq!(requested.take(), Some(Intent::Capture));
+
+        // A fast save can complete between two observations. Its result
+        // and the wrapped date now take up space above the focused row.
+        page.focus = Intent::Capture;
+        page.has_state = true;
+        page.saved = "2026-12-22 17:05".into();
+        page.status = PointStatus::Captured;
+        ui.set_progress(page.clone());
+        draw(&ui);
+        within_scroll(&ui, "SessionPanel", "Replace state…");
+        if motion == MotionPreference::NoPreference {
+            capture(&ui, "slot-saved");
+        }
+        tap_key(&ui, Key::Return);
+        assert_eq!(requested.take(), Some(Intent::Capture));
+        page.key = "42".into();
+        page.question = Question::Replace;
+        ui.set_progress(page.clone());
+        draw(&ui);
+        inside(&ui, "Cancel");
+        keystroke(&ui, Key::DownArrow);
+        keystroke(&ui, Key::Return);
+        assert_eq!(requested.take(), Some(Intent::Back));
+        page.question = Question::None;
+        page.status = PointStatus::Idle;
+        page.replacement_canceled = true;
+        ui.set_progress(page.clone());
+        draw(&ui);
+        let shown = |name| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .next()
+                .is_some()
+        };
+        let canceled = "Save to slot 2 canceled.";
+        assert!(shown(canceled) && !shown("State saved."));
+        assert_eq!(
+            button(&ui, "Replace state…")
+                .accessible_description()
+                .as_deref(),
+            Some(canceled)
+        );
+        within_scroll(&ui, "SessionPanel", "Replace state…");
+        if motion == MotionPreference::NoPreference {
+            capture(&ui, "slot-canceled");
+        }
+        page.status = PointStatus::CapturedUnkept;
+        page.unkept = true;
+        ui.set_progress(page);
+        draw(&ui);
+        assert!(shown(canceled));
+        assert_eq!(
+            button(&ui, "Back to pause menu")
+                .accessible_description()
+                .as_deref(),
+            Some(
+                "State saved until you end the game. It couldn’t be written to the profile folder."
+            )
+        );
+        within_scroll(&ui, "SessionPanel", "Replace state…");
+        tap_key(&ui, Key::Return);
+        assert_eq!(requested.take(), Some(Intent::Capture));
+        ui.set_progress(ProgressView::default());
+        draw(&ui);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_hidden_key_mapping_cannot_begin_capture() {
     let ui = compact();
     ui.set_text_size(20.);

@@ -1068,8 +1068,15 @@ impl Desktop {
 
     /// Request an action with what the window shows.
     fn request_shown(&mut self, action: Action) -> bool {
-        self.player
-            .request_with(action, shown_picture(&self.picture))
+        let capture = matches!(action, Action::CaptureState)
+            && self.progress.page == progress::Page::Progress;
+        let accepted = self
+            .player
+            .request_with(action, shown_picture(&self.picture));
+        if accepted && capture {
+            self.progress.save = progress::SaveFeedback::Requested;
+        }
+        accepted
     }
 
     /// Ask before the game ends without the point to continue from. A window
@@ -1142,6 +1149,18 @@ impl Desktop {
         }
         let stopped = matches!(self.view.phase, Phase::Paused | Phase::Interrupted)
             && self.view.pending == Pending::None;
+        if stopped && (intent == Intent::Progress || self.progress.page == progress::Page::Progress)
+        {
+            // The page names the current slot and its result. Retire any
+            // old hotkey notice before observing a possible new write failure.
+            self.told.0 = SharedString::default();
+            self.progress.save = if intent == Intent::Back && self.progress.asks(Question::Replace)
+            {
+                progress::SaveFeedback::Canceled
+            } else {
+                progress::SaveFeedback::None
+            };
+        }
         if intent != Intent::Controls {
             self.message = SharedString::default();
             self.volume.clear_note();

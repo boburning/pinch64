@@ -123,6 +123,8 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.restart-pak-busy ? @tr("The game didn’t restart. Resume play to finish saving to the Controller Pak.")
         : progress.status == PointStatus.restart-stopped ? @tr("Graphics stopped during restart. Go back to the pause menu, end the game and reopen it.")
         : @tr("The game’s Controller Pak is unavailable. The current game is still paused.");
+    private property <string> save-feedback: progress.replacement-canceled ? @tr("Save to slot {} canceled.", progress.slot)
+        : progress.status == PointStatus.captured ? root.point : "";
     private property <bool> restart-notice: progress.status == PointStatus.restart-pak-busy
         || progress.status == PointStatus.restarted;
     private property <bool> card-alert: progress.warning.port > 0;
@@ -240,6 +242,9 @@ export component SessionPanel inherits FocusScope {
         }
         scroll := ActionList {
             content-height: items.preferred-height;
+            // Saving can insert a result and wrap the slot date above the
+            // focused button without changing focus.
+            follow: root.progress.showing && !root.asking ? items.preferred-height : 0px;
             // A raw content-y write leaves Slint's smooth scroll running.
             // Start at the opposite end so even a rapid return to the
             // current row makes an instant scroll cancel that animation.
@@ -261,9 +266,14 @@ export component SessionPanel inherits FocusScope {
                 padding-right: 18px;
                 spacing: 8px;
                 alignment: start;
-                if root.asking : Explanation {
-                    text: root.warning;
-                    color: Theme.text;
+                // Keep the warning and question actions at different item
+                // indices from Save. Slint 1.19 can recycle a focused
+                // row's accessibility id for a new item at the same index.
+                if root.asking : VerticalLayout {
+                    Explanation {
+                        text: root.warning;
+                        color: Theme.text;
+                    }
                 }
                 if !root.asking && root.screen.status != "" : Explanation {
                     text: root.screen.status;
@@ -299,7 +309,8 @@ export component SessionPanel inherits FocusScope {
                 if !root.asking && root.progress.showing && root.screen.paused : Explanation {
                     text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 may not load a state.");
                 }
-                if !root.asking && root.progress.showing && !root.restart-notice && root.progress.status != PointStatus.idle : Explanation {
+                if !root.asking && root.progress.showing && !root.restart-notice
+                    && root.progress.status != PointStatus.captured && root.point != "" : Explanation {
                     text: root.point;
                     color: Theme.text;
                 }
@@ -558,29 +569,48 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     request(intent) => { root.request(intent); }
                 }
-                if !root.asking && root.progress.showing : MenuButton {
-                    caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
-                    enabled: root.paused;
-                    preferred: root.progress.focus == Intent.state-slot;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.state-slot); }
-                }
-                if !root.asking && root.progress.showing : MenuButton {
-                    caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");
-                    enabled: root.paused;
-                    preferred: root.progress.focus == Intent.capture;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.capture); }
-                }
-                if !root.asking && root.progress.showing : MenuButton {
-                    caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
-                    enabled: root.can-load;
-                    preferred: root.progress.focus == Intent.load;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.load); }
+                if !root.asking && root.progress.showing : VerticalLayout {
+                    spacing: 8px;
+                    MenuButton {
+                        caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
+                        enabled: root.paused;
+                        preferred: root.progress.focus == Intent.state-slot;
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        clicked => { root.request(Intent.state-slot); }
+                    }
+                    save := VerticalLayout {
+                        spacing: 8px;
+                        if root.save-feedback != "" : Explanation {
+                            text: root.save-feedback;
+                            color: Theme.text;
+                        }
+                        MenuButton {
+                            caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");
+                            description: root.save-feedback;
+                            enabled: root.paused;
+                            preferred: root.progress.focus == Intent.capture;
+                            viewport: scroll.bounds;
+                            // Include the result and stop the smooth focus scroll
+                            // before it can carry the action past the viewport.
+                            reveal(position, size) => {
+                                if (save.height <= scroll.visible-height) {
+                                    save.ensure-visible(ScrollBehavior.instant);
+                                } else {
+                                    scroll.reveal(position, size);
+                                }
+                            }
+                            clicked => { root.request(Intent.capture); }
+                        }
+                    }
+                    MenuButton {
+                        caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
+                        enabled: root.can-load;
+                        preferred: root.progress.focus == Intent.load;
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        clicked => { root.request(Intent.load); }
+                    }
                 }
                 if !root.asking && root.progress.showing && root.progress.undo : MenuButton {
                     caption: root.progress.redo ? @tr("Redo load state") : @tr("Undo load state");
@@ -659,31 +689,34 @@ export component SessionPanel inherits FocusScope {
         }
         // Keep these actions away from scrollable content and make Cancel
         // the initial keyboard/controller target, even on a compact display.
-        if root.asking : WrappedButton {
-            caption: root.progress.question == Question.card ? @tr("Stay paused") : @tr("Cancel");
-            primary: root.progress.question == Question.card;
-            enabled: root.idle;
-            description: root.warning;
-            horizontal-stretch: 1;
-            init => { scroll.content-y = 0px; self.focus(); }
-            clicked => { root.request(Intent.back); }
-        }
-        if root.asking : WrappedButton {
-            caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
-                : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
-                : root.progress.question == Question.end ? @tr("End session")
-                : root.progress.question == Question.end-unkept ? @tr("End game anyway")
-                : root.progress.question == Question.close-unkept ? @tr("Close anyway")
-                : root.progress.question == Question.replace ? @tr("Replace state")
-                : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
-                    ? @tr("Use the settings for every game")
-                : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings")
-                : @tr("Restart game");
-            enabled: root.idle && root.progress.ready;
-            description: root.warning;
-            horizontal-stretch: 1;
-            revision: root.progress.key;
-            clicked => { root.confirm(root.progress.key); }
+        if root.asking : VerticalLayout {
+            spacing: 12px;
+            WrappedButton {
+                caption: root.progress.question == Question.card ? @tr("Stay paused") : @tr("Cancel");
+                primary: root.progress.question == Question.card;
+                enabled: root.idle;
+                description: root.warning;
+                horizontal-stretch: 1;
+                init => { scroll.content-y = 0px; self.focus(); }
+                clicked => { root.request(Intent.back); }
+            }
+            WrappedButton {
+                caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
+                    : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
+                    : root.progress.question == Question.end ? @tr("End session")
+                    : root.progress.question == Question.end-unkept ? @tr("End game anyway")
+                    : root.progress.question == Question.close-unkept ? @tr("Close anyway")
+                    : root.progress.question == Question.replace ? @tr("Replace state")
+                    : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
+                        ? @tr("Use the settings for every game")
+                    : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings")
+                    : @tr("Restart game");
+                enabled: root.idle && root.progress.ready;
+                description: root.warning;
+                horizontal-stretch: 1;
+                revision: root.progress.key;
+                clicked => { root.confirm(root.progress.key); }
+            }
         }
     }
 }

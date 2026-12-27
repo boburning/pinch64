@@ -47,12 +47,21 @@ pub(super) fn first_start_row(speed: bool, launch: bool, own: bool) -> Intent {
     }
 }
 
+/// Which local action the worker's result can describe on this visit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SaveFeedback {
+    None,
+    Requested,
+    Canceled,
+}
+
 /// Local navigation never owns the guest, its save state or the outcome
 /// of an operation. A confirmation applies only to the observed paused point.
 pub(super) struct Progress {
     pub page: Page,
     pub focus: Intent,
     pub receipt: copies::Receipt,
+    pub save: SaveFeedback,
     serial: u64,
     review: Option<Review>,
 }
@@ -63,6 +72,7 @@ impl Default for Progress {
             page: Page::Menu,
             focus: Intent::Resume,
             receipt: copies::Receipt::Hidden,
+            save: SaveFeedback::None,
             serial: 0,
             review: None,
         }
@@ -245,6 +255,7 @@ impl Progress {
     pub fn select(&mut self, intent: Intent) {
         self.serial += 1;
         self.focus = intent;
+        self.save = SaveFeedback::None;
         self.receipt = copies::Receipt::Hidden;
     }
 
@@ -434,6 +445,7 @@ impl Progress {
         if closing || !matches!(view.phase, Phase::Paused | Phase::Interrupted) {
             // Retain the serial across cancellation, End and a new game.
             self.page = Page::Menu;
+            self.save = SaveFeedback::None;
             self.focus = Intent::Resume;
             self.review = None;
         } else if view.phase == Phase::Interrupted && self.page.has_choices() {
@@ -522,6 +534,7 @@ impl Progress {
             warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
+            replacement_canceled: self.save == SaveFeedback::Canceled,
             left_off: view.left_off.as_deref().unwrap_or_default().into(),
             undo: view.undo_load != UndoLoad::Nothing,
             redo: view.undo_load == UndoLoad::Redo,
@@ -549,7 +562,10 @@ impl Progress {
                 Pending::None => match view.state_result {
                     StateResult::Idle => PointStatus::Idle,
                     StateResult::Captured if view.slot_unkept => PointStatus::CapturedUnkept,
-                    StateResult::Captured => PointStatus::Captured,
+                    StateResult::Captured if self.save == SaveFeedback::Requested => {
+                        PointStatus::Captured
+                    }
+                    StateResult::Captured => PointStatus::Idle,
                     StateResult::Loaded => PointStatus::Loaded,
                     StateResult::LoadedOtherVersion => PointStatus::LoadedOtherVersion,
                     StateResult::Undone => PointStatus::Undone,
@@ -665,13 +681,27 @@ mod tests {
     #[test]
     fn a_state_that_could_not_be_kept_says_so_where_it_was_saved() {
         let mut view = paused();
-        let status = |view: &Observation| Progress::default().project(view).status;
+        let mut progress = Progress {
+            page: Page::Progress,
+            save: SaveFeedback::Requested,
+            ..Progress::default()
+        };
         view.state_result = StateResult::Captured;
-        assert_eq!(status(&view), PointStatus::Captured);
+        assert_eq!(progress.project(&view).status, PointStatus::Captured);
+        progress.save = SaveFeedback::Canceled;
+        let canceled = progress.project(&view);
+        assert!(canceled.replacement_canceled);
+        assert_eq!(canceled.status, PointStatus::Idle);
         view.slot_unkept = true;
-        assert_eq!(status(&view), PointStatus::CapturedUnkept);
+        assert_eq!(progress.project(&view).status, PointStatus::CapturedUnkept);
+        progress.select(Intent::Back);
+        assert!(!progress.project(&view).replacement_canceled);
+        assert_eq!(progress.project(&view).status, PointStatus::CapturedUnkept);
+        view.slot_unkept = false;
+        assert_eq!(progress.project(&view).status, PointStatus::Idle);
+        view.slot_unkept = true;
         view.state_result = StateResult::Loaded;
-        assert_eq!(status(&view), PointStatus::Loaded);
+        assert_eq!(progress.project(&view).status, PointStatus::Loaded);
     }
 
     #[test]

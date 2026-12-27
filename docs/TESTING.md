@@ -5515,7 +5515,7 @@ matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
 ### Inspect the Slint player
 
-For before and after views of Home and first folder setup, use the existing
+For before and after views of Home, first folder setup and Game progress, use the existing
 software tests with a fresh private directory on each revision that supports
 capture. By default the tests write no images. On Linux, run from the root
 with a disposable Cargo target.
@@ -5525,13 +5525,20 @@ shots=$(mktemp -d) &&
 SLINT_EMIT_DEBUG_INFO=1 PINCH64_UI_CAPTURE_DIR="$shots" \
   cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --exact \
   contrast_tests::secondary_actions_show_hover_focus_and_held_input \
-  surface_tests::visibility_tests::home_pairs_fit_in_reading_order_and_the_first_folder_fits_large_text
+  surface_tests::visibility_tests::home_pairs_fit_in_reading_order_and_the_first_folder_fits_large_text \
+  surface_tests::visibility_tests::a_dated_slot_and_result_keep_the_focused_action_in_sight
 ```
 
-Check that both tests ran. Inspect the seven PNGs in `$shots` for hierarchy,
+Check that all three tests ran. Inspect the nine PNGs in `$shots` for hierarchy,
 wrapping, focus and held feedback. Match the host, fonts, viewport and theme
 when comparing renders. Use the assertions for regressions and inspect the
 affected journey in the native player for real input and presentation.
+
+For Game progress, compare the slot date, result and focused action after
+saving and after Cancel. Scroll the warning to the end before dismissing it.
+On the native player, listen for a single warning on each visit and the
+correct result on return. Check identical hotkey results in succession.
+An accessible description can be present even when a reader skips it.
 
 When changing a shared action, check focus separately from invocation.
 On a fresh Home, ask AT-SPI (`Component.GrabFocus`) or Windows UI Automation
