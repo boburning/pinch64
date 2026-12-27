@@ -1411,6 +1411,203 @@ fn enlarged_keyboard_rows_scroll_once_per_tab() {
 }
 
 #[test]
+fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let mut view = KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from(" "); 32])),
+        ..Default::default()
+    };
+    ui.set_keyboard(view.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    ui.show().unwrap();
+    draw(&ui);
+    for (status, capture_key, name) in [
+        (KeyboardStatus::Ready, 0, "keyboard-compact-ready"),
+        (KeyboardStatus::LeftHand, 0, "keyboard-compact-layout"),
+        (
+            KeyboardStatus::RightHand,
+            0,
+            "keyboard-compact-right-layout",
+        ),
+        (KeyboardStatus::Saved, 0, "keyboard-compact-saved"),
+        (KeyboardStatus::Taken, 0, "keyboard-compact-conflict"),
+        (
+            KeyboardStatus::Unsupported,
+            0,
+            "keyboard-compact-unsupported",
+        ),
+        (KeyboardStatus::Saving, 0, "keyboard-compact-saving"),
+        (KeyboardStatus::Failed, 0, "keyboard-compact-failed"),
+        (
+            KeyboardStatus::SpeedFailed,
+            0,
+            "keyboard-compact-speed-failed",
+        ),
+        (
+            KeyboardStatus::SpeedUnreadable,
+            0,
+            "keyboard-compact-speed-unreadable",
+        ),
+        (KeyboardStatus::Ready, 20, "keyboard-compact-capture"),
+        (KeyboardStatus::Canceled, 0, "keyboard-compact-canceled"),
+    ] {
+        view.status = status;
+        view.capture = capture_key;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        capture(&ui, name);
+        inside(&ui, "Reset all keys");
+        let exit = if capture_key > 0 { "Cancel" } else { "Done" };
+        inside(&ui, exit);
+        let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        assert!(
+            list.absolute_position().y + list.size().height
+                <= button(&ui, exit).absolute_position().y + 1.
+        );
+        assert_eq!(
+            button(&ui, exit).accessible_enabled(),
+            Some(status != KeyboardStatus::Saving)
+        );
+        assert_eq!(
+            button(&ui, "Reset all keys").accessible_enabled(),
+            Some(status != KeyboardStatus::Saving && capture_key == 0)
+        );
+        // The full status remains in the scroll body and on the exits.
+        let feedback = button(&ui, exit).accessible_description().unwrap();
+        wheel(&ui, &list, true, 100_000.);
+        let message = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::feedback-text")
+            .next()
+            .unwrap();
+        assert_eq!(message.accessible_label().unwrap(), feedback);
+        let list_top = list.absolute_position().y;
+        let list_bottom = list_top + list.size().height;
+        assert!(message.absolute_position().y >= list_top - 1.);
+        let bottom = || message.absolute_position().y + message.size().height;
+        // Do not just jump all the way past it: reveal the end of the text.
+        for _ in 0..32 {
+            if bottom() <= list_bottom + 1. {
+                break;
+            }
+            if capture_key > 0 {
+                keystroke(&ui, Key::PageDown);
+                assert_eq!(ui.get_keyboard().capture, capture_key);
+                assert_eq!(ui.get_keyboard().status, status);
+            } else {
+                wheel(&ui, &list, true, -24.);
+            }
+        }
+        assert!(bottom() > list_top && bottom() <= list_bottom + 1.);
+        if capture_key > 0 {
+            capture(&ui, "keyboard-compact-capture-prompt-end");
+            for _ in 0..8 {
+                keystroke(&ui, Key::PageUp);
+            }
+            assert!(message.absolute_position().y >= list_top - 1.);
+            assert_eq!(ui.get_keyboard().capture, capture_key);
+            inside(&ui, "Cancel");
+        }
+        assert!(requests.borrow().is_empty());
+    }
+    // Reopen at Ready. One controller batch must focus and activate the
+    // mapping, even with large instructions before it in the scroll body.
+    ui.set_keyboard(KeyboardView::default());
+    draw(&ui);
+    view.status = KeyboardStatus::Ready;
+    ui.set_keyboard(view.clone());
+    draw(&ui);
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Next, MenuCommand::Activate],
+    );
+    draw(&ui);
+    assert_eq!(requests.take(), [(KeyboardAction::LeftHand, 0)]);
+    within_scroll(&ui, "KeyboardPanel", "Left-hand keys");
+    capture(&ui, "keyboard-compact-focused");
+    // Page Up reveals the explanation. The hidden mapping cannot fire until
+    // its first key press reveals it again.
+    for _ in 0..4 {
+        keystroke(&ui, Key::PageUp);
+    }
+    keystroke(&ui, Key::Space);
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "KeyboardPanel", "Left-hand keys");
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [(KeyboardAction::LeftHand, 0)]);
+    keystroke(&ui, Key::Tab);
+    within_scroll(&ui, "KeyboardPanel", "Right-hand keys");
+    keystroke(&ui, Key::Tab);
+    within_scroll(&ui, "KeyboardPanel", "Stick left · Space");
+    keystroke(&ui, Key::Backtab);
+    within_scroll(&ui, "KeyboardPanel", "Right-hand keys");
+    keystroke(&ui, Key::Tab);
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 0)]);
+    view.capture = 1;
+    ui.set_keyboard(view.clone());
+    draw(&ui);
+    inside(&ui, "Cancel");
+    button(&ui, "Reset all keys").invoke_accessible_default_action();
+    assert!(requests.borrow().is_empty());
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [(KeyboardAction::Back, 0)]);
+    view.capture = 0;
+    view.status = KeyboardStatus::Canceled;
+    ui.set_keyboard(view.clone());
+    draw(&ui);
+    within_scroll(&ui, "KeyboardPanel", "Stick left · Space");
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 0)]);
+    view.capture = 1;
+    ui.set_keyboard(view.clone());
+    draw(&ui);
+    keystroke(&ui, Key::Escape);
+    assert_eq!(requests.take(), [(KeyboardAction::Back, 0)]);
+    view.capture = 0;
+    view.status = KeyboardStatus::Canceled;
+    ui.set_keyboard(view);
+    draw(&ui);
+    for (width, height) in [(800., 600.), (420., 400.)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        draw(&ui);
+        within_scroll(&ui, "KeyboardPanel", "Stick left · Space");
+        inside(&ui, "Done");
+        inside(&ui, "Reset all keys");
+    }
+    // Walk to a genuinely long shortcut label with the actual gamepad
+    // dispatch. Its complete wrapped row must fit, not just its beginning.
+    for _ in 0..26 {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![MenuCommand::Next]);
+    }
+    draw(&ui);
+    let long = "GameShark button · Space";
+    within_scroll(&ui, "KeyboardPanel", long);
+    inside(&ui, long);
+    capture(&ui, "keyboard-compact-long-binding");
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Activate],
+    );
+    draw(&ui);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 26)]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_saved_layout_keeps_focus_on_its_button() {
     let ui = compact();
     ui.set_screen(Screen {

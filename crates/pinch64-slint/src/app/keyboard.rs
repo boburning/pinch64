@@ -5,7 +5,7 @@ use pinch64_player::{
     EditResult, KEY_COUNT, KeyLayout, Observation, Pending, Phase, Player, Problem, SpeedSettings,
 };
 use slint::winit_030::winit::event::KeyEvent;
-use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
+use slint::winit_030::winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::input::{player_code, portable, speed_label};
@@ -57,6 +57,24 @@ fn row_code(row: usize, physical: KeyCode, logical: &Key) -> Option<u8> {
         Some(control) => player_code(physical, logical).filter(|&code| control.accepts(code)),
         None => portable(physical),
     }
+}
+
+/// Physical Page Up/Down are menu scrolling keys, not binding candidates.
+/// Keep physical game/keypad bindings when the logical name of a different
+/// key changes (for example, Num Lock or a keyboard's Fn layer).
+pub(super) fn capture_page_scroll(
+    physical: PhysicalKey,
+    logical: &Key,
+    modifiers: ModifiersState,
+    synthetic: bool,
+) -> bool {
+    !synthetic
+        && modifiers.is_empty()
+        && matches!(logical, Key::Named(NamedKey::PageUp | NamedKey::PageDown))
+        && matches!(
+            physical,
+            PhysicalKey::Code(KeyCode::PageUp | KeyCode::PageDown) | PhysicalKey::Unidentified(_)
+        )
 }
 
 /// The settings after binding a player row's key. None if the key's
@@ -344,7 +362,62 @@ impl super::Desktop {
 mod tests {
     use super::*;
     use pinch64_player::speed::{Hotkey, key};
-    use slint::winit_030::winit::keyboard::NamedKey;
+
+    #[test]
+    fn capture_reserves_only_plain_page_scroll_keys() {
+        for (physical, logical) in [
+            (KeyCode::PageUp, NamedKey::PageUp),
+            (KeyCode::PageDown, NamedKey::PageDown),
+        ] {
+            let logical = logical.into();
+            for row in 0..PLAYER_ROWS.end {
+                assert_eq!(row_code(row, physical, &logical), None);
+            }
+            let physical = PhysicalKey::Code(physical);
+            assert!(capture_page_scroll(
+                physical,
+                &logical,
+                ModifiersState::empty(),
+                false
+            ));
+            assert!(!capture_page_scroll(
+                physical,
+                &logical,
+                ModifiersState::SHIFT,
+                false
+            ));
+            assert!(!capture_page_scroll(
+                physical,
+                &logical,
+                ModifiersState::empty(),
+                true
+            ));
+        }
+        assert!(!capture_page_scroll(
+            PhysicalKey::Code(KeyCode::Numpad3),
+            &NamedKey::PageDown.into(),
+            ModifiersState::empty(),
+            false
+        ));
+        assert!(!capture_page_scroll(
+            PhysicalKey::Code(KeyCode::ArrowUp),
+            &NamedKey::PageUp.into(),
+            ModifiersState::empty(),
+            false
+        ));
+        assert!(!capture_page_scroll(
+            PhysicalKey::Code(KeyCode::Escape),
+            &NamedKey::Escape.into(),
+            ModifiersState::empty(),
+            false
+        ));
+        assert!(!capture_page_scroll(
+            PhysicalKey::Code(KeyCode::PageDown),
+            &NamedKey::F1.into(),
+            ModifiersState::empty(),
+            false
+        ));
+    }
 
     #[test]
     fn shortcuts_and_speed_keys_capture_the_function_name_shown_by_the_desktop() {

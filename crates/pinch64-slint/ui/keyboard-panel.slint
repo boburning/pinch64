@@ -154,19 +154,25 @@ export component ControlsPanel inherits FocusScope {
 }
 
 component MappingButton inherits Button {
-    min-height: 36px;
+    wrap-label: true;
+    height: self.wrapped-height;
     horizontal-stretch: 1;
     // A gamepad can activate the new row immediately. Reveal it before
     // Slint starts scrolling, so a deferred reveal cannot move it twice.
     focus-gained => { self.request-view(); }
+    // A changed status can move every row, without moving focus.
+    changed viewport => { if (self.enabled && self.has-focus) { self.request-view(); } }
 }
 
-export component KeyboardPanel inherits Rectangle {
+export component KeyboardPanel inherits FocusScope {
     in property <KeyboardView> keyboard;
     callback action(KeyboardAction, int, string);
     private property <bool> saving: keyboard.status == KeyboardStatus.saving;
     private property <bool> capturing: keyboard.capture > 0 && !root.saving;
     private property <[string]> names: Bindings.names;
+    private property <length> inset: 16px;
+    private property <length> gap: 10px;
+    private property <bool> compact: root.width < 15rem + 2 * root.inset;
     // Rows 20 and 21 are speed keys, and the rest player hotkeys. Both use
     // keys no game control can.
     private property <bool> speed-row: root.keyboard.capture > 19 && root.keyboard.capture <= 21;
@@ -179,6 +185,9 @@ export component KeyboardPanel inherits Rectangle {
         let surround = scroll.visible-height >= size + 2 * step + 4px ? step : 0px;
         scroll.reveal(position - surround, size + 2 * surround);
     }
+
+    changed capturing => { if (self.capturing) { scroll.content-y = 0px; } }
+    changed saving => { if (self.saving) { scroll.content-y = 0px; } }
 
     pure function feedback(status: KeyboardStatus) -> string {
         return !root.keyboard.readable ? @tr("Couldn’t read the keyboard settings. Using defaults. Check the profile folder before editing.")
@@ -201,19 +210,39 @@ export component KeyboardPanel inherits Rectangle {
             : @tr("Choose a control, then press a key. Used keys swap controls. Changes save immediately.");
     }
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    key-pressed(event) => {
+        // Read a long status without moving the selected mapping or ending
+        // capture. The native editor reserves only the plain page keys.
+        if (event.modifiers.control || event.modifiers.alt
+                || event.modifiers.shift || event.modifiers.meta
+                || (event.text != Key.PageUp && event.text != Key.PageDown)) { return reject; }
+        let step = max(1px, scroll.visible-height * 0.8);
+        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
+            scroll.content-y + (event.text == Key.PageUp ? step : -step)));
+        return accept;
+    }
+    Rectangle {
+        background: Theme.surface;
+        border-color: Theme.divider;
+        border-width: 1px;
+        border-radius: 12px;
+    }
 
     VerticalLayout {
-        padding: 16px;
-        spacing: 10px;
-        Text {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        padding: root.inset;
+        spacing: root.gap;
+        heading := Text {
+            width: root.width - 2 * root.inset;
+            height: self.preferred-height;
             horizontal-alignment: Theme.reading;
             text: @tr("Keyboard · Controller 1");
             wrap: word-wrap;
-            min-width: 0px;
             color: Theme.text;
             // Fixed, so that a small window keeps room for the keys.
             font-size: 20px;
@@ -221,20 +250,31 @@ export component KeyboardPanel inherits Rectangle {
             accessible-role: text;
             accessible-label: self.text;
         }
-        feedback-text := Text {
-            horizontal-alignment: Theme.reading;
-            text: root.feedback(root.keyboard.status);
-            color: Theme.secondary;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-label: self.text;
-        }
         scroll := ActionList {
+            height: max(1px, root.height - 2 * root.inset - 2 * root.gap - heading.preferred-height - footer.height);
             content-height: rows.preferred-height;
+            follow: rows.preferred-height;
             rows := VerticalLayout {
-                width: scroll.visible-width;
+                width: max(1px, scroll.visible-width - 12px);
                 spacing: 6px;
                 alignment: start;
+                // While capturing, the page keys remain navigation. Put
+                // that instruction before a prompt that may need scrolling.
+                if root.capturing && root.compact : GuideText {
+                    text: @tr("Page Up/Down scroll.");
+                    color: Theme.secondary;
+                }
+                // Instructions and results may take several lines. They
+                // scroll with the mappings instead of crowding out the footer.
+                feedback-text := Text {
+                    horizontal-alignment: Theme.reading;
+                    text: root.feedback(root.keyboard.status);
+                    color: Theme.secondary;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
                 // One-handed layouts replace every game key at once. Individual keys
                 // can change after.
                 for hand[index] in [@tr("Left-hand keys"), @tr("Right-hand keys")] : MappingButton {
@@ -267,29 +307,37 @@ export component KeyboardPanel inherits Rectangle {
                 }
             }
         }
-        FlexboxLayout {
+        footer := FlexboxLayout {
+            width: root.width - 2 * root.inset;
+            height: max(reset.wrapped-height, done.wrapped-height);
             flex-direction: Theme.row;
             flex-wrap: no-wrap;
             alignment: stretch;
-            spacing: 10px;
-            Button {
-                text: @tr("Reset all keys");
+            spacing: root.gap;
+            reset := WrappedButton {
+                width: max(1px, (footer.width - root.gap) / 2);
+                height: footer.height;
+                caption: @tr("Reset all keys");
+                // This keyboard-only panel makes “Reset all” unambiguous.
+                // Keep the full accessible name and room for the mappings.
+                short-label: root.compact ? @tr("Reset all") : "";
                 description: feedback-text.text;
                 enabled: root.keyboard.readable && !root.capturing && !root.saving;
                 private property <bool> restoring: root.saving && root.keyboard.capture == 0 && root.keyboard.layout == 0;
                 changed restoring => { if (!self.restoring && root.keyboard.showing) { self.focus(); } }
-                min-height: 36px;
                 revision: root.keyboard.key;
                 clicked => { root.action(KeyboardAction.reset, 0, root.keyboard.key); }
             }
-            Button {
+            done := WrappedButton {
+                width: max(1px, (footer.width - root.gap) / 2);
+                height: footer.height;
                 enabled: !root.saving;
-                text: root.capturing ? @tr("Cancel") : @tr("Done");
+                caption: root.capturing ? @tr("Cancel") : @tr("Done");
                 description: feedback-text.text;
-                min-height: 36px;
                 primary: true;
                 init => { self.focus(); }
-                changed text => { if (root.capturing) { self.focus(); } }
+                focus-gained => { scroll.content-y = 0px; }
+                changed caption => { if (root.capturing) { self.focus(); } }
                 revision: root.keyboard.key;
                 clicked => { root.action(KeyboardAction.back, 0, root.keyboard.key); }
             }
