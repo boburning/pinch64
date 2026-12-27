@@ -903,9 +903,74 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
     end();
     assert_eq!(open(GameOpen::Beginning), StateResult::Idle);
+    until(&|app| app.view.pending == Pending::None);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    ui.invoke_request(crate::Intent::ReopenLast);
+    until(&|app| app.row_saving.is_none());
+    assert!(ui.get_screen().reopens);
     end();
     app.borrow_mut().closing = true;
     drop(super::Desktop::finish(app));
+
+    // The next starts do as they were told.
+    let start = |asked: Option<&PathBuf>, done: &dyn Fn(&super::Desktop) -> bool| {
+        let (ui, app) = connect(&profile, false, asked.cloned());
+        let begun = std::time::Instant::now();
+        while !done(&app.borrow()) {
+            assert!(begun.elapsed().as_secs() < 60, "{:?}", ui.get_screen());
+            ui.invoke_observe(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        (ui, app)
+    };
+    let close = |app: std::rc::Rc<std::cell::RefCell<super::Desktop>>| {
+        app.borrow_mut().closing = true;
+        super::Desktop::finish(app).unwrap();
+    };
+    let mark = profile.join("reopen.lock");
+    let (_ui, app) = start(None, &|app| app.view.state_result == StateResult::Loaded);
+    assert_eq!(std::fs::metadata(&mark).unwrap().len(), 1);
+    // Another window leaves that game alone.
+    let (_other_ui, other) = start(None, &|app| !app.reopen.waits());
+    assert_eq!(other.borrow().view.pending, Pending::None);
+    assert_eq!(other.borrow().message, "");
+    close(other);
+    // The window went without a close, such as when its display failed.
+    super::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::metadata(&mark).unwrap().len(), 1);
+    std::fs::write(&mark, b"").unwrap();
+
+    // The player can close it, so it works.
+    let (ui, app) = start(None, &|app| app.view.state_result == StateResult::Loaded);
+    app.borrow_mut().closing = true;
+    while app.borrow().view.phase != Phase::Home || app.borrow().view.pending != Pending::None {
+        ui.invoke_observe(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::metadata(&mark).unwrap().len(), 0);
+    close(app);
+
+    // A process that stopped leaves this.
+    std::fs::write(&mark, b"1").unwrap();
+    let (_ui, app) = start(None, &|app| !app.reopen.waits());
+    assert_eq!(app.borrow().view.pending, Pending::None);
+    assert!(app.borrow().message.contains("didn’t open a.z64"));
+    close(app);
+    std::fs::write(&mark, b"").unwrap();
+
+    // A game that was asked for comes first.
+    let other = folder.path().join("b.z64");
+    std::fs::copy(&game, &other).unwrap();
+    let (ui, app) = start(Some(&other), &|app| app.view.phase != Phase::Home);
+    assert_eq!(ui.get_game_name(), "b.z64");
+    close(app);
+
+    // Now that one is the last game. Gone, it leaves Home as it is.
+    std::fs::remove_file(&other).unwrap();
+    let (_ui, app) = start(None, &|app| !app.reopen.waits());
+    assert_eq!(app.borrow().view.pending, Pending::None);
+    close(app);
 }
 
 #[test]

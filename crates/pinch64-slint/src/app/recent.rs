@@ -213,6 +213,25 @@ impl Recents {
             .map(|played| (game.clone(), played))
     }
 
+    /// Whether it isn't known yet if the latest game is there and can go on.
+    pub(super) fn looking_at_last(&self) -> bool {
+        let last = self.games().first();
+        let looking = |file| {
+            self.checks
+                .waiting
+                .iter()
+                .any(|(waiting, _)| waiting == file)
+        };
+        last.is_some_and(|game| self.going_on_look.is_some() || files(game).any(looking))
+    }
+
+    /// The latest game, if it is there and offers to go on.
+    pub(super) fn last_left_off(&self) -> Option<Played> {
+        let (game, _) = self.left_off(0)?;
+        let there = files(&game).all(|file| !self.missing.iter().any(|missing| missing == file));
+        there.then_some(game)
+    }
+
     /// The missing games that can be told by their content. A newer look
     /// under way can still find one where it was.
     fn gone(&self) -> impl Iterator<Item = (&Played, &[u8; 32])> {

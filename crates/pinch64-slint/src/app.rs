@@ -48,6 +48,7 @@ mod question;
 mod quick;
 mod recent;
 mod recovery;
+mod reopen;
 mod room;
 mod setup;
 mod shot;
@@ -116,6 +117,7 @@ pub struct Desktop {
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
     launch_readable: bool,
+    reopen: reopen::Reopen,
     /// Display settings could be read, so they can be edited.
     display_readable: bool,
     /// The pause menu row whose setting is being saved.
@@ -244,6 +246,20 @@ fn shown_picture(
     StatePicture::new(picture.width(), picture.height(), rgba)
 }
 
+/// Whether the player presses something.
+fn acts(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } => event.state == ElementState::Pressed && !is_synthetic,
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::Touch(_) => true,
+        _ => false,
+    }
+}
+
 impl Desktop {
     /// Join the worker. True when a game launched with
     /// `--exit-after-game` did not run cleanly.
@@ -284,6 +300,12 @@ impl Desktop {
         let library = library::Library::load(&launch.profile, wakeup(ui.as_weak()));
         let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
         let open_with = open_with::OpenWith::new(&launch.profile, launch.portable);
+        let reopen = if player.launch_settings().reopen {
+            // A game that was asked for comes first.
+            reopen::Reopen::start(&launch.profile, launch.game.is_none())
+        } else {
+            reopen::Reopen::default()
+        };
         let profile = recovery::display(&launch.profile);
         // The player must not learn it from the first save that is lost.
         let unwritable =
@@ -318,6 +340,7 @@ impl Desktop {
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
             launch_readable: settings.launch,
+            reopen,
             display_readable: settings.display,
             row_saving: None,
             quick: None,
@@ -372,6 +395,7 @@ impl Desktop {
                 let (phase, pending, commands) = {
                     let mut desktop = state.borrow_mut();
                     desktop.observe(&ui, devices);
+                    desktop.reopen_last(&ui);
                     (
                         desktop.view.phase,
                         desktop.view.pending,
@@ -809,6 +833,9 @@ impl Desktop {
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         self.pointer_event(ui, event);
+        if acts(event) {
+            self.reopen.give_up();
+        }
         if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
             self.ensure_timer(ui);
         }
@@ -1056,6 +1083,14 @@ impl Desktop {
             Intent::ResumeGames if self.launch_readable && self.row_saving.is_none() => {
                 let next = self.player.launch_settings().toggle_resume();
                 let accepted = self.player.change_launch(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
+            Intent::ReopenLast if self.launch_readable && self.row_saving.is_none() => {
+                let next = self.player.launch_settings().toggle_reopen();
+                let accepted = self.player.change_launch(&self.profile, next);
+                if accepted && next.reopen {
+                    self.reopen.turn_on(&self.profile);
+                }
                 self.save_row(intent, accepted)
             }
             Intent::PictureScope
@@ -1460,6 +1495,10 @@ impl Desktop {
         {
             ui.window().set_fullscreen(true);
         }
+        self.reopen.observe(&self.view);
+        if !self.view.menu_commands.is_empty() {
+            self.reopen.give_up();
+        }
         self.follow_going_on();
         self.advance_quick(ui);
         self.follow_focus();
@@ -1680,7 +1719,8 @@ impl Desktop {
                 .is_some_and(|cheats| !cheats.list.cheats().is_empty()),
             speed_editable: self.speed_readable && self.row_saving.is_none(),
             resumes: self.player.launch_settings().resume,
-            resumes_editable: self.launch_readable && self.row_saving.is_none(),
+            reopens: self.player.launch_settings().reopen,
+            launch_editable: self.launch_readable && self.row_saving.is_none(),
             picture_scope: match view.own_display {
                 Some(true) => PictureScope::ThisGame,
                 Some(false) => PictureScope::EveryGame,

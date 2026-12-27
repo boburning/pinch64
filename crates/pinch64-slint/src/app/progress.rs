@@ -370,6 +370,7 @@ impl Progress {
             | Intent::Speed
             | Intent::Background
             | Intent::ResumeGames
+            | Intent::ReopenLast
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
@@ -381,6 +382,7 @@ impl Progress {
             | Intent::Speed
             | Intent::Background
             | Intent::ResumeGames
+            | Intent::ReopenLast
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -632,6 +634,7 @@ mod tests {
             Intent::Speed,
             Intent::Background,
             Intent::ResumeGames,
+            Intent::ReopenLast,
         ] {
             let progress = Progress {
                 focus: intent,

@@ -2096,27 +2096,62 @@ fn repeated_setting_changes_stay_on_their_row() {
     show(Page::None, Intent::Speed);
     keystroke(&ui, Key::Tab);
     keystroke(&ui, Key::Tab);
-    for (resumes, resumes_editable, label) in [
-        (false, true, "When a game opens · Start from the beginning"),
+    for (resumes, reopens, launch_editable, intent, label) in [
+        (
+            false,
+            true,
+            true,
+            Intent::ResumeGames,
+            "When a game opens · Start from the beginning",
+        ),
         (
             true,
+            false,
             true,
+            Intent::ResumeGames,
             "When a game opens · Continue where you left off",
         ),
-        (false, false, "When a game opens · Start from the beginning"),
+        (
+            false,
+            false,
+            false,
+            Intent::ResumeGames,
+            "When a game opens · Start from the beginning",
+        ),
+        (
+            true,
+            false,
+            true,
+            Intent::ReopenLast,
+            "When Pinch64 starts · Show Home",
+        ),
+        (
+            false,
+            true,
+            true,
+            Intent::ReopenLast,
+            "When Pinch64 starts · Continue in your last game",
+        ),
+        (
+            false,
+            false,
+            false,
+            Intent::ReopenLast,
+            "When Pinch64 starts · Show Home",
+        ),
     ] {
         ui.set_screen(Screen {
             resumes,
-            resumes_editable,
+            reopens,
+            launch_editable,
             ..paused.clone()
         });
         draw(&ui);
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         let row = row.unwrap();
-        assert_eq!(row.accessible_enabled(), Some(resumes_editable));
+        assert_eq!(row.accessible_enabled(), Some(launch_editable));
         row.invoke_accessible_default_action();
-        let expected = [Intent::ResumeGames];
-        assert_eq!(requests.take(), expected[..usize::from(resumes_editable)]);
+        assert_eq!(requests.take(), [intent][..usize::from(launch_editable)]);
     }
     show(Page::Picture, Intent::PictureScope);
     // Without a readable shared file a game can still get its own settings.
