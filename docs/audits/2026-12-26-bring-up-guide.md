@@ -54,6 +54,11 @@ cost is logged and its raw outputs are kept.
 
 - One session is never both scorer and map builder. The map builder has no
   access to the scorer's private records.
+- These separation rules are phase A's. Catalogue bring-up keeps the route
+  comparison against the exact machine and drops this isolation, as the
+  [implementation plan](../IMPLEMENTATION_PLAN.md) records. A share measured
+  on a route the map builder has seen is then not independent evidence. The
+  rule that a route never changes to make the base runtime pass still holds.
 - The map builder hands over a **recipe**, not a file to trust: commit,
   Python version, commands, options and digests.
 - ROM bytes, maps, routes, signatures, pictures, reports, saves, states,
@@ -62,9 +67,9 @@ cost is logged and its raw outputs are kept.
   [private-input rules](../../tools/bench/README.md#private-test-inputs).
 - A frozen file is not edited. A correction is a new dated file that names
   the one it replaces and says what was wrong.
-- A route never changes to make the base runtime pass, only if a check on
-  the exact machine alone shows that it is weak. So choose robust marks up
-  front. A missed mark on the base runtime is recorded, not repaired.
+- A route never changes to make the base runtime pass. It changes only if a
+  check on the exact machine alone shows that it is weak. So choose robust
+  marks up front. A missed mark on the base runtime is recorded, not repaired.
 
 **Hand-over.** A recipe is only as good as its text. Every hand-over has all
 of these:
@@ -99,7 +104,9 @@ of these:
   catalogue games after it, cost is judged by the
   [December 27 scope](../DECISIONS.md#december-27-catalogue-scope): the median
   of the last ten games against the first ten, reported with the order and
-  basis of choice and each game's route depth.
+  basis of choice and each game's route depth. Phase A's games, which start
+  the count, were brought up with isolated roles. Say which games in the
+  comparison were not.
 - Shared tool work is logged apart, as the gate says. A change to this guide
   is shared tool work. Note which game prompted it.
 - Making an answer key and the scoring runs are logged apart too, per game,
@@ -138,6 +145,10 @@ cargo build --locked --release -p pinch64-headless --features rdp              #
 cargo build --locked --release -p pinch64-headless --features rdp,native-rsp,hybrid   # $BASE
 ```
 
+- Build `$BASE` from the round's commit on the research branch. On `main`,
+  `--features hybrid` adds only a separate `pinch64-hybrid` command that
+  compiles native plans; its `pinch64` ignores the `PINCH64_HYBRID*`
+  variables.
 - For A2 and A3, build both from **one commit**, the one that is scored. Copy
   each binary out before the next build.
   Follow [build output cleanup](../DEVELOPMENT.md#build-output-cleanup).
@@ -152,7 +163,9 @@ cargo build --locked --release -p pinch64-headless --features rdp,native-rsp,hyb
   `PINCH64_HYBRID=rsp PINCH64_HYBRID_COMPILER=cranelift`. Without the
   `hybrid` feature these do nothing, so check that the base run's final state
   digest differs from the exact run's.
-- Work from a scratch directory, with disposable copies of every save.
+- Run the tool commands from the root of the named checkout. Bare file names
+  such as `MAP.toml` stand for files in `$WORK`: give their full paths. Use
+  disposable copies of every save.
 
 Boot check, a few hundred requests:
 
@@ -273,11 +286,12 @@ water, another area, a talk. Freeze with it an event list, a `coverage.route`
 its first play input. Two exact runs and `coverage.route` must end in one
 state digest.
 
-**Base calibration.** After the checks, one run of the route on `$BASE` may be
-compared with check 1. Record the result, also a miss. Change a mark only if a
-run on the exact machine alone shows that it is weak. A mark chosen by looking
-at base pictures is chosen to pass: it is not independent evidence, and the
-route that was not changed is the one judged.
+**Base calibration.** After the checks and before the freeze, one run of the
+route on `$BASE` may be compared with check 1. Record the result, also a miss.
+Change a mark only if a run on the exact machine alone shows that it is weak.
+Never choose or tune a mark from base pictures: it would be chosen to pass and
+is not independent evidence. If a mark was changed that way, the unchanged
+route is the one judged.
 
 Done: all checks pass, files and digests are frozen.
 Record: commit, commands, digests, actions with tolerances, cost.
@@ -323,8 +337,8 @@ Find a slowed span:
 - Look first in play on the scoring route. A route is usually calm, and
   loads and menus do not count.
 - Then run with no input through a long attract sequence. A save with
-  scripted input is another source.
-  A saved state is not: another build refuses it.
+  scripted input is another source. A saved state is not: another build
+  refuses it.
 - Floors on the exact machine: at least 3 guest seconds, at least 9 in 10
   flips to a different picture, at least 15% under the steady rate.
 - The base runtime at defaults must also be at least 15% under.
@@ -472,8 +486,10 @@ python3 -I tools/bench/derived_image.py --out $WORK/DERIVED.z64 $IMAGE \
 - Expect a summary of counts, with `own_records` near 100%. That is not the
   score: the scorer measures on runs the builder never saw.
 
-**Holdout.** Run one exploration again with another seed and keep it out of the
-map. `map_share.py` takes `RECORD MAP IMAGE`, one record a call. Loop and sum:
+**Holdout.** Run one exploration again with another seed and
+`--work $WORK/h`, and keep its records out of the map. For a map over a
+derived image, give `map_share.py` `--derived-image`, that map and that image,
+here and under Judging reach. `map_share.py` takes `RECORD MAP IMAGE`, one record a call. Loop and sum:
 
 ```sh
 for r in $WORK/h/nodes/*/retire.json; do
@@ -530,7 +546,7 @@ minus the `play` request, minus 1). One more and the reader refuses.
 
 The [save check](../../tools/bench/README.md#check-a-save-made-in-play):
 
-1. Base run of the route with `--render --format json --fields N` and
+1. Base run with `--route route.route --render --format json --fields N` and
    `--route-script-out play.script` gives
    `play.json`. Use `--no-vi-gamma-dither` on all five runs if the game
    dithers.
@@ -538,7 +554,8 @@ The [save check](../../tools/bench/README.md#check-a-save-made-in-play):
    actions that bracket the save: `--fields` is each action's `request` plus
    1, and each has its own `--save-out`. They give `before.json` and
    `after.json` and the two saves that step 3 boots.
-3. Exact cold boots of `return.route` (one mark, no wait) with each save,
+3. Exact cold boots with `--route return.route` (one mark, no wait) and
+   `--save` with each save,
    `--render --format json --fields N` and `--input-digest` give `control.json` and `reload.json`. The control is
    **meant** to exit 1 with `mark_missed`. The reload exits 0.
 
@@ -550,6 +567,12 @@ python3 -I tools/bench/route_save.py [--pak 1] --start A --end B --resume MARK \
 A Controller Pak game uses `--controller-pak` and `--pak-out 1=FILE` in place
 of `--save` and `--save-out`, starting from a formatted card
 (`formatted_pak()` in `tools/bench/survey.py`).
+
+The save check on the compiled build is not a gate, but run it too: the same
+five runs, with the `$BASE` runs of steps 1 and 2 under `PINCH64_HYBRID=native`,
+`PINCH64_HYBRID_FUNCTIONS=$WORK/trial/functions` and
+`PINCH64_HYBRID_COMPILER=cranelift`, after the trial has made that directory.
+The second round did this for some games only.
 
 Then the trial, from a checkout of the research branch:
 
@@ -736,9 +759,6 @@ the clause open unless the owner accepts it.
 Done: each gate has a verdict and a saved report.
 Record: tool commit, commands, verdicts. Publish unnamed counts only.
 
-Run the save check on the compiled build too, not only on the base runtime.
-The second round did this for some games only.
-
 ### 4.7 Cost log and recompute
 
 Close the game's clock and add its lines. **Keep every raw output** until the
@@ -758,8 +778,9 @@ particular:
 - that every summary sentence holds under every way of counting, above all
   the fifth game against the first;
 - which claims cannot be checked from what was kept;
-- that no route, mark or tolerance changed after a base or kit run, and what
-  the verdict is under the unchanged one.
+- that every route, mark or tolerance changed after a base or kit run rests
+  on an exact-machine check alone, and otherwise what the verdict is under
+  the unchanged one.
 
 Then record the outcome row. Corrections are added, not written over.
 

@@ -1089,13 +1089,14 @@ one game at a time. The player, its defaults and its timing still do not change.
 
 1. [#2128](https://github.com/boburning/pinch64/issues/2128) first: where a
    native build's time goes. No trial has shown a reliable CPU saving. Its
-   answer sets what catalogue games are chosen for.
+   answer informs what the catalogue is for. Within that, games are still
+   chosen by how cheaply they can be brought up.
 2. [#2127](https://github.com/boburning/pinch64/issues/2127): land the runtime
    in `main` with a trial in CI on a public test cartridge, before more
    catalogue games are brought up.
 3. Then grow the catalogue one game at a time.
 
-Four design points are settled alongside, each on its own issue: a named and
+Four design points are to be settled alongside, each on its own issue: a named and
 versioned timing profile ([#2230](https://github.com/boburning/pinch64/issues/2230)),
 one source of instruction behaviour across engines
 ([#2231](https://github.com/boburning/pinch64/issues/2231)), interpreter
