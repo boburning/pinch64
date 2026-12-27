@@ -28,16 +28,17 @@ const COPY: Row = (320, 13);
 
 /// What a line with pixels costs a triangle over [`ROWS`] when it uses depth
 /// or reads a 16-bit image, in sixteenths of a tick. Indexed by
-/// `[two-cycle][depth][image read]`. The rectangles behind `ROWS` lie on top
-/// of each other, which costs the console less.
+/// `[two-cycle][no depth, compare alone, update][image read]`. The rectangles
+/// behind `ROWS` lie on top of each other, which costs the console less.
 ///
 /// Whole RCP clocks (24 sixteenths), chosen for N64Research ac4def44's game
 /// triangles in their own lists (task_timing v89 two-cycle, v107 one-cycle)
-/// and its strips (v107). The smallest game triangles leave no room for a
-/// fixed cost beside it. 32-bit color was not measured.
-const TRIANGLE_LINE: [[[u64; 2]; 2]; 2] = [
-    [[0, 12 * 24], [12 * 24, 6 * 24]],
-    [[0, 12 * 24], [6 * 24, 4 * 24]],
+/// and its strips (v107), and for parts of game lists (v51). The smallest
+/// game triangles leave no room for a fixed cost beside it. 32-bit color was
+/// not measured, nor what the kind of depth access changes in one cycle.
+const TRIANGLE_LINE: [[[u64; 2]; 3]; 2] = [
+    [[0, 12 * 24], [12 * 24, 6 * 24], [12 * 24, 6 * 24]],
+    [[0, 12 * 24], [8 * 24, 0], [8 * 24, 8 * 24]],
 ];
 
 /// Time after issue for a triangle or rectangle. `edges` holds a triangle's
@@ -64,6 +65,11 @@ pub(super) fn extra_ticks(
         return (rows * cost.0 + pixels * cost.1 + 8) / 16;
     }
     let line = if cycle < 2 && wide == 0 {
+        let depth = match modes[1] >> 4 & 3 {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        };
         TRIANGLE_LINE[cycle][depth][read]
     } else {
         0
@@ -118,9 +124,9 @@ fn rectangle([far, near]: [u32; 2], inclusive: bool, clip: &Clip) -> (u64, u64) 
     (rows, rows * width as u64)
 }
 
-/// The same for a triangle, and how many of its rows have pixels. Its edges
-/// are taken at the middle of each line, or at the nearest quarter line that
-/// a partial first or last line covers.
+/// The same for a triangle, and how many of its rows have pixels. The RDP
+/// walks the edges on every quarter line and draws from the leftmost to the
+/// rightmost place they reach in a line.
 /// XH and XM hold at the top of YH's line, XL at YM (Commands rev. 5947).
 fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64, u64) {
     // Signed fields: 14-bit lines in quarters, 28-bit columns with 16
@@ -142,23 +148,30 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64, u64) {
         return total;
     }
     for row in clip.rows(high >> 2, (low + 3) >> 2) {
-        let y = (row * 4 + 2).clamp(high, low - 1);
-        let major = at(edges[2], top, y);
-        let minor = if y < middle {
-            at(edges[3], top, y)
-        } else {
-            at(edges[1], middle, y)
-        };
-        let (left, right) = if edges[0][0] & 1 << 23 != 0 {
-            (major, minor)
-        } else {
-            (minor, major)
-        };
-        // Accu64 101949ce ZWE1: a line whose edges coincide still takes the
-        // cost of a line. Edges that cross, or leave the scissor, were not
-        // measured and take none. As in paraLLEl-RDP, edges compare in
-        // whole quarter pixels and the scissor's left limit is inclusive.
-        if left >> 14 <= right >> 14 && right >= bounds[0] && left < bounds[1] {
+        let mut span: Option<[i64; 2]> = None;
+        for y in (row * 4).max(high)..(row * 4 + 4).min(low) {
+            let major = at(edges[2], top, y);
+            let minor = if y < middle {
+                at(edges[3], top, y)
+            } else {
+                at(edges[1], middle, y)
+            };
+            let (left, right) = if edges[0][0] & 1 << 23 != 0 {
+                (major, minor)
+            } else {
+                (minor, major)
+            };
+            // Accu64 101949ce ZWE1: a line whose edges coincide still takes
+            // the cost of a line. Edges that cross, or leave the scissor,
+            // were not measured and take none. As in paraLLEl-RDP, edges
+            // compare in whole quarter pixels and the scissor's left limit
+            // is inclusive.
+            if left >> 14 <= right >> 14 && right >= bounds[0] && left < bounds[1] {
+                let [first, last] = span.unwrap_or([left, right]);
+                span = Some([first.min(left), last.max(right)]);
+            }
+        }
+        if let Some([left, right]) = span {
             let width = right.min(bounds[1]) - left.max(bounds[0]);
             let pixels = ((width + 0x8000) >> 16).max(0) as u64;
             total.0 += 1;
@@ -321,6 +334,51 @@ mod tests {
                 let ticks = extra_ticks(&upright(rows, width, 0), RGBA16, modes, SCREEN);
                 within(ticks, clocks * 3 / 2, 18);
             }
+        }
+    }
+
+    /// Both edges of [`upright`] moved by `slope` pixels a line.
+    fn sheared(rows: u32, width: u32, slope: u32) -> [[u32; 2]; 4] {
+        let mut edges = upright(rows, width, slope);
+        edges[2][1] = slope << 16;
+        edges
+    }
+
+    #[test]
+    fn a_slanted_line_reaches_as_far_as_its_quarter_lines() {
+        // Eight pixels a line are six between the first and last quarter.
+        let modes = [OPAQUE[0] | 1 << 20, 0x70];
+        let cost = |edges| extra_ticks(&edges, RGBA16, modes, SCREEN);
+        for width in [4, 13, 32, 64] {
+            assert_eq!(cost(sheared(8, width, 8)), cost(upright(8, width + 6, 0)));
+        }
+        // N64Research rdp_timing v36, `bar_shear8` less `bar_base`: RCP
+        // clocks a triangle of that shape, 4 and 13 pixels wide.
+        for (width, clocks) in [(4, 843.7 - 708.9), (13, 1_057.7 - 932.7)] {
+            let added = cost(sheared(8, width, 8)) - cost(upright(8, width, 0));
+            let measured = clocks * 1.5;
+            assert!((added as f64 / measured - 1.0).abs() < 0.3, "{added}");
+        }
+    }
+
+    #[test]
+    fn runs_of_game_triangles_are_near_the_console_for_each_depth_access() {
+        // N64Research rdp_timing v51: a game's two-cycle triangles, 24 to 75
+        // from one place of its list, less the list with No_Ops in place of
+        // all its triangles, whose 2.67 clocks are added back. RCP clocks a
+        // triangle, and the means of its lines and pixels a line.
+        for (other, rows, width, clocks) in [
+            (0x70, 22, 9, 2_285),
+            (0x70, 13, 3, 1_098),
+            (0x70, 11, 5, 960),
+            (0x30, 4, 2, 230),
+            (0x30, 5, 2, 291),
+            (0x50, 6, 2, 362),
+            (0x50, 5, 2, 298),
+        ] {
+            let modes = [OPAQUE[0] | 1 << 20, other];
+            let ticks = extra_ticks(&upright(rows, width, 0), RGBA16, modes, SCREEN);
+            within(ticks, clocks * 3 / 2, 11);
         }
     }
 
@@ -490,8 +548,10 @@ mod tests {
         assert_eq!(crossed(1), crossed(0));
         assert_eq!(crossed(0x4000), 0);
         // With the direction bit reversed no span is open.
+        // The edges start a pixel apart, as a line where they meet has a cost.
         let mut closed = left_major;
         closed[0][0] ^= 1 << 23;
+        closed[3][0] += 1 << 16;
         assert_eq!(cost(closed), 0);
     }
 
