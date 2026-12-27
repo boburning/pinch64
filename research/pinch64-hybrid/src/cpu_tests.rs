@@ -5,8 +5,11 @@
 
 use pinch64_hybrid::{Access, Burst, Exit, Interpreter, Page, Report};
 
+mod timing;
+
 const START: u64 = 0xffff_ffff_8000_0000;
 const BYTES: usize = 0x41000; // Full first bitmap word and one more page.
+const M0: &[u8] = include_bytes!("../../../cases/m0-integer-seed/program.bin");
 
 fn direct(va: u32) -> Option<Page> {
     (va >> 30 == 2).then_some(Page {
@@ -577,15 +580,13 @@ fn m0_matches_the_reference_after_every_word_and_as_one_burst() {
 
     // Authored words and independently documented expectations from
     // cases/m0-integer-seed. Compare architecture, not the two clocks.
-    let program = include_bytes!("../../../cases/m0-integer-seed/program.bin");
     let entry = 0xffff_ffff_a000_1000;
     for single in [true, false] {
         let mut reference =
-            Machine::load_test_program(PhysicalAddress(0x1000), VirtualAddress(entry), program)
-                .unwrap();
+            Machine::load_test_program(PhysicalAddress(0x1000), VirtualAddress(entry), M0).unwrap();
         ordinary(|cpu, b| {
             b.pc = entry;
-            b.ram[0x1000..0x1000 + program.len()].copy_from_slice(program);
+            b.ram[0x1000..0x1000 + M0.len()].copy_from_slice(M0);
             b.single = single;
             b.budget = 1000;
             let count = if single { 1 } else { 69 };

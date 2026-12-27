@@ -11,6 +11,7 @@ compile_error!("the research interpreters require Linux x86-64");
 #[allow(unsafe_code)]
 mod ffi;
 pub mod rsp;
+pub mod timing;
 
 const PAGE: usize = 4096;
 const REFUSE: u32 = 1 | 2;
