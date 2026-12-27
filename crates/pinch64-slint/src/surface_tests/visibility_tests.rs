@@ -1397,7 +1397,7 @@ fn a_dated_slot_and_result_keep_the_focused_action_in_sight() {
         }
         page.status = PointStatus::CapturedUnkept;
         page.unkept = true;
-        ui.set_progress(page);
+        ui.set_progress(page.clone());
         draw(&ui);
         assert!(shown(canceled));
         assert_eq!(
@@ -1408,9 +1408,36 @@ fn a_dated_slot_and_result_keep_the_focused_action_in_sight() {
                 "State saved until you end the game. It couldn’t be written to the profile folder."
             )
         );
+        within_scroll(
+            &ui,
+            "SessionPanel",
+            "State slot 2 of 5 · Saved 2026-12-22 17:05, only until you end the game",
+        );
         within_scroll(&ui, "SessionPanel", "Replace state…");
         tap_key(&ui, Key::Return);
         assert_eq!(requested.take(), Some(Intent::Capture));
+        // The slot label shortens when a deliberate retry can be written.
+        // Keep its date with the result even as content above it vanishes.
+        page.replacement_canceled = false;
+        page.question = Question::Replace;
+        ui.set_progress(page.clone());
+        draw(&ui);
+        page.question = Question::None;
+        page.status = PointStatus::Capturing;
+        ui.set_progress(page.clone());
+        draw(&ui);
+        page.status = PointStatus::Captured;
+        page.unkept = false;
+        page.saved = "2026-12-22 17:06".into();
+        ui.set_progress(page);
+        draw(&ui);
+        within_scroll(
+            &ui,
+            "SessionPanel",
+            "State slot 2 of 5 · Saved 2026-12-22 17:06",
+        );
+        within_scroll(&ui, "SessionPanel", "Replace state…");
+        assert!(shown("State saved.") && !shown(canceled));
         ui.set_progress(ProgressView::default());
         draw(&ui);
     }

@@ -768,7 +768,7 @@ impl Desktop {
         // The menu has this line itself.
         let players = &self.rooms.view.players;
         if open {
-            self.notice.take_if(|notice| &notice.text == players);
+            self.notice.take_if(|notice| notice.text == players);
         }
         self.rooms.pauses = self.view.room.as_ref().map_or(0, |room| room.pauses);
         self.menu.invalidate();

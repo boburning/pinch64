@@ -569,8 +569,8 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     request(intent) => { root.request(intent); }
                 }
-                if !root.asking && root.progress.showing : VerticalLayout {
-                    spacing: 8px;
+                if !root.asking && root.progress.showing : current-slot := VerticalLayout {
+                    spacing: root.save-feedback != "" ? 4px : 8px;
                     MenuButton {
                         caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
                         enabled: root.paused;
@@ -580,7 +580,7 @@ export component SessionPanel inherits FocusScope {
                         clicked => { root.request(Intent.state-slot); }
                     }
                     save := VerticalLayout {
-                        spacing: 8px;
+                        spacing: 4px;
                         if root.save-feedback != "" : Explanation {
                             text: root.save-feedback;
                             color: Theme.text;
@@ -591,10 +591,13 @@ export component SessionPanel inherits FocusScope {
                             enabled: root.paused;
                             preferred: root.progress.focus == Intent.capture;
                             viewport: scroll.bounds;
-                            // Include the result and stop the smooth focus scroll
-                            // before it can carry the action past the viewport.
+                            // A successful retry can shorten the slot label
+                            // and remove a warning. Keep the whole group in
+                            // sight when it fits, then favor result and action.
                             reveal(position, size) => {
-                                if (save.height <= scroll.visible-height) {
+                                if (current-slot.height <= scroll.visible-height) {
+                                    current-slot.ensure-visible(ScrollBehavior.instant);
+                                } else if (save.height <= scroll.visible-height) {
                                     save.ensure-visible(ScrollBehavior.instant);
                                 } else {
                                     scroll.reveal(position, size);
@@ -603,14 +606,14 @@ export component SessionPanel inherits FocusScope {
                             clicked => { root.request(Intent.capture); }
                         }
                     }
-                    MenuButton {
-                        caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
-                        enabled: root.can-load;
-                        preferred: root.progress.focus == Intent.load;
-                        viewport: scroll.bounds;
-                        reveal(position, size) => { scroll.reveal(position, size); }
-                        clicked => { root.request(Intent.load); }
-                    }
+                }
+                if !root.asking && root.progress.showing : MenuButton {
+                    caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
+                    enabled: root.can-load;
+                    preferred: root.progress.focus == Intent.load;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.load); }
                 }
                 if !root.asking && root.progress.showing && root.progress.undo : MenuButton {
                     caption: root.progress.redo ? @tr("Redo load state") : @tr("Undo load state");
