@@ -62,6 +62,38 @@ class ParseTree(unittest.TestCase):
             ],
         )
 
+    def test_only_reviewed_path_dependencies_survive_a_source_move(self):
+        def metadata(source, *packages):
+            data = {"workspace_members": ["core"], "packages": packages}
+            with patch.object(package_inputs, "run", return_value=json.dumps(data)):
+                return package_inputs.metadata(source, {})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for source in (root / "checkout", root / "rebuilt" / "src"):
+                def local(name, path, id_="external"):
+                    return {"name": name, "version": "0.1.0", "id": id_, "source": None,
+                            "manifest_path": str(source / path / "Cargo.toml")}
+
+                core = local("pinch64-core", "crates/pinch64-core", "core")
+                hybrid = local("pinch64-hybrid", "research/pinch64-hybrid")
+                machine = local("pinch64-hybrid-machine", "research/pinch64-hybrid/machine")
+                zbus = dict(local("zbus", "third_party/zbus-5.19.0"), version="5.19.0", license="MIT")
+                packages = metadata(source, core, hybrid, machine, zbus)
+                self.assertEqual(packages, [core, hybrid, machine, zbus])
+                for invalid in (
+                    dict(zbus, version="5.19.1"), dict(zbus, license="Apache-2.0"),
+                    dict(zbus, manifest_path=str(root / "third_party/zbus-5.19.0/Cargo.toml")),
+                    local("unknown", "third_party/unknown"), dict(core, id="nonmember"),
+                    local("pinch64-core", "vendor/pinch64-core", "core"),
+                ):
+                    with self.subTest(package=invalid), self.assertRaises(libretro.Failure):
+                        metadata(source, invalid)
+                with self.assertRaisesRegex(libretro.Failure, "multiple sources"):
+                    package_inputs.parse_tree(
+                        "zbus v5.19.0|MIT", [zbus, dict(zbus, source="registry+example")]
+                    )
+
 
 class SharedTexts(unittest.TestCase):
     def test_borrows_the_named_crates_texts(self):
@@ -294,6 +326,7 @@ class SourceArchive(unittest.TestCase):
 
     def test_offline_build_instructions_cover_both_binaries(self):
         source = self.entries({"Cargo.lock": b"lock"})["SOURCE.md"][1].decode()
+        self.assertIn("third_party/zbus-5.19.0/", source)
         self.assertIn("cargo build --offline --locked --release -p pinch64-libretro", source)
         self.assertIn(
             "cargo build --frozen --release -p pinch64-slint --no-default-features "
@@ -334,6 +367,22 @@ class Sbom(unittest.TestCase):
             'checksum = "abc"\n\n[[package]]\nname = "pinch64-core"\nversion = "0.1.0"\n'
         )
         self.assertEqual(package_inputs.lock_checksums(lock), {("log", "0.4.29"): "abc"})
+
+    def test_patch_hash_uses_relative_source_paths_and_contents(self):
+        expected = hashlib.sha256(
+            b"LICENSE\0" + hashlib.sha256(b"notice").digest()
+            + b"src/lib.rs\0" + hashlib.sha256(b"patched").digest()
+        ).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            for root in (Path(tmp) / "checkout", Path(tmp) / "archive/src"):
+                directory = root / "third_party/zbus-5.19.0"
+                (directory / "src").mkdir(parents=True)
+                code = directory / "src/lib.rs"
+                code.write_bytes(b"patched")
+                (directory / "LICENSE").write_bytes(b"notice")
+                self.assertEqual(package_inputs.source_tree_sha256(directory), expected)
+                code.write_bytes(b"upstream")
+                self.assertNotEqual(package_inputs.source_tree_sha256(directory), expected)
 
     def test_lists_linked_crates_natives_and_std_but_not_workspace_crates(self):
         bom = self.bom()

@@ -152,6 +152,8 @@ jobs:
           cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --format pretty --color never \
             | tee "$RUNNER_TEMP/slint-tests"
           grep -Fx 'test surface_tests::desktop_controls_on_the_semantic_backend ... ok' "$RUNNER_TEMP/slint-tests"
+          grep -Fx 'test dbus_tests::desktop_replies_keep_their_serial_across_extension_fields ... ok' "$RUNNER_TEMP/slint-tests"
+          grep -Fx 'test dbus_tests::reserved_and_mistyped_fields_still_fail_validation ... ok' "$RUNNER_TEMP/slint-tests"
       - name: Check X11 file drops and screen wake on an abstract socket
         if: env.CANDIDATE != 'true'
         shell: bash
