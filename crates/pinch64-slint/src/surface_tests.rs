@@ -3405,7 +3405,7 @@ fn desktop_controls_on_the_semantic_backend() {
     saving.status = PointStatus::SaveUndone;
     ui.set_progress(saving.clone());
     assert!(shown(
-        "Slot 2 has its earlier state again. Choose Load state to go there."
+        "Slot 2 has its earlier state again. Your game didn’t change."
     ));
     requested.set(Intent::Quit);
     button(&ui, "Redo save state").invoke_accessible_default_action();

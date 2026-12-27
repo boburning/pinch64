@@ -289,7 +289,7 @@ games can't have one. Pinch64 downloads and includes no game pictures.
 A game without a picture of its own shows **Where you left off** there: the
 game as the window showed it at the last ending that Pinch64 kept for
 **Continue where you left off**. [Manage progress](#manage-progress) says which
-endings those are. The picture can stay when an update or newer saves prevent
+endings those are. The picture can stay when an update or changed saves prevent
 continuing. Your own picture takes its place, and removing that one brings it
 back. A game opened with a cheat file or a patch leaves no picture here, only
 on Home.
@@ -1303,7 +1303,7 @@ If the game has already run for a minute, even a short visit can replace
 the point when you quit.
 
 **Continue where you left off** appears only when the point can load. An update
-that changes what a state holds, newer saves or different Paks or cards can
+that changes what a state holds, changed saves or different Paks or cards can
 prevent this. If the only change is a Rumble Pak or Controller Pak where
 controller 1 had none, it still appears, also as **Continue** on Home, and the
 player asks you to [remove the Pak](#change-a-pak-during-play) first. Put the
@@ -1319,8 +1319,8 @@ file or the command line, also with a patch or cheats. **Open paused…**, **Ope
 buffered…** and games with another player always start as before.
 
 - A game that has no such point plays from its beginning.
-- If the point can't be used, such as when your save is newer, the game waits at
-  its beginning and the pause menu says why. **Resume** plays from your save.
+- If the point can't be used, such as when your save has changed, the game waits
+  at its beginning and the pause menu says why. **Resume** plays from your save.
 - On Home, the button beside a recent game then says **Start over**, which plays
   it from its beginning with your save. **Restart game…** in **Game progress…**
   does the same for an open game.
@@ -1367,8 +1367,9 @@ if you have saved in the game since.
 
 Saved a state by mistake? **Undo save state** in **Game progress…** gives the
 current slot back the state that its last save replaced, with its picture and
-the time it was saved. The game stays where it is, so choose **Load state** to
-go there. **Redo save state** then puts the newer state back. Each slot
+the time it was saved. The game stays where it is. To go there,
+choose **Load state**, unless you have saved in the game since. **Redo save
+state** then puts the newer state back. Each slot
 keeps one earlier state, also after you end the game, until you save another
 point there. Two saves by mistake in a row replace it, but saving the same
 paused point twice doesn't. Neither does saving over a damaged state. If another window changed the slot in the
