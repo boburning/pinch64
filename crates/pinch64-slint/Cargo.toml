@@ -25,7 +25,7 @@ native-cpu = ["player", "pinch64-player/native-cpu"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
-# Read the active platform’s double-click interval for destructive confirmations.
+# Read the platform’s double-click interval, for destructive confirmations, and text size.
 i-slint-backend-selector = { version = "=1.19.1", default-features = false, optional = true }
 image = { version = "0.25.10", default-features = false, optional = true }
 dirs = { version = "6.0.0", optional = true }

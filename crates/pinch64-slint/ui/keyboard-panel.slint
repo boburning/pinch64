@@ -199,7 +199,8 @@ export component KeyboardPanel inherits Rectangle {
             wrap: word-wrap;
             min-width: 0px;
             color: Theme.text;
-            font-size: clamp(1.2rem, 20px, 30px);
+            // Fixed, so that a small window keeps room for the keys.
+            font-size: 20px;
             font-weight: 700;
             accessible-role: text;
             accessible-label: self.text;
