@@ -4473,9 +4473,32 @@ fn recent_games_on_home() {
     );
     tap(Key::Return);
     assert_eq!(calls.take(), [("start", 0)]);
-    screen.resumes = false;
-    ui.set_screen(screen);
-    settle();
+    // A game's own choice comes first, and one that can't be used is none.
+    let last = ui.get_recent_games().row_data(0).unwrap();
+    for (resumes, start, label) in [
+        (true, GameStart::Beginning, "Continue"),
+        (true, GameStart::Damaged, "Start over"),
+        (false, GameStart::Damaged, "Continue"),
+        (false, GameStart::LeftOff, "Start over"),
+        (false, GameStart::LikeOthers, "Continue"),
+    ] {
+        screen.resumes = resumes;
+        ui.set_screen(screen.clone());
+        let row = RecentGame {
+            start,
+            ..last.clone()
+        };
+        ui.get_recent_games().set_row_data(0, row);
+        settle();
+        button(&ui, label);
+        tap(Key::Return);
+        let call = if label == "Continue" {
+            "continue"
+        } else {
+            "start"
+        };
+        assert_eq!(calls.take(), [(call, 0)]);
+    }
     // Its focus goes to the row when that is no longer possible.
     ui.get_recent_games()
         .set_row_data(0, game("Alpha.z64", "/games", false));

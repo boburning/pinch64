@@ -107,6 +107,15 @@ pub(crate) enum Change {
         old: launch::Settings,
         next: launch::Settings,
     },
+    GameStart {
+        old: launch::GameStart,
+        next: launch::GameStart,
+        digest: [u8; 32],
+    },
+    RepairStart {
+        reason: Unusable,
+        digest: [u8; 32],
+    },
 }
 
 impl SettingsWrite {
@@ -140,6 +149,7 @@ impl SettingsWrite {
             Change::Range { old, next } => next.save(&self.profile, *old),
             Change::Toggles { old, next } => next.save(&self.profile, *old),
             Change::Launch { old, next } => next.save(&self.profile, *old),
+            Change::GameStart { old, next, digest } => next.save(&self.profile, *digest, *old),
             Change::Speed { old, next } => next.save(&self.profile, *old),
             Change::Display { old, next } => next.save(&self.profile, *old),
             Change::GameDisplay { old, next, digest } => {
@@ -153,6 +163,9 @@ impl SettingsWrite {
             }
             Change::RepairPorts { reason, digest } => {
                 GamePorts::set_aside(&self.profile, *digest, *reason)
+            }
+            Change::RepairStart { reason, digest } => {
+                launch::GameStart::set_aside(&self.profile, *digest, *reason)
             }
         };
         (EditResult::from_write(result), self.change)
@@ -397,8 +410,8 @@ impl Player {
         self.queue_settings(profile, Change::Speed { old, next })
     }
 
-    /// What the player chose for a game that opens. The frontend asks for it
-    /// with [`Player::open_resuming`].
+    /// What the player chose for every game that opens. The frontend asks for
+    /// it, or for the game's own choice, with [`Player::open_as_chosen`].
     pub fn launch_settings(&self) -> launch::Settings {
         self.launch_settings
     }
@@ -408,6 +421,27 @@ impl Player {
     pub fn change_launch(&mut self, profile: &Path, next: launch::Settings) -> bool {
         let old = self.launch_settings;
         self.can_edit_settings() && self.queue_settings(profile, Change::Launch { old, next })
+    }
+
+    /// Save where the paused game starts when it opens, the next choice after
+    /// its present one. If that can't be used, return the game to the choice
+    /// for every game and keep the file under another name. On acceptance, wait
+    /// for Observation::edit_result before another edit.
+    pub fn change_game_start(&mut self, profile: &Path) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let (start, problem, digest) = self.game_start();
+        let change = match (start, repairable(problem)) {
+            (Some(old), _) => Change::GameStart {
+                old,
+                next: old.next(),
+                digest,
+            },
+            (None, Some(reason)) => Change::RepairStart { reason, digest },
+            (None, None) => return false,
+        };
+        self.queue_settings(profile, change)
     }
 
     /// The display settings in use, as in Observation::display.

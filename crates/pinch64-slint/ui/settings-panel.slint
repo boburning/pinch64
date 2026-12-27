@@ -95,6 +95,7 @@ export component SettingsPanel inherits Rectangle {
                     clicked => { root.request(Intent.volume); }
                 }
                 PlayRows {
+                    scoped: false;
                     screen: root.screen;
                     enabled: root.enabled;
                     viewport: scroll.bounds;

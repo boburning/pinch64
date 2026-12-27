@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, GameResolution, GameStart, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -141,6 +141,7 @@ export global PlayerMessages {
     out property <string> speed-not-saved: @tr("Couldn’t save the setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> display-not-repaired: @tr("Couldn’t repair the picture settings, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.");
+    out property <string> start-not-reset: @tr("Couldn’t reset the setting, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.");
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
@@ -1260,14 +1261,16 @@ export component AppWindow inherits Window {
                                         }
                                         clicked => { root.open-recent(index); }
                                     }
+                                    private property <bool> resumes: game.start == GameStart.left-off
+                                        || (game.start != GameStart.beginning && root.screen.resumes);
                                     if game.continues : WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 0;
                                         width: min(self.unwrapped-width, home.visible-width / 2);
                                         // Whichever the name beside it doesn't do.
-                                        caption: root.screen.resumes ? @tr("Start over") : @tr("Continue");
-                                        description: root.screen.resumes ? @tr("Start {} from its beginning, with your save", parent.name)
+                                        caption: resumes ? @tr("Start over") : @tr("Continue");
+                                        description: resumes ? @tr("Start {} from its beginning, with your save", parent.name)
                                             : @tr("Go on from where you left off in {}", parent.name);
                                         enabled: !root.busy;
                                         watch-hover: true;
@@ -1277,7 +1280,7 @@ export component AppWindow inherits Window {
                                             if (self.has-focus) { root.look-at-recent(index); }
                                         }
                                         clicked => {
-                                            if (root.screen.resumes) { root.start-recent(index); }
+                                            if (resumes) { root.start-recent(index); }
                                             else { root.continue-recent(index); }
                                         }
                                     }

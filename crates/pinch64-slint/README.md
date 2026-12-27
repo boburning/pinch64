@@ -226,7 +226,7 @@ return from a game or from the games folder.
 left off, as **Continue where you left off** does on the [pause
 menu](#manage-progress). The game doesn't start from its beginning first, so
 nothing that it saves as it starts can get in the way. Choose the game's name to
-start it as usual. If games [continue by themselves](#manage-progress), the name
+start it as usual. If the game [continues by itself](#manage-progress), the name
 does that, and the button says **Start over**. **Continue** shows only if
 Pinch64 kept that point, can still read it, and nothing was saved since in the
 game or on the cards it used. It doesn't show for a point with a Game Boy
@@ -636,10 +636,10 @@ in normal play, only sooner.
 what happens in another window, when a game opens and when Pinch64 starts, the
 picture, and speed and rewind. The pause menu has them too. A change is saved at
 once and the next game uses it. A game with its own [picture
-settings](#controls) keeps them. If a setting can't be saved, the page says so
-and nothing changes, except that a new volume lasts until you close Pinch64.
-**Back**, Escape or the gamepad's Back returns to Home. A dropped file opens
-only on Home itself.
+settings](#controls), or its own choice for **When this game opens**, keeps
+them. If a setting can't be saved, the page says so and nothing changes, except
+that a new volume lasts until you close Pinch64. **Back**, Escape or the
+gamepad's Back returns to Home. A dropped file opens only on Home itself.
 
 **Speed and rewind…** in the pause menu holds the choices for the controls
 below. **Back to pause menu**, Escape or the gamepad's Back leaves the page.
@@ -1322,10 +1322,22 @@ applies to games opened from Home, the games folder, a file chooser, a dropped
 file or the command line, also with a patch or cheats. **Open paused…**, **Open
 buffered…** and games with another player always start as before.
 
+**When this game opens**, the next row of the pause menu, is for the open game
+alone. It is **Like every game** by default. **Continue where you left off** and
+**Start from the beginning** hold for this game whatever you choose for every
+game, also with its cheats. A patched game has its own choice.
+
+If the game's own choice is damaged or from a newer version of Pinch64, the game
+opens like every game. The pause menu says so, and the row resets it, so that you
+can choose again. The file stays in the profile folder under a name that ends in
+`unusable`, with a number if there is an earlier one. A newer version doesn't
+look for it there either. If Pinch64 can't open the file at all, check the
+profile folder, then end the game and open it again.
+
 - A game that has no such point plays from its beginning.
 - If the point can't be used, such as when your save has changed, the game waits
   at its beginning and the pause menu says why. **Resume** plays from your save.
-- On Home, the button beside a recent game then says **Start over**, which plays
+- On Home, the button beside a game that continues says **Start over**, which plays
   it from its beginning with your save. **Restart game…** in **Game progress…**
   does the same for an open game.
 - If the game or Pinch64 stops within ten seconds of emulated time after it went

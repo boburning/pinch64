@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Write the plan that `pinch64 cartridge native-build` compiles.
+"""Write the plan that `pinch64-hybrid cartridge native-build` compiles.
 
 Read a code map in N64Recomp's symbol-file format and the image that its
 `rom` offsets refer to: the cartridge image, or one that
