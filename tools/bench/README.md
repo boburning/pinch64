@@ -1267,7 +1267,7 @@ workspace lock and the separate `hybrid` target.
 
 ```sh
 cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib -- --exact ffi::checks_every_context_field_against_c
-cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests:: -- --skip cpu_tests::timing::
 ```
 
 The [tests](../../research/pinch64-hybrid/src/cpu_tests.rs) supply synthetic
@@ -1318,8 +1318,9 @@ after one burst and after splitting the sequence across calls.
 
 ### Check guest time for interpreted bursts
 
-On the same Linux host, run the [clock tests](../../research/pinch64-hybrid/src/cpu_tests/timing.rs)
-through the headless feature.
+On Linux x86-64 with Clang and SSE4.1, run the
+[clock tests](../../research/pinch64-hybrid/src/cpu_tests/timing.rs) through
+the headless feature. They exercise both interpreters.
 
 ```sh
 cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::timing::
