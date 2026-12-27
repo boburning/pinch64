@@ -553,8 +553,9 @@ fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, the left face button
 (X on Xbox-style pads) for the next state slot, or the top face button (Y) for
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
-button, or left on the D-pad to rewind. While paused, **Gamepads…** › **Controller 1 controls** can move these
-eight shortcuts to other buttons or triggers, but not the right stick; choosing
+button, or left on the D-pad to rewind. Hold Back and press up on the D-pad to
+[switch to the previous game](#manage-progress). While paused, **Gamepads…** ›
+**Controller 1 controls** can move these nine shortcuts to other buttons or triggers, but not the right stick; choosing
 one that another shortcut uses swaps them. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
 were already holding, such as Z, stays in the game, so you can still pause
@@ -1369,6 +1370,11 @@ couldn't be written, Home says so instead of opening the other game. The row
 isn't there without another recent game, with another player, after **Open
 paused…** or **Open buffered…**, or when a launcher started Pinch64 with
 `--exit-after-game`.
+
+On the first gamepad, holding Back and pressing up on the D-pad during play
+switches straight to the first game in that list. If you couldn't continue the
+open game later, or no other game is there, the game pauses on **Switch games…**
+instead, so that you can decide.
 
 To go on in your last game as soon as you start Pinch64, set **When Pinch64
 starts** in the pause menu or in **Settings…** on Home to **Continue in your

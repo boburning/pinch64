@@ -3,7 +3,7 @@
 //! Switch games: end the open game as End game does, then open another one
 //! of the recent games.
 
-use pinch64_player::{KEEPS_END_TICKS, Pending, Phase, Played, Problem};
+use pinch64_player::{Action, KEEPS_END_TICKS, Pending, Phase, Played, Problem};
 use slint::ComponentHandle;
 
 use super::Desktop;
@@ -20,13 +20,24 @@ pub(super) struct Next {
     fullscreen: bool,
 }
 
+/// A step toward the previous game from play.
+#[derive(Clone, Copy)]
+pub(super) enum Previous {
+    Pausing,
+    /// Switch games is open while the player looks which games are there.
+    Looking,
+}
+
 impl Desktop {
     /// Whether there is another game to switch to. A launcher that waits for
     /// its game to end gets control back then, so it has no other. Nor does
     /// a game that isn't remembered, such as after Open paused.
     pub(super) fn can_switch(&self) -> bool {
-        self.view.phase == Phase::Paused
-            && self.view.room.is_none()
+        self.view.phase == Phase::Paused && self.has_other()
+    }
+
+    fn has_other(&self) -> bool {
+        self.view.room.is_none()
             && !self.exit_after.armed()
             && self.recents.playing().is_some()
             && self.recents.others().next().is_some()
@@ -70,6 +81,11 @@ impl Desktop {
         let Some(game) = self.recents.games().get(row).cloned() else {
             return;
         };
+        self.begin_switch(ui, row, game);
+        self.observe(ui, false);
+    }
+
+    fn begin_switch(&mut self, ui: &AppWindow, row: usize, game: Played) {
         let left_off = self.recents.left_off(row).map(|(_, played)| played);
         let fullscreen = ui.window().is_fullscreen();
         self.message = slint::SharedString::default();
@@ -82,7 +98,58 @@ impl Desktop {
         } else if !self.progress.confirming() {
             self.message = ui.global::<PlayerMessages>().get_action_unavailable();
         }
-        self.observe(ui, false);
+    }
+
+    /// Switch from play to the game played before this one.
+    pub(super) fn start_previous(&mut self, ui: &AppWindow) -> bool {
+        if self.view.phase != Phase::Playing
+            || self.view.pending != Pending::None
+            || self.quick.is_some()
+        {
+            return false;
+        }
+        if !self.has_other() {
+            self.tell(ui.global::<PlayerMessages>().get_no_other_game());
+            return true;
+        }
+        if !self.player.request(Action::Pause) {
+            return false;
+        }
+        self.previous = Some(Previous::Pausing);
+        true
+    }
+
+    /// Follow the steps to the previous game. They end on Switch games if
+    /// the open game couldn't be continued later or no other one is there,
+    /// so that the player decides.
+    pub(super) fn follow_previous(&mut self, ui: &AppWindow) {
+        let Some(step) = self.previous.take() else {
+            return;
+        };
+        if self.closing {
+            return;
+        }
+        if self.view.pending != Pending::None {
+            self.previous = Some(step);
+            return;
+        }
+        match step {
+            Previous::Pausing => {
+                if self.show_switch() {
+                    self.previous = Some(Previous::Looking);
+                }
+            }
+            Previous::Looking if self.progress.page != Page::Switch => {}
+            Previous::Looking if self.recents.looking_at_others() => self.previous = Some(step),
+            Previous::Looking => {
+                if self.keeps_place()
+                    && let Some(row) = self.recents.first_other()
+                {
+                    let game = self.recents.games()[row].clone();
+                    self.begin_switch(ui, row, game);
+                }
+            }
+        }
     }
 
     /// Open the game once the other one has ended. The switch is over if that
@@ -128,7 +195,7 @@ impl Desktop {
 fn another_recent_game_takes_the_place_of_the_open_one() {
     use super::setup::folder::tests::connect;
     use crate::{SettingsPage, guest};
-    use pinch64_player::{Action, StateResult};
+    use pinch64_player::StateResult;
     use slint::Model;
     i_slint_backend_testing::init_no_event_loop();
     let folder = tempfile::tempdir().unwrap();
@@ -282,6 +349,29 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     assert_eq!(ui.get_progress().focus, Intent::Back);
     std::fs::rename(b.with_extension("away"), &b).unwrap();
     ui.invoke_request(Intent::Back);
+
+    // The shortcut leaves the choice to the player after a moment's play,
+    // which couldn't be continued.
+    assert!(app.borrow_mut().player.request(Action::Resume));
+    until(&|app| still(app, Phase::Playing));
+    ui.invoke_request(Intent::PreviousGame);
+    until(&|app| app.previous.is_none());
+    assert!(still(&app.borrow(), Phase::Paused) && app.borrow().next.is_none());
+    assert_eq!(ui.get_progress().settings, SettingsPage::Switch);
+    let shortcut = |played| {
+        let app = &mut *app.borrow_mut();
+        app.view.guest_ticks = played;
+        app.previous = Some(Previous::Looking);
+        app.follow_previous(&ui);
+        app.next.is_some()
+    };
+    assert!(!shortcut(KEEPS_END_TICKS - 1));
+    assert!(shortcut(KEEPS_END_TICKS));
+    until(&|app| app.view.phase != Phase::Home && app.next.is_none());
+    assert_eq!(ui.get_game_name(), "b.z64");
+    // Leaving the page takes the shortcut back.
+    pause();
+    assert!(!shortcut(KEEPS_END_TICKS));
 
     // A switch waits for the answer if the point couldn't be written. That
     // takes a minute of play, so the player's refusal is only set here.

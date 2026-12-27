@@ -831,7 +831,7 @@ fn speed_settings_never_save_during_play_and_apply_once_saved() {
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],
-            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3],
+            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3, 4],
             rewind: true,
             rewind_key: crate::speed::key::TAB,
         }

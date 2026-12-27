@@ -92,6 +92,10 @@ impl Checks {
         }
     }
 
+    fn looking(&self, file: &Path) -> bool {
+        self.waiting.iter().any(|(waiting, _)| waiting == file)
+    }
+
     fn look(&mut self, file: &Path) {
         if self.doubt(file) {
             return;
@@ -266,6 +270,12 @@ impl Recents {
         })
     }
 
+    /// Whether it isn't known yet which of them are there and can go on.
+    pub(super) fn looking_at_others(&self) -> bool {
+        let mut files = self.others().flat_map(|row| files(&self.games()[row]));
+        self.going_on_look.is_some() || files.any(|file| self.checks.looking(file))
+    }
+
     pub(super) fn playing(&self) -> Option<&Played> {
         self.playing.as_ref()
     }
@@ -273,13 +283,9 @@ impl Recents {
     /// Whether it isn't known yet if the latest game is there and can go on.
     pub(super) fn looking_at_last(&self) -> bool {
         let last = self.games().first();
-        let looking = |file| {
-            self.checks
-                .waiting
-                .iter()
-                .any(|(waiting, _)| waiting == file)
-        };
-        last.is_some_and(|game| self.going_on_look.is_some() || files(game).any(looking))
+        last.is_some_and(|game| {
+            self.going_on_look.is_some() || files(game).any(|file| self.checks.looking(file))
+        })
     }
 
     /// The latest game, if it is there and offers to go on.

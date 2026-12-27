@@ -136,6 +136,18 @@ Feature: Save and load the exact point of a game
       And the other game plays on from where I left it
       And I can switch back the same way
 
+    @implemented
+    Scenario: Go straight to the previous game with a gamepad
+      Given I played two games for more than a minute each
+      When I hold Back and press up on the D-pad during play
+      Then it is as if I had chosen the first game in "Switch games…"
+
+    @implemented @edge
+    Scenario: The shortcut leaves the choice to me
+      Given the open game has played for less than a minute
+      When I hold Back and press up on the D-pad during play
+      Then the game pauses on "Switch games…", which says that I can't continue it later
+
     @implemented @edge
     Scenario: The open game can't end
       Given the open game's progress can't be written

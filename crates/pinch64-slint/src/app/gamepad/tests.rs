@@ -376,10 +376,10 @@ fn controller_1_lists_its_back_shortcuts() {
         &view,
         command(&seats, Action::Edit, 0),
     );
-    // The eight shortcuts follow the game controls, with their sources.
-    assert_eq!(controls.sources.row_count(), 22);
+    // The nine shortcuts follow the game controls, with their sources.
+    assert_eq!(controls.sources.row_count(), 23);
     assert_eq!(
-        (14..22)
+        (14..23)
             .map(|row| controls.sources.row_data(row).unwrap())
             .collect::<Vec<_>>(),
         Shortcut::DEFAULTS.map(i32::from)
