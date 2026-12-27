@@ -471,7 +471,9 @@ goes wrong, reset it and go on from the game's own save. If the versions
 store the console differently, the state is refused and the running game
 stays as it is. No version promises to load older states, so save in the
 game too before you update. Up to and including Preview 17, the core loads
-only cartridge states from the same core sources and features. A state of a
+only cartridge states from the same core sources and features. The newer
+console state layout means that this build also refuses cartridge states from
+Preview 17 and earlier. Ordinary in-game saves are separate. A state of a
 program loaded without a cartridge image depends on that program and the
 state's format instead, and shows no such notice.
 
