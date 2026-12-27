@@ -136,6 +136,7 @@ export component SessionPanel inherits FocusScope {
         : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Game Boy saves are written to the profile first and excluded from the copy.")
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
         : progress.question == Question.end-unkept ? @tr("Pinch64 couldn’t write where you are in this game. If it ends now, you can’t continue from here later. To try again, cancel, check the free space and the profile folder, then try again. Saves from inside the game are already written.")
+        : progress.question == Question.close-unkept ? @tr("Pinch64 couldn’t write where you are in this game. If you close it now, you can’t continue from here later. To try again, cancel, check the free space and the profile folder, then close it again. Saves from inside the game are already written.")
         : progress.question == Question.replace && progress.unkept ? @tr("You’ll lose the state saved {} in slot {}, because it couldn’t be written. You can’t undo this. Choose another state slot to keep it.", progress.saved, progress.slot)
         : progress.question == Question.replace ? @tr("This replaces the state saved {} in slot {}. Undo save state can bring it back until you save there again.", progress.saved, progress.slot)
         : progress.question == Question.picture-damaged ? @tr("The game will have the picture settings for every game, and you can give it its own again. The damaged file stays in the profile folder under another name. Saves and other games don’t change.")
@@ -209,6 +210,7 @@ export component SessionPanel inherits FocusScope {
                     : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
                     : root.progress.question == Question.end ? @tr("End during a save?")
                     : root.progress.question == Question.end-unkept ? @tr("End without keeping your place?")
+                    : root.progress.question == Question.close-unkept ? @tr("Close without keeping your place?")
                     : root.progress.question == Question.replace ? @tr("Replace state?")
                     : root.progress.question == Question.restart ? @tr("Restart game?")
                     : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
@@ -660,12 +662,11 @@ export component SessionPanel inherits FocusScope {
             clicked => { root.request(Intent.back); }
         }
         if root.asking : WrappedButton {
-            property <string> review-key;
-            init => { self.review-key = root.progress.key; }
             caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
                 : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
                 : root.progress.question == Question.end ? @tr("End session")
                 : root.progress.question == Question.end-unkept ? @tr("End game anyway")
+                : root.progress.question == Question.close-unkept ? @tr("Close anyway")
                 : root.progress.question == Question.replace ? @tr("Replace state")
                 : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
                     ? @tr("Use the settings for every game")
@@ -675,7 +676,7 @@ export component SessionPanel inherits FocusScope {
             description: root.warning;
             horizontal-stretch: 1;
             revision: root.progress.key;
-            clicked => { root.confirm(self.review-key); }
+            clicked => { root.confirm(root.progress.key); }
         }
     }
 }

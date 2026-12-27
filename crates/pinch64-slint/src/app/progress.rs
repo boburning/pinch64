@@ -148,7 +148,7 @@ fn available(question: Question, view: &Observation) -> bool {
                 repair_question(view) == Some(question)
             }
             Question::PictureDelete => can_delete_picture(view),
-            Question::EndUnkept => {
+            Question::EndUnkept | Question::CloseUnkept => {
                 view.phase == Phase::Paused && view.unkept_ends > 0 && !view.save_blocked
             }
             Question::End => {
@@ -371,6 +371,7 @@ impl Progress {
             self.focus = match review.question {
                 Question::Card => Intent::Resume,
                 Question::End | Question::EndUnkept => Intent::EndGame,
+                Question::CloseUnkept => Intent::Resume,
                 Question::CopyEnd => Intent::CopyEnd,
                 Question::Replace => Intent::Capture,
                 Question::Restart => Intent::Restart,
@@ -394,6 +395,12 @@ impl Progress {
         true
     }
 
+    pub fn asks(&self, question: Question) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|review| review.question == question)
+    }
+
     pub fn review_action(&mut self, view: &Observation, key: u64, now: Instant) -> Option<Action> {
         let review = self.review.as_mut()?;
         if key != self.serial || !review.applies(view) || !review.ready(now) {
@@ -403,7 +410,7 @@ impl Progress {
             Question::End => Action::Return {
                 discard_programming: true,
             },
-            Question::EndUnkept => Action::End { lose_place: true },
+            Question::EndUnkept | Question::CloseUnkept => Action::End { lose_place: true },
             Question::CopyEnd => Action::CopySaves {
                 parent: review.destination.take()?,
                 end_after_copy: true,
@@ -1351,28 +1358,32 @@ mod tests {
     fn ending_without_the_point_to_continue_from_asks_first() {
         let now = Instant::now();
         let after = now + Duration::from_millis(760);
-        let question = Question::EndUnkept;
-        let mut view = paused();
-        view.save_programming = false;
-        assert!(!Progress::default().ask(question, &view), "nothing failed");
-        view.unkept_ends = 1;
-        let mut progress = reviewing(&view, question, now);
-        let key = progress.serial;
-        assert_eq!(progress.project(&view).question, question);
-        assert!(progress.review_action(&view, key, now).is_none(), "early");
-        assert!(matches!(
-            progress.review_action(&view, key, after),
-            Some(Action::End { lose_place: true })
-        ));
-        // Cancel stays in the game, with the row to try it again.
-        let mut progress = reviewing(&view, question, now);
-        let key = progress.serial;
-        assert!(progress.back());
-        assert_eq!(progress.focus, Intent::EndGame);
-        assert!(progress.review_action(&view, key, after).is_none());
-        // A save problem comes first.
-        view.save_blocked = true;
-        assert!(!available(question, &view));
+        for (question, stays) in [
+            (Question::EndUnkept, Intent::EndGame),
+            (Question::CloseUnkept, Intent::Resume),
+        ] {
+            let mut view = paused();
+            view.save_programming = false;
+            assert!(!Progress::default().ask(question, &view), "nothing failed");
+            view.unkept_ends = 1;
+            let mut progress = reviewing(&view, question, now);
+            let key = progress.serial;
+            assert_eq!(progress.project(&view).question, question);
+            assert!(progress.review_action(&view, key, now).is_none(), "early");
+            assert!(matches!(
+                progress.review_action(&view, key, after),
+                Some(Action::End { lose_place: true })
+            ));
+            // Cancel stays in the game.
+            let mut progress = reviewing(&view, question, now);
+            let key = progress.serial;
+            assert!(progress.back());
+            assert_eq!(progress.focus, stays);
+            assert!(progress.review_action(&view, key, after).is_none());
+            // A save problem comes first.
+            view.save_blocked = true;
+            assert!(!available(question, &view));
+        }
     }
 
     #[test]

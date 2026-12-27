@@ -1037,14 +1037,20 @@ impl Desktop {
             .request_with(action, shown_picture(&self.picture))
     }
 
-    /// Ask before the game ends without the point to continue from.
+    /// Ask before the game ends without the point to continue from. A window
+    /// that was closing stays for the answer.
     fn ask_unkept_end(&mut self, ui: &AppWindow) {
         let ends = self.view.unkept_ends;
-        if std::mem::replace(&mut self.unkept_ends, ends) != ends
-            && ends > 0
-            && !self.progress.ask(Question::EndUnkept, &self.view)
-        {
-            self.message = ui.global::<crate::PlayerMessages>().get_could_not_end();
+        if std::mem::replace(&mut self.unkept_ends, ends) != ends && ends > 0 {
+            self.ending = false;
+            let question = if std::mem::take(&mut self.closing) {
+                Question::CloseUnkept
+            } else {
+                Question::EndUnkept
+            };
+            if !self.progress.ask(question, &self.view) {
+                self.message = ui.global::<crate::PlayerMessages>().get_could_not_end();
+            }
         }
     }
 
@@ -1315,10 +1321,13 @@ impl Desktop {
             self.observe(ui, false);
             return;
         }
+        let closes = self.progress.asks(Question::CloseUnkept);
         if let Some(action) = self.progress.review_action(&self.view, key, now) {
             self.message = SharedString::default();
             let copying = matches!(action, Action::CopySaves { .. });
             if self.request_shown(action) {
+                // The window goes on closing once the game has ended.
+                self.closing = closes;
                 if copying {
                     self.progress.receipt = copies::Receipt::Submitted;
                 }
@@ -1355,8 +1364,12 @@ impl Desktop {
                 self.project(ui);
             }
             Pending::None => {
-                self.ending = self.request_shown(Action::Return {
-                    discard_programming: self.view.room.is_some() && self.gives_up(),
+                self.ending = self.request_shown(if self.view.room.is_some() {
+                    Action::Return {
+                        discard_programming: self.gives_up(),
+                    }
+                } else {
+                    Action::End { lose_place: false }
                 });
                 if !self.ending {
                     self.closing = false;

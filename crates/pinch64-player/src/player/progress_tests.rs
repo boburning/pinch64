@@ -3840,15 +3840,15 @@ fn a_game_stays_open_until_its_end_is_written_or_given_up() {
     let mut player = at_a_minute();
     let ticks = refused(&mut player, 1);
     assert_eq!(refused(&mut player, 2), ticks);
-    // The game plays on, and the next end is kept.
+    // The game plays on. An end in play, as the window closes, pauses it.
     assert!(player.request(Action::Resume));
     wait_for(&mut player, &|view| view.guest_ticks > ticks);
     assert!(
-        !player.request(Action::End { lose_place: false }),
-        "in play"
+        !player.request(Action::End { lose_place: true }),
+        "nobody was asked"
     );
-    assert!(player.request(Action::Pause));
-    wait_for(&mut player, &idle);
+    assert!(refused(&mut player, 3) > ticks);
+    // The next end is kept.
     mend();
     assert_eq!(ended(player, Action::End { lose_place: false }), 0);
     let second = kept();
