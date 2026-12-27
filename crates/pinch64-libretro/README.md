@@ -83,8 +83,8 @@ Reset and successful state loads can reuse guarded CPU blocks within the
 same loaded game. Only blocks that retired instructions on the previous
 timeline can survive. Unloading the game drops the cache. A rejected
 state leaves it intact.
-States contain no generated code and require the same core sources and
-features. Switching builds can invalidate states. Keep the original core
+States contain no generated code. They load in this version and in some
+[other versions](#states-from-another-version). Keep the original core
 and its states together. Ordinary save files keep their [layout](#save-file-layout).
 
 ### Keep ZIP games and their saves together
@@ -454,6 +454,32 @@ this warning.
 RetroArch reports rewind loads as ordinary loads. The same refusal repeated
 before every run, as while rewind is held, warns only once, until a run
 happens without a refusal before it or a load succeeds.
+
+### States from another version
+
+A state holds the whole console. An ordinary load accepts a state from
+another version of Pinch64 only if both store the console in the same way,
+which many updates leave alone. The screen then shows **State from another
+version**. The emulated console may have changed in between, so if the game
+goes wrong, reset it and go on from the game's own save. If the versions
+store the console differently, the state is refused and the running game
+stays as it is. No version promises to load older states, so save in the
+game too before you update. Up to and including Preview 17, the core loads only states of the
+same version.
+
+[Save protection](#protect-saves-from-state-loads), cheats and Paks are
+checked as for any other state. The frontend must report an ordinary load
+through `RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT`. Netplay, run-ahead and
+frontends that don't answer it need the same core sources and features,
+because their two sides must run the same machine.
+
+RetroArch reports the states inside its input recordings as ordinary
+loads. Play a recording back with the core that made it: another version
+can start it and then go a different way.
+
+If you force netplay on, use the same core on every side. When the host
+loads a state from another version, RetroArch passes that state on and
+the others refuse it.
 
 ### Controller Pak checks
 

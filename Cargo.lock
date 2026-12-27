@@ -4061,8 +4061,10 @@ dependencies = [
 name = "pinch64-libretro"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "pinch64-core",
  "pinch64-host",
+ "sha2",
 ]
 
 [[package]]
