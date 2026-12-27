@@ -7,6 +7,8 @@ mod awake;
 mod contrast;
 #[cfg(all(test, slint_inspection))]
 mod contrast_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod dbus_tests;
 mod failure;
 mod flashing;
 #[cfg(all(test, feature = "player"))]

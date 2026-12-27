@@ -4,7 +4,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -225,7 +225,7 @@ export component SessionPanel inherits FocusScope {
                     : root.alert ? @tr("{} · Check clock", root.session-title)
                     : root.session-title;
                 color: Theme.text;
-                font-size: 22px;
+                font-size: clamp(1.2rem, 22px, 30px);
                 font-weight: 700;
                 wrap: word-wrap;
                 accessible-role: text;
@@ -460,6 +460,14 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.volume); }
+                }
+                if root.menu && root.screen.paused : MenuButton {
+                    caption: TextSizeText.row(root.screen.text-size);
+                    enabled: root.idle && root.screen.text-size-editable;
+                    preferred: !root.returning && root.progress.focus == Intent.text-size;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.text-size); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Picture…");
