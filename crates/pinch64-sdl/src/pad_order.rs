@@ -23,7 +23,8 @@ pub type Guid = [u8; 16];
 pub struct Order(Vec<Guid>);
 
 impl Order {
-    /// More kinds than anyone connects. The last one makes room.
+    /// More kinds than anyone connects. The last one that isn't
+    /// connected makes room.
     const MOST: usize = 32;
 
     pub fn load(profile: &Path) -> io::Result<Self> {

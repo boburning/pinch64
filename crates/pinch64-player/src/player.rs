@@ -2271,7 +2271,10 @@ impl Player {
         if destination == Presence::Empty && pads.pad(second).is_none() {
             return false;
         }
-        io.move_pad(first, second, replace)
+        let moved = io.move_pad(first, second, replace);
+        // The next events are measured against what the player chose.
+        io.pad_kinds = Some(io.pad_kinds());
+        moved
     }
 
     pub fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {

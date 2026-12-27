@@ -67,6 +67,17 @@ pub(super) fn check_pad_order(io: DesktopIo) -> DesktopIo {
     player.observe(true);
     assert_eq!(names(&player), [is("Handheld"), None, None]);
 
+    // Two of a kind stay where they are, although the kind has a place.
+    let twin = attach("Handheld");
+    player.observe(true);
+    assert_eq!(names(&player), [is("Handheld"), is("Handheld"), None]);
+    drop(first);
+    player.observe(true);
+    assert_eq!(names(&player), [None, is("Handheld"), None]);
+    let first = attach("Handheld");
+    drop(twin);
+    player.observe(true);
+
     // A game keeps its gamepads where they are.
     let io = player.sdl.as_mut().unwrap();
     let second = attach("Connected");

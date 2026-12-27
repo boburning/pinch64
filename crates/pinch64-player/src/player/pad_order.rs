@@ -16,12 +16,15 @@ impl DesktopIo {
     pub(super) fn arrange_pads(&mut self) {
         // Once the gamepad that comes first is gone, the next one is
         // controller 1, as if it had been connected alone. The first one
-        // gets its place back when it returns.
+        // gets its place back when it returns. One of the same kind wouldn't
+        // give it back, so it stays where it is.
+        let first = self.pad_kinds.and_then(|before| before[0]);
         let now = self.pad_kinds();
         let placed = |kind: Option<Guid>| kind.is_some_and(|kind| self.pad_order.contains(kind));
-        if placed(self.pad_kinds.and_then(|before| before[0]))
+        if placed(first)
             && now[0].is_none()
             && let Some(next) = (1..gamepad::PORTS).find(|&port| placed(now[port]))
+            && now[next] != first
         {
             self.move_pad(next, 0, false);
         }
