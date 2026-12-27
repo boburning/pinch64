@@ -1101,6 +1101,29 @@ mod tests {
                 assert_eq!(machine.observe_cpu().register(3), Some(0));
             }
         }
+        // Nor do cached misses with a dirty victim while Repeat is armed.
+        for (access, kind) in [(LOAD, Access::Load), (STORE, Access::Store)] {
+            let program = [
+                0x3c09_8000, // t1 = cached chip ID 0
+                0xad22_0000, // dirty the line at index 0
+                0x3c0b_a430, // t3 = MI_MODE
+                0x3402_010f,
+                0xad62_0000, // arm Repeat
+                0x3c08_8040, // t0 = cached physical 0x0040_0000
+                access,
+            ];
+            let mut machine = handoff_with_probe(&program);
+            assert_eq!(run_probe(&mut machine, 6).retired, 6);
+            assert_eq!(
+                run_probe(&mut machine, 1),
+                RunReport {
+                    exit: unsupported(0xffff_ffff_8040_0004, kind),
+                    retired: 0,
+                }
+            );
+            // A writeback of the dirty line would have used Repeat up.
+            assert_eq!(machine.mi.as_ref().unwrap().repeat_length(), Some(16));
+        }
     }
 
     #[test]

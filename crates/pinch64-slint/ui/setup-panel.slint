@@ -366,7 +366,7 @@ export component SetupPanel inherits FocusScope {
         spacing: 10px;
         Detail {
             color: Theme.text;
-            font-size: 20px;
+            font-size: clamp(1.2rem, 20px, 30px);
             font-weight: 700;
             text: root.setup.status == SetupStatus.saving
                     ? (root.cards ? @tr("Saving cards…") : @tr("Saving settings…"))

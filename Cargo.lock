@@ -1328,9 +1328,9 @@ dependencies = [
 
 [[package]]
 name = "dirs"
-version = "6.0.0"
+version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
+checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
 dependencies = [
  "dirs-sys",
 ]
@@ -4010,6 +4010,7 @@ dependencies = [
  "pinch64-core",
  "pinch64-host",
  "pinch64-hybrid",
+ "pinch64-hybrid-machine",
  "pinch64-room",
  "serde",
  "serde_json",
@@ -4039,6 +4040,21 @@ name = "pinch64-hybrid"
 version = "0.1.0"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "pinch64-hybrid-machine"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "pinch64-hybrid",
+ "postcard",
+ "proc-macro2",
+ "quote",
+ "rustc_apfloat",
+ "serde",
+ "sha2",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7239,8 +7255,6 @@ dependencies = [
 [[package]]
 name = "zbus"
 version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
 dependencies = [
  "async-broadcast",
  "async-executor",

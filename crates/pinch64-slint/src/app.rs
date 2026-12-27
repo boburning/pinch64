@@ -93,6 +93,13 @@ fn confirmation_delay() -> Option<Duration> {
     Some(interval.max(Duration::from_millis(500)))
 }
 
+// The text size that Slint uses in a window without its own. A binding that
+// calls this follows later changes of the desktop's font.
+fn desktop_text() -> f32 {
+    let size = i_slint_backend_selector::with_global_context(|c| c.platform_default_font_size());
+    size.ok().flatten().map_or(12., |size| size.get())
+}
+
 pub struct Desktop {
     player: Player,
     view: Observation,
@@ -118,6 +125,7 @@ pub struct Desktop {
     keyboard: keyboard::Editor,
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
+    text_size_readable: bool,
     launch_readable: bool,
     reopen: reopen::Reopen,
     /// The game to switch to once the open one has ended.
@@ -304,6 +312,7 @@ impl Desktop {
             }
             DEVICES.with(|_| ());
         }
+        ui.on_desktop_text(desktop_text);
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }
@@ -353,6 +362,7 @@ impl Desktop {
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
+            text_size_readable: settings.text_size,
             launch_readable: settings.launch,
             reopen,
             next: None,
@@ -398,7 +408,10 @@ impl Desktop {
             && settings.speed
             && settings.display
             && settings.volume
+            && settings.text_size
             && settings.launch
+            && settings.layouts
+            && settings.pad_order
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
@@ -1152,6 +1165,11 @@ impl Desktop {
                 let accepted = self.player.change_launch(&self.profile, next);
                 self.save_row(intent, accepted)
             }
+            Intent::TextSize if self.text_size_readable && self.row_saving.is_none() => {
+                let next = self.player.text_size().next();
+                let accepted = self.player.change_text_size(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
             Intent::GameStart if self.row_saving.is_none() => {
                 let accepted = self.player.change_game_start(&self.profile);
                 self.save_row(intent, accepted)
@@ -1630,7 +1648,9 @@ impl Desktop {
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             // A gamepad moves through Home only while the window has the focus.
-            if self.focused && self.player.has_gamepad() {
+            if self.focused
+                && (self.player.has_gamepad() || self.player.controller_setup().is_some())
+            {
                 16
             } else {
                 250
@@ -1827,6 +1847,8 @@ impl Desktop {
             background: speed.background,
             volume: view.volume.level().into(),
             muted: view.volume.muted(),
+            text_size: self.player.text_size().percent().into(),
+            text_size_editable: self.text_size_readable && self.row_saving.is_none(),
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,

@@ -860,7 +860,7 @@ fn the_controls_guide_opens_on_the_game_keys() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &ui,
-            "By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… while paused.",
+            "By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… on Home or in the pause menu.",
         )
         .next()
         .is_some()
@@ -1966,6 +1966,72 @@ fn moving_down_to_softer_flashing_shows_its_limits() {
             assert_eq!(asked.take(), Some(Intent::PictureFlashing));
             ui.hide().unwrap();
         }
+    }
+}
+
+#[test]
+fn larger_text_can_read_the_flashing_warning_and_act() {
+    testing_backend();
+    for text_size in [35., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.set_text_size(text_size);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            display_editable: true,
+            picture_scope: crate::PictureScope::EveryGame,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings: crate::SettingsPage::Picture,
+            focus: Intent::PictureSize,
+            ready: true,
+            ..Default::default()
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        for _ in 0..4 {
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+            draw(&ui);
+        }
+        let row = button(&ui, "Soften flashing · Off");
+        let why = row.accessible_description().unwrap();
+        let note = ElementHandle::find_by_element_type_name(&ui, "Text")
+            .find(|note| note.accessible_label().as_deref() == Some(why.as_str()))
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        // At very large text sizes the note can be taller than the list.
+        // Its first and last lines must each be reachable without changing
+        // the setting. The wheel keeps the actual button's keyboard focus.
+        let height = list.size().height;
+        assert!(height > 0.);
+        let (mut start, mut end) = (false, false);
+        for _ in 0..80 {
+            let y = note.absolute_position().y - list.absolute_position().y;
+            start |= y >= -1. && y < height;
+            end |= y + note.size().height > 0. && y + note.size().height <= height + 1.;
+            if start && end {
+                break;
+            }
+            wheel(&ui, &list, false, height / 3.);
+        }
+        assert!(start && end, "warning cannot be scrolled at {text_size}px");
+        assert!(asked.borrow().is_empty());
+        keystroke(&ui, Key::Space);
+        draw(&ui);
+        // A first press on a scrolled-off button only brings it into view.
+        if asked.borrow().is_empty() {
+            keystroke(&ui, Key::Space);
+        }
+        assert_eq!(asked.take(), [Intent::PictureFlashing]);
+        ui.hide().unwrap();
     }
 }
 
@@ -3134,6 +3200,8 @@ fn the_keyboard_reaches_every_setting_on_home() {
         game_start: GameStart::Damaged,
         game_start_editable: true,
         volume: 100,
+        text_size: 100,
+        text_size_editable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -3159,6 +3227,7 @@ fn the_keyboard_reaches_every_setting_on_home() {
         // From the first row to Back, with the arrow key.
         for intent in [
             Intent::Volume,
+            Intent::TextSize,
             Intent::Background,
             Intent::ResumeGames,
             Intent::ReopenLast,
@@ -3216,6 +3285,8 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
         launch_editable: true,
         display_editable: true,
         volume: 100,
+        text_size: 100,
+        text_size_editable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -3231,7 +3302,7 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
     ] {
         ui.set_text_size(text);
         ui.window().set_size(LogicalSize::new(width, height));
-        for steps in [0, 5, 6, 7, 13] {
+        for steps in [0, 6, 7, 8, 14] {
             ui.set_screen(home.clone());
             ui.set_settings(SettingsView::default());
             draw(&ui);
@@ -3290,5 +3361,104 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
             keystroke(&ui, Key::Space);
             assert_eq!(requests.borrow().len(), 1, "after a problem, {case}");
         }
+    }
+}
+
+#[test]
+fn a_text_size_change_leaves_its_row_in_view() {
+    use crate::SettingsView;
+    testing_backend();
+    for home in [true, false] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.on_move_focus({
+            let ui = ui.as_weak();
+            move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+        });
+        let mut screen = Screen {
+            home,
+            paused: !home,
+            can_resume: !home,
+            // Text above the rows, which grows more than they do.
+            no_audio: !home,
+            volume: 100,
+            text_size: 100,
+            text_size_editable: true,
+            ..Default::default()
+        };
+        ui.set_screen(screen.clone());
+        ui.show().unwrap();
+        if home {
+            ui.set_settings(SettingsView {
+                showing: true,
+                return_focus: false,
+            });
+        } else {
+            ui.set_progress(ProgressView {
+                focus: Intent::TextSize,
+                ready: true,
+                ..Default::default()
+            });
+        }
+        draw(&ui);
+        draw(&ui);
+        if home {
+            keystroke(&ui, Key::DownArrow);
+            draw(&ui);
+        }
+        let panel = if home {
+            "SettingsPanel::scroll"
+        } else {
+            "SessionPanel::scroll"
+        };
+        for (desktop, chosen) in [
+            (12., 125),
+            (12., 150),
+            (12., 175),
+            (12., 200),
+            (28., 200),
+            (12., 100),
+        ] {
+            // The row waits while the choice is saved.
+            screen.text_size_editable = false;
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            screen.text_size_editable = true;
+            screen.text_size = chosen;
+            ui.on_desktop_text(move || desktop);
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            draw(&ui);
+            let size = ui.get_text_size();
+            let expected = if chosen == 100 {
+                0.
+            } else {
+                desktop * chosen as f32 / 100.
+            };
+            assert_eq!(size, expected);
+            let row = button(&ui, &format!("Text size · {chosen}%"));
+            let list = ElementHandle::find_by_element_id(&ui, panel)
+                .next()
+                .unwrap();
+            let y = row.absolute_position().y - list.absolute_position().y;
+            // A row that wraps can be taller than what is left for the list.
+            assert!(
+                (-1. ..=8.).contains(&y) && row.size().height > list.size().height - 8.
+                    || y >= -1. && y + row.size().height <= list.size().height + 1.,
+                "home {home}, {size}px: {y} and {} in {}",
+                row.size().height,
+                list.size().height
+            );
+            let asked = Rc::new(RefCell::new(None));
+            let seen = asked.clone();
+            ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+            keystroke(&ui, Key::Space);
+            assert_eq!(
+                asked.take(),
+                Some(Intent::TextSize),
+                "home {home}, {size}px"
+            );
+        }
+        ui.hide().unwrap();
     }
 }

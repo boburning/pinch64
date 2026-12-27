@@ -103,7 +103,7 @@ export component PakPanel inherits FocusScope {
         padding: 16px;
         spacing: 10px;
         Detail {
-            font-size: 20px;
+            font-size: clamp(1.2rem, 20px, 30px);
             font-weight: 700;
             color: Theme.text;
             text: root.detail ? root.controller(root.setup.port, root.active) : @tr("Paks");

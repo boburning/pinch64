@@ -61,7 +61,7 @@ fn examined_on_chip_register_windows_consume_only_the_high_store_word() {
         0x35ce_07c0,
         0x01ae_6825,
         0xfd6d_0000, // SI_DRAM_ADDR only, not SI_PIF_ADDR_RD64B
-        0x240d_000a,
+        0x240d_010a, // set Repeat with count 10
         0x000d_683c,
         0x35ad_ffff,
         0xfd8d_0000, // MI_MODE only, read-only MI_VERSION is irrelevant
@@ -94,7 +94,7 @@ fn examined_on_chip_register_windows_consume_only_the_high_store_word() {
         (21, 0),
         (22, 0x700),
         (23, 0),
-        (24, 0x0a),
+        (24, 0x8a),
         (25, 0x0202_0102),
     ] {
         assert_eq!(cpu.register(reg), Some(value), "r{reg}");

@@ -528,10 +528,6 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
-        // EPC and BD are unmeasured in a displaced slot: every fault there
-        // stops before effects, including FCSR and latency writes.
-        let displaced =
-            (self.cop0.is_some() && self.displaced_slot()).then_some((self.cop1, self.cpu_stall));
         let prefetched = self.cpu_stall.is_some_and(|stall| stall.invalidated_fetch);
         // The held instruction might have been overwritten during DMA.
         // Its original fetch latency is still due at retirement.
@@ -551,12 +547,7 @@ impl Machine {
                 ..Fetch::default()
             }
         } else {
-            self.fetch_instruction(pc).map_err(|exit| match exit {
-                ExecutionExit::AddressError { address, access } if displaced.is_some() => {
-                    ExecutionExit::UnsupportedAddress { address, access }
-                }
-                exit => exit,
-            })?
+            self.fetch_instruction(pc)?
         };
         let instruction = fetch.word;
         if instruction & 0xffe0_ffff == 0x4000_4800
@@ -691,16 +682,6 @@ impl Machine {
             self.execute(instruction)
         };
         // Stop before the fetch's cache fill or RDRAM row change shows.
-        let flow = match (flow, displaced) {
-            (Ok(InstructionFlow::GeneralException { .. }), Some((cop1, stall))) => {
-                (self.cop1, self.cpu_stall) = (cop1, stall);
-                Err(ExecutionExit::UnsupportedInstruction { word: instruction })
-            }
-            (Err(ExecutionExit::AddressError { address, access }), Some(_)) => {
-                Err(ExecutionExit::UnsupportedAddress { address, access })
-            }
-            (flow, _) => flow,
-        };
         if matches!(
             flow,
             Err(ExecutionExit::UnsupportedInstruction { .. }
@@ -989,6 +970,7 @@ impl Machine {
                 Rdram {
                     data: &mut self.ram,
                     hidden: self.hidden_rdram.as_mut(),
+                    repeat: None,
                 },
                 cartridge,
                 self.cartridge_save.as_mut(),
@@ -1385,6 +1367,7 @@ impl Machine {
                             Rdram {
                                 data: &mut self.ram,
                                 hidden: self.hidden_rdram.as_mut(),
+                                repeat: None,
                             },
                             || layout(time),
                             self.ai_observer.as_deref_mut(),
@@ -2118,7 +2101,7 @@ impl Machine {
 
     fn resident_store_address(&self, store: u32) -> Option<VirtualAddress> {
         let (address, physical) = self.cached_transfer_target(store)?;
-        if self.mi_repeat_active() || ri::in_register_aperture(physical) {
+        if ri::in_register_aperture(physical) {
             return None;
         }
         self.dcache.as_ref()?.hit(address, physical)?;
@@ -2340,7 +2323,10 @@ impl Machine {
         &mut self,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        if self.cpu.delay_slot.is_some() {
+        // In the slot of a BEQ, taken or not, or a J, nemu64-test 2084333
+        // continues at EPC. Other transfers there are inferred. No evidence
+        // covers a displaced slot.
+        if self.displaced_slot() {
             return Err(unsupported);
         }
         let cop0 = self.cop0.as_mut().expect("ERET requires COP0");
@@ -2764,7 +2750,7 @@ impl Machine {
         } else {
             fall_through
         };
-        let slot = self.delay_slot(resume_pc, !likely, !likely, unsupported)?;
+        let slot = self.delay_slot(resume_pc, unsupported)?;
         if likely && !taken {
             Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
         } else {
@@ -2785,7 +2771,7 @@ impl Machine {
         if direct && (slot_address ^ self.cpu.pc.0.wrapping_add(4)) >> 28 != 0 {
             return Err(unsupported);
         }
-        let slot = self.delay_slot(target.0, false, true, unsupported)?;
+        let slot = self.delay_slot(target.0, unsupported)?;
         if let Some(register) = link {
             self.write_register(register, slot_address.wrapping_add(4));
         }
@@ -2798,7 +2784,8 @@ impl Machine {
     /// shows a taken inner jump or branch executing the first
     /// outer-target instruction before redirecting, a relative inner
     /// branch taking the outer target as its PC base and an inner link
-    /// naming the outer target plus four.
+    /// naming the outer target plus four. In nemu64-test 2084333 an
+    /// untaken likely inner branch annuls that instruction instead.
     fn slot_address(&self) -> u64 {
         self.cpu
             .delay_slot
@@ -2806,8 +2793,10 @@ impl Machine {
     }
 
     /// Whether the instruction at PC runs as a nested transfer's delay
-    /// slot away from that transfer. EPC and BD for an exception there are
-    /// unmeasured, so faults stop and interrupts wait for the next PC.
+    /// slot away from that transfer. A synchronous exception there
+    /// sets BD and saves the nested transfer's PC in EPC (nemu64-test
+    /// 2084333, SYSCALL and BREAK). An interrupt is unmeasured, so it waits
+    /// for the next PC.
     pub(crate) fn displaced_slot(&self) -> bool {
         self.cpu
             .delay_slot
@@ -2817,23 +2806,11 @@ impl Machine {
     fn delay_slot(
         &self,
         resume_pc: u64,
-        allow_sequential_chain: bool,
-        allow_displaced: bool,
         unsupported: ExecutionExit,
     ) -> Result<DelaySlot, ExecutionExit> {
-        // A transfer in an untaken branch's slot owns the next word as its
-        // slot. A jump there, a likely branch in either kind of live slot
-        // and a third transfer in a displaced slot stay unsupported: no
-        // evidence covers them.
-        if let Some(prior) = self.cpu.delay_slot
-            && (self.cop0.is_none()
-                || self.displaced_slot()
-                || if prior.resume_pc.0 == self.cpu.pc.0.wrapping_add(4) {
-                    !allow_sequential_chain
-                } else {
-                    !allow_displaced
-                })
-        {
+        // A third transfer in a displaced slot stays unsupported: no
+        // evidence covers it.
+        if self.cpu.delay_slot.is_some() && (self.cop0.is_none() || self.displaced_slot()) {
             return Err(unsupported);
         }
         Ok(DelaySlot {
@@ -3007,13 +2984,18 @@ impl Machine {
     ) -> Result<InstructionFlow, ExecutionExit> {
         let TranslatedAddress { physical, cached } =
             self.access_address(address, 4, Access::Load)?;
-        if self.mi_repeat_active() && matches!(operation, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
+        let repeating = self.mi_repeat_active();
+        // Nothing settles instruction-cache transfers during Repeat.
+        if repeating && matches!(operation, 0x14 | 0x18) {
             return Err(unsupported);
         }
         let layout = self.rdram_map();
         if !cached {
+            // With 32-bit addressing the TLB maps an address in XKPHYS.
+            let xkphys = address.0 >> 62 == 2
+                && self.cop0.as_ref().is_some_and(|cop0| cop0.address_mode().1);
             let direct_data_index =
-                operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+                operation == 1 && (address.direct_physical(true).is_some() || xkphys);
             let kseg1_instruction_cache =
                 matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
             // Match the physical tag through the direct uncached alias.
@@ -3035,7 +3017,11 @@ impl Machine {
         if self.rdp_output_deferred()
             && let Some((range, access)) = &transfer
         {
-            self.publish_before_access(range, *access)?;
+            if repeating {
+                self.publish_before_any()?;
+            } else {
+                self.publish_before_access(range, *access)?;
+            }
         }
         if operation == 0x19
             && address.is_kseg0()
@@ -3075,6 +3061,7 @@ impl Machine {
                             &mut Rdram {
                                 data: &mut self.ram,
                                 hidden: self.hidden_rdram.as_mut(),
+                                repeat: self.mi.as_mut(),
                             },
                             layout,
                         )
@@ -3138,6 +3125,7 @@ impl Machine {
                         &mut Rdram {
                             data: &mut self.ram,
                             hidden: self.hidden_rdram.as_mut(),
+                            repeat: self.mi.as_mut(),
                         },
                         layout,
                     )
@@ -3181,6 +3169,7 @@ impl Machine {
                             &mut Rdram {
                                 data: &mut self.ram,
                                 hidden: self.hidden_rdram.as_mut(),
+                                repeat: self.mi.as_mut(),
                             },
                             layout,
                         )
@@ -3195,7 +3184,11 @@ impl Machine {
         if let Some((range, _)) = transfer
             && let Some(ri) = &mut self.ri
         {
-            ri.forget_read_row(range.start);
+            if repeating {
+                ri.forget_read_rows();
+            } else {
+                ri.forget_read_row(range.start);
+            }
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -3434,7 +3427,8 @@ impl Machine {
         self.catch_up_rsp_lead_before(physical, false);
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, 4) {
-            if self.mi_repeat_active() || self.mi_upper_active() {
+            // Loads leave Repeat armed. Nothing settles a fetch.
+            if self.mi_upper_active() || access == Access::Fetch && self.mi_repeat_active() {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             self.publish_before_access(&range, Access::Load)?;
@@ -3666,7 +3660,12 @@ impl Machine {
                 mi.consume_repeat();
                 return Ok(());
             }
-            if !mi.repeating() && ri.write_chip_word(physical, value) {
+            if let Some(length) = mi.repeat_length() {
+                if ri.repeat_changes_nothing(physical, length) {
+                    mi.consume_repeat();
+                    return Ok(());
+                }
+            } else if ri.write_chip_word(physical, value) {
                 return Ok(());
             }
         }
@@ -3826,8 +3825,22 @@ impl Machine {
         register: usize,
         transfer: MergeTransfer,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let (mapped, lanes) =
-            self.merge_location(address, transfer.width, transfer.left, transfer.access)?;
+        // Translate the original byte address before choosing its aligned
+        // memory lanes. COP0 needs that address if translation faults.
+        let TranslatedAddress { physical, cached } =
+            self.data_address(address, 1, transfer.access)?;
+        if transfer.access == Access::Store && !cached && self.mi_repeat_active() {
+            if self.mi_upper_active() {
+                return Err(ExecutionExit::UnsupportedAddress {
+                    address,
+                    access: transfer.access,
+                });
+            }
+            self.store_repeat_merge(address, physical, self.cpu.gpr[register], transfer)?;
+            return Ok(InstructionFlow::Sequential);
+        }
+        let (physical, lanes) = Self::merge_lanes(physical, transfer.width, transfer.left);
+        let mapped = TranslatedAddress { physical, cached };
         let mut bytes = self.cpu.gpr[register].to_be_bytes();
         if transfer.access == Access::Load {
             let loads_word_sign = transfer.width == 4 && lanes.start == 4;
@@ -3849,23 +3862,6 @@ impl Machine {
             self.store_unconditional(address, mapped, &bytes[lanes])?;
         }
         Ok(InstructionFlow::Sequential)
-    }
-
-    fn merge_location(
-        &mut self,
-        address: VirtualAddress,
-        width: usize,
-        left: bool,
-        access: Access,
-    ) -> Result<(TranslatedAddress, Range<usize>), ExecutionExit> {
-        // Translate the original byte address before choosing its aligned
-        // memory lanes. COP0 needs that address if translation faults.
-        let TranslatedAddress { physical, cached } = self.data_address(address, 1, access)?;
-        if access == Access::Store && self.mi_repeat_active() {
-            return Err(ExecutionExit::UnsupportedAddress { address, access });
-        }
-        let (physical, lanes) = Self::merge_lanes(physical, width, left);
-        Ok((TranslatedAddress { physical, cached }, lanes))
     }
 
     /// Translation and watches use the original byte address. Every selected
@@ -4091,7 +4087,8 @@ impl Machine {
             self.observe_load(physical, bytes);
             return Ok(());
         }
-        // Loads other than LW with MI Upper or Repeat stay outside the model.
+        // Loads other than LW with MI Upper stay outside the model, as do
+        // register loads with Repeat. RAM loads leave Repeat armed.
         if !self.mi_repeat_active()
             && !self.mi_upper_active()
             && let Some(ri) = &self.ri
@@ -4099,7 +4096,7 @@ impl Machine {
         {
             return Ok(());
         }
-        if self.mi_repeat_active() || self.mi_upper_active() {
+        if self.mi_upper_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         let layout = self.rdram_map();
@@ -4111,7 +4108,7 @@ impl Machine {
             }
             layout.copy_read(&self.ram, range, bytes);
             self.observe_load(physical, bytes);
-        } else if layout.unanswered(physical, bytes.len()) {
+        } else if !self.mi_repeat_active() && layout.unanswered(physical, bytes.len()) {
             bytes.fill(0);
             self.record_unacknowledged();
         } else {
@@ -4171,36 +4168,118 @@ impl Machine {
         if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
             return self.store_unconditional(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
         }
-        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
-        self.publish_before_any()?;
         let physical = mapped.physical;
         let pattern = if WIDTH == 8 {
-            value.to_be_bytes()
+            value
         } else {
             // Like other narrow SysAD stores, Repeat sees the full low GPR
-            // word shifted into its lane. The DBus repeats that word twice.
+            // word shifted into its lane.
             let lane = (physical.0 & 3) as usize;
-            let word = u64::from((value as u32) << (8 * (4 - WIDTH - lane)));
-            ((word << 32) | word).to_be_bytes()
+            Self::repeated_word((value as u32) << (8 * (4 - WIDTH - lane)))
         };
+        self.store_repeat(address, physical, pattern)
+    }
+
+    /// The DBus carries a repeated word in both halves.
+    fn repeated_word(word: u32) -> u64 {
+        u64::from(word) << 32 | u64::from(word)
+    }
+
+    /// Repeat `pattern` from `physical` for an uncached store, using up MI
+    /// Repeat. A refusal changes nothing.
+    fn store_repeat(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        pattern: u64,
+    ) -> Result<(), ExecutionExit> {
+        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        self.publish_before_any()?;
         let layout = self.rdram_map();
-        if self.mi.as_mut().expect("MI Repeat active").write_repeat(
-            physical,
-            pattern,
-            &mut self.ram,
-            self.hidden_rdram.as_mut(),
-            layout,
-        ) {
-            if let Some(ri) = &mut self.ri {
-                ri.forget_read_rows();
-            }
-            Ok(())
+        let mi = self.mi.as_mut().expect("MI Repeat active");
+        let written = if self
+            .ri
+            .as_ref()
+            .zip(mi.repeat_length())
+            .is_some_and(|(ri, length)| ri.repeat_changes_nothing(physical, length))
+        {
+            mi.consume_repeat();
+            true
         } else {
-            Err(ExecutionExit::UnsupportedAddress {
+            mi.write_repeat(
+                physical,
+                pattern.to_be_bytes(),
+                &mut self.ram,
+                self.hidden_rdram.as_mut(),
+                layout,
+            )
+        };
+        if !written {
+            return Err(ExecutionExit::UnsupportedAddress {
                 address,
                 access: Access::Store,
-            })
+            });
         }
+        if let Some(ri) = &mut self.ri {
+            ri.forget_read_rows();
+        }
+        Ok(())
+    }
+
+    /// An uncached SWL, SWR, SDL or SDR with Repeat armed. SDL and SDR drive
+    /// one word at a time. Repeat takes the first, and a second word is an
+    /// ordinary write.
+    fn store_repeat_merge(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        value: u64,
+        transfer: MergeTransfer,
+    ) -> Result<(), ExecutionExit> {
+        let offset = physical.0 as usize & (transfer.width - 1);
+        let aligned = PhysicalAddress(physical.0 - offset as u32);
+        let start = if transfer.left { physical } else { aligned };
+        // The register as SysAD carries it, over the aligned word or doubleword.
+        let shifted = if transfer.left {
+            value >> (8 * offset)
+        } else {
+            value << (8 * (transfer.width - 1 - offset))
+        };
+        if transfer.width == 4 {
+            return self.store_repeat(address, start, Self::repeated_word(shifted as u32));
+        }
+        let whole = if transfer.left { 0 } else { 7 };
+        if offset == whole {
+            return self.store_repeat(address, start, value);
+        }
+        let high = (shifted >> 32) as u32;
+        let (word, second) = match (transfer.left, offset < 4) {
+            (true, true) => (high, Some(4..8)),
+            (true, false) => (shifted as u32, None),
+            (false, true) => (high, None),
+            (false, false) => (high, Some(4..offset + 1)),
+        };
+        // Resolve the second word first, so that a refusal changes nothing.
+        let layout = self.rdram_map();
+        let second = match second {
+            Some(lanes) => {
+                let at = PhysicalAddress(aligned.0 + 4);
+                let Some(range) = layout.range(at, lanes.len()) else {
+                    return Err(ExecutionExit::UnsupportedAddress {
+                        address,
+                        access: Access::Store,
+                    });
+                };
+                Some((lanes, range))
+            }
+            None => None,
+        };
+        self.store_repeat(address, start, Self::repeated_word(word))?;
+        if let Some((lanes, range)) = second {
+            self.ram[range.clone()].copy_from_slice(&shifted.to_be_bytes()[lanes]);
+            crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -4465,7 +4544,16 @@ impl Machine {
                     .ll_bit;
                 if linked {
                     let cached = mapped.cached;
-                    self.write_ram_bytes(address, mapped, &target.to_be_bytes()[8 - width..])?;
+                    if !cached && self.mi_repeat_active() {
+                        let pattern = if width == 8 {
+                            target
+                        } else {
+                            Self::repeated_word(target as u32)
+                        };
+                        self.store_repeat(address, mapped.physical, pattern)?;
+                    } else {
+                        self.write_ram_bytes(address, mapped, &target.to_be_bytes()[8 - width..])?;
+                    }
                     // The successor can address memory through the result.
                     self.write_register(register, 1);
                     if cached {
@@ -4491,11 +4579,8 @@ impl Machine {
         self.access_address(address, width, access)
             .inspect_err(|exit| {
                 let timed = match exit {
-                    // A displaced slot stops instead of delivering.
                     ExecutionExit::AddressError { .. } => {
-                        self.cop0.is_some()
-                            && !address.0.is_multiple_of(width as u64)
-                            && !self.displaced_slot()
+                        self.cop0.is_some() && !address.0.is_multiple_of(width as u64)
                     }
                     ExecutionExit::TlbFaultDelivered {
                         fault: TlbFault::Miss,
@@ -4543,9 +4628,7 @@ impl Machine {
         let supported = if mapped.cached {
             layout.contains_cached_address(mapped.physical, width)
         } else {
-            !self.mi_repeat_active()
-                && !self.mi_upper_active()
-                && layout.range(mapped.physical, width).is_some()
+            !self.mi_upper_active() && layout.range(mapped.physical, width).is_some()
         };
         if !supported {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
@@ -4560,9 +4643,6 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<&mut DataLine, ExecutionExit> {
-        if self.mi_repeat_active() {
-            return Err(ExecutionExit::UnsupportedAddress { address, access });
-        }
         let line_start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
         let in_aperture = ri::in_register_aperture(line_start);
         if in_aperture && access == Access::Store {
@@ -4585,8 +4665,16 @@ impl Machine {
                 .expect("the data line is still resident"));
         }
         let layout = self.rdram_map();
+        let repeating = self.mi_repeat_active();
+        if repeating && layout.unanswered(line_start, dcache::LINE_BYTES) {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
         if self.rdp_output_deferred() {
-            self.publish_before_data_fill(address, line_start, layout)?;
+            if repeating {
+                self.publish_before_any()?;
+            } else {
+                self.publish_before_data_fill(address, line_start, layout)?;
+            }
         }
         if access == Access::Store
             && address.is_kseg0()
@@ -4613,6 +4701,7 @@ impl Machine {
                 &mut Rdram {
                     data: &mut self.ram,
                     hidden: self.hidden_rdram.as_mut(),
+                    repeat: self.mi.as_mut(),
                 },
                 layout,
                 register_fill,
@@ -4631,6 +4720,10 @@ impl Machine {
                 self.cpu.time.ticks(),
                 before_store,
             );
+        }
+        if repeating && let Some(ri) = self.ri.as_mut() {
+            // A repeated writeback reaches past its own line.
+            ri.forget_read_rows();
         }
         if result.unanswered {
             // The result borrows the cache, so record through the RI field rather
@@ -4843,7 +4936,6 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<(), ExecutionExit> {
-        let displaced = self.displaced_slot();
         let Some(cop0) = self
             .cop0
             .as_mut()
@@ -4851,10 +4943,6 @@ impl Machine {
         else {
             return Ok(());
         };
-        if displaced {
-            // A displaced slot word has no modeled Watch delivery.
-            return Err(ExecutionExit::UnsupportedAddress { address, access });
-        }
         if cop0.exception_level() {
             // NEC §6.4.17 postpones delivery at EXL. The access proceeds and
             // the first match waits for EXL to clear (Accu64 ID 9).
@@ -4893,7 +4981,6 @@ impl Machine {
                 cached: self.cached_kseg0(address),
             });
         }
-        let displaced = self.displaced_slot();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         if cop0.error_level() && address.0 < 0x8000_0000 {
             return Ok(TranslatedAddress {
@@ -4901,24 +4988,44 @@ impl Machine {
                 cached: false,
             });
         }
-        if !extended && !address.is_sign_extended_32() {
-            return Err(ExecutionExit::AddressError { address, access });
-        }
-        if mode != OperatingMode::Kernel {
-            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
-            let lower_end = if extended {
-                0x0000_00ff_ffff_ffff
+        // The TLB compares this address, which a narrow user access replaces.
+        let mut compared = address;
+        if !extended {
+            if address.0 as u32 >> 31 == 0 {
+                // The upper half doesn't have to extend a clear bit 31.
+                // `Cop0::fault_addresses` gives the matching fault registers.
+                if cop0.error_level() {
+                    // Nothing measures ERL's unmapped segment with upper bits.
+                    return Err(unsupported);
+                }
+                if mode == OperatingMode::User {
+                    compared = VirtualAddress(u64::from(address.0 as u32));
+                }
             } else {
-                0x7fff_ffff
-            };
+                // NEC Tables 5-1 and 5-2.
+                let segment = match mode {
+                    OperatingMode::User => false,
+                    OperatingMode::Supervisor => {
+                        matches!(address.0 as u32, 0xc000_0000..=0xdfff_ffff)
+                    }
+                    OperatingMode::Kernel => true,
+                };
+                if !segment || !address.is_sign_extended_32() {
+                    return Err(ExecutionExit::AddressError { address, access });
+                }
+            }
+        } else if mode != OperatingMode::Kernel {
+            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
             let supervisor_segment = mode == OperatingMode::Supervisor
-                && (matches!(address.0, 0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff)
-                    || extended
-                        && matches!(address.0, 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff));
-            if address.0 > lower_end && !supervisor_segment {
+                && matches!(
+                    address.0,
+                    0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff
+                        | 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff
+                );
+            if address.0 > 0x0000_00ff_ffff_ffff && !supervisor_segment {
                 return Err(ExecutionExit::AddressError { address, access });
             }
-        } else if extended {
+        } else {
             // NEC Table 5-4. Compatibility KSEG0/1 were translated above.
             match address.0 {
                 0x0000_0000_0000_0000..=0x0000_00ff_ffff_ffff
@@ -4936,14 +5043,13 @@ impl Machine {
                 _ => return Err(ExecutionExit::AddressError { address, access }),
             }
         }
-        match cop0.tlb.translate_cached(address, access) {
+        match cop0.tlb.translate_cached(compared, access) {
             Translation::Mapped(mapped) => Ok(mapped),
             Translation::UnsupportedPageMask => Err(unsupported),
             Translation::MultipleMatches => {
                 cop0.shut_down_tlb();
                 Err(ExecutionExit::TlbShutdown)
             }
-            Translation::Fault(_) if displaced => Err(unsupported),
             Translation::Fault(fault) => {
                 self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
                 self.flush_cpu_pipeline();

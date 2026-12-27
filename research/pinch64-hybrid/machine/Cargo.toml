@@ -1,0 +1,27 @@
+[package]
+name = "pinch64-hybrid-machine"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+pinch64-hybrid = { path = ".." }
+# Match the interpreter-only core.
+crc32fast = "1.5.6"
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
+rustc_apfloat = { version = "=0.2.3", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+sha2 = { version = "0.11.3", default-features = false }
+
+[build-dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+sha2 = { version = "0.11.3", default-features = false }
+syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }

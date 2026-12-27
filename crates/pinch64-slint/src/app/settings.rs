@@ -18,6 +18,7 @@ pub(super) fn offers(intent: Intent) -> bool {
         intent,
         Intent::Back
             | Intent::Volume
+            | Intent::TextSize
             | Intent::Background
             | Intent::ResumeGames
             | Intent::ReopenLast
@@ -114,6 +115,8 @@ fn the_settings_for_every_game_change_on_home() {
             });
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(380));
     };
+    // The desktop's own size until the player chooses another.
+    assert_eq!(ui.get_text_size(), 0.);
     for (before, after) in [
         (
             "In another window · Pause",
@@ -133,11 +136,25 @@ fn the_settings_for_every_game_change_on_home() {
         ("Television lines · Off", "Television lines · Light"),
         ("Soften flashing · Off", "Soften flashing · On"),
         ("Game resolution · Original", "Game resolution · Double"),
+        // Last, because it moves rows out of sight.
+        ("Text size · 100%", "Text size · 125%"),
     ] {
-        // The visible flashing warning pushes resolution below the viewport.
-        // Scroll to the real control instead of invoking its request directly.
-        if before == "Game resolution · Original" {
-            scroll(-100_000.);
+        // The warning and text-size row can move picture choices out of sight.
+        // Find the real row rather than bypassing its action.
+        if ElementHandle::find_by_accessible_label(&ui, before)
+            .next()
+            .is_none()
+        {
+            scroll(100_000.);
+            for _ in 0..30 {
+                if ElementHandle::find_by_accessible_label(&ui, before)
+                    .next()
+                    .is_some()
+                {
+                    break;
+                }
+                scroll(-100.);
+            }
         }
         press(&ui, before);
         saved();
@@ -145,6 +162,16 @@ fn the_settings_for_every_game_change_on_home() {
         assert_eq!(ui.get_screen().status, "", "{before}");
         let mut row = ElementHandle::find_by_accessible_label(&ui, after);
         assert!(row.next().is_some(), "{after}");
+    }
+    assert_eq!(ui.get_text_size(), 15.);
+    // The desktop's font changes while the window is open.
+    for (desktop, size) in [(Some(20.), 25.), (None, 15.)] {
+        let font = desktop.map(slint::private_unstable_api::re_exports::LogicalLength::new);
+        i_slint_backend_selector::with_global_context(|context| {
+            context.set_platform_default_font_size(font);
+        })
+        .unwrap();
+        assert_eq!(ui.get_text_size(), size);
     }
     // The rows out of sight, which the page's own test presses.
     let speed = app.borrow().player.speed();
@@ -192,7 +219,9 @@ fn the_settings_for_every_game_change_on_home() {
     super::Desktop::finish(app).unwrap();
 
     // The next start has them all.
-    let (_ui, app) = connect(&profile, false, None);
+    let (ui, app) = connect(&profile, false, None);
+    app.borrow_mut().observe(&ui, false);
+    assert_eq!(ui.get_text_size(), 15.);
     {
         let player = &app.borrow().player;
         assert_eq!(player.volume(), volume);

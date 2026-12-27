@@ -27,7 +27,7 @@ import sys
 import tempfile
 
 REPOSITORY = "https://github.com/thelemmy/nemu64-test"
-REVISION = "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c"
+REVISION = "2084333b19399632d9f33a734b3c053392d60b65"
 SUMMARY = "Finished in"
 ROM = "target/mips-nintendo64-none/release/n64-systemtest.z64"
 PATCH = Path(__file__).with_name("skip.patch")

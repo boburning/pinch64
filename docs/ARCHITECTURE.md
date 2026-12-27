@@ -95,11 +95,13 @@ Document the safety obligations of interfaces still present.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
-The [opt-in research interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter)
-owns the [C boundary](../research/pinch64-hybrid/src/ffi.rs) in its separate
-library. Each request borrows one machine's registers and memory. Only checked
-translations enter its private page table. The headless binary retains its
-unsafe-code prohibition.
+The opt-in research library owns the C boundaries for the
+[CPU](../research/pinch64-hybrid/src/ffi.rs) and
+[RSP](../research/pinch64-hybrid/src/rsp/ffi.rs). Each request borrows one
+machine's registers and memory. Only checked translations enter the CPU's
+private page table. The RSP entry checks host SIMD support and IMEM offsets
+before running live words. The headless binary retains its unsafe-code
+prohibition.
 
 Keep OS-specific files, executable-memory APIs, windows, audio and graphics in the
 owning host integration. Default distributables must not silently inherit the
@@ -508,8 +510,9 @@ The pinned VR4300 probes above establish shared readback and full-source
 MTC0 capture on unused registers. The pinned ares comparator applies
 full-source capture to both transfer widths across COP0 destinations.
 
-In 32-bit kernel mode an address whose upper half fails to sign-extend
-bit 31 raises AdEL or AdES before translation or bus access. Address
+With 32-bit addressing, an address with bit 31 set whose upper half fails
+to sign-extend it raises AdEL or AdES before translation or bus access.
+With bit 31 clear, [any upper half reaches the TLB](#narrow-addresses). Address
 errors update Context and XContext with the failed address's page
 fields and preserve the configured PTE bases, including on nested
 entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
@@ -517,8 +520,8 @@ and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a
 
 NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. Pinch64
 records the fault address's region and VPN2 in EntryHi and preserves ASID
-for address errors in 64-bit mode and for sign-extended addresses in
-32-bit mode. A failed 32-bit sign-extension check leaves EntryHi unchanged.
+for every address error, including a failed 32-bit sign-extension check.
+Narrow user addresses [record their low word](#narrow-addresses) instead.
 TLB faults update EntryHi in both modes as specified. The
 [pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
 checks the tag with ASID zero.
@@ -531,8 +534,10 @@ reads `0420a09c` after a [seed of `0051e09c`](https://github.com/rcombs/Accu64/b
 An existing EXL preserves the earlier EPC and BD while the tag changes.
 Using the full tag across fetch, load and store errors is an inference
 from the two probes and [shared capture in ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp#L208-L236).
-The upper bits in 32-bit mode and the malformed-address case still need
-direct hardware checks.
+The user-mode probes [below](#narrow-addresses) measure the tag after a
+misaligned address and after a failed sign-extension check. Changing the
+tag after a failed check in 32-bit kernel or supervisor mode is an
+inference from them, as are its upper bits after any address error there.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
@@ -945,15 +950,36 @@ An untaken inner branch continues one word past the outer target. That
 is inferred: in both sources the lexical successor slides into the same
 markers. BC1T and BC1F share the conditional path without direct evidence.
 
+A likely inner branch in a taken transfer's slot follows the same rule
+when it is taken. Untaken, it annuls the outer target's first word and
+continues after it. The [newer BEQL probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/conditionals.rs)
+check both under J and a taken BEQL. Other likely forms, their links and
+other outer transfers are inferred. The annulled word is not fetched. The [jump matrix](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jump_delay_matrix.rs)
+there repeats the taken jump cases with distinguishable targets.
+
 The displaced word runs with the inner transfer as its pending branch.
-EPC and BD for an exception there are unmeasured, so a fetch or execution
-fault or a watch match stops with an unsupported exit before any effect,
-including its fetch fill, FCSR cause and fault latency, and an interrupt
-waits for the next instruction. Likely inner branches, a third
-transfer in a displaced slot, a J or JAL whose outer target lies in
-another 256 MiB region than the next PC, and jumps after an untaken outer
-stay unsupported. The pending record cannot tell an untaken outer from a
-taken one whose target is the next word.
+A synchronous exception there sets BD and saves the inner transfer's PC
+in EPC, so a handler that returns to EPC restarts the inner transfer
+without the outer one. [Four probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/delay_slot_exceptions.rs)
+measure this for SYSCALL and BREAK, with J and a taken BEQ outside and J
+and JAL inside. Address errors, TLB faults, Watch matches, traps and COP1
+exceptions use the same entry; that is inferred. An interrupt or a
+postponed Watch match on the displaced word is unmeasured and waits for
+the next instruction. A third transfer or an ERET in a displaced slot
+and a J or JAL whose outer target lies in another 256 MiB region than the
+next PC stay unsupported.
+
+After an untaken outer branch, the inner transfer owns the next word as
+its slot. J, JAL, JR and JALR there jump and link the word after that
+slot, in the [J and JAL](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/j_and_jal.rs)
+and [JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jr_and_jalr.rs).
+The pending record cannot tell an untaken outer from a taken one whose
+target is the next word, so a likely branch there acts as in a taken
+transfer's slot. That case is inferred.
+
+ERET in the slot of a J or a BEQ, taken or untaken, continues at EPC and
+clears EXL. Other outer transfers are inferred. The outer transfer has no
+further effect ([probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/exception_instructions/mod.rs)).
 
 A non-likely relative branch can also execute in a full-profile delay slot
 when the prior branch's recorded successor is the sequential next PC.
@@ -1262,8 +1288,8 @@ User accesses use the mapped
 low segment. Supervisor also has the mapped `0xFFFFFFFFC0000000` through
 `0xFFFFFFFFDFFFFFFF` segment and, with SX set, `0x4000000000000000`
 through `0x400000FFFFFFFFFF`. UX and SX extend the low virtual segment
-to 40 bits. In 32-bit addressing, virtual addresses must sign-extend
-bit 31. Protected accesses raise AdEL or AdES before TLB lookup.
+to 40 bits. In 32-bit addressing, virtual addresses with bit 31 set must
+sign-extend it. Protected accesses raise AdEL or AdES before TLB lookup.
 In user and supervisor modes, a clear CU0 raises CpU with CE=0 on COP0
 and CACHE before instruction operand effects. Integer doubleword opcodes
 and doubleword moves between CPU and coprocessor registers require an
@@ -1273,6 +1299,22 @@ the [pinned ares interpreter](https://github.com/ares-emulator/ares/tree/99a40a4
 does not apply those restrictions. See NEC §§5.2.1–4, §6.3.5, §§6.4.7,
 6.4.12–13, the instruction descriptions, and the
 [ares address map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+
+<a id="narrow-addresses"></a>
+With 32-bit addressing and bit 31 clear, the upper half selects no address
+error. Kernel and supervisor accesses match the full address, so EntryHi
+bits 63:62 and 39:13 take part and bits 61:40 don't. User accesses, and
+those under the reserved KSU=3, match the low word alone. After such a user
+fault, BadVAddr keeps bits 61:40 and 31:0 of the address, while Context,
+XContext and EntryHi describe the low word. Other faults record the full
+address. The [upper-bit probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/address_error_exception/mod.rs),
+[privilege probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/privilege/mod.rs)
+and [kernel fetch probe](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/tlb/exceptions.rs)
+measure LW in every mode, and SW and an instruction fetch in kernel mode.
+They read the fault registers in user mode only. The same rules for other
+accesses, CACHE and the fault registers under KSU=3 are inferences, as are
+the full-address fault registers in kernel and supervisor mode. With ERL
+set, such an address stops as unsupported because nothing measures it.
 
 MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept
@@ -1464,7 +1506,9 @@ as the guest initializes them. The [pinned SM5 reconstruction](https://github.co
 zeroes external RAM, clears the checksum command before the waiting phase
 and clears the command at termination. The pinned ares comparator leaves
 earlier checksum command bits until termination. The reference follows
-the SM5 reconstruction for the initial word. The boot watchdog and live
+the SM5 reconstruction for the initial word. The words below offset `0x24`
+read as zero before the guest writes them. This is inferred: the PIF zeroes
+its RAM, and boot uses it only from the CIC seeds there on. Later unwritten words stop the load. The boot watchdog and live
 CIC exchanges remain outside this profile.
 
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
@@ -2045,7 +2089,8 @@ to another ID. Cached accesses, including LL/SC and reverse-endian ones,
 use these lines like any other, and MI Upper does not gate them, as for
 answered RAM. Create Dirty Exclusive for such a line, instruction cache
 fills, instruction fetch, uncached reverse-endian accesses, uncached
-accesses during MI Upper, and any access during MI Repeat stay uncovered
+accesses during MI Upper, and cached fills, writebacks and uncached
+accesses during MI Repeat stay uncovered
 and stop with an unsupported exit.
 The reference always reads zero; the page's unverified report of stray
 nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
@@ -2185,8 +2230,9 @@ bits of its AckWinDelay, ReadDelay, AckDelay and WriteDelay fields fixed
 at 3, 3, 2 and 3, as in pinned ares: 0x2b3b1a0b after the IPL3
 broadcast, which the pinned Nemu probe records on hardware. RefInterval,
 MinInterval, AddressSelect and the six reserved words read zero. The
-model accepts no store to them or to a directed Delay, so they keep the
-reset value; those stores stop as unsupported.
+model accepts no store that changes them or a directed Delay, so they keep
+the reset value. Those stores stop as unsupported, except a store that MI
+Repeat spends on the reserved words.
 
 Without MI Upper or Repeat, CPU loads of any width see the same bus
 words: LB, LH and LWL take lanes of the addressed word, and LD reads
@@ -2226,7 +2272,7 @@ hardware description warns about odd-word lane loss and about readback
 before calibration. The boot program reads Mode before calibration and
 reads the description after calibration. The digital reference uses the
 comparator's description and RAS register readback once the chip is enabled. Uncached ordinary RAM accesses with Upper, other
-device register operations, combining MI Repeat with these chip registers,
+device register operations, MI Repeat into chip registers that hold state,
 per-chip current programming, live addressing changes for RDRAM data,
 physical RAS/refresh timing and analog calibration remain outside the
 covered slice. The
@@ -4062,8 +4108,8 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 [ares MI registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/io.cpp).
 
 MI_MODE exposes RepeatCount in bits 6:0 and the armed Repeat flag in
-read bit 7. Write bits 7 and 8 clear and set the flag, with set taking
-precedence. For an uncached CPU store to installed RDRAM, RepeatCount+1
+read bit 7. Write bits 7 and 8 clear and set the flag. Writing both or
+neither changes nothing, and only a set takes the count. For an uncached CPU store to installed RDRAM, RepeatCount+1
 counts bytes from the aligned doubleword base. The store's starting lane
 masks the preceding bytes, and the burst wraps within the starting 2 KiB
 row. An SD supplies the full eight-byte pattern. SW repeats its low word
@@ -4071,10 +4117,29 @@ in both halves, and SB and SH shift the full low GPR word into the
 selected SysAD lane before duplication. Each covered store validates the
 whole destination before writing and consumes Repeat on success, even if
 all lanes are masked. Other MMIO, including PI domain register stores,
-leaves Repeat armed. RAM reads, merge stores and cached data or cache
-writeback operations stay outside the covered Repeat behavior. The store
-uses the existing guest instruction boundary. EBus mode and physical
-burst timing remain open. See the [pinned Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/mi/repeat.rs),
+leaves Repeat armed.
+
+A dirty data-cache line written back while Repeat is armed consumes it,
+whether a miss or a CACHE operation evicts it. Its last doubleword repeats
+from the line's address. SWL repeats its shifted word from the addressed
+byte and SWR from the aligned word. SDL and SDR drive one word at a time
+unless they store the whole doubleword. The first word repeats, then any
+second word is written normally. A successful SC or SCD repeats like SW or
+SD. A failed one leaves Repeat armed, as do uncached RAM loads, data-cache
+fills and cache hits. A store to the read-only DeviceManufacturer or the
+reserved registers after it consumes Repeat and changes nothing else.
+
+These stop before any effect: a repeated store that reaches other RDRAM
+registers, except the Delay broadcast; SC, SCD or a two-word SDL or SDR to
+any RDRAM register; and an instruction fetch, fill or writeback through
+RDRAM. The probes found fills inconsistent on hardware.
+They also leave open whether DMA consumes Repeat. Pinch64 leaves it armed.
+Loads other than LW follow LW by inference, and Create Dirty Exclusive
+follows the measured evictions. MI Upper does not change a repeated
+writeback, also by inference. A repeated writeback takes the time of an ordinary
+one, which nothing measures. The store uses the existing guest instruction
+boundary. EBus mode and physical burst timing remain open. See the
+[Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs),
 [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 

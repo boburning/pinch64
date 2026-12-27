@@ -554,7 +554,7 @@ right bumper to quick save, the left bumper to quick load, the left face button
 (X on Xbox-style pads) for the next state slot, or the top face button (Y) for
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
 button, or left on the D-pad to rewind. Hold Back and press up on the D-pad to
-[switch to the previous game](#manage-progress). While paused, **Gamepads…** ›
+[switch to the previous game](#manage-progress). **Gamepads…** ›
 **Controller 1 controls** can move these nine shortcuts to other buttons or triggers, but not the right stick; choosing
 one that another shortcut uses swaps them. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
@@ -636,13 +636,18 @@ The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
 **Settings…** on Home has the settings that apply to every game: the volume,
-what happens in another window, when a game opens and when Pinch64 starts, the
-picture, and speed and rewind. The pause menu has them too. A change is saved at
-once and the next game uses it. A game with its own [picture
-settings](#controls), or its own choice for **When this game opens**, keeps
-them. If a setting can't be saved, the page says so and nothing changes, except
+the size of Pinch64's own text, what happens in another window, when a game opens
+and when Pinch64 starts, the picture, and speed and rewind. The pause menu has
+them too. A change is saved at once and the next game uses it. A game with its
+own [picture settings](#controls), or its own choice for **When this game
+opens**, keeps them. If a setting can't be saved, the page says so and nothing changes, except
 that a new volume lasts until you close Pinch64. **Back**, Escape or the
 gamepad's Back returns to Home. A dropped file opens only on Home itself.
+
+**Text size** makes the text of Pinch64's own pages, menus and notices up to
+twice as large as the desktop's, in steps, and after 200% goes back to 100%. The
+game's picture and the text in the game stay as they are. It is in **Settings…**
+and in the pause menu, but not in the menu of a game with other players.
 
 **Speed and rewind…** in the pause menu holds the choices for the controls
 below, and **Starting and pausing…** the ones for another window, opening a game
@@ -759,7 +764,8 @@ again.
 None of these change what the game does or its own filtering. Screenshots have
 the resolution that the game is drawn at, and nothing else from this page.
 
-Open **Keyboard…** while paused to see all current bindings. Game controls,
+Open **Keyboard…** while paused, or **Controls…** and then **Change keys…** on
+Home, to see and change all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,
 the player and editor use the function key your desktop sends, including
 when you bind one to a speed control. Choose a control and press an
@@ -795,14 +801,38 @@ way: paste it, or use **Find a game nearby…**. It also has no brackets, which
 an IPv6 address needs when you give it a port.
 
 On Home, **Gamepads…** names each gamepad that Pinch64 found and its controller,
-also when you connect one while the page is open, and lets you set **Pause on
-disconnect**. To move or adjust a gamepad, open **Gamepads…** while paused. On
-either page, tilt the left stick to identify the pad. Moving it leaves the
+also when you connect one while the page is open. Choose **Controller 1
+controls** and so on to change the buttons, dead zone and toggle or repeat
+buttons for every game. Controller 1 is there without a gamepad too, because its
+toggle and repeat buttons also apply to the keyboard. You can also set
+**Pause on disconnect** there. To correct a stick's center or travel, or give one
+game its own buttons, open **Gamepads…** while paused.
+
+To move a gamepad to another controller, choose **Select gamepad 2**, for
+example, and then where it goes: **Move to controller 1**, or **Swap with
+gamepad 1** if another one is there. This works on Home and while paused. On
+either page, tilt the left stick to identify the pad. Moving a gamepad leaves the
 keyboard on controller 1 and keeps each Pak in its original port.
 
+Pinch64 remembers which of the gamepads comes first. When the same ones are
+connected again, on Home or at the next start, they are in that order. A gamepad
+that is connected alone is controller 1. After you swapped two different ones,
+disconnecting the one on controller 1 on Home makes the other one controller 1
+until it returns.
+A gamepad that you connect during a game never takes the place of another one.
+Pinch64 can't tell two gamepads of the same kind apart, so it doesn't remember a
+swap of those. It doesn't remember one during a game with another player on
+another computer either.
+
 Some controllers and adapters don't tell a program which button is which.
-**Gamepads…** names such a controller and says that it can't be used. Many have
-a mode switch or button, such as X and D, and work in the other position.
+**Gamepads…** names such a controller. Many have a mode switch or button, such
+as X and D, and work in the other position. For the others, choose **Set up…**
+in **Gamepads…** on Home. Pinch64 asks for one N64 control after another. Press
+the matching button, or choose **Skip this one** if there is none. The last
+question is for the button that opens the pause menu. The controller works right
+after that, also the next time you connect it. **Set up again…** corrects a
+mistake. The keyboard and mouse work all the time, and **Cancel** changes
+nothing.
 
 If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**
@@ -890,9 +920,9 @@ everybody presses, so choose the one with the best connection.
 [What differs with three or four computers](#three-or-four-computers) is below.
 
 The first gamepad belongs to controller 1. If the first player uses the
-keyboard and the second one the only gamepad, pause the game and choose
-**Gamepads…** to move it to controller 2. A gamepad that was disconnected is
-reconnected there too. Controls can't be edited during such a game.
+keyboard and the second one the only gamepad, choose **Gamepads…** on Home or
+while the game is paused to move it to controller 2. A gamepad that was
+disconnected during the game is reconnected there while it is paused. Controls can't be edited during such a game.
 
 The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.

@@ -267,6 +267,9 @@ export struct OpenWithView {
 
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
+    // At 0 Slint uses the desktop's own size.
+    default-font-size: root.screen.text-size > 100 ? root.desktop-text() * root.screen.text-size / 100 : 0px;
+    pure callback desktop-text() -> length;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
     // screenshot, fullscreen, the GameShark button, which the app reads
@@ -699,7 +702,7 @@ export component AppWindow inherits Window {
                         text: "Pinch64";
                         color: Theme.text;
                         font-weight: 700;
-                        font-size: 21px;
+                        font-size: clamp(1.2rem, 21px, 30px);
                     }
                     title := Text {
                         horizontal-alignment: Theme.reading;
@@ -923,7 +926,9 @@ export component AppWindow inherits Window {
                     keyboard: root.keyboard;
                     home: root.screen.home;
                     enabled: !root.busy;
+                    editable: root.screen.home && !root.room.playing;
                     back(key) => { root.keyboard-action(KeyboardAction.back, 0, key); }
+                    edit(key) => { root.keyboard-action(KeyboardAction.edit, 0, key); }
                 }
                 if root.keyboard.showing && !root.keyboard.controls : KeyboardPanel {
                     width: min(stage.width - 32px, 500px);
@@ -1121,7 +1126,7 @@ export component AppWindow inherits Window {
                                         : root.screen.opening ? @tr("Opening game…")
                                         : @tr("Open a game");
                                     color: Theme.text;
-                                    font-size: 25px;
+                                    font-size: clamp(1.2rem, 25px, 30px);
                                     font-weight: 700;
                                     wrap: word-wrap;
                                 }

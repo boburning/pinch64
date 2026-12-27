@@ -1245,7 +1245,8 @@ The command never loads the output. These are local research files and
 the hashes establish no trust in outside code. Ordinary
 `cargo run -p pinch64-headless` still selects `pinch64`. The Linux x86-64
 `hybrid` feature also needs Clang at build time for the
-[CPU interpreter](#check-the-headless-cpu-interpreter).
+[CPU](#check-the-headless-cpu-interpreter) and
+[RSP](#check-the-headless-rsp-interpreter) interpreters.
 
 To run the compiler checks with the authored test image, install
 `readelf` (GNU binutils) and use the same Clang environment.
@@ -1265,8 +1266,8 @@ The library has its own manifest and lock. The headless tests use the
 workspace lock and the separate `hybrid` target.
 
 ```sh
-cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
-cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib -- --exact ffi::checks_every_context_field_against_c
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests:: -- --skip cpu_tests::timing::
 ```
 
 The [tests](../../research/pinch64-hybrid/src/cpu_tests.rs) supply synthetic
@@ -1288,8 +1289,96 @@ registers and output bytes. Check time separately under the
   disabled. This contract omits new Inexact flags and causes. A count of
   FCSR reads with a caller-reported omission cannot detect other omissions.
 
-There is no cartridge session or generated code execution here. Device
-ordering, RSP, replay, continuation and the public trial remain open under
+### Check the headless RSP interpreter
+
+On Linux x86-64 with Clang and SSE4.1, check the
+[RSP context](../../research/pinch64-hybrid/src/rsp/ffi.rs) and
+[live IMEM interpreter](../../research/pinch64-hybrid/csrc/rsp_interp.c).
+
+```sh
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid rsp_tests::
+```
+
+The [synthetic cases](../../research/pinch64-hybrid/src/rsp_tests.rs) include
+fixed arithmetic and transfer results. The
+[reference comparison](../../research/pinch64-hybrid/src/rsp_tests/reference.rs)
+loads the same words through the ordinary SP interface. It compares PC, DMEM,
+scalar and vector registers, accumulator slices, flags and divider output
+after one burst and after splitting the sequence across calls.
+
+- [`rsp::Burst`](../../research/pinch64-hybrid/src/rsp.rs) counts retired
+  words. A short count leaves the refused word at PC. Preserve the resume
+  address and branch outcome across a delay slot, even on fallthrough.
+- The caller owns the arrays and latches. Keep IMEM and device state stable
+  during the call. The next call fetches from the current IMEM bytes.
+- Supply only stable read values for SP registers 0 through 6. Semaphore
+  reads, DPC, COP0 writes, BREAK and single-step mode need the caller.
+  No guest clocks or device work advance here.
+
+### Check guest time for interpreted bursts
+
+On Linux x86-64 with Clang and SSE4.1, run the
+[clock tests](../../research/pinch64-hybrid/src/cpu_tests/timing.rs) through
+the headless feature. They exercise both interpreters.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::timing::
+```
+
+Keep one [clock](../../research/pinch64-hybrid/src/timing.rs) per machine
+across requests. The [C2 timing rules](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/research/pinch64-hybrid/README.md#contract)
+apply here. Leave the ordinary machine on its own clock.
+
+- After servicing due events, begin a slice with the distance to the next
+  edge. The default cap is 3,072 CPU ticks. A short request preserves the
+  unused part. A one-unit request still allows a branch and slot to finish
+  together. Retry a deferred slot before ending the slice.
+- Apply the returned whole CPU ticks. Charge the request only for retired
+  words, allowing for the last slot. The clock carries fractions. At default
+  costs the public M0 program takes 334 ticks for 69 words, six line fills
+  at 44 units each and one wait.
+- At synchronization, run the RSP for the whole words due. Each costs three
+  half ticks by default. A short count leaves the refused word due. A halted
+  RSP catches up without retaining credit.
+
+These calls account for interpreter work only. The caller supplies the
+edge, chooses when to synchronize and handles exits. Ending a slice early
+for a reference action preserves fractional time and any RSP work due.
+
+### Check the research CPU handoff
+
+On Linux x86-64 with Clang and SSE4.1, run the
+[authored kernel tests](../../research/pinch64-hybrid/src/kernel_tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid kernel_tests::
+```
+
+The [research machine](../../research/pinch64-hybrid/machine/src/kernel.rs)
+builds the core modules separately so the interpreter can borrow private live
+state. The tests also run an ordinary machine as a control. Each build refuses
+the other's snapshot bytes, even with cross-build restore enabled.
+
+- Call `Kernel::take_over` at a word boundary in a direct, 16 KiB kernel
+  test. Entry checks all valid data tags before writing back cached bytes.
+  A refused handoff returns the input machine unchanged. After entry the
+  kernel owns the machine and uses coherent RAM with separate timing tags.
+- `turn` runs one burst with the default clock costs or gives the reference
+  one step. A burst can stop with a pending delay slot. The next turn can
+  deliver an exception or retire the refused word. The reference charges
+  one tick per retirement in this profile and publishes dirty data before
+  observations. Fills and stalls advance time, while Random advances by
+  retirements. An unaligned direct jump target reaches the reference fetch
+  fault after the slot. A ready timer interrupt precedes that fetch.
+- Both paths omit newly raised disabled Inexact, preserving an earlier sticky
+  flag. Only a reference calculation can report a known omission to the
+  interpreter's FCSR read counter. Enabled Inexact takes the reference path.
+
+This is a test interface with no cartridge command or return to ordinary
+play. Cartridge takeover and release, mapped bursts, idle skips, device
+ordering, DMA, compiled RSP execution, replay, continuation and the public
+trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 

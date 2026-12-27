@@ -462,6 +462,7 @@ class Assemble(unittest.TestCase):
             "crates/pinch64-player/Cargo.toml": b"player",
             "crates/pinch64-slint/Cargo.toml": b"slint",
             "third_party/parallel-rdp-standalone/input": b"renderer",
+            "third_party/zbus-5.19.0/src/lib.rs": b"patched",
             "vendor/log-1/lib.rs": b"crate",
         }
         self.pack()
@@ -497,6 +498,9 @@ class Assemble(unittest.TestCase):
         text = (folder / "NOTES.md").read_text(encoding="utf-8")
         self.assertIn(f"/commit/{A}", text)
         self.assertIn(f"/blob/{A}/tools/package/PLAYER.md", text)
+        self.assertIn(f"/blob/{A}/tools/package/PLAYER.md#if-windows-warns-you", text)
+        self.assertIn("\n## If Windows warns you\n",
+                      (Path(__file__).parent / "PLAYER.md").read_text(encoding="utf-8"))
         self.assertIn("Get Pinch64", text)
         for name in PUBLIC:
             self.assertIn(f"[`{name}`](https://github.com/boburning/pinch64/releases/download/{TAG}/{name})", text)
@@ -605,6 +609,12 @@ class Assemble(unittest.TestCase):
                 with self.assertRaisesRegex(release.Failure, "offline rebuild"):
                     self.assemble()
                 self.entries[name] = saved
+
+    def test_player_receipts_bind_the_patched_crate_as_well_as_vendor(self):
+        self.entries["third_party/zbus-5.19.0/src/lib.rs"] = b"changed"
+        self.pack()
+        with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+            self.assemble()
 
     def test_duplicate_source_names_cannot_hide_a_replacement(self):
         root = f"pinch64-{A[:12]}"

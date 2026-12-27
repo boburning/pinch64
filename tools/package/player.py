@@ -8,6 +8,7 @@ Usage: player.py [--revision REV] --out NEW_DIRECTORY [--tests] [--source] [--ve
 import argparse
 import gzip
 import hashlib
+import itertools
 import json
 import os
 import platform
@@ -514,6 +515,46 @@ def compare_entries(expected, found):
             raise Failure(f"archive mismatch: {name}")
 
 
+def differing_json_fields(first, second, path=""):
+    """Yield JSON Pointer paths without printing either value."""
+    if type(first) is not type(second):
+        yield path or "<root>"
+    elif isinstance(first, dict):
+        for key in sorted(first.keys() | second.keys()):
+            child = path + "/" + key.replace("~", "~0").replace("/", "~1")
+            if key not in first or key not in second:
+                yield child
+            else:
+                yield from differing_json_fields(first[key], second[key], child)
+    elif isinstance(first, list):
+        if len(first) != len(second):
+            yield path or "<root>"
+        else:
+            for i, (left, right) in enumerate(zip(first, second)):
+                yield from differing_json_fields(left, right, f"{path}/{i}")
+    elif first != second:
+        yield path or "<root>"
+
+
+def report_metadata_differences(first, second, expected, found):
+    """Explain generated metadata mismatches, never accept a different archive."""
+    for name in ("MANIFEST.json", "SBOM.cdx.json"):
+        if expected.get(name) == found.get(name):
+            continue
+        try:
+            left, right = (json.loads((tree / name).read_bytes()) for tree in (first, second))
+            fields = list(itertools.islice(differing_json_fields(left, right), 21))
+        except (OSError, ValueError, RecursionError):
+            print(f"{name}: could not compare structured metadata", flush=True)
+            continue
+        for field in fields[:20]:
+            print(f"{name}: differing field {json.dumps(field)}", flush=True)
+        if len(fields) > 20:
+            print(f"{name}: additional differing fields omitted", flush=True)
+        elif not fields:
+            print(f"{name}: parsed values match; bytes or file metadata differ", flush=True)
+
+
 def pack(work, info):
     """Only give the archive its candidate name after verifying every extracted byte."""
     stage = work / "stage"
@@ -560,7 +601,7 @@ def pack(work, info):
 TESTS = (
     "surface_tests::desktop_controls_on_the_semantic_backend",
     "app::room::tests::closing_a_room_waits_for_a_save_or_confirmation",
-    "player::progress_tests::keyboard_changes_belong_to_an_idle_paused_session",
+    "player::progress_tests::keyboard_changes_need_home_or_a_paused_game",
     "player::tests::save_recommendation_does_not_mount_a_shared_profile_card",
     "progress::tests::card_recovery::numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card",
     "progress::tests::card_import_refuses_cartridge_progress_with_the_same_capacity",
@@ -619,7 +660,13 @@ def candidate(repo, revision, work, with_source, verify, tests=False, pgo=False)
             for which, texts in zip(("first", "second"), differing_text(*images)):
                 for text in texts:
                     print(f"only in the {which} player: {text.decode()[:200]}", flush=True)
-            compare_entries(inventory(work / "unpacked"), inventory(other / "unpacked"))
+            left, right = work / "unpacked", other / "unpacked"
+            expected, found = inventory(left), inventory(right)
+            # Keep the strict byte/inventory comparator and its original error.
+            # Explain metadata in addition, including SBOM when the manifest is
+            # the first mismatch. No metadata is rewritten or normalized.
+            report_metadata_differences(left, right, expected, found)
+            compare_entries(expected, found)
             raise Failure(f"second archive differs from {first.name}")
         if with_source:
             inputs = libretro.source_digest(source_out, commit, renderer)

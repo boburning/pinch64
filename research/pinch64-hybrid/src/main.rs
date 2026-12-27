@@ -8,10 +8,14 @@
 mod compile;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod cpu_tests;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod kernel_tests;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod native;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod region;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod rsp_tests;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;

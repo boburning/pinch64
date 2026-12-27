@@ -11,6 +11,7 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
 1. **Get it ready.**
    - **Windows:** choose **Extract All** on the downloaded ZIP, into a new folder.
      Keep the extracted files together and double-click `pinch64.exe`.
+     Windows may [warn you about it](#if-windows-warns-you) first.
    - **Linux AppImage:** allow the file to run as a program, usually in its
      properties in the file manager, and double-click it.
    - **Linux tar archive:** extract it into a new folder and run `./bin/pinch64`
@@ -20,7 +21,8 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
    choose **Games folder…**.
 3. **Play.** The arrow keys move the stick. X is A, C is B, Z is Z and Enter is
    Start. A connected gamepad works too. **Controls…** on Home shows your
-   keys and the usual gamepad buttons.
+   keys and the usual gamepad buttons. You can
+   [change both](#change-the-controls).
 4. **Pause** with Escape, or Back on the gamepad. The menu has **Resume**,
    **End game** and the settings.
 5. **Save inside the game**, as on the console. Pinch64 keeps that save for the
@@ -175,6 +177,38 @@ reduces some fast, large flashes, but the first flashes, small flashes and
 alternating patterns can remain. This is not medical protection. Do not rely
 on this option if flashing can harm you.
 
+## Change the controls
+
+You can change the controls on Home, before you open a game. Changes to keys
+and buttons are saved at once.
+
+- **Keys:** choose **Controls…**, then **Change keys…**. Choose a control and
+  press the new key. **Left-hand keys** and **Right-hand keys** put the whole
+  game within reach of one hand.
+- **Gamepad buttons:** choose **Gamepads…**, then **Controller 1 controls**.
+  Choose an N64 button, then pick the gamepad button for it from the list.
+- **A stick that drifts:** on the same page, raise **Left stick dead zone**.
+- **A gamepad on the wrong controller:** in **Gamepads…** tilt its left stick to
+  see which one it is. Select it, for example with **Select gamepad 2**, and
+  choose where it goes. Pinch64 remembers which of two different gamepads comes
+  first.
+
+While a game is paused, **Keyboard…** and **Gamepads…** in the menu do the same.
+There you can also give one game its own gamepad buttons.
+
+If a gamepad does nothing, open **Gamepads…** on Home:
+
+- **It isn't listed:** Pinch64 hasn't found it. Connect it again, and check that
+  your computer sees it.
+- **The page says that Pinch64 doesn't know its buttons:** if the gamepad has a
+  mode switch or button, such as X and D, try the other position. Otherwise
+  choose **Set up** and its name. Each time, press the button that Pinch64 asks
+  for, or choose **Skip this one** if the gamepad has none. Pinch64 remembers
+  them for the next time you connect it.
+- **It is listed:** tilt its left stick to see which entry it is. A game for one
+  player uses controller 1. If yours is on another one, select it and move it to
+  controller 1, or swap it with the gamepad there.
+
 ## Keep progress safe
 
 To try an upgrade with existing progress, close the player and work with
@@ -230,12 +264,44 @@ To see whether a newer version is out, choose **Check for updates** on Home.
 Only then does Pinch64 ask GitHub. It can open the page of the newer release
 in your browser, and downloads or installs nothing itself.
 
+## If Windows warns you
+
+Windows may say **Windows protected your PC** when you first start a version.
+Pinch64 previews aren't signed, so Windows doesn't know who made them, and it
+warns about new downloads that few people have started yet. The warning by
+itself doesn't mean that something is wrong with the file, or that it is safe.
+Choose **Don't run** for now and check the download first.
+
+1. Make sure the ZIP came from the
+   [Pinch64 release page](https://github.com/boburning/pinch64/releases). If it
+   didn't, don't use it. Download the ZIP there.
+2. In File Explorer open the folder with the ZIP, click the address bar, type
+   `powershell` and press Enter. In the window that opens, run
+   `Get-FileHash .\Pinch64-[0-9]*-Windows-x64*.zip | Format-List`.
+3. Download `SHA256SUMS` from the same release and open it in Notepad. The
+   **Hash** must match the line for your ZIP. Capital letters make no
+   difference, and neither does a ` (1)` that your browser added to the name. If
+   it doesn't match, don't use that ZIP. Download it again. If it still doesn't
+   match, don't run it.
+4. If it matches, you have the file from the release page. Extract that ZIP into
+   a new folder. If you use portable mode, move your own files there now, as
+   described under [Keep everything in one folder](#keep-everything-in-one-folder).
+5. Start `pinch64.exe` in the new folder and choose **More info**, then
+   **Run anyway**. That allows this one file. A new version can warn again.
+
+The match doesn't prove that a program is safe. It shows that the file is the
+one Pinch64 published, so go on only if you trust the project.
+
+Leave Windows' protection on. If **More info** shows no **Run anyway**, or
+Windows says that Smart App Control or your organization blocked Pinch64, this
+preview can't run on that computer. If Windows names a virus or another threat,
+don't run the file, and [report it privately](https://github.com/boburning/pinch64/security/policy).
+
 ## If the player won't start
 
 - On Windows, extract the whole ZIP again if a runtime file such as
   `vcruntime140.dll` or `msvcp140.dll` is missing. Never download individual
-  DLLs. Previews are unsigned. If your system blocks one, leave the
-  protection in place.
+  DLLs.
 - Pinch64 says why it can't start, in a window on Windows and in a desktop
   notification on Linux. If a Linux desktop shows nothing, start the player in
   a terminal there. It is the only place that shows a missing Fontconfig or a

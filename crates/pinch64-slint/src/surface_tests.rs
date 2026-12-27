@@ -149,6 +149,27 @@ fn home_controls(ui: &AppWindow) {
     for action in [KeyboardAction::Choose, KeyboardAction::Reset] {
         ui.invoke_keyboard_action(action, 0, guide.key.clone());
     }
+    // The keys change on a page of their own, which leads back to the guide.
+    button(ui, "Change keys…").invoke_accessible_default_action();
+    let editor = ui.get_keyboard();
+    assert!(editor.showing && !editor.controls);
+    inside(ui, "Reset all keys");
+    ui.invoke_keyboard_action(KeyboardAction::Choose, 8, editor.key);
+    button(ui, "Cancel").invoke_accessible_default_action();
+    button(ui, "Done").invoke_accessible_default_action();
+    assert!(ui.get_showing_controls());
+    inside(ui, "Back");
+    // The button that led there has the focus again.
+    press(Key::Return);
+    release(Key::Return);
+    assert!(!ui.get_showing_controls() && ui.get_keyboard().showing);
+    inside(ui, "Done");
+    button(ui, "Done").invoke_accessible_default_action();
+    button(ui, "Back").invoke_accessible_default_action();
+    inside(ui, "Controls…");
+    button(ui, "Controls…").invoke_accessible_default_action();
+    inside(ui, "Back");
+    let guide = ui.get_keyboard();
     ui.invoke_request(Intent::OpenGame);
     ui.invoke_request(Intent::Keyboard);
     ui.invoke_report_action(ReportAction::Show, "".into());
@@ -418,8 +439,8 @@ fn home_gamepads(ui: &AppWindow) {
     draw([None; 4]);
     assert!(shown(none));
     assert!(!shown(tilt));
-    let adapter = "Plain adapter is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
-    let unnamed = "A controller is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    let adapter = "Plain adapter is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position first. Otherwise set it up here.";
+    let unnamed = "A controller is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position first. Otherwise set it up here.";
     assert!(!shown(adapter));
     ui.set_gamepads(GamepadView {
         unknown: ["Plain adapter".into(), "".into()].into(),
@@ -428,6 +449,43 @@ fn home_gamepads(ui: &AppWindow) {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
     assert!(shown(adapter) && shown(unnamed));
     assert!(!shown(none));
+    // Without a usable layout file, nothing offers a setup.
+    ui.set_gamepads(GamepadView {
+        layout_warning: true,
+        ..ui.get_gamepads()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert!(!shown(adapter));
+    assert!(shown(
+        "Controllers you set up can’t be used. Check controllers.bin in the profile folder."
+    ));
+    // A setup asks for one control at a time.
+    let asks = |control, held, used, not_stick| {
+        ui.set_gamepads(GamepadView {
+            page: GamepadPage::Setup,
+            setup_name: "Plain adapter".into(),
+            setup_control: control,
+            setup_held: held,
+            setup_used: used,
+            setup_not_stick: not_stick,
+            layout_warning: false,
+            ..before.clone()
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    };
+    asks(6, false, 0, false);
+    assert!(shown("Set up Plain adapter"));
+    assert!(shown("Press the button for C up."));
+    assert!(shown("That already gives A. Use another one or skip this."));
+    inside(ui, "Cancel");
+    asks(6, true, -1, false);
+    assert!(shown("Now let go."));
+    assert!(shown("7 of 17"));
+    asks(15, false, -1, true);
+    assert!(shown("Push the stick all the way up."));
+    assert!(shown("That isn’t a stick. Push the stick or skip this."));
+    asks(16, false, -1, false);
+    assert!(shown("Press a button that should open the pause menu."));
     draw([Some("Pad A"), None, Some(""), None]);
     assert!(shown("Controller 1 · Keyboard + Pad A"));
     assert!(shown("Controller 3 · Gamepad"));
@@ -461,7 +519,9 @@ fn gamepad_controls(ui: &AppWindow) {
             .next()
             .is_none()
     );
-    let stale = ui.get_gamepads().commands.row_data(0).unwrap();
+    let stale = ui.get_gamepads().commands.row_data(1).unwrap();
+    assert_eq!(stale.action, GamepadAction::TogglePause);
+    tap(Key::Tab);
     tap(Key::Tab);
     let active = |state| window_activation(ui, state);
     let down = || {
@@ -1222,7 +1282,7 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         ..page.clone()
     });
     settle();
-    let unusable = "Plain adapter is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    let unusable = "Plain adapter is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position. You can also end the game and set it up with Gamepads… on Home.";
     assert!(
         ElementHandle::find_by_accessible_label(ui, unusable)
             .next()
@@ -3046,8 +3106,10 @@ fn desktop_controls_on_the_semantic_backend() {
     // Room for the Controls row without scrolling.
     ui.window().set_size(LogicalSize::new(420., 480.));
     home_controls(&ui);
-    ui.window().set_size(LogicalSize::new(420., 400.));
+    // Room for every row of Gamepads… too, also with Windows's font.
+    ui.window().set_size(LogicalSize::new(420., 560.));
     gamepad_controls(&ui);
+    ui.window().set_size(LogicalSize::new(420., 400.));
     report_preview(&ui);
     assert!(!profile.exists());
     setup_controls(&ui, &profile);

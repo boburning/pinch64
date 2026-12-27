@@ -229,12 +229,15 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `setup.bin` | Profile defaults. |
 | `ports-<digest>.bin` | A game's saved connections and Paks, which can name a numbered card. If the file is damaged or from a newer version, no launch mounts a card that it could have changed, unless that port has a choice for this window. `repair_game_ports` returns the game to the profile's choices and keeps the file as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
+| `controllers.bin` | The button layouts of controllers that the player set up because SDL has none, up to 32, by the kind of controller. |
+| `gamepad-order.bin` | Which kinds of gamepads come first when they are connected together, up to 32. |
 | `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. `delete_own_buttons` deletes it. `repair_own_buttons` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `launch.bin` | Whether a game that opens goes on from where it ended last, and whether the last one opens when the player starts. |
 | `launch-<digest>.bin` | Where one game starts when it opens: like every other, where it ended last or from its beginning. `change_game_start` goes to the next choice, or returns the game to the shared one if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `reopen.lock` | Held by the window that may open the last game by itself. It has a byte in it until that has worked (`ReopenMark`). |
+| `text.bin` | How large the player's own text is, in percent of its normal size. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `delete_own_display` deletes it. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
