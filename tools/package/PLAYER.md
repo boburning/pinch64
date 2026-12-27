@@ -234,17 +234,19 @@ Choose **Don't run** for now and check the download first.
 
 1. Make sure the ZIP came from the
    [Pinch64 release page](https://github.com/boburning/pinch64/releases). If it
-   didn't, delete the ZIP and the folder you extracted from it, and download it
-   there.
-2. In File Explorer open the folder with the ZIP, type `powershell` in the
-   address bar and press Enter. In the window that opens, run
+   didn't, don't use it. Download the ZIP there.
+2. In File Explorer open the folder with the ZIP, click the address bar, type
+   `powershell` and press Enter. In the window that opens, run
    `Get-FileHash .\Pinch64-[0-9]*-Windows-x64*.zip | Format-List`.
 3. Download `SHA256SUMS` from the same release and open it in Notepad. The
    **Hash** must match the line for your ZIP. Capital letters make no
-   difference. If it doesn't match, delete the ZIP and the extracted folder and
-   download it again. If it still doesn't match, don't run it.
+   difference, and neither does a ` (1)` that your browser added to the name. If
+   it doesn't match, don't use that ZIP. Download it again. If it still doesn't
+   match, don't run it.
 4. If it matches, you have the file from the release page. Extract that ZIP into
-   a new folder, start `pinch64.exe` there and choose **More info**, then
+   a new folder. If you use portable mode, move your own files there now, as
+   described under [Keep everything in one folder](#keep-everything-in-one-folder).
+5. Start `pinch64.exe` in the new folder and choose **More info**, then
    **Run anyway**. That allows this one file. A new version can warn again.
 
 The match doesn't prove that a program is safe. It shows that the file is the
