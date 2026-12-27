@@ -3158,7 +3158,8 @@ that misses, and seven for either tag operation. Accu64's seven for both
 writeback invalidates of a clean line fits: a data-cache hit operation or
 writeback invalidate takes two clocks more on a line that is there.
 
-By inference, uncached operand addresses take the same. Hit Invalidate and a clean Hit Writeback D take those seven
+The rest is inferred. An uncached operand address takes the same time as a
+cached one. Hit Invalidate and a clean Hit Writeback D take those seven
 clocks on a hit. Create Dirty Exclusive on a miss takes the same as a
 writeback invalidate, dirty victim included. An instruction-cache hit
 operation takes its miss time on a hit, and Hit Writeback I charges nothing

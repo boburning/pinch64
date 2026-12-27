@@ -520,7 +520,8 @@ fn cache_accepts_only_the_reference_operations() {
 fn data_cache_operations_take_the_time_of_the_line_they_find() {
     const CHANGED: u32 = 1 << 30;
     // Line held at the operand's index, then the clocks and the line left by
-    // each operation on physical line 1.
+    // each operation on physical line 1. Create Dirty Exclusive records a
+    // changed line, where the core leaves a new line clean until a store.
     let cases = [
         (0, [(1, 4, 0), (0x0d, 6, 1 | CHANGED), (0x11, 4, 0)]),
         (1, [(1, 6, 0), (0x0d, 6, 1 | CHANGED), (0x11, 6, 0)]),
