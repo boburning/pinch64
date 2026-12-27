@@ -1914,6 +1914,62 @@ fn moving_down_to_a_reset_shows_what_it_does() {
 }
 
 #[test]
+fn moving_down_to_softer_flashing_shows_its_limits() {
+    testing_backend();
+    for (width, height) in [(420., 400.), (640., 480.)] {
+        for soften_flashing in [false, true] {
+            let ui = AppWindow::new().unwrap();
+            ui.window().set_size(LogicalSize::new(width, height));
+            ui.set_screen(Screen {
+                paused: true,
+                can_resume: true,
+                display_editable: true,
+                soften_flashing,
+                picture_scope: crate::PictureScope::EveryGame,
+                ..Default::default()
+            });
+            ui.set_progress(ProgressView {
+                settings: crate::SettingsPage::Picture,
+                focus: Intent::PictureSize,
+                ready: true,
+                ..Default::default()
+            });
+            let asked = Rc::new(RefCell::new(None));
+            let seen = asked.clone();
+            ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+            ui.show().unwrap();
+            draw(&ui);
+            // From Picture size, move past Crop, Scaling and Television lines.
+            for _ in 0..4 {
+                keystroke(&ui, Key::Tab);
+                draw(&ui);
+                draw(&ui);
+            }
+            let label = if soften_flashing {
+                "Soften flashing · On"
+            } else {
+                "Soften flashing · Off"
+            };
+            let row = button(&ui, label);
+            let why = row.accessible_description().unwrap();
+            let note = ElementHandle::find_by_accessible_label(&ui, &why)
+                .next()
+                .unwrap();
+            let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                .next()
+                .unwrap();
+            for element in [note, row] {
+                let y = element.absolute_position().y - list.absolute_position().y;
+                assert!(y >= -1. && y + element.size().height <= list.size().height + 1.);
+            }
+            keystroke(&ui, Key::Space);
+            assert_eq!(asked.take(), Some(Intent::PictureFlashing));
+            ui.hide().unwrap();
+        }
+    }
+}
+
+#[test]
 fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
