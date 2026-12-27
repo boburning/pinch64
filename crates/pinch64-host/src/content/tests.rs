@@ -433,6 +433,38 @@ fn incomplete_directory_cannot_hide_a_second_game() {
 }
 
 #[test]
+fn a_full_local_timestamp_with_only_the_modified_flag_opens() {
+    let scratch = Scratch::new();
+    let bytes = game();
+    let name = "cart.z64";
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::FullFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .with_extended_timestamp(Some(1), Some(2), Some(3))
+        .unwrap();
+    writer.start_file(name, options).unwrap();
+    writer.write_all(&bytes).unwrap();
+    let mut packed = writer.finish().unwrap().into_inner();
+
+    // Some writers leave space for all three times but flag only one.
+    // The local header is 30 bytes, then the name and the 0x5455 field.
+    let extra = 30 + name.len();
+    assert_eq!(&packed[extra..extra + 5], b"UT\x0d\0\x07");
+    packed[extra + 4] = 1;
+    let path = scratch.file("times.zip", &packed);
+    assert_eq!(ready(&path).bytes(), bytes);
+    assert_eq!(fs::read(&path).unwrap(), packed);
+
+    // Local and central names must still agree.
+    packed[30] = b'x';
+    let path = scratch.file("different.zip", &packed);
+    assert!(matches!(
+        open(&path, &AtomicBool::new(false)),
+        Err(Error::Archive(_))
+    ));
+}
+
+#[test]
 fn zip_footer_signatures_in_stored_cartridge_bytes_are_data() {
     let scratch = Scratch::new();
     let mut bytes = game();

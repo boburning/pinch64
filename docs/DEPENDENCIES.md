@@ -104,9 +104,13 @@ merely because they come from an official or popular collection.
 
 ### Standalone ZIP loading
 
-`pinch64-host` uses the MIT-licensed `zip` 9.9.0 iterator to walk the central
-directory without materializing it or collapsing duplicate names. Its unstable
-iterator API requires the exact version pin. The resolved path uses `flate2`
+`pinch64-host` uses the MIT-licensed `zip` 9.10.1
+[iterator](https://github.com/zip-rs/zip2/blob/v9.10.1/src/read/zip_iterable.rs)
+to walk the central directory without materializing it or collapsing duplicate
+names. Its unstable API requires the exact version pin. Pinch64 enables local
+header checks against the directory. The reader accepts a
+[full local timestamp field](https://github.com/zip-rs/zip2/pull/1404) even
+when only the modification time is flagged. The resolved path uses `flate2`
 and Rust `zlib-rs` for Deflate, with explicit stream-end and byte-count
 checks. `crc32fast` verifies each eligible cartridge's decoded CRC.
 Other compression methods and encryption
