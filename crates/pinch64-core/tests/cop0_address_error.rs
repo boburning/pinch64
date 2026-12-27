@@ -76,8 +76,9 @@ fn address_error_records_entry_hi_region_and_vpn2() {
         0x400c_6000, // mfc0 t4, Status
     ];
     // The pinned Nemu TLBAndAddressError64 probe reads EntryHi after AdEL.
-    // Infer shared full-width capture for stores and sign-extended 32-bit
-    // addresses. The last address fails the 32-bit sign-extension check.
+    // Infer shared full-width capture for stores and 32-bit addresses. The
+    // last address fails the 32-bit sign-extension check. Newer Nemu probes
+    // measure its capture in user mode.
     for (status, address, word, access, cause, entry_hi) in [
         (
             0x80,
@@ -125,7 +126,7 @@ fn address_error_records_entry_hi_region_and_vpn2() {
             0x8c40_0000,
             Access::Load,
             0x10,
-            0xc000_00ff_e001_00a5,
+            0x0000_0000_8000_00a5,
         ),
     ] {
         let mut reference = load(
