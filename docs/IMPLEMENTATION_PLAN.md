@@ -1083,6 +1083,31 @@ opt-in headless mode, and attributing a native build's emulation-thread time
 before any speed work is chosen. Phase A's second round ended on December 27. The
 catalogue [starts small and hand-picked and may grow](DECISIONS.md#december-27-catalogue-scope)
 one game at a time. The player, its defaults and its timing still do not change.
+
+**Order of native-build work after phase A**, agreed by the owner on December 27
+([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8124987982)):
+
+1. [#2128](https://github.com/boburning/pinch64/issues/2128) first: where a
+   native build's time goes. No trial has shown a reliable CPU saving. Its
+   answer informs what the catalogue is for. Within that, games are still
+   chosen by how cheaply they can be brought up.
+2. [#2127](https://github.com/boburning/pinch64/issues/2127): land the runtime
+   in `main` with a trial in CI on a public test cartridge, before more
+   catalogue games are brought up.
+3. Then grow the catalogue one game at a time.
+
+Four design points are to be settled alongside, each on its own issue: a named and
+versioned timing profile ([#2230](https://github.com/boburning/pinch64/issues/2230)),
+one source of instruction behaviour across engines
+([#2231](https://github.com/boburning/pinch64/issues/2231)), interpreter
+fallback kept as a feature with a local-only record
+([#2232](https://github.com/boburning/pinch64/issues/2232)), and cheaper
+exploration ([#2233](https://github.com/boburning/pinch64/issues/2233)).
+Catalogue bring-up keeps the route comparison against the exact machine and
+drops the isolation between route writer, map builder and scorer that phase A
+needed as a test. This order authorizes nothing beyond the December 26 and
+December 27 amendments.
+
 The [runtime inventory](audits/2026-12-26-native-runtime-inventory.md) records
 which parts of both drafts to bring over for [#2127](https://github.com/boburning/pinch64/issues/2127)
 and the proposed order and checks for each slice.
