@@ -1632,7 +1632,6 @@ impl Desktop {
             self.ensure_timer(ui);
         }
         self.ask_unkept_end(ui);
-        self.follow_previous(ui);
         self.project(ui);
         self.menu.sample(
             devices,
@@ -1657,7 +1656,7 @@ impl Desktop {
         if self.keys.context(self.context()) || self.view.pending == Pending::Opening {
             self.publish_keys();
         }
-        self.follow_switch(ui);
+        self.follow_games(ui);
         if self.closing {
             self.close(ui);
         }

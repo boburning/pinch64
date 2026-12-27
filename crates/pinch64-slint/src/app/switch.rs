@@ -119,10 +119,20 @@ impl Desktop {
         true
     }
 
+    /// Follow a switch, and then the steps from play to one. A switch that
+    /// begins here isn't in the view yet, and would look over at once.
+    pub(super) fn follow_games(&mut self, ui: &AppWindow) {
+        self.follow_switch(ui);
+        if self.previous.is_some() {
+            self.follow_previous(ui);
+            self.project(ui);
+        }
+    }
+
     /// Follow the steps to the previous game. They end on Switch games if
     /// the open game couldn't be continued later or no other one is there,
     /// so that the player decides.
-    pub(super) fn follow_previous(&mut self, ui: &AppWindow) {
+    fn follow_previous(&mut self, ui: &AppWindow) {
         let Some(step) = self.previous.take() else {
             return;
         };
@@ -155,7 +165,7 @@ impl Desktop {
     /// Open the game once the other one has ended. The switch is over if that
     /// one stays open, because the player cancelled or its progress couldn't
     /// be written, or if Home has something to say about it.
-    pub(super) fn follow_switch(&mut self, ui: &AppWindow) {
+    fn follow_switch(&mut self, ui: &AppWindow) {
         if self.next.is_none() || self.view.pending != Pending::None && !self.closing {
             return;
         }
@@ -362,7 +372,7 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
         let app = &mut *app.borrow_mut();
         app.view.guest_ticks = played;
         app.previous = Some(Previous::Looking);
-        app.follow_previous(&ui);
+        app.follow_games(&ui);
         app.next.is_some()
     };
     assert!(!shortcut(KEEPS_END_TICKS - 1));
