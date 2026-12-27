@@ -384,7 +384,12 @@ impl Machine {
                 Renderer::scaled(RdpDevice::Own, hardware.expansion_pak, RenderScale::Native)
                     .map_err(|error| {
                         report_error!("start renderer: {error}");
-                        Problem::Renderer
+                        match error {
+                            RdpError::LoaderUnavailable | RdpError::NoDevice => {
+                                Problem::NoGraphicsDriver
+                            }
+                            _ => Problem::Renderer,
+                        }
                     })?;
             session.prepare_pipelines();
             if !session.attach_renderer(renderer) {

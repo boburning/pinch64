@@ -406,7 +406,9 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::None => "none",
         Problem::ReadGame => "read_game",
         Problem::Boot => "boot",
-        Problem::Renderer | Problem::OptionalExpansionRenderer => "renderer",
+        Problem::Renderer | Problem::NoGraphicsDriver | Problem::OptionalExpansionRenderer => {
+            "renderer"
+        }
         Problem::GameStopped => "game_stopped",
         Problem::ReadSave => "read_save",
         Problem::WriteSave => "write_save",

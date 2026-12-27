@@ -2966,6 +2966,7 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(problem(Problem::OptionalExpansionRenderer).contains("Standard (4 MB)"));
     assert!(!problem(Problem::Renderer).contains("4 MB"));
     assert!(problem(Problem::Renderer).contains("Vulkan"));
+    assert!(problem(Problem::NoGraphicsDriver).contains("Install or update the driver"));
     assert!(problem(Problem::CardConflict).contains("No accessory"));
     assert!(problem(Problem::MissingCardWithHistory).contains("backups"));
     for issue in [

@@ -164,7 +164,7 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     };
 
     open(&a);
-    if app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+    if app.borrow().view.problem == Problem::NoGraphicsDriver && std::env::var_os("CI").is_none() {
         eprintln!("skipped: no Vulkan device");
         app.borrow_mut().closing = true;
         drop(Desktop::finish(app));
