@@ -91,6 +91,7 @@ impl Mounted {
 }
 
 /// One point of a session to come back to.
+#[derive(Clone)]
 pub(crate) struct State {
     pub snapshot: CartridgeSnapshot,
     pub mounted: Mounted,

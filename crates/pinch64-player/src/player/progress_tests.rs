@@ -3267,6 +3267,11 @@ fn a_faulty_runtime_never_takes_a_save_back() {
             }
             active.step(&exchange, &|| {}, true);
         }
+        // A state that shares its RDRAM is whole again when filled.
+        let (_, earlier) = active.session.thin_snapshot(&Default::default()).unwrap();
+        let (mut thin, ram) = active.session.thin_snapshot(&earlier).unwrap();
+        thin.fill(&ram);
+        assert!(thin.to_bytes() == active.session.snapshot().unwrap().to_bytes());
         let progress = |active: &Active| {
             let card = active.session.controller_pak().unwrap().to_vec();
             (active.session.save().unwrap().to_vec(), card)
@@ -3283,7 +3288,7 @@ fn a_faulty_runtime_never_takes_a_save_back() {
         answer.send((0, found)).unwrap();
         active.step(&exchange, &|| {}, true);
         let (field, barred) = active.guard.as_ref().unwrap().seen();
-        assert!(barred, "{label}");
+        assert_eq!(barred, label != "drew again", "{label}");
         assert_eq!(field, expected.unwrap_or(701), "{label}");
         assert_eq!(
             exchange.observation().guest_ticks < ticks,
@@ -3301,5 +3306,35 @@ fn a_faulty_runtime_never_takes_a_save_back() {
         fitted.cards[0] = Some(0);
         let again = boot_with(profile, "wait.z64", game(), fitted);
         assert!(progress(&again) == kept, "{label}");
+    }
+}
+
+#[cfg(feature = "hybrid")]
+#[test]
+fn a_crash_counts_against_the_runtime_only_if_it_ran_since_the_last_drawing() {
+    use pinch64_host::{CartridgeField, Halt};
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let scratch = Scratch::new("guard-crash");
+    // A game that last drew just before the runtime took over has run on it.
+    for (ran, expected) in [(false, 401), (true, 60)] {
+        let mut active = boot_with(
+            &scratch.0,
+            "wait.z64",
+            guest::rom(code.clone()),
+            Fitted::default(),
+        );
+        let (guard, _jobs, _answer) = guard::Guard::new();
+        active.guard = Some(guard);
+        let exchange = Exchange::default();
+        exchange.observation().phase = Phase::Playing;
+        for _ in 0..400 {
+            active.step(&exchange, &|| {}, true);
+        }
+        active.guard.as_mut().unwrap().set_drew(360, ran);
+        let halt = Halt::Machine(pinch64_core::ExecutionExit::UnsupportedInstruction { word: 0 });
+        let outcome = active.after_field(CartridgeField::Halted(halt.clone()), &exchange);
+        assert_eq!(outcome == CartridgeField::Halted(halt), !ran);
+        assert_eq!(active.guard.as_ref().unwrap().seen(), (expected, ran));
     }
 }

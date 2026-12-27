@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use pinch64_core::ControllerState;
+use pinch64_core::SharedRam;
 use pinch64_core::flat::{self, Audit};
-use pinch64_host::{Halt, Renderer};
+use pinch64_host::Halt;
 use pinch64_sdl::gamepad::PORTS;
 
 use super::*;
@@ -30,12 +31,16 @@ const BACK: [u64; 3] = [300, 900, 1740];
 const LONGEST: u64 = 35 * 60;
 /// A game that draws nothing for this long stands still.
 const STILL: u64 = 300;
-/// The fields that end a standstill, and in how many of them a graphics task
-/// on the ordinary machine shows that the runtime was at fault.
-const ENDS: u64 = 120;
-const DRAWS: u64 = 20;
+/// The second session looks into one before that, and again then if it found
+/// nothing. For each: the fields without drawing, how many of the last ones
+/// count, and in how many of those a graphics task on the ordinary machine
+/// shows that the runtime is at fault.
+const LOOKS: [(u64, u64, u64); 2] = [(120, 90, 15), (STILL, 120, 20)];
 /// How long after a way back the game may go further back.
 const WATCH: u64 = 1200;
+/// The most that one field counts for a standstill, so that a single hold-up
+/// of the host is not taken for one.
+const LONG: Duration = Duration::from_secs(2);
 
 pub(super) type Ports = [Option<ControllerState>; PORTS];
 
@@ -44,7 +49,17 @@ pub(super) struct Kept {
     field: u64,
     /// The machine that ran the game there.
     ordinary: bool,
+    /// Without its RDRAM, which shares what did not change with the others.
     state: Arc<State>,
+    ram: SharedRam,
+}
+
+impl Kept {
+    fn whole(&self) -> State {
+        let mut state = (*self.state).clone();
+        state.snapshot.fill(&self.ram);
+        state
+    }
 }
 
 pub(super) enum Job {
@@ -54,6 +69,7 @@ pub(super) enum Job {
     /// machine draws there, from one of these states, the latest first.
     Retrace {
         drew: u64,
+        look: usize,
         from: Vec<(Kept, Vec<Ports>)>,
     },
 }
@@ -93,11 +109,18 @@ pub(super) struct Guard {
     ports: VecDeque<Ports>,
     ordinary: bool,
     tasks: u64,
-    /// The last field with a graphics task, and whether that was on the
-    /// ordinary machine.
-    drew: (u64, bool),
-    /// The last standstill that was looked into.
-    looked: Option<u64>,
+    /// The last field with a graphics task.
+    drew: u64,
+    /// Whether the runtime has run since the ordinary machine last drew, and
+    /// so can be what stopped the game.
+    ran: bool,
+    /// When this field began, and the time that those since `drew` took.
+    began: Instant,
+    busy: Duration,
+    /// The last standstill that was looked into, and how often.
+    looked: (u64, usize),
+    /// The standstill in which the ordinary machine drew, and from where.
+    suspect: Option<(u64, Kept)>,
     /// The runtime was at fault in this session.
     barred: bool,
     way: Option<Way>,
@@ -141,8 +164,12 @@ impl Guard {
             ports: VecDeque::new(),
             ordinary: true,
             tasks: pinch64_hybrid::graphics_tasks(),
-            drew: (0, true),
-            looked: None,
+            drew: 0,
+            ran: false,
+            began: Instant::now(),
+            busy: Duration::ZERO,
+            looked: (0, 0),
+            suspect: None,
             barred: false,
             way: None,
             stop: Arc::default(),
@@ -150,12 +177,27 @@ impl Guard {
         (guard, wanted, answer)
     }
 
-    /// The input from `field` on, `count` fields of it.
+    /// For how many fields the game has drawn nothing. A runtime at fault can
+    /// need seconds for one, so then as many as there was time for.
+    fn still(&self) -> u64 {
+        let fields = self.field - self.drew;
+        let time = (self.busy.as_secs_f64() * 60.0) as u64;
+        if time > 5 * fields { time } else { fields }
+    }
+
+    /// The input from `field` on, `count` fields of it. The latest one stands
+    /// for those still to come.
     fn input(&self, field: u64, count: u64) -> Option<Vec<Ports>> {
         let first = self.field - self.ports.len() as u64;
         let from = field.checked_sub(first)? as usize;
-        let range = from..from + count as usize;
-        (range.end <= self.ports.len()).then(|| self.ports.range(range).copied().collect())
+        let latest = *self.ports.back()?;
+        let known = self.ports.iter().skip(from).copied();
+        Some(
+            known
+                .chain(std::iter::repeat(latest))
+                .take(count as usize)
+                .collect(),
+        )
     }
 
     fn ask(&mut self, job: Job) {
@@ -174,20 +216,33 @@ impl Guard {
         if self.barred || self.waiting {
             return;
         }
-        let (drew, ordinary) = self.drew;
-        if self.field >= drew + STILL && !ordinary && self.looked != Some(drew) {
-            self.looked = Some(drew);
+        let drew = self.drew;
+        let still = self.still();
+        if self.looked.0 != drew {
+            self.looked = (drew, 0);
+        }
+        let look = LOOKS.iter().rposition(|(fields, ..)| still >= *fields);
+        if let Some(look) = look
+            && self.ran
+            && self.looked.1 <= look
+            && self.suspect.is_none()
+        {
+            self.looked.1 = look + 1;
+            let until = drew + LOOKS[look].0;
+            // Too little time for more than the first one before the last look.
+            let distances = &BACK[..if look == 0 { 1 } else { BACK.len() }];
             let mut from = Vec::new();
-            for back in BACK {
+            for &back in distances {
                 if let Some(at) = self.before(drew, back)
                     && let kept = &self.kept[at]
-                    && let Some(ports) = self.input(kept.field, drew + STILL - kept.field)
+                    && let Some(ports) = self.input(kept.field, until - kept.field)
                 {
                     from.push((kept.clone(), ports));
                 }
             }
-            self.ask(Job::Retrace { drew, from });
-        } else if self.field % EVERY == CHECKED
+            self.ask(Job::Retrace { drew, look, from });
+        } else if still < SPACING
+            && self.field % EVERY == CHECKED
             && let Some(kept) = self.kept.back()
             && kept.field == self.field - CHECKED
             && !kept.ordinary
@@ -206,6 +261,12 @@ impl Guard {
         (self.field, self.barred)
     }
 
+    /// The game last drew at this field, on the ordinary machine. The runtime
+    /// has run since or not, and now the ordinary machine is on again.
+    pub(super) fn set_drew(&mut self, drew: u64, ran: bool) {
+        (self.drew, self.ran, self.ordinary) = (drew, ran, true);
+    }
+
     /// The state from this field, which is then no longer kept.
     pub(super) fn take_kept(&mut self, field: u64) -> Option<Kept> {
         let at = self.kept.iter().position(|kept| kept.field == field)?;
@@ -222,9 +283,12 @@ impl Active {
             guard.kept.clear();
             guard.ports.clear();
             guard.way = None;
-            guard.looked = None;
+            guard.looked = (0, 0);
+            guard.suspect = None;
             guard.tasks = pinch64_hybrid::graphics_tasks();
-            guard.drew = (guard.field, true);
+            guard.drew = guard.field;
+            guard.ran = false;
+            guard.busy = Duration::ZERO;
         }
     }
 
@@ -234,14 +298,18 @@ impl Active {
         // On the ordinary machine for good, only a new way back needs a state.
         let needed = !guard.barred || guard.way.is_some();
         let state = (needed && guard.field.is_multiple_of(SPACING))
-            .then(|| self.point())
-            .flatten();
+            .then(|| {
+                let last = guard.kept.back().map(|kept| kept.ram.clone());
+                self.session.thin_snapshot(&last.unwrap_or_default())
+            })
+            .flatten()
+            .map(|(snapshot, ram)| (self.point_of(snapshot), ram));
         let guard = self.guard.as_mut().expect("looked at above");
         guard.ordinary = ordinary;
         if !needed {
             guard.kept.clear();
         }
-        if let Some(state) = state {
+        if let Some((state, ram)) = state {
             if guard.kept.len() == KEPT {
                 guard.kept.pop_front();
             }
@@ -249,6 +317,7 @@ impl Active {
                 field: guard.field,
                 ordinary,
                 state: Arc::new(state),
+                ram,
             });
         }
         // A standstill is looked into from as far back as the oldest state.
@@ -256,6 +325,7 @@ impl Active {
             guard.ports.pop_front();
         }
         guard.ports.push_back(ports);
+        guard.began = Instant::now();
     }
 
     pub(super) fn after_field(
@@ -269,18 +339,24 @@ impl Active {
         let tasks = pinch64_hybrid::graphics_tasks();
         if tasks != guard.tasks {
             guard.tasks = tasks;
-            guard.drew = (guard.field, guard.ordinary);
+            guard.drew = guard.field;
+            guard.ran = false;
+            guard.busy = Duration::ZERO;
+        } else {
+            guard.busy += guard.began.elapsed().min(LONG);
         }
+        guard.ran |= !guard.ordinary;
         guard.field += 1;
-        let still = guard.field >= guard.drew.0 + STILL;
+        let still = guard.still() >= STILL;
         if let CartridgeField::Halted(halt) = &outcome {
             if matches!(halt, Halt::Render(_)) {
                 return outcome;
             }
-            let base = guard.drew.0;
+            let base = guard.drew;
             let further = guard.way.as_ref().map(|way| (way.base, way.tried + 1));
             let (base, first) = further.unwrap_or((base, 0));
-            if (guard.ordinary && further.is_none()) || !self.go_back(base, first, None, exchange) {
+            // The ordinary machine can also stop at what the runtime left it.
+            if (!guard.ran && further.is_none()) || !self.go_back(base, first, None, exchange) {
                 return outcome;
             }
             return CartridgeField::NoField;
@@ -311,20 +387,10 @@ impl Active {
                     audit.cpu_instructions, audit.rsp_words
                 ),
                 Found::Retraced(drew, None) => {
-                    eprintln!("guard: the pause at field {drew} is the game's own");
+                    eprintln!("guard: the ordinary machine also pauses at field {drew}");
                 }
                 Found::Retraced(drew, Some(kept)) => {
-                    eprintln!("guard: the runtime stopped the game at field {drew}");
-                    guard.barred = true;
-                    let tried = BACK
-                        .iter()
-                        .position(|&back| kept.field + back + SPACING > drew)
-                        .unwrap_or(BACK.len() - 1);
-                    // A game that has drawn since does not stand still.
-                    let still = now && guard.drew.0 == drew;
-                    if still && self.go_back(drew, tried, Some(kept), exchange) {
-                        return CartridgeField::NoField;
-                    }
+                    guard.suspect = now.then_some((drew, kept));
                 }
                 Found::Refused(field) => {
                     // The player has fitted something else. Start over with that.
@@ -334,6 +400,22 @@ impl Active {
                         *guard = new;
                     }
                 }
+            }
+        }
+        if let Some(guard) = &mut self.guard
+            && let Some((drew, kept)) = guard.suspect.take_if(|(drew, _)| {
+                guard.drew != *drew || still
+            })
+            // A game that has drawn since does not stand still.
+            && guard.drew == drew
+        {
+            eprintln!("guard: the runtime stopped the game at field {drew}");
+            let tried = BACK
+                .iter()
+                .position(|&back| kept.field + back + SPACING > drew)
+                .unwrap_or(BACK.len() - 1);
+            if self.go_back(drew, tried, Some(kept), exchange) {
+                return CartridgeField::NoField;
             }
         }
         if let Some(guard) = &mut self.guard {
@@ -380,7 +462,7 @@ impl Active {
             eprintln!("guard: field {now}, every state is from before a save");
             return false;
         };
-        if let Err(refused) = self.go_to(&kept.state) {
+        if let Err(refused) = self.go_to(&kept.whole()) {
             eprintln!(
                 "guard: field {now}, state {} refused: {refused:?}",
                 kept.field
@@ -402,7 +484,10 @@ impl Active {
         guard.kept.retain(|other| other.field < kept.field);
         guard.field = kept.field;
         guard.tasks = pinch64_hybrid::graphics_tasks();
-        guard.drew = (kept.field, true);
+        guard.drew = kept.field;
+        guard.ran = false;
+        guard.busy = Duration::ZERO;
+        guard.suspect = None;
         guard.way = Some(Way {
             base,
             tried,
@@ -421,15 +506,12 @@ fn check(
     pinch64_hybrid::stay_behind();
     // The guest sees most of what the renderer draws only when it reads it.
     flat::HIDE_DRAWS.set(true);
-    let expansion_pak = twin.hardware().expansion_pak;
-    let renderer = Renderer::scaled(RdpDevice::Own, expansion_pak, RenderScale::Native);
-    if !renderer.is_ok_and(|renderer| twin.attach_renderer(renderer)) {
-        return report_error!("no renderer for the second session");
+    if !twin.draw_nothing() {
+        return report_error!("the second session has a renderer");
     }
-    twin.set_pictures(false);
     while let Ok((play, job)) = jobs.recv() {
         let answer = match job {
-            Job::Check { kept, .. } if !enter(&mut twin, &kept.state, false) => {
+            Job::Check { kept, .. } if !enter(&mut twin, &kept, false) => {
                 Found::Refused(kept.field)
             }
             Job::Check { kept, ports } => {
@@ -444,10 +526,11 @@ fn check(
                 }
                 Found::Checked(kept.field, flat::end_audit())
             }
-            Job::Retrace { drew, from } => {
+            Job::Retrace { drew, look, from } => {
+                let (fields, ends, enough) = LOOKS[look];
                 let mut refused = false;
                 let mut draws = |kept: &Kept, ports: &[Ports]| {
-                    if !enter(&mut twin, &kept.state, true) {
+                    if !enter(&mut twin, kept, true) {
                         refused = true;
                         return false;
                     }
@@ -457,10 +540,16 @@ fn check(
                         if !run(&mut twin, ports, stop) {
                             return false;
                         }
-                        let ends = field >= drew + STILL - ENDS;
-                        drawn += u64::from(ends && pinch64_hybrid::graphics_tasks() != before);
+                        if field >= drew + fields - ends
+                            && pinch64_hybrid::graphics_tasks() != before
+                        {
+                            drawn += 1;
+                            if drawn == enough {
+                                return true;
+                            }
+                        }
                     }
-                    drawn >= DRAWS
+                    false
                 };
                 let state = from.iter().find(|(kept, ports)| draws(kept, ports));
                 let state = state.map(|(kept, _)| kept.clone());
@@ -477,9 +566,10 @@ fn check(
     }
 }
 
-fn enter(twin: &mut CartridgeSession, state: &State, ordinary: bool) -> bool {
-    twin.set_cheats(state.cheats.clone());
-    let entered = twin.restore(&state.snapshot);
+fn enter(twin: &mut CartridgeSession, kept: &Kept, ordinary: bool) -> bool {
+    let state = kept.whole();
+    twin.set_cheats(state.cheats);
+    let entered = twin.restore_owned(state.snapshot);
     if let Err(error) = &entered {
         report_error!("second session: {error}");
     }

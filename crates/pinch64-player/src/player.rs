@@ -4121,15 +4121,19 @@ impl Active {
 
     /// This point of the session, unless it can't be saved here.
     fn point(&self) -> Option<State> {
-        Some(State {
-            snapshot: self.session.snapshot()?,
+        Some(self.point_of(self.session.snapshot()?))
+    }
+
+    fn point_of(&self, snapshot: pinch64_host::CartridgeSnapshot) -> State {
+        State {
+            snapshot,
             mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
             earlier: false,
             #[cfg(feature = "measure")]
             measure: Some(self.measure.point()),
             build: SnapshotBuild::This,
-        })
+        }
     }
 
     /// Keep what the window shows now. Without it, what is known stays.

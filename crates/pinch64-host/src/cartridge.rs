@@ -692,6 +692,12 @@ impl SnapshotHeader {
 }
 
 impl CartridgeSnapshot {
+    /// Research only: give a [`CartridgeSession::thin_snapshot`] its RDRAM.
+    #[cfg(feature = "flat-runtime")]
+    pub fn fill(&mut self, ram: &pinch64_core::SharedRam) {
+        self.machine.fill(ram);
+    }
+
     /// Persistent bytes for this checkpoint. They name the cartridge image,
     /// PIF ROM and Game Boy ROMs by digest. Change its tag when this envelope or
     /// the meaning of the renderer continuation changes.
@@ -1094,6 +1100,9 @@ pub struct CartridgeSession {
     flat_request: u64,
     #[cfg(feature = "flat-runtime")]
     flat_waits_for_rsp: bool,
+    /// Research only: no renderer, and RDP output changes nothing.
+    #[cfg(feature = "flat-runtime")]
+    blind: bool,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1240,6 +1249,8 @@ impl CartridgeSession {
             flat_request: u64::MAX,
             #[cfg(feature = "flat-runtime")]
             flat_waits_for_rsp: false,
+            #[cfg(feature = "flat-runtime")]
+            blind: false,
             #[cfg(feature = "rdp")]
             pictures: true,
             #[cfg(feature = "rdp")]
@@ -1281,6 +1292,33 @@ impl CartridgeSession {
             twin.flat_engine = flat_engine;
             Ok(twin)
         }
+    }
+
+    /// Research only: from now on, complete RDP output without drawing
+    /// anything, and take snapshots of sessions with a renderer. For a session
+    /// without one, whose snapshots nobody uses.
+    #[cfg(all(feature = "flat-runtime", feature = "rdp"))]
+    pub fn draw_nothing(&mut self) -> bool {
+        self.blind =
+            !self.renderer_attached() && self.machine.set_rdp_output(pinch64_core::RdpOutput::Host);
+        self.blind
+    }
+
+    /// Research only: a snapshot that shares the pages of RDRAM that have not
+    /// changed since `last`. [`CartridgeSnapshot::fill`] it before use.
+    #[cfg(feature = "flat-runtime")]
+    pub fn thin_snapshot(
+        &self,
+        last: &pinch64_core::SharedRam,
+    ) -> Option<(CartridgeSnapshot, pinch64_core::SharedRam)> {
+        let header = self.snapshot_header()?;
+        let (machine, ram) = self.machine.thin_snapshot(last);
+        let snapshot = CartridgeSnapshot {
+            cartridge_sha256: self.cartridge_sha256(),
+            header,
+            machine,
+        };
+        Some((snapshot, ram))
     }
 
     /// Research only: have the ordinary machine wait for each RSP block it
@@ -1920,6 +1958,8 @@ impl CartridgeSession {
         let mut rendered = false;
         #[cfg(feature = "rdp")]
         let defer = self.renderer.as_ref().is_some_and(Renderer::defers);
+        #[cfg(all(feature = "rdp", feature = "flat-runtime"))]
+        let defer = defer || self.blind;
         #[cfg(feature = "rdp")]
         self.machine.set_rdp_deferral(defer);
         #[cfg(feature = "native-rsp")]
@@ -2016,17 +2056,11 @@ impl CartridgeSession {
                 }
                 #[cfg(feature = "rdp")]
                 ExecutionExit::RdpOutputPending => {
-                    let renderer = self
-                        .renderer
-                        .as_mut()
-                        .expect("only an attached renderer selects host RDP output");
-                    let progress = match renderer.complete(
-                        &mut self.machine,
-                        (EXTEND_DRAWS && !defer).then_some(remaining),
-                    ) {
-                        Ok(progress) => progress,
-                        Err(error) => return self.halt(Halt::Render(error)),
-                    };
+                    let progress =
+                        match self.complete_output((EXTEND_DRAWS && !defer).then_some(remaining)) {
+                            Ok(progress) => progress,
+                            Err(error) => return self.halt(Halt::Render(error)),
+                        };
                     rendered = true;
                     if progress.joined {
                         remaining = remaining.saturating_sub(progress.retired);
@@ -2059,14 +2093,30 @@ impl CartridgeSession {
         if !self.machine.publish_rdp_output() {
             return Ok(false);
         }
-        let renderer = self
-            .renderer
-            .as_mut()
-            .expect("only an attached renderer defers RDP output");
-        match renderer.complete(&mut self.machine, None) {
+        match self.complete_output(None) {
             Ok(_) => Ok(true),
             Err(error) => Err(self.halt(Halt::Render(error))),
         }
+    }
+
+    #[cfg(feature = "rdp")]
+    fn complete_output(
+        &mut self,
+        draw_budget: Option<u64>,
+    ) -> Result<pinch64_core::RdpDrawProgress, RenderError> {
+        #[cfg(feature = "flat-runtime")]
+        if self.blind {
+            self.machine.take_rdp_commands();
+            self.machine
+                .complete_rdp(&[])
+                .map_err(RenderError::Completion)?;
+            return Ok(Default::default());
+        }
+        let renderer = self
+            .renderer
+            .as_mut()
+            .expect("only an attached renderer selects host RDP output");
+        renderer.complete(&mut self.machine, draw_budget)
     }
 
     fn present(&mut self) -> CartridgeField {
@@ -2356,7 +2406,7 @@ impl CartridgeSession {
         // Name another identity before a wait that would not help.
         snapshot.check_cheats(self)?;
         #[cfg(feature = "rdp")]
-        if snapshot.rendered() && device.is_none() {
+        if snapshot.rendered() && device.is_none() && !self.draws_nothing() {
             return Err(RestoreError::NoRenderDevice);
         }
         self.prepare_restore_with(
@@ -2367,6 +2417,13 @@ impl CartridgeSession {
                 Renderer::rebuild_after(retired, device, bytes, scale, state, continuation)
             },
         )
+    }
+
+    fn draws_nothing(&self) -> bool {
+        #[cfg(feature = "flat-runtime")]
+        return self.blind;
+        #[cfg(not(feature = "flat-runtime"))]
+        false
     }
 
     fn prepare_restore_with(
@@ -2394,11 +2451,13 @@ impl CartridgeSession {
             return Err(RestoreError::OtherAccessories);
         }
         snapshot.check_cheats(self)?;
-        if snapshot.rendered() != self.renderer_attached() {
+        if snapshot.rendered() != self.renderer_attached() && !self.draws_nothing() {
             return Err(RestoreError::OtherRenderer);
         }
         #[cfg(feature = "rdp")]
-        if let Some(continuation) = snapshot.header.renderer {
+        if let Some(continuation) = snapshot.header.renderer
+            && !self.draws_nothing()
+        {
             let state = snapshot
                 .machine
                 .rdp_state()

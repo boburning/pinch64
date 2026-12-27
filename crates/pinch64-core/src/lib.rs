@@ -56,6 +56,8 @@ pub use cartridge::{
     BootTelevision, CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader,
     CartridgeImage, CartridgeImageError, EepromMode, SaveBoard, SaveDevice, SaveSource,
 };
+#[cfg(feature = "flat-runtime")]
+pub use diagnostic::SharedRam;
 pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]
 pub use dp::RdpDrawRegisters;
