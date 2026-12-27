@@ -199,6 +199,22 @@ const PATCHES: [&str; 2] = ["bps", "BPS"];
 const CHEATS: [&str; 4] = ["txt", "TXT", "cht", "CHT"];
 /// Patches that Pinch64 can't use, so that it can say so.
 const OTHER_PATCHES: [&str; 7] = ["ips", "ups", "xdelta", "vcdiff", "ppf", "aps", "rup"];
+/// Saves and memory cards, which Game setup imports.
+const SAVES: [&str; 6] = ["sav", "eep", "sra", "fla", "srm", "mpk"];
+
+fn is_any(path: &Path, kinds: &[&str]) -> bool {
+    path.extension().is_some_and(|extension| {
+        kinds
+            .iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind))
+    })
+}
+
+/// A folder. Only a name that no game has is looked up, so that a game on a
+/// slow drive holds up nothing here.
+pub(super) fn is_folder(path: &Path) -> bool {
+    !is_any(path, &GAMES) && path.is_dir()
+}
 
 fn is_patch(path: &Path) -> bool {
     path.extension()
@@ -219,8 +235,8 @@ pub(super) fn needs_game(path: &Path) -> bool {
 }
 
 /// The message for a file that can't start on its own, although it isn't a
-/// broken game: a patch or cheat file that still needs its game, or a patch
-/// of another kind.
+/// broken game: a patch or cheat file that still needs its game, a patch of
+/// another kind, a save or a folder.
 fn not_a_game(ui: &AppWindow, path: &Path) -> Option<SharedString> {
     let text = ui.global::<PlayerMessages>();
     if is_patch(path) {
@@ -229,12 +245,13 @@ fn not_a_game(ui: &AppWindow, path: &Path) -> Option<SharedString> {
     if is_cheat_file(path) {
         return Some(text.get_cheats_alone());
     }
-    let other = path.extension().is_some_and(|extension| {
-        OTHER_PATCHES
-            .iter()
-            .any(|kind| extension.eq_ignore_ascii_case(kind))
-    });
-    other.then(|| text.get_patch_kind())
+    if is_folder(path) {
+        return Some(text.get_folder_alone());
+    }
+    if is_any(path, &OTHER_PATCHES) {
+        return Some(text.get_patch_kind());
+    }
+    is_any(path, &SAVES).then(|| text.get_save_alone())
 }
 
 /// Ask for the game that a patch is for.
@@ -777,6 +794,9 @@ fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
         ("lives.TXT", text.get_cheats_alone()),
         ("hack.ips", text.get_patch_kind()),
         ("hack.XDELTA", text.get_patch_kind()),
+        ("game.srm", text.get_save_alone()),
+        ("game.EEP", text.get_save_alone()),
+        ("", text.get_folder_alone()),
     ] {
         assert!(!desktop.open(&ui, games.join(name), None, GameOpen::CommandLine));
         assert_eq!(ui.get_screen().status, expected, "{name}");
@@ -784,6 +804,64 @@ fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
     }
     drop(desktop);
     ui.hide().unwrap();
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn a_dropped_folder_becomes_the_games_folder_only_if_there_is_none() {
+    use super::drop_site::drop_file;
+    use super::setup::folder::tests::connect;
+    use crate::LibraryAction;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    // A folder's name can look like a save, and a game's like a folder.
+    let (games, other) = (root.path().join("games.sav"), root.path().join("other"));
+    for folder in [&games, &other] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("game.z64"), "not one").unwrap();
+    }
+    let (ui, app) = connect(&profile, false, None);
+    let text = ui.global::<PlayerMessages>();
+    let shown = || {
+        let app = app.borrow();
+        (
+            app.library.showing(),
+            app.library.folder().map(Path::to_owned),
+        )
+    };
+    let back = || {
+        ui.invoke_library_action(LibraryAction::Back, -1, SharedString::default());
+        assert!(app.borrow().idle());
+    };
+    assert_eq!(shown(), (false, None));
+    assert!(drop_file(&app, &ui, games.clone()));
+    let ours = pinch64_player::settle(&profile, &games);
+    assert_eq!(shown(), (true, Some(ours.clone())));
+    // Not while its list is open.
+    assert!(!drop_file(&app, &ui, other.clone()));
+    back();
+    assert!(!drop_file(&app, &ui, other));
+    assert_eq!(ui.get_screen().status, text.get_other_folder());
+    assert_eq!(shown(), (false, Some(ours.clone())));
+    // The same one only opens its list.
+    assert!(drop_file(&app, &ui, games.clone()));
+    assert_eq!(ui.get_screen().status, "");
+    assert_eq!(shown(), (true, Some(ours)));
+    back();
+    // A game is asked for as before, and a save is no game.
+    assert!(drop_file(&app, &ui, games.join("game.z64")));
+    let begun = std::time::Instant::now();
+    while !app.borrow().idle() || ui.get_screen().status.is_empty() {
+        assert!(begun.elapsed().as_secs() < 60);
+        app.borrow_mut().observe(&ui, false);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!drop_file(&app, &ui, root.path().join("game.fla")));
+    assert_eq!(ui.get_screen().status, text.get_save_alone());
+    app.borrow_mut().closing = true;
+    Desktop::finish(app).unwrap();
 }
 
 #[test]

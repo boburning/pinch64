@@ -18,7 +18,7 @@ use slint::winit_030::{
     },
 };
 
-use super::launch::{Pick, needs_game};
+use super::launch::{Pick, is_folder, needs_game};
 use super::{AppWindow, Desktop, GameOpen};
 
 #[cfg(windows)]
@@ -78,6 +78,9 @@ impl Offer {
                 return false;
             }
             app.drop_offer = None;
+            if is_folder(&path) {
+                return app.drop_folder(&ui, path);
+            }
             if !needs_game(&path) {
                 return app.open(&ui, path, None, GameOpen::Drop);
             }
