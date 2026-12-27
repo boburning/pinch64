@@ -189,6 +189,12 @@ Feature: Play and navigate with a keyboard or gamepads
       Then its buttons are as they were before
 
     @implemented
+    Scenario: Change the controls before the first game
+      Given Home is open and a gamepad is connected
+      When I change its buttons in "Gamepads…" or a key in "Controls…"
+      Then the next game uses the change without opening the pause menu
+
+    @implemented
     Scenario: Swap two gamepads
       Given gamepads are connected on controllers 1 and 2 and the game is paused
       When I select gamepad 1 and choose to swap it with gamepad 2

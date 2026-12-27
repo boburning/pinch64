@@ -149,6 +149,16 @@ fn home_controls(ui: &AppWindow) {
     for action in [KeyboardAction::Choose, KeyboardAction::Reset] {
         ui.invoke_keyboard_action(action, 0, guide.key.clone());
     }
+    // The keys change on a page of their own, which leads back to the guide.
+    button(ui, "Change keys…").invoke_accessible_default_action();
+    let editor = ui.get_keyboard();
+    assert!(editor.showing && !editor.controls);
+    inside(ui, "Reset all keys");
+    ui.invoke_keyboard_action(KeyboardAction::Choose, 8, editor.key);
+    button(ui, "Cancel").invoke_accessible_default_action();
+    button(ui, "Done").invoke_accessible_default_action();
+    assert!(ui.get_showing_controls());
+    let guide = ui.get_keyboard();
     ui.invoke_request(Intent::OpenGame);
     ui.invoke_request(Intent::Keyboard);
     ui.invoke_report_action(ReportAction::Show, "".into());

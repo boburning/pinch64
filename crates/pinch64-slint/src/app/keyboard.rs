@@ -80,8 +80,8 @@ pub(super) fn hotkey_keys(hotkeys: [u8; HOTKEYS]) -> ModelRc<SharedString> {
     ))
 }
 
-fn available(view: &Observation, controls: bool) -> bool {
-    (view.phase == Phase::Paused || (controls && view.phase == Phase::Home))
+fn available(view: &Observation) -> bool {
+    matches!(view.phase, Phase::Home | Phase::Paused)
         && view.pending == Pending::None
         && view.problem != Problem::Worker
 }
@@ -126,7 +126,7 @@ impl Editor {
     }
 
     pub fn open(&mut self, player: &Player, view: &Observation, controls: bool) -> bool {
-        if !available(view, controls) || self.showing() {
+        if !available(view) || self.showing() {
             return false;
         }
         self.view.showing = true;
@@ -154,7 +154,7 @@ impl Editor {
         if self.view.status == Status::Saving && next.pending == Pending::SavingSettings {
             return;
         }
-        if closing || !available(next, self.view.controls) {
+        if closing || !available(next) {
             self.reset_speed = false;
             self.resetting_speed = false;
             self.layout = None;
@@ -245,9 +245,10 @@ impl super::Desktop {
         if !self.keyboard.showing()
             || self.picking
             || self.closing
-            || !available(&self.view, self.keyboard.view.controls)
+            || !available(&self.view)
             // Controls shares the editor's live labels but has no write actions.
-            || (self.keyboard.view.controls && action != KeyboardAction::Back)
+            || (self.keyboard.view.controls
+                && !matches!(action, KeyboardAction::Back | KeyboardAction::Edit))
             || key != self.keyboard.view.key
         {
             return;
@@ -256,6 +257,18 @@ impl super::Desktop {
         self.keyboard.view.key = SharedString::default();
         match action {
             KeyboardAction::Back if self.keyboard.capturing() => self.keyboard.cancel(),
+            KeyboardAction::Edit => {
+                // A room saves only picture settings in the profile.
+                self.keyboard.view.controls =
+                    self.view.phase != Phase::Home || self.view.room.is_some();
+                self.keyboard.view.status = Status::Ready;
+            }
+            // Home reaches the keys through Controls.
+            KeyboardAction::Back
+                if self.view.phase == Phase::Home && !self.keyboard.view.controls =>
+            {
+                self.keyboard.view.controls = true;
+            }
             KeyboardAction::Back => {
                 self.keyboard.view.showing = false;
                 self.keyboard.view.return_focus = true;

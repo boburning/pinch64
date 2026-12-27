@@ -923,7 +923,9 @@ export component AppWindow inherits Window {
                     keyboard: root.keyboard;
                     home: root.screen.home;
                     enabled: !root.busy;
+                    editable: root.screen.home && !root.room.playing && root.keyboard.readable;
                     back(key) => { root.keyboard-action(KeyboardAction.back, 0, key); }
+                    edit(key) => { root.keyboard-action(KeyboardAction.edit, 0, key); }
                 }
                 if root.keyboard.showing && !root.keyboard.controls : KeyboardPanel {
                     width: min(stage.width - 32px, 500px);

@@ -3,7 +3,7 @@
 import { ActionList, Button, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum KeyboardAction { choose, reset, back, left-hand, right-hand }
+export enum KeyboardAction { choose, reset, back, left-hand, right-hand, edit }
 export enum KeyboardStatus { ready, saving, saved, reset, left-hand, right-hand, canceled, unsupported, unavailable, failed, unsynced, speed-failed, speed-unreadable, taken }
 export struct KeyboardView {
     key: string,
@@ -58,7 +58,10 @@ component GuideText inherits Text {
 export component ControlsPanel inherits FocusScope {
     in property <KeyboardView> keyboard;
     in property <bool> home;
+    // Whether the keys can change from here.
+    in property <bool> editable;
     callback back(string);
+    callback edit(string);
 
     focus-on-click: false;
     focus-on-tab-navigation: false;
@@ -103,9 +106,9 @@ export component ControlsPanel inherits FocusScope {
                         text: Bindings.row(Bindings.names[self.index], root.keyboard.keys[self.index]);
                     }
                 }
-                GuideText { text: @tr("Focus the picture to play. Game keys, Tab and punctuation use physical US keyboard positions. Use function keys by name. Change bindings in Keyboard while paused."); }
+                GuideText { text: @tr("Focus the picture to play. Game keys, Tab and punctuation use physical US keyboard positions. Use function keys by name. {}", root.editable ? @tr("Choose Change keys… below to change them.") : root.home ? "" : @tr("Change them under Keyboard… in the pause menu.")); }
                 GuideText { text: @tr("Gamepad"); font-weight: 700; }
-                GuideText { text: @tr("By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… while paused."); }
+                GuideText { text: @tr("By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… on Home or in the pause menu."); }
                 GuideText { text: @tr("During play or on the first page of the pause menu"); font-weight: 700; }
                 GuideText { text: @tr("{} or Alt+Enter switches fullscreen.", root.keyboard.keys[25]); }
                 GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} goes to the next slot, and to the previous one with Shift.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
@@ -120,7 +123,7 @@ export component ControlsPanel inherits FocusScope {
                 GuideText { text: @tr("Hold {} to go back through the last 30 seconds. Turn on Rewind in the pause menu first. It uses up to about 400 MB of memory. It never goes back past a save the game has made.", root.keyboard.keys[31]); }
                 GuideText { text: @tr("Hold {} as the GameShark button. Only cheats made for that button use it.", root.keyboard.keys[26]); }
                 GuideText { text: @tr("Shortcuts on gamepad 1"); font-weight: 700; }
-                GuideText { text: @tr("Tap Back to pause. By default, hold Back, then press the right trigger to fast-forward or the left trigger for slow motion. Hold Back and press the right bumper to quick save, the left bumper to quick load, the left face button to change the state slot, or the top face button for a screenshot. Hold Back, then hold the right face button as the GameShark button or left on the D-pad to rewind. Hold Back and press up on the D-pad to switch to the previous game. These are the defaults; the current shortcuts are under Gamepads… › Controller 1 controls while paused."); }
+                GuideText { text: @tr("Tap Back to pause. By default, hold Back, then press the right trigger to fast-forward or the left trigger for slow motion. Hold Back and press the right bumper to quick save, the left bumper to quick load, the left face button to change the state slot, or the top face button for a screenshot. Hold Back, then hold the right face button as the GameShark button or left on the D-pad to rewind. Hold Back and press up on the D-pad to switch to the previous game. These are the defaults; the current shortcuts are under Gamepads… › Controller 1 controls."); }
                 GuideText { text: @tr("In the pause menu, move with the D-pad and choose with the bottom face button. Back returns."); }
                 GuideText { text: @tr("Home and menus"); font-weight: 700; }
                 GuideText { text: @tr("On Home, Ctrl+O opens a game and Ctrl+Q quits. In a list of games, use Up and Down to select a game and Enter to open it."); }
@@ -131,6 +134,12 @@ export component ControlsPanel inherits FocusScope {
                     text: Bindings.row(Bindings.names[self.index], root.keyboard.keys[self.index]);
                 }
             }
+        }
+        if root.editable : WrappedButton {
+            caption: @tr("Change keys…");
+            enabled: root.enabled;
+            revision: root.keyboard.key;
+            clicked => { root.edit(root.keyboard.key); }
         }
         WrappedButton {
             caption: @tr("Back");
@@ -167,7 +176,7 @@ export component KeyboardPanel inherits Rectangle {
             : status == KeyboardStatus.canceled ? @tr("Key change canceled.")
             : status == KeyboardStatus.unsupported ? @tr("Use a letter, digit, arrow, Space or Enter without modifiers for game controls, Tab, `, F1 to F12 or punctuation for speed keys, and F1 to F12 for hotkeys.")
             : status == KeyboardStatus.taken ? @tr("A hotkey has that key and can’t move to this one. Change the hotkey first.")
-            : status == KeyboardStatus.unavailable ? @tr("You can only change keys while paused.")
+            : status == KeyboardStatus.unavailable ? @tr("The keys can’t change right now.")
             : status == KeyboardStatus.failed ? @tr("Couldn’t save. Check the profile folder for changes. Your controls are unchanged.")
             : status == KeyboardStatus.speed-failed ? @tr("Game keys restored. Couldn’t save the speed keys. Check the profile folder.")
             : status == KeyboardStatus.speed-unreadable ? @tr("Couldn’t read the speed settings, so the speed keys can’t change. Check the profile folder.")
