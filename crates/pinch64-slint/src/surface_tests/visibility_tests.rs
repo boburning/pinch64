@@ -133,6 +133,163 @@ fn a_step_without_a_field_is_visible_even_when_the_count_stays_zero() {
 }
 
 #[test]
+fn fullscreen_frame_advance_and_volume_feedback_remain_readable_together() {
+    let ui = compact();
+    let mut picture = slint::SharedPixelBuffer::new(320, 240);
+    picture
+        .make_mut_slice()
+        .fill(slint::Rgba8Pixel::new(28, 120, 210, 255));
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+    ui.show().unwrap();
+    let volume = "Volume 90%";
+    let status = "Frame advance: 3 fields. F9 steps, Esc pauses.";
+    let no_field = "Frame advance: 3 fields. Last step reached no field. F9 steps, Esc pauses.";
+    let named =
+        |label: &str| ElementHandle::find_by_accessible_label(&ui, label).collect::<Vec<_>>();
+    let playing = Screen {
+        playing: true,
+        full: true,
+        picture_size: crate::PictureSize::Stretch,
+        ..Default::default()
+    };
+    for (width, height, size) in [
+        (420., 400., 14.),
+        (420., 400., 35.),
+        (420., 400., 56.),
+        (640., 480., 56.),
+    ] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_text_size(size);
+        for high_contrast in [false, true] {
+            ui.global::<Theme>().set_high_contrast(high_contrast);
+            let render = |screen| {
+                ui.set_screen(screen);
+                draw(&ui);
+                ui.window().take_snapshot().unwrap()
+            };
+            let ordinary = render(playing.clone());
+            let alone = render(Screen {
+                notice: volume.into(),
+                ..playing.clone()
+            });
+            assert_eq!(named(volume).len(), 1);
+            let original_top = named(volume).first().unwrap().absolute_position().y;
+            assert_ne!(alone.as_slice(), ordinary.as_slice());
+            assert!(named(status).is_empty());
+            for (blank, label) in [(false, status), (true, no_field)] {
+                let held = Screen {
+                    holding: true,
+                    held_fields: 3,
+                    held_blank: blank,
+                    ..playing.clone()
+                };
+                let hold_only = render(held.clone());
+                let both = render(Screen {
+                    notice: volume.into(),
+                    ..held.clone()
+                });
+                let rect = |name: &str| {
+                    let items = named(name);
+                    assert_eq!(items.len(), 1);
+                    let item = &items[0];
+                    let p = item.absolute_position();
+                    let s = item.size();
+                    assert!(p.x >= 0. && p.y >= 0.);
+                    assert!(s.width > 0. && s.height > 0.);
+                    assert!(p.x + s.width <= width && p.y + s.height <= height);
+                    [p.x, p.y, p.x + s.width, p.y + s.height]
+                };
+                let hold = rect(label);
+                let feedback = rect(volume);
+                assert!(hold[3] <= feedback[1], "{size}px: {label} covers volume");
+                // The renderer must actually draw readable light text and
+                // a dark backing in each separately visible text region.
+                for [left, top, right, bottom] in [hold, feedback] {
+                    let mut light = 0;
+                    let mut dark = 0;
+                    for y in top.ceil() as usize..bottom.floor() as usize {
+                        for x in left.ceil() as usize..right.floor() as usize {
+                            let at = y * both.width() as usize + x;
+                            let pixel = both.as_slice()[at];
+                            light += usize::from(pixel.r.min(pixel.g).min(pixel.b) > 170);
+                            dark += usize::from(pixel.r.max(pixel.g).max(pixel.b) < 85);
+                            if top == hold[1] {
+                                assert_eq!(pixel, hold_only.as_slice()[at]);
+                            }
+                        }
+                    }
+                    assert!(
+                        light > 25 && dark > 25,
+                        "{size}px: {light} light, {dark} dark"
+                    );
+                }
+                let badges = ["AppWindow::hold-badge", "AppWindow::feedback-badge"].map(|id| {
+                    let item = ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+                    let p = item.absolute_position();
+                    let s = item.size();
+                    [p.x, p.y, p.x + s.width, p.y + s.height]
+                });
+                for (index, pixel) in both.as_slice().iter().enumerate() {
+                    let x = (index % both.width() as usize) as f32;
+                    let y = (index / both.width() as usize) as f32;
+                    if !badges.iter().any(|[l, t, r, b]| {
+                        x >= l.floor() && x < r.ceil() && y >= t.floor() && y < b.ceil()
+                    }) {
+                        assert_eq!(*pixel, ordinary.as_slice()[index]);
+                    }
+                }
+                // Notice expiry only removes feedback; the held frame and
+                // its status do not move. A subsequent notice can reappear.
+                let expired = render(held);
+                assert_eq!(expired.as_slice(), hold_only.as_slice());
+                assert!(named(volume).is_empty());
+                assert!(!named(label).is_empty());
+            }
+            // A further F9 result arrives while the same volume notice
+            // is still projected, including a step with no new field.
+            let stepping = Screen {
+                holding: true,
+                held_fields: 3,
+                notice: volume.into(),
+                ..playing.clone()
+            };
+            render(stepping.clone());
+            render(Screen {
+                held_blank: true,
+                ..stepping
+            });
+            assert!(named(status).is_empty());
+            assert_eq!(named(no_field).len(), 1);
+            assert_eq!(named(volume).len(), 1);
+            assert_eq!(render(playing.clone()).as_slice(), ordinary.as_slice());
+            render(Screen {
+                notice: volume.into(),
+                ..playing.clone()
+            });
+            assert_eq!(
+                named(volume).first().unwrap().absolute_position().y,
+                original_top
+            );
+        }
+    }
+    ui.global::<Theme>().set_high_contrast(false);
+    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.set_text_size(28.);
+    ui.set_screen(Screen {
+        full: false,
+        holding: true,
+        held_fields: 3,
+        held_blank: true,
+        notice: volume.into(),
+        ..playing
+    });
+    draw(&ui);
+    assert_eq!(named(no_field).len(), 1);
+    assert_eq!(named(volume).len(), 1);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_disconnected_gamepad_leaves_room_for_a_save_conflict_while_stepping() {
     let ui = compact();
     ui.show().unwrap();
