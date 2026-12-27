@@ -2329,9 +2329,9 @@ impl Player {
                     .room
                     .as_ref()
                     .is_some_and(|room| room.keeps && room.copy != Some(RoomCopy::Copying)),
-                // Only this player's window draws with them.
+                // Only this player's window shows them.
                 Action::SaveSettings(ref write) => {
-                    output.phase == Phase::Paused && write.is_display()
+                    output.phase == Phase::Paused && write.is_window()
                 }
                 _ => false,
             };

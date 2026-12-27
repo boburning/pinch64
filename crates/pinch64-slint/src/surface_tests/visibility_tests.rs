@@ -3314,3 +3314,44 @@ fn a_text_size_change_leaves_its_row_in_view() {
         ui.hide().unwrap();
     }
 }
+
+#[test]
+fn home_keeps_its_buttons_apart_with_large_text() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    for (width, text) in [
+        (700., 0.),
+        (700., 24.),
+        (420., 24.),
+        (700., 56.),
+        (420., 56.),
+    ] {
+        ui.window().set_size(LogicalSize::new(width, 2400.));
+        ui.set_text_size(text);
+        draw(&ui);
+        draw(&ui);
+        let place = |label: &str| {
+            let row = button(&ui, label);
+            let top = row.absolute_position().y;
+            (top, top + row.size().height)
+        };
+        let (open, setup) = (place("Open game"), place("Game setup…"));
+        let last = if width < 510. {
+            assert!(
+                setup.0 >= open.1 + 8.,
+                "{width}, {text}px: {open:?}, {setup:?}"
+            );
+            setup.1
+        } else {
+            open.1.max(setup.1)
+        };
+        let below = place("Games folder…");
+        assert!(below.0 >= last + 8., "{width}, {text}px: {last}, {below:?}");
+    }
+    ui.hide().unwrap();
+}

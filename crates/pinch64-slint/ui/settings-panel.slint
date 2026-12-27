@@ -99,7 +99,11 @@ export component SettingsPanel inherits Rectangle {
                     enabled: root.enabled && root.screen.text-size-editable;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.text-size); }
+                    clicked => {
+                        // The list follows the focus, which a mouse leaves where it was.
+                        self.focus();
+                        root.request(Intent.text-size);
+                    }
                 }
                 PlayRows {
                     scoped: false;
