@@ -30,6 +30,7 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
 
 If something doesn't start, see [what you need](#what-you-need) and
 [If the player won't start](#if-the-player-wont-start).
+[Known limits](#known-limits) lists what isn't right yet or isn't tested enough.
 
 ## Coming from an older version
 
@@ -296,6 +297,36 @@ Leave Windows' protection on. If **More info** shows no **Run anyway**, or
 Windows says that Smart App Control or your organization blocked Pinch64, this
 preview can't run on that computer. If Windows names a virus or another threat,
 don't run the file, and [report it privately](https://github.com/boburning/pinch64/security/policy).
+
+## Known limits
+
+These problems are known, so you don't need to report them:
+
+- **Steam Deck:** too slow for now. The three games tried there with an earlier
+  preview ran at about half speed, with broken sound.
+- **Super Mario 64:** the title screen with Mario's face runs about 5% slow
+  even on the PC described below, and its sound can break off there.
+- **Mario Kart 64:** the sound breaks off a few times, for about 0.05 seconds
+  each, while a course loads and before the race starts.
+- **Some games are less smooth in places than in Preview 17.** Examples are the
+  file and name screens of Ocarina of Time, the entrance to the village in
+  Banjo-Tooie and the crowded start in F-Zero X. The game keeps its speed but
+  shows fewer new pictures. Pinch64 now bases its drawing time on published
+  measurements of a real N64, but none of them covers these scenes.
+- **Nintama Rantarou 64 Game Gallery:** the picture can freeze soon after you
+  start a game in it, while the sound goes on.
+
+These things haven't been tested enough yet, so
+[reports help](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml):
+
+- **Other computers.** Full speed is checked on one Windows PC, with a Ryzen 7
+  5700X and a Radeon RX 9070 XT. A slower processor may not keep up. Graphics
+  cards from other makers, and speed on a Linux desktop, aren't tested.
+- **Later parts of games.** Most games are only tried in their menus and early
+  play.
+- **Real gamepads and vibration.** The tests use simulated gamepads.
+- **Play with another player.** The tests use one computer or a simulated
+  network, not two real computers.
 
 ## If the player won't start
 
