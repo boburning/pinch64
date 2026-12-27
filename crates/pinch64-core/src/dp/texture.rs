@@ -182,13 +182,14 @@ pub(super) struct Transfer {
 }
 
 impl Dpc {
-    /// Times `data`'s commands from `time`. With `scanout`, 16-bit uploads take the
-    /// [`scanout_ticks`] contention too.
+    /// Times `data`'s commands from `time`. While `vi` reads a picture, draws
+    /// take longer. On a picture line at the write, 16-bit uploads take the
+    /// [`scanout_ticks`] contention.
     pub(super) fn plan(
         &self,
         data: &mut [intake::Fetched],
         time: GuestTime,
-        scanout: bool,
+        vi: Option<&crate::vi::Vi>,
         through: u64,
     ) -> Option<Transfer> {
         let mut plan = Transfer {
@@ -198,6 +199,12 @@ impl Dpc {
         if data.is_empty() {
             return Some(plan);
         }
+        let scanout = vi.is_some_and(crate::vi::Vi::picture_line);
+        let scan = vi.and_then(crate::vi::Vi::scan);
+        let drawn = |ticks, start, image| {
+            scan.as_ref()
+                .map_or(ticks, |scan| ticks + scan.draw_ticks(start, ticks, image))
+        };
         let mut image = self.state.register(0x3d).map_or(0, |header| header[0]);
         let mut color = self.state.register(0x3f).unwrap_or_default();
         let mut modes = self.state.register(0x2f).unwrap_or_default();
@@ -226,6 +233,7 @@ impl Dpc {
                         *edge = *word;
                     }
                     let cost = raster::extra_ticks(&edges, color, modes, scissor);
+                    let cost = drawn(cost, plan.through, color[1]);
                     plan.through = plan.through.checked_add(cost)?;
                 }
                 0x2d => scissor = header,
@@ -241,6 +249,7 @@ impl Dpc {
                             scissor,
                         )
                     };
+                    let cost = drawn(cost, plan.through, color[1]);
                     plan.through = plan.through.checked_add(cost)?;
                 }
                 0x3f => color = header,
@@ -441,20 +450,20 @@ mod tests {
             dpc.plan(
                 &mut [image, block].map(fetched),
                 now,
-                false,
+                None,
                 dpc.load_through
             )
             .is_some()
         ); // no new edge
         assert!(
-            dpc.plan(&mut [sync].map(fetched), now, false, dpc.load_through)
+            dpc.plan(&mut [sync].map(fetched), now, None, dpc.load_through)
                 .is_none()
         );
         dpc.advance(GuestTime::from_ticks(1));
         let plan = dpc.plan(
             &mut [image, block, sync].map(fetched),
             GuestTime::from_ticks(1),
-            false,
+            None,
             dpc.load_through,
         );
         assert_eq!(
@@ -497,6 +506,7 @@ mod tests {
     /// Returns TMEM_BUSY's fall, CURRENT's refill past +240, terminal
     /// CURRENT and the FullSync's edge, in ticks after END.
     fn lbi1(image: u64, texels: u64, scanout: bool) -> [u64; 4] {
+        let vi = crate::vi::Vi::showing(0x3302, 0, 0, scanout);
         let mut words = [0u64; 128];
         words[..4].copy_from_slice(&[
             image << 32 | 0x10_0000,
@@ -518,7 +528,7 @@ mod tests {
             fetch,
             Source {
                 submitter: Submitter::Cpu,
-                scanout
+                vi: Some(&vi)
             },
             None
         ));
@@ -529,7 +539,7 @@ mod tests {
             fetch,
             Source {
                 submitter: Submitter::Cpu,
-                scanout
+                vi: Some(&vi)
             },
             None
         ));
@@ -789,6 +799,7 @@ mod tests {
         // +178..206 and +92..138. LPO1's single 2,048-byte grade bands
         // are 800..860 closed and 900..1,024 visible.
         let settled = |texels: u64, scanout| {
+            let vi = crate::vi::Vi::showing(0x3302, 0, 0, scanout);
             let mut words = [0u64; 128];
             words[..4].copy_from_slice(&[
                 0x3d10_0000_0010_0000,
@@ -810,7 +821,7 @@ mod tests {
                 fetch,
                 Source {
                     submitter: Submitter::Cpu,
-                    scanout
+                    vi: Some(&vi)
                 },
                 None
             ));
@@ -821,7 +832,7 @@ mod tests {
                 fetch,
                 Source {
                     submitter: Submitter::Cpu,
-                    scanout
+                    vi: Some(&vi)
                 },
                 None
             ));
@@ -878,7 +889,7 @@ mod tests {
         let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
         let source = Source {
             submitter: Submitter::Cpu,
-            scanout: false,
+            vi: None,
         };
         let time = GuestTime::from_ticks(0);
         assert!(dpc.write(0, 0, time, fetch, source, None));

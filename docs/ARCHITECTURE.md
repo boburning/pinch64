@@ -4489,12 +4489,12 @@ submitting write.
   per one-pixel row after subtracting the empty-list median.
   Accumulate fractions and round once per rectangle.
 
-These estimates do not model bank or page state, overlap, active VI
-traffic or timing differences within the accepted fill modes.
+These estimates do not model bank or page state, overlap or timing
+differences within the accepted fill modes.
 [FMS1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-mode-and-scissor)
 has scissor and additivity contrasts consistent with zero at closed
 scanout, but changing OtherModes adds 58–136 Count to the train and
-visible scanout costs about 10,000 more. Neither delay is included.
+visible scanout costs about 10,000 more. The first delay is not included.
 
 **Triangles and other rectangles.** Outside fill cycle, a triangle or
 rectangle adds a fixed cost per line drawn and a cost per pixel. The pair
@@ -4589,8 +4589,40 @@ Compare-only and update-only depth are charged as both. That is up to 3% and
 compare-only triangles in v89. 4- and 8-bit color images are charged as
 16-bit. Lines outside the scissor, or whose edges cross by a quarter pixel
 or more, are charged nothing, which was not measured. In fill cycle,
-triangles and texture rectangles still take only issue time. Active VI and
-other RDRAM traffic, which slow the console further, are not included.
+triangles and texture rectangles still take only issue time. RDRAM traffic
+other than the picture's, which slows the console further, is not included.
+
+**Drawing while a picture is shown.** Fills, copies, triangles and other
+rectangles take longer while the VI reads a picture from RDRAM. The costs
+above are for the VI off. A draw that starts on a line of the picture takes
+these 64ths more:
+
+| VI_CTRL anti-aliasing mode | Share | Console, VI on over VI off |
+| --- | ---: | --- |
+| 0 or 1, up to 640 bytes shown per line | 8 | 1.10 to 1.135 for ten game lists ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)) |
+| 0 or 1, wider | 1 more per 40 bytes, 24 at most | 1.32 at 640x480 interlaced ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
+| 2, resampling only | 2 | 1.02 to 1.04 ([v45](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v45_ntsc_001.txt)) |
+| 3, replicated | 0 | 1.003 to 1.007 (v40) |
+
+- It takes 2 more when the picture starts in the megabyte that is drawn to.
+  In v45 that costs 1 to 5%.
+- The console's ratios are for whole lists, which also run through the
+  vertical blanking. Traces of [task_timing v26](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v26_ntsc_001.txt)
+  show no loss there.
+- [FEP1](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/graphics-scheduling.md#matched-rgba16-fill-pacing-across-scanout-modes),
+  not used for the shares, has eight fills inside a picture. They take 17.1%
+  longer than with the pixel type off, and 15.6% here.
+- The kind of draw matters on the console and not here. In v45, with 320
+  pixels per line and anti-aliasing, fills and opaque texture take 15% longer
+  and depth and blended draws 9 to 11%. Opaque two-cycle triangles without
+  depth lose 5% ([section on v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)).
+  Draws that fail the depth test lose about a third of what passing ones do
+  (`rdp_timing_005`, mode 2).
+- The registers and the current line at the DPC write give the pictures for
+  all the work it starts, also in later fields. A change of the VI registers
+  after the write, or a leap line of another length, does not move them.
+- A 32-bit picture counts by its bytes, which was not measured. Neither was
+  PAL: its console in v15 loses more, 1.18 against 1.12 in mode 0.
 
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the

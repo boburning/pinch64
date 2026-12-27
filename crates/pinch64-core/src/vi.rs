@@ -85,6 +85,33 @@ impl LineReads {
     }
 }
 
+/// When the VI reads its picture from RDRAM, and what that costs the RDP.
+/// Later fields are taken to keep the registers and nominal line length.
+pub(crate) struct Scan {
+    /// Tick at which a picture starts, one field ahead at most.
+    start: u64,
+    /// Ticks from the first picture line to the last.
+    picture: u64,
+    field: u64,
+    /// Longer drawing time while a picture is read, in 64ths.
+    share: u64,
+    origin: u32,
+}
+
+impl Scan {
+    /// The extra time of a draw to `image` at `tick`, now or later, that
+    /// takes `ticks` with the VI off.
+    pub(crate) fn draw_ticks(&self, tick: u64, ticks: u64, image: u32) -> u64 {
+        let since = (tick + 2 * self.field - self.start) % self.field;
+        if self.share == 0 || since >= self.picture {
+            return 0;
+        }
+        // Reading the megabyte that is drawn to costs more.
+        let same = image >> 20 & 0xf == self.origin >> 20;
+        (ticks * (self.share + 2 * u64::from(same)) + 32) / 64
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct FieldStart {
     tick: u64,
@@ -159,6 +186,38 @@ impl Vi {
             && self.width != 0
             && (self.h_video >> 16) < (self.h_video & 0x3ff)
             && (start..end).contains(&self.vcounter)
+    }
+
+    /// The scan as the registers stand, or `None` without a picture.
+    pub(crate) fn scan(&self) -> Option<Scan> {
+        let half_lines = i64::from(self.v_sync) + 1;
+        let start = i64::from(self.v_video >> 17) * 2;
+        let end = (i64::from(self.v_video & 0x3ff) & !1).min(half_lines);
+        let width = (self.h_video & 0x3ff).checked_sub(self.h_video >> 16)?;
+        if self.control & 2 == 0 || self.width == 0 || width == 0 || start >= end {
+            return None;
+        }
+        let ticks = |half_lines: i64| {
+            let clocks = half_lines as u128 * u128::from((self.h_sync & 0xfff) + 1) / 2;
+            m1::cpu_ticks_at(clocks, u128::from(self.clock_hz)) as u64
+        };
+        let next_line = i64::from(self.vcounter) * 2 + 2;
+        // N64Research ac4def44 v45, NTSC. Anti-aliasing reads the lines
+        // around each one too. Wider lines from v40, 640x480 interlaced.
+        let bytes = (width * (self.x_scale & 0xfff) >> 10) << (self.control & 1) << 1;
+        let share = match self.control >> 8 & 3 {
+            0 | 1 => 8 + (bytes.saturating_sub(640) / 40).min(16),
+            2 => 2,
+            // Replicated pixels cost 0.3 to 0.7%.
+            _ => 0,
+        };
+        Some(Scan {
+            start: self.next_tick + ticks((start - next_line).rem_euclid(half_lines)),
+            picture: ticks(end - start),
+            field: ticks(half_lines),
+            share: share.into(),
+            origin: self.origin,
+        })
     }
 
     pub(crate) fn read(&self, register: usize) -> u32 {
@@ -374,6 +433,29 @@ impl Vi {
         self.next_tick
     }
 
+    /// An NTSC 320x240 RGBA16 picture from line `top` on, at line 0 of a
+    /// field that began at tick 0.
+    #[cfg(test)]
+    pub(crate) fn showing(control: u32, origin: u32, top: u32, open: bool) -> Self {
+        let mut vi = Self::cartridge(false);
+        let sides = if open { 0x006c_02ec } else { 0 };
+        for (register, value) in [
+            (1, origin),
+            (2, 320),
+            (6, 525),
+            (7, 3093),
+            (8, 0x0c15_0c15),
+            (9, sides),
+            (10, (2 * top) << 16 | (2 * top + 474)),
+            (12, 0x200),
+            (13, 0x400),
+            (0, control),
+        ] {
+            vi.write_at(register, value, 0);
+        }
+        vi
+    }
+
     #[cfg(test)]
     pub(crate) fn field_started_at(&self, tick: u64) -> bool {
         self.field_start
@@ -536,6 +618,57 @@ mod tests {
 
     fn current(vi: &Vi) -> u32 {
         vi.read(4) & !1
+    }
+
+    #[test]
+    fn drawing_slows_by_the_share_measured_for_each_mode() {
+        // N64Research ac4def44, NTSC: drawing time with the VI on over the
+        // time with it off, for whole lists that also run through blanking.
+        for (control, width, interlaced, origin, console) in [
+            (0x1_3012, 320, false, 0x20_0000, 1.128), // v88, median of ten
+            (0x1_3052, 640, true, 0x20_0000, 1.324),  // v15
+            (0x3242, 640, true, 0x20_0000, 1.030),    // v29, v53
+            (0x3242, 640, true, 0x40_0000, 1.056),    // v45, same megabyte
+            (0x3302, 320, false, 0x40_0000, 1.005),   // v40
+        ] {
+            let mut vi = Vi::showing(control, origin, 18, true);
+            vi.write(12, width * 1024 / 640);
+            vi.write(6, 525 - u32::from(interlaced));
+            let scan = vi.scan().unwrap();
+            let field = scan.field;
+            let extra: u64 = (0..1_000)
+                .map(|at| scan.draw_ticks(field * at / 1_000, 10_000, 0x40_0000))
+                .sum();
+            let ratio = 1.0 + extra as f64 / 1e7;
+            assert!((ratio - console).abs() < 0.03, "{control:x}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_scan_finds_the_pictures_of_later_fields() {
+        let mut vi = Vi::showing(0x1_3016, 0, 18, true);
+        let mut now = 0;
+        for _ in 0..3 * 263 {
+            // From every line, the next four fields as the VI later runs them.
+            if vi.vcounter.is_multiple_of(40) {
+                let scan = vi.scan().unwrap();
+                let mut later = vi.clone();
+                for _ in 0..4 * 263 {
+                    let line = later.next_tick;
+                    later.advance(line, false);
+                    let reads = scan.draw_ticks(line + 10, 64, 0x10_0000) != 0;
+                    assert_eq!(reads, later.picture_line(), "{now} {line}");
+                }
+            }
+            now = vi.next_tick;
+            vi.advance(now, false);
+        }
+        // Nothing is read without a picture.
+        for (register, value) in [(0, 0x1_3014), (2, 0), (9, 0), (10, 0x00ff_0025)] {
+            let mut closed = vi.clone();
+            closed.write(register, value);
+            assert!(closed.scan().is_none(), "register {register}");
+        }
     }
 
     /// Advances line by line until CURRENT changes and returns that tick.
