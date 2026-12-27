@@ -81,7 +81,7 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
   const int kind = branch_kind(w);
   if (kind == NOT_BRANCH) {
     u32 wait = 0;
-    if (w >> 26 >= 0x20 && !ends_page(pc)) {
+    if (is_in(LOADS | STORES, w) && !ends_page(pc)) {
       // It is on the page of W. As below, wait for RDP output first.
       if (!open) {
         (void)fetch(c, pc + 4);

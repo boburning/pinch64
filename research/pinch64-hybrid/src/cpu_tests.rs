@@ -460,6 +460,87 @@ fn register_jump_rechecks_the_page_and_alignment_before_fetching() {
 }
 
 #[test]
+fn cache_accepts_only_the_reference_operations() {
+    // CACHE has no wait for the next word. Keep that word deferred.
+    let mut fill = |va| {
+        let mut page = direct(va)?;
+        page.read = Access::Deferred;
+        Some(page)
+    };
+    machine(&mut fill, &|pa, _| pa == 0, |cpu, b| {
+        b.gpr[1] = START;
+        b.pc = START + 4;
+        // A real LW or SW here needs the following word for its wait.
+        for transfer in [0x8c22_0000, 0xac22_0000] {
+            word(b, 4, transfer);
+            blocked(
+                cpu.run(b),
+                Exit::Publish {
+                    physical: 8,
+                    store: false,
+                },
+            );
+            assert_eq!(b.pc, START + 4);
+        }
+        for op in (0..32).rev() {
+            word(b, 4, 0xbc20_0000 | op << 16); // CACHE op, 0(r1)
+            b.pc = START + 4;
+            b.fetched.fill(0);
+            b.data.fill(0);
+            let result = cpu.run(b);
+            // integer_ir::supported_cache_op. A cold line contributes no
+            // dirty writeback. Even operations with no line change retire.
+            let stalls = match op {
+                0 | 5 => 5,
+                1 => 6,
+                4 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19 => 0,
+                _ => {
+                    assert_eq!(b.pc, START + 4, "CACHE {op:#x}");
+                    blocked(result, Exit::Step);
+                    assert_eq!(*b.fetched, [0; 512]);
+                    assert_eq!(*b.data, [0; 512]);
+                    continue;
+                }
+            };
+            assert_eq!(
+                (result.exit, result.retired, result.fills),
+                (Exit::Quantum, 1, 1)
+            );
+            assert_eq!((result.stalls, result.left), (stalls, -44 - stalls as i64));
+            assert_eq!(b.pc, START + 8);
+        }
+    });
+}
+
+#[test]
+fn unknown_cache_in_a_slot_stops_before_operand_translation() {
+    let translated = std::cell::Cell::new(false);
+    let mut fill = |va| {
+        if va == 0x4000 {
+            translated.set(true);
+            return direct(START as u32);
+        }
+        direct(va)
+    };
+    machine(&mut fill, &|_, _| true, |cpu, b| {
+        word(b, 0, 0x0c00_0008); // JAL to 80000020
+        word(b, 4, 0xbc3f_0000); // CACHE 0x1f, 0(r1)
+        b.gpr[1] = 0x4000;
+        let result = cpu.run(b);
+        assert_eq!(
+            (result.exit, result.retired, result.left),
+            (Exit::Step, 1, -44)
+        );
+        let slot = Some((START, START + 0x20));
+        assert_eq!((b.pc, b.slot, b.gpr[31]), (START + 4, slot, START + 8));
+        b.single = true;
+        blocked(cpu.run(b), Exit::Step);
+        assert_eq!((b.pc, b.slot), (START + 4, slot));
+        assert!(!translated.get());
+    });
+}
+
+#[test]
 fn cop1_refusal_and_the_coarse_inexact_contract() {
     ordinary(|cpu, b| {
         word(b, 0, 0x4604_1083); // DIV.S f2, f2, f4
