@@ -2976,6 +2976,13 @@ impl Machine {
         }
     }
 
+    /// Wait for earlier explicit writebacks and add this answered one.
+    fn post_writeback(&mut self, layout: crate::ri::RdramMap) {
+        if self.cpu_stall.is_some() && layout.is_identity(self.ram.len()) {
+            self.stall_accrued += self.index_writeback.post(self.cpu.time.ticks());
+        }
+    }
+
     fn execute_cache(
         &mut self,
         address: VirtualAddress,
@@ -3046,15 +3053,20 @@ impl Machine {
                 self.charge_stall(cpu_stall::INSTRUCTION_INDEX_INVALIDATE);
             }
             0x10 => {
-                if let Some(cache) = &mut self.icache {
-                    cache.hit_invalidate(address, physical);
-                }
+                let held = (self.icache.as_mut())
+                    .is_some_and(|cache| cache.hit_invalidate(address, physical));
+                self.charge_stall(if held {
+                    cpu_stall::INSTRUCTION_LINE_INVALIDATE
+                } else {
+                    cpu_stall::INSTRUCTION_HIT_OPERATION
+                });
             }
             1 => {
-                let mut dirty = false;
+                let mut stall = cpu_stall::DATA_LINE_ABSENT;
                 if let Some(cache) = &mut self.dcache {
-                    dirty = cache.dirty_at_index(address).is_some();
-                    let unanswered = cache
+                    let dirty = cache.dirty_at_index(address).is_some();
+                    let unanswered;
+                    (stall, unanswered) = cache
                         .index_write_back_invalidate(
                             address,
                             physical,
@@ -3068,14 +3080,11 @@ impl Machine {
                         .ok_or(unsupported)?;
                     if unanswered {
                         self.record_unacknowledged();
-                    } else if dirty
-                        && self.cpu_stall.is_some()
-                        && layout.is_identity(self.ram.len())
-                    {
-                        self.stall_accrued += self.index_writeback.post(self.cpu.time.ticks());
+                    } else if dirty {
+                        self.post_writeback(layout);
                     }
                 }
-                self.charge_stall(cpu_stall::data_write_back_invalidate(dirty));
+                self.charge_stall(stall);
             }
             4 | 5 => {
                 let tag_lo = if operation == 4 {
@@ -3091,9 +3100,7 @@ impl Machine {
                     .as_mut()
                     .expect("cache operation requires COP0")
                     .tag_lo = tag_lo;
-                if operation == 5 {
-                    self.charge_stall(cpu_stall::DATA_INDEX_LOAD_TAG);
-                }
+                self.charge_stall(cpu_stall::index_tag(operation));
             }
             8 | 9 => {
                 let tag_lo = self
@@ -3113,10 +3120,11 @@ impl Machine {
                         .get_or_insert_with(dcache::DataCache::allocate)
                         .write_indexed_tag(address, tag, valid);
                 }
+                self.charge_stall(cpu_stall::index_tag(operation));
             }
             0x0d => {
                 self.data_line_range(address, physical, Access::Store)?;
-                if self
+                let (stall, unanswered) = self
                     .dcache
                     .get_or_insert_with(dcache::DataCache::allocate)
                     .create_dirty_exclusive(
@@ -3129,8 +3137,9 @@ impl Machine {
                         },
                         layout,
                     )
-                    .ok_or(unsupported)?
-                {
+                    .ok_or(unsupported)?;
+                self.charge_stall(stall);
+                if unanswered {
                     self.record_unacknowledged();
                 }
             }
@@ -3157,10 +3166,14 @@ impl Machine {
                     self.ram[range.clone()].copy_from_slice(data);
                     crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
                 }
+                self.charge_stall(cpu_stall::INSTRUCTION_HIT_OPERATION);
             }
             _ => {
+                let mut stall = cpu_stall::DATA_LINE_ABSENT;
                 if let Some(cache) = &mut self.dcache {
-                    let (stall, unanswered) = cache
+                    let dirty = operation != 0x11 && cache.dirty_hit(address, physical).is_some();
+                    let unanswered;
+                    (stall, unanswered) = cache
                         .hit_operation(
                             address,
                             physical,
@@ -3174,11 +3187,13 @@ impl Machine {
                             layout,
                         )
                         .ok_or(unsupported)?;
-                    self.charge_stall(stall);
                     if unanswered {
                         self.record_unacknowledged();
+                    } else if dirty {
+                        self.post_writeback(layout);
                     }
                 }
+                self.charge_stall(stall);
             }
         }
         if let Some((range, _)) = transfer

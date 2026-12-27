@@ -161,6 +161,15 @@ pub(crate) const INSTRUCTION_LINE_FILL: u32 = 44;
 /// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
 /// per lap, including the four issue clocks.
 pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
+/// nemu64-test measures seven clocks for Index Load Tag I and Index Store
+/// Tag I.
+const INSTRUCTION_INDEX_TAG: u32 = 7 - 1;
+/// nemu64-test measures six clocks for Hit Invalidate I and Hit Writeback I
+/// that miss. A hit of the latter is not measured and takes the same.
+pub(crate) const INSTRUCTION_HIT_OPERATION: u32 = 6 - 1;
+/// Accu64 HCM1. Thirteen matching Hit Invalidate I take 13 more Count than
+/// thirteen that miss.
+pub(crate) const INSTRUCTION_LINE_INVALIDATE: u32 = INSTRUCTION_HIT_OPERATION + 2;
 
 /// Admit on the nearest RCP edge, then resume on or after return.
 /// Only the phase within a three-CPU-clock period matters.
@@ -301,25 +310,58 @@ pub(crate) const MAX_DATA_LINE_STALL: u32 =
 
 /// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
-/// Fallback dirty victim or Hit Writeback D without invalidation. CEN64 writes
-/// the victim inside the fill's interlock. Like ares, charge it separately
-/// at CEN64's fill magnitude.
+/// Fallback dirty victim. CEN64 writes the victim inside the fill's
+/// interlock. Like ares, charge it separately at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
 /// nemu64-test measures seven clocks for an independent warm LD
-/// followed by Index Load Tag D. One belongs to LD.
-pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
+/// followed by Index Load Tag D. One belongs to LD. Alone, Index Load Tag D
+/// and Index Store Tag D each take six.
+const DATA_INDEX_TAG: u32 = 6 - 1;
+/// The stall of Index Load Tag or Index Store Tag (4, 5, 8 and 9). Odd
+/// operations select the data cache.
+pub(crate) const fn index_tag(operation: usize) -> u32 {
+    if operation & 1 == 0 {
+        INSTRUCTION_INDEX_TAG
+    } else {
+        DATA_INDEX_TAG
+    }
+}
 
-/// Uncontended D-cache Index Writeback Invalidate or a matching Hit
-/// Writeback Invalidate. Accu64 #32 measures ten clocks per clean
+/// nemu64-test measures five clocks for each D-cache hit operation that
+/// misses and for Index Writeback Invalidate D of an invalid line.
+pub(crate) const DATA_LINE_ABSENT: u32 = 5 - 1;
+/// nemu64-test measures seven clocks for Create Dirty Exclusive D of a clean
+/// line, as Accu64 does for both writeback invalidates of one and for
+/// Create Dirty Exclusive D of an invalid line (#1668).
+pub(crate) const DATA_LINE_PRESENT: u32 = 7 - 1;
+/// Accu64 #1668 measures five clocks for Create Dirty Exclusive D of a dirty
+/// line.
+pub(crate) const DATA_LINE_KEPT_DIRTY: u32 = 5 - 1;
+
+/// Accu64 HWI1. A matching Hit Writeback D takes the five clocks of a miss
+/// if the line is clean and six more if it is dirty.
+pub(crate) const fn data_write_back(dirty: bool) -> u32 {
+    if dirty {
+        DATA_LINE_ABSENT + 6
+    } else {
+        DATA_LINE_ABSENT
+    }
+}
+
+/// Uncontended D-cache Index Writeback Invalidate of a valid line or a
+/// matching Hit Writeback Invalidate. Accu64 #32 measures ten clocks per clean
 /// four-instruction lap. In #1418–1420 two clean hits add six Count
 /// over NOPs, plus two Count for each dirty line.
 pub(crate) const fn data_write_back_invalidate(dirty: bool) -> u32 {
-    let clean = 10 - 4;
-    if dirty { clean + 4 } else { clean }
+    if dirty {
+        DATA_LINE_PRESENT + 4
+    } else {
+        DATA_LINE_PRESENT
+    }
 }
 
-/// Admission pressure between dirty Index Writeback Invalidate D
-/// operations. The line is already published. Keep only the amount of
+/// Admission pressure between explicit writebacks of dirty lines, by index
+/// or by hit. The line is already published. Keep only the amount of
 /// service yet to elapse, aging it across other work and idle skips.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct IndexWriteback {
@@ -334,9 +376,16 @@ impl IndexWriteback {
     // clean, four clocks beyond the uncontended cost. Thus the first
     // three can leave 3*(21-11) - 4 clocks overlapped at admission.
     const SERVICE: u8 = 21;
+    // Hit operations share this by inference. It agrees with HWI1, where
+    // three other instructions per line leave 3*(21-14) clocks and four
+    // adjacent dirty hits cost no more than four spaced ones.
     const OVERLAP: u8 = 26;
     const ISSUE: u8 = 1 + data_write_back_invalidate(true) as u8;
-    const MAX_AT_ISSUE: u8 = Self::OVERLAP + Self::SERVICE - Self::ISSUE;
+    const MAX_AT_ISSUE: u8 = {
+        // Every writeback that posts takes at least this long.
+        assert!(data_write_back(true) >= data_write_back_invalidate(true));
+        Self::OVERLAP + Self::SERVICE - Self::ISSUE
+    };
 
     pub(crate) fn remaining(self, now: u64) -> u8 {
         u64::from(self.clocks).saturating_sub(now - self.at) as u8
