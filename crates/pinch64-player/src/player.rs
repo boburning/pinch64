@@ -602,7 +602,8 @@ pub struct Observation {
     /// When it was saved, as a local date and time, or empty.
     pub state_saved: Arc<str>,
     /// Not zero when the newest state of a slot could not be written to the
-    /// profile, so that it ends with the session. Each failed write has a
+    /// profile, so that it ends with the session, or when a game ended and
+    /// that point could not be kept. Each failed write has a
     /// higher number. It stays on Home after a session that ended with a
     /// failure.
     pub state_unkept: u32,
@@ -1214,6 +1215,10 @@ pub enum Picture {
 /// field within 0.4–1.1 s of boot (#14), so this leaves a wide margin. It
 /// is guest time, so a slow host cannot reach it early.
 const NO_PICTURE_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
+
+/// Guest time after which a game that ends keeps the point to continue from.
+/// One opened for a moment has nothing to come back to.
+pub const KEEPS_END_TICKS: u64 = 60 * pinch64_host::GUEST_TICKS_PER_SECOND;
 
 impl Output {
     fn picture(&self) -> Picture {
@@ -4540,20 +4545,21 @@ impl Active {
         let time = self.session.machine().observe_cpu().time;
         // The player could end it, so it didn't go wrong.
         self.settled();
-        // A game opened for a moment has nothing to come back to.
-        if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
+        if time.ticks() >= KEEPS_END_TICKS {
             self.keep_end();
         }
     }
 
     /// The point is only a convenience, so anything in the way leaves the
-    /// earlier one.
+    /// earlier one. Home says so if it was expected.
     fn keep_end(&self) {
         if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
             return;
         }
         if let Some(state) = self.point() {
             self.state_files.keep_left_off(&state, self.picture_now());
+        } else {
+            self.state_files.lost_end();
         }
     }
 

@@ -12,7 +12,7 @@ use pinch64_player::{AddOn, Observation, Pending, Phase, Picture, Played, Recent
 use slint::{Model, ModelRc, VecModel};
 
 use super::artwork::{Job, Look, Pictures, Wake};
-use crate::{AppWindow, MissingFile, PictureState, RecentGame, RecentPicture};
+use crate::{AppWindow, MissingFile, PictureState, RecentGame, RecentPicture, SwitchGame};
 
 pub(super) fn file_label(game: &Path) -> String {
     game.file_name()
@@ -35,6 +35,19 @@ fn look(game: &Played) -> Look {
         own,
         played: own.or(game.patched),
         cheats: add_on.and_then(AddOn::cheats).is_some(),
+    }
+}
+
+/// Rows that stay keep their elements, and with them the keyboard focus.
+fn update<T: Clone + PartialEq + 'static>(shown: &VecModel<T>, rows: Vec<T>) {
+    if rows.len() != shown.row_count() {
+        shown.set_vec(rows);
+        return;
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        if shown.row_data(index).as_ref() != Some(&row) {
+            shown.set_row_data(index, row);
+        }
     }
 }
 
@@ -123,6 +136,8 @@ pub(super) struct Recents {
     /// thread. One write at a time keeps the order of sessions.
     writing: Option<JoinHandle<()>>,
     rows: Rc<VecModel<RecentGame>>,
+    /// The rows without the game in play.
+    others: Rc<VecModel<SwitchGame>>,
     pictures: Pictures,
     /// The game whose picture Home shows, if it is not the latest.
     looked_at: Option<Played>,
@@ -157,6 +172,7 @@ impl Recents {
             playing: None,
             writing: None,
             rows: Rc::default(),
+            others: Rc::default(),
             pictures,
             looked_at: None,
             going_on: Vec::new(),
@@ -211,6 +227,26 @@ impl Recents {
         look.played
             .filter(|_| offered)
             .map(|played| (game.clone(), played))
+    }
+
+    /// The rows of the games that aren't in play.
+    pub(super) fn others(&self) -> impl Iterator<Item = usize> {
+        let games = self.games().iter().enumerate();
+        games
+            .filter(|(_, game)| self.playing.as_ref() != Some(*game))
+            .map(|(row, _)| row)
+    }
+
+    /// The first of them that is there.
+    pub(super) fn first_other(&self) -> Option<usize> {
+        let games = self.games();
+        self.others().find(|&row| {
+            !files(&games[row]).any(|file| self.missing.iter().any(|gone| gone == file))
+        })
+    }
+
+    pub(super) fn playing(&self) -> Option<&Played> {
+        self.playing.as_ref()
     }
 
     /// Whether it isn't known yet if the latest game is there and can go on.
@@ -496,17 +532,20 @@ impl Recents {
         ModelRc::from(self.rows.clone())
     }
 
+    pub(super) fn others_model(&self) -> ModelRc<SwitchGame> {
+        ModelRc::from(self.others.clone())
+    }
+
     pub(super) fn project(&self) {
         let rows = self.rows();
-        if rows.len() == self.rows.row_count() {
-            for (index, row) in rows.into_iter().enumerate() {
-                if self.rows.row_data(index).as_ref() != Some(&row) {
-                    self.rows.set_row_data(index, row);
-                }
-            }
-        } else {
-            self.rows.set_vec(rows);
-        }
+        let first = self.first_other();
+        let others = self.others().map(|row| SwitchGame {
+            row: row as i32,
+            first: first == Some(row),
+            game: rows[row].clone(),
+        });
+        update(&self.others, others.collect());
+        update(&self.rows, rows);
     }
 
     /// Show the picture of this game, until Home is left.
@@ -518,11 +557,11 @@ impl Recents {
         self.pictures.refresh();
     }
 
-    /// Show one game's picture beside the list. Leaving Home forgets it, so
+    /// Show one game's picture beside a list. Leaving the list forgets it, so
     /// the return reads what play or the games folder changed.
-    pub(super) fn project_picture(&mut self, ui: &AppWindow, home: bool) {
+    pub(super) fn project_picture(&mut self, ui: &AppWindow, listed: bool) {
         self.pictures.observe();
-        if !home {
+        if !listed {
             self.looked_at = None;
         }
         let games = self.recent.games();
@@ -532,7 +571,7 @@ impl Recents {
             .and_then(|game| games.iter().position(|other| other == game))
             .unwrap_or(0);
         self.pictures
-            .want(games.get(row).filter(|_| home).map(look));
+            .want(games.get(row).filter(|_| listed).map(look));
         let state = self.pictures.state();
         if state == PictureState::Loading {
             // The last one stays for a moment, with its own name.

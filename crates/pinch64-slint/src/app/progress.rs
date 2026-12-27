@@ -16,6 +16,8 @@ pub(super) enum Page {
     Progress,
     Picture,
     Speed,
+    /// The other recent games.
+    Switch,
     SaveDetails,
 }
 
@@ -160,9 +162,22 @@ impl Progress {
             Intent::Speed => (Page::Speed, Intent::Back),
             _ => return false,
         };
+        self.open_page(page, first);
+        true
+    }
+
+    pub fn open_page(&mut self, page: Page, first: Intent) {
         self.page = page;
         self.select(first);
-        true
+    }
+
+    /// The game stays open after all. [`Self::end`] has chosen the row for a
+    /// save problem.
+    pub fn leave_switch(&mut self, view: &Observation) {
+        self.page = Page::Menu;
+        if !view.save_blocked {
+            self.focus = Intent::SwitchGames;
+        }
     }
 
     /// Whether this page can take the intent. The rows of a page with
@@ -180,7 +195,7 @@ impl Progress {
                 Page::Speed
             }
             Intent::Back => return true,
-            _ => return !matches!(self.page, Page::Picture | Page::Speed),
+            _ => return !matches!(self.page, Page::Picture | Page::Speed | Page::Switch),
         };
         self.page == page
     }
@@ -221,7 +236,7 @@ impl Progress {
 
     /// Something else needs the menu that a page with settings covers.
     pub fn leave_settings(&mut self) {
-        if matches!(self.page, Page::Picture | Page::Speed) {
+        if matches!(self.page, Page::Picture | Page::Speed | Page::Switch) {
             self.page = Page::Menu;
             self.focus = Intent::Resume;
         }
@@ -306,6 +321,7 @@ impl Progress {
                 Page::SaveDetails => Intent::SaveDetails,
                 Page::Picture => Intent::Picture,
                 Page::Speed => Intent::Speed,
+                Page::Switch => Intent::SwitchGames,
                 Page::Menu | Page::Progress => Intent::Progress,
             };
             self.page = Page::Menu;
@@ -347,7 +363,7 @@ impl Progress {
             self.focus = Intent::Resume;
             self.review = None;
         } else if view.phase == Phase::Interrupted
-            && matches!(self.page, Page::Picture | Page::Speed)
+            && matches!(self.page, Page::Picture | Page::Speed | Page::Switch)
         {
             // The first page says why the game stopped.
             self.leave_settings();
@@ -371,6 +387,7 @@ impl Progress {
             | Intent::Background
             | Intent::ResumeGames
             | Intent::ReopenLast
+            | Intent::SwitchGames
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
@@ -383,6 +400,7 @@ impl Progress {
             | Intent::Background
             | Intent::ResumeGames
             | Intent::ReopenLast
+            | Intent::SwitchGames
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -428,6 +446,7 @@ impl Progress {
             settings: match self.page {
                 Page::Picture => SettingsPage::Picture,
                 Page::Speed => SettingsPage::Speed,
+                Page::Switch => SettingsPage::Switch,
                 _ => SettingsPage::None,
             },
             details: Default::default(),
@@ -761,6 +780,36 @@ mod tests {
             assert!(!progress.open_settings(&view, display, speed, row));
             assert_eq!(progress.page, Page::Menu);
         }
+    }
+
+    #[test]
+    fn a_game_that_could_not_end_for_another_one_shows_why() {
+        let mut view = paused();
+        view.save_programming = false;
+        let mut progress = Progress::default();
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        assert!(!progress.offers_setting(Intent::EndGame));
+        assert!(progress.end(&view, |_| true));
+        view.save_blocked = true;
+        progress.leave_switch(&view);
+        assert_eq!(progress.page, Page::Menu);
+        assert_eq!(progress.focus, Intent::Resume);
+        // A second refusal stays on Retry.
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        assert!(progress.end(&view, |_| true));
+        progress.leave_switch(&view);
+        assert_eq!(progress.focus, Intent::EndGame);
+        // Without a save problem the player cancelled.
+        view.save_blocked = false;
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        progress.leave_switch(&view);
+        assert_eq!(progress.focus, Intent::SwitchGames);
+
+        // A game that stops has no such page.
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        view.phase = Phase::Interrupted;
+        progress.reconcile(&view, false);
+        assert_eq!(progress.page, Page::Menu);
     }
 
     #[test]

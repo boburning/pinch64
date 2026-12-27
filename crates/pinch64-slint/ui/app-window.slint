@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, TelevisionLines } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -28,7 +28,7 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomPicture, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
+export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -139,7 +139,7 @@ export global PlayerMessages {
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
-    out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
+    out property <string> state-lost: @tr("Couldn’t keep a state of that game or where it ended. Check the profile folder.");
     pure public function state-loaded(slot: int, other-version: bool) -> string {
         return other-version
             ? @tr("State loaded from slot {}. Another version of Pinch64 saved it.", slot)
@@ -389,6 +389,8 @@ export component AppWindow inherits Window {
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     in property <RecentPicture> recent-picture;
+    in property <[SwitchGame]> switch-games;
+    callback switch-game(int);
     private property <string> recent-picture-name: PlayerMessages.game-name(root.recent-picture.game, root.recent-picture.patch, root.recent-picture.cheats);
     // The pointer or the focus came to a recent game.
     callback look-at-recent(int);
@@ -990,6 +992,11 @@ export component AppWindow inherits Window {
                         screen: root.screen;
                         progress: root.progress;
                         state-picture: root.state-picture;
+                        recent-picture: root.recent-picture;
+                        switch-games: root.switch-games;
+                        game-name(game, patch, cheats) => { PlayerMessages.game-name(game, patch, cheats) }
+                        switch-game(row) => { root.switch-game(row); }
+                        look-at-recent(row) => { root.look-at-recent(row); }
                         room: stage.height - 24px;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;

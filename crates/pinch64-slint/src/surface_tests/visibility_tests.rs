@@ -2247,6 +2247,124 @@ fn repeated_setting_changes_stay_on_their_row() {
 }
 
 #[test]
+fn the_other_games_say_how_they_would_open() {
+    use crate::{RecentGame, RecentPicture, SettingsPage, SwitchGame};
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    let game = |row, label: &str, found, continues| SwitchGame {
+        row,
+        first: row == 1,
+        game: RecentGame {
+            label: label.into(),
+            found,
+            continues,
+            ..Default::default()
+        },
+    };
+    ui.set_switch_games(ModelRc::new(VecModel::from(vec![
+        game(1, "Alpha.z64", true, true),
+        game(2, "Beta.z64", true, false),
+        game(4, "Gone.z64", false, false),
+    ])));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let seen = chosen.clone();
+    ui.on_switch_game(move |row| seen.borrow_mut().push(row));
+    let looked = Rc::new(RefCell::new(Vec::new()));
+    let seen = looked.clone();
+    ui.on_look_at_recent(move |row| seen.borrow_mut().push(row));
+    let find = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    let show = |settings, can_switch, keeps_place| {
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            can_switch,
+            keeps_place,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings,
+            focus: Intent::SwitchGames,
+            ready: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        draw(&ui);
+    };
+    ui.show().unwrap();
+    for (width, height) in [(1060., 690.), (420., 400.)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        show(SettingsPage::None, false, false);
+        assert!(find("Switch games…").is_none());
+        show(SettingsPage::None, true, false);
+        assert!(find("Switch games…").is_some());
+
+        show(SettingsPage::Switch, true, true);
+        // The first one has the focus.
+        looked.take();
+        keystroke(&ui, Key::Space);
+        keystroke(&ui, Key::Tab);
+        assert_eq!(looked.take(), [2]);
+        keystroke(&ui, Key::Space);
+        assert_eq!(chosen.take(), [1, 2]);
+        for (label, usable) in [
+            ("Alpha.z64 · Continue", true),
+            ("Beta.z64 · From its beginning", true),
+            ("Gone.z64 (not found)", false),
+        ] {
+            let row = find(label).unwrap_or_else(|| panic!("no {label}"));
+            assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
+        }
+        show(SettingsPage::None, true, true);
+    }
+    // A look for the files changes a row, and the focus stays on the other.
+    show(SettingsPage::Switch, true, true);
+    keystroke(&ui, Key::Tab);
+    let rows = ui.get_switch_games();
+    for found in [false, true] {
+        let mut first = rows.row_data(0).unwrap();
+        (first.game.found, first.first) = (found, found);
+        rows.set_row_data(0, first);
+        draw(&ui);
+    }
+    chosen.take();
+    keystroke(&ui, Key::Space);
+    assert_eq!(chosen.take(), [2]);
+    show(SettingsPage::None, true, true);
+    // A game that isn't there doesn't take the focus.
+    for (row, first) in [(0, false), (1, true)] {
+        let mut other = rows.row_data(row).unwrap();
+        (other.game.found, other.first) = (first, first);
+        rows.set_row_data(row, other);
+    }
+    show(SettingsPage::Switch, true, true);
+    keystroke(&ui, Key::Space);
+    assert_eq!(chosen.take(), [2]);
+    show(SettingsPage::None, true, true);
+    // The page says what becomes of the open game, and whose picture it is.
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_recent_picture(RecentPicture {
+        game: "Alpha.z64".into(),
+        picture: slint::Image::from_rgba8(slint::SharedPixelBuffer::new(4, 3)),
+        left_off: true,
+        ..Default::default()
+    });
+    for (keeps, text) in [
+        (
+            true,
+            "This game ends first. You can continue it from here later.",
+        ),
+        (
+            false,
+            "This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.",
+        ),
+    ] {
+        show(SettingsPage::Switch, true, keeps);
+        assert!(find(text).is_some(), "{keeps}");
+        assert!(find("Picture of Alpha.z64").is_some());
+    }
+}
+
+#[test]
 fn the_page_shows_the_picture_of_the_current_state() {
     let ui = compact();
     ui.set_screen(Screen {
