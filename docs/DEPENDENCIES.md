@@ -252,6 +252,15 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `rpkg-config` 0.1.4 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://codeberg.org/maia/rpkg-config-rs) |
 | `cc` (build) | `pinch64-rdp`, optional `pinch64-hybrid` and SDL through `cmake` | Compiles the pinned paraLLEl-RDP export and C ABI shim, or the [research CPU and RSP interpreters](../research/pinch64-hybrid/build.rs) | `pinch64-rdp` requests `parallel` (adds `jobserver`, `libc`). Cargo unifies this with other build uses in a combined graph. The interpreter library alone uses the defaults. | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
+- **Research machine.** The Linux x86-64 headless `hybrid` feature adds
+  [a separate workspace member](../research/pinch64-hybrid/machine/Cargo.toml)
+  next to the interpreters. It uses the same runtime, build and test
+  dependencies as the interpreter-only core, plus the local interpreter
+  library. Keep these in sync when updating the core. Check both lockfiles
+  and run Cargo Deny with `--workspace` for the research manifest. Its
+  [build script](../research/pinch64-hybrid/machine/build.rs) reads the
+  checked-out core sources and gives both snapshot fingerprints a separate
+  domain. This keeps the research adapter out of the ordinary core graph.
 - **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
   `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the
   snapshot fingerprints. The one of the snapshot's layout reads the core's own
