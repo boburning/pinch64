@@ -10,7 +10,9 @@
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Action, CardRisk, Observation, Pending, Phase, STATE_SLOTS, StateResult};
+use pinch64_player::{
+    Action, CardRisk, Observation, Pending, Phase, Picture, STATE_SLOTS, StateResult,
+};
 use slint::{ComponentHandle, SharedString};
 
 use super::progress;
@@ -20,6 +22,12 @@ use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 const NOTICE: Duration = Duration::from_secs(2);
 /// The same for one that offers something to do.
 pub(super) const OFFER: Duration = Duration::from_secs(6);
+/// The same for the first keys, which take a while to find.
+const FIRST_KEYS: Duration = Duration::from_secs(10);
+
+/// Where these two are among the keyboard's controls.
+const A: usize = 8;
+const START: usize = 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -476,6 +484,30 @@ impl super::Desktop {
         }
     }
 
+    /// Tell a new player how to start the first game and find the menu. After
+    /// any other notice, and not to someone who has found the menu.
+    pub(super) fn show_first_keys(&mut self, ui: &AppWindow) {
+        self.first_keys |= self.recents.take_first();
+        // Neither pause is the player's.
+        let hidden = self.away.hides_menu() || self.quick.is_some_and(QuickRun::hides_menu);
+        if !self.first_keys || hidden {
+            return;
+        }
+        if self.view.phase != Phase::Playing {
+            self.first_keys = false;
+        } else if self.view.picture == Picture::Shown && self.notice().is_empty() {
+            self.first_keys = false;
+            let text = ui.global::<PlayerMessages>();
+            let text = if self.player.gamepad_name(0).is_some() {
+                text.get_first_buttons()
+            } else {
+                let key = |row: usize| char::from(self.player.keys()[row]).to_string().into();
+                text.invoke_first_keys(key(START), key(A))
+            };
+            self.tell_for(text, FIRST_KEYS);
+        }
+    }
+
     /// A notice over the game during play and in a room's menu, or the
     /// pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {
@@ -719,6 +751,57 @@ mod tests {
             desktop.view.phase = Phase::Playing;
             desktop.advance_quick(&ui);
             assert!(desktop.notice().contains("Double resolution"));
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
+    }
+
+    #[test]
+    fn the_first_game_says_its_keys_once_after_other_notices() {
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let (ui, app) = super::super::setup::folder::tests::connect(&profile, false, None);
+        {
+            let desktop = &mut *app.borrow_mut();
+            let play = |desktop: &mut super::super::Desktop, picture| {
+                let path = root.path().join("game.z64");
+                desktop.recents.opening(Some(pinch64_player::Played {
+                    path,
+                    digest: None,
+                    patched: None,
+                    add_on: None,
+                }));
+                (desktop.view.phase, desktop.view.picture) = (Phase::Playing, picture);
+                assert!(desktop.recents.observe(&profile, &desktop.view));
+            };
+            // A game joins the list after a while without a picture.
+            play(desktop, Picture::Missing);
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "");
+
+            desktop.view.picture = Picture::Shown;
+            desktop.tell("Something else".into());
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "Something else");
+            desktop.notice = None;
+            desktop.show_first_keys(&ui);
+            let told = "Enter is Start and X is A. Press Esc for the menu, \
+                        where Controls… lists the rest.";
+            assert_eq!(desktop.notice(), told);
+            assert_eq!(desktop.told.0, told);
+            desktop.notice = None;
+            play(desktop, Picture::Shown);
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "", "for a second game");
+
+            // Someone who paused has found the menu.
+            desktop.first_keys = true;
+            desktop.view.phase = Phase::Paused;
+            desktop.show_first_keys(&ui);
+            desktop.view.phase = Phase::Playing;
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "");
             desktop.view.phase = Phase::Home;
         }
         super::super::Desktop::finish(app).unwrap();

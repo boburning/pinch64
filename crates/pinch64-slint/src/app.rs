@@ -131,6 +131,8 @@ pub struct Desktop {
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
     notice: Option<(SharedString, Instant)>,
+    /// The player's first game started and has not said its keys yet.
+    first_keys: bool,
     /// The latest hotkey result for screen readers, and which of two
     /// announcers speaks it.
     told: (SharedString, bool),
@@ -352,6 +354,7 @@ impl Desktop {
             settings: settings::Settings::default(),
             quick: None,
             notice: None,
+            first_keys: false,
             told: (SharedString::default(), false),
             picture: None,
             state_picture: None,
@@ -1549,6 +1552,7 @@ impl Desktop {
         self.warn_unkept(ui);
         self.warn_unwritable();
         self.settle_volume(ui, Instant::now());
+        self.show_first_keys(ui);
         self.awake.set(keeps_screen_on(
             self.view.phase,
             self.view.hold.is_some(),

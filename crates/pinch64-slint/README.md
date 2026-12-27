@@ -162,8 +162,10 @@ where available and uses a square focus outline.
    before the screen changes, so Escape may pause the game instead.
    Choose **End game** from the pause menu to stop. This won't undo
    changes to the cartridge save or a shared Controller Pak.
-4. Use the controls below. Press Escape to pause and choose **Resume** to
-   continue. F11 or Alt+Enter toggles fullscreen during a session.
+4. Use the controls below. When your first game shows its picture, a notice
+   says how to open the menu and, without a gamepad, which keys are Start and
+   A. Press Escape to pause and choose **Resume** to continue. F11 or
+   Alt+Enter toggles fullscreen during a session.
 5. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
 
