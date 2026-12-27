@@ -23,11 +23,7 @@ fn reports_version_and_rejects_unsupported_input() {
     );
 }
 
-#[test]
-fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-inspection");
-    std::fs::create_dir_all(&dir).unwrap();
-
+fn inspection_image() -> Vec<u8> {
     // Authored raw header, IPL3-sized zeroed area, and asymmetric bytes
     // straddling the boot-code boundary. The code bytes are never executed.
     let mut image = vec![0; 0x1004];
@@ -35,6 +31,14 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
     image[8..12].copy_from_slice(&[0x80, 0, 4, 0]);
     image[0x3b..0x40].copy_from_slice(b"NZTE\x07");
     image[0xffc..].copy_from_slice(&[0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 1]);
+    image
+}
+
+#[test]
+fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-inspection");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut image = inspection_image();
 
     let binary = env!("CARGO_BIN_EXE_pinch64");
     let inspect = |name: &str, bytes: &[u8]| {
@@ -56,17 +60,30 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
         let result = inspect(name, &dump);
         assert!(result.status.success(), "{:?}", result);
         let text = String::from_utf8(result.stdout).unwrap();
-        assert!(text.contains("Bytes 4100\n"));
-        assert!(text.contains("Header entry 0x80000400\n"));
-        assert!(text.contains("Game code 4e5a5445\n"));
-        assert!(text.contains("Version 7\n"));
-        assert!(text.contains("Television NTSC (default)\n"));
-        assert!(text.contains("Cartridge save board unresolved\n"));
-        assert!(text.contains("Joybus clock none selected\n"));
-        assert!(text.contains("Player default Expansion Pak auto, unspecified, 8 MiB RDRAM\n"));
-        assert!(text.contains("IPL2 checksum (CIC 6102/7101) 1636fed6ff8c (mismatch)\n"));
-        assert!(text.contains("CIC unrecognized\n"));
-        assert!(text.contains("332a055b0ae49ffe12afc09f5f70e4410ca679ca173a7906ed900c9669585cb1"));
+        assert_eq!(
+            text,
+            concat!(
+                "Bytes 4100\n",
+                "SHA-256 332a055b0ae49ffe12afc09f5f70e4410ca679ca173a7906ed900c9669585cb1\n",
+                "Header entry 0x80000400\n",
+                "Game code 4e5a5445\n",
+                "Version 7\n",
+                "IPL2 checksum (CIC 6102/7101) 1636fed6ff8c (mismatch)\n",
+                "CIC unrecognized\n",
+                "Television NTSC (default)\n",
+                "Cartridge save board unresolved\n",
+                "Joybus clock none selected\n",
+                "Player default Expansion Pak auto, unspecified, 8 MiB RDRAM\n",
+            )
+        );
+        let explicit = Command::new(binary)
+            .args(["cartridge", "inspect", "--format", "text"])
+            .arg(dir.join(name))
+            .output()
+            .unwrap();
+        assert!(explicit.status.success());
+        assert_eq!(explicit.stdout, text.as_bytes());
+        assert!(explicit.stderr.is_empty());
     }
 
     // Inspection works before authentication, even on this invalid IPL3.
@@ -171,6 +188,174 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
     assert_eq!(unknown.status.code(), Some(1));
     assert!(unknown.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unrecognized cartridge signature"));
+}
+
+#[test]
+fn cartridge_inspection_json_normalizes_identity_and_keeps_unknowns_explicit() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-inspection-json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = inspection_image();
+    for (name, unit) in [("image.z64", 1), ("image.v64", 2), ("image.n64", 4)] {
+        let mut dump = image.clone();
+        for bytes in dump.chunks_exact_mut(unit) {
+            bytes.reverse();
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, &dump).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "inspect", "--format", "json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), dump);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        // The public fixture's independently specified header and frozen digest
+        // are the same for all three byte orders. Invalid IPL3 is inspectable.
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "format": "pinch64-cartridge-inspect",
+                "version": 1,
+                "outcome": "inspected",
+                "bytes": 4100,
+                "cartridge_sha256": "332a055b0ae49ffe12afc09f5f70e4410ca679ca173a7906ed900c9669585cb1",
+                "header_entry": "0x80000400",
+                "game_code": "4e5a5445",
+                "rom_version": 7,
+                "ipl2_checksum_6102": "1636fed6ff8c",
+                "ipl2_matches_6102": false,
+                "cic": null,
+                "player_hardware": {
+                    "television": "ntsc",
+                    "television_source": "default",
+                    "save_board": null,
+                    "joybus_clock": false,
+                    "expansion_pak": true,
+                    "expansion_use": "unspecified",
+                    "rdram_bytes": 8388608,
+                },
+            })
+        );
+    }
+}
+
+#[test]
+fn cartridge_inspection_json_reports_hardware_declarations_and_header_hints() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("cartridge-inspection-hardware-json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("authored.z64");
+    // These authored header declarations/hints already have independent text
+    // expectations above. An unknown CIC must not turn a hint into verification.
+    for (header, expected) in [
+        (
+            b"NMQP\0",
+            serde_json::json!({
+                "television": "pal", "television_source": "header_destination",
+                "save_board": {"device": "flashram", "bytes": 131072, "source": "header_hint",
+                    "flash_model": "matsushita_fallback", "eeprom_mode": null},
+                "joybus_clock": false, "expansion_pak": true,
+                "expansion_use": "unspecified", "rdram_bytes": 8388608,
+            }),
+        ),
+        (
+            b"NAFJ\0",
+            serde_json::json!({
+                "television": "ntsc", "television_source": "default",
+                "save_board": {"device": "flashram", "bytes": 131072, "source": "header_hint",
+                    "flash_model": "mx29l1100", "eeprom_mode": null},
+                "joybus_clock": true, "expansion_pak": true,
+                "expansion_use": "unspecified", "rdram_bytes": 8388608,
+            }),
+        ),
+        (
+            b"NEDP\x1f",
+            serde_json::json!({
+                "television": "ntsc", "television_source": "region_free_declaration",
+                "save_board": {"device": "eeprom", "bytes": 512, "source": "homebrew_declaration",
+                    "flash_model": null, "eeprom_mode": "timed"},
+                "joybus_clock": true, "expansion_pak": true,
+                "expansion_use": "declared_required", "rdram_bytes": 8388608,
+            }),
+        ),
+        (
+            b"NEDP\x54",
+            serde_json::json!({
+                "television": "pal", "television_source": "header_destination",
+                "save_board": {"device": "flashram", "bytes": 131072, "source": "homebrew_declaration",
+                    "flash_model": "matsushita_fallback", "eeprom_mode": null},
+                "joybus_clock": false, "expansion_pak": false,
+                "expansion_use": "declared_unused", "rdram_bytes": 4194304,
+            }),
+        ),
+    ] {
+        let mut image = inspection_image();
+        image[0x3b..0x40].copy_from_slice(header);
+        std::fs::write(&path, &image).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "inspect", "--format", "json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), image);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["player_hardware"], expected);
+        assert_eq!(report["cic"], serde_json::Value::Null);
+        assert_eq!(report["outcome"], "inspected");
+    }
+}
+
+#[test]
+fn cartridge_inspection_json_reports_read_and_decode_failures_without_paths() {
+    let dir =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-inspection-errors-json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = inspection_image();
+    let mut unrecognized = image.clone();
+    unrecognized[0] = 0;
+    let mut swapped = image.clone();
+    for pair in swapped.as_chunks_mut::<2>().0 {
+        pair.swap(0, 1);
+    }
+    for (name, input, stage) in [
+        ("missing.z64", None, "read_image"),
+        ("truncated.z64", Some(&image[..0xfff]), "boot"),
+        ("unknown.z64", Some(unrecognized.as_slice()), "boot"),
+        ("incomplete.v64", Some(&swapped[..0x1001]), "boot"),
+    ] {
+        let path = dir.join(name);
+        if let Some(input) = input {
+            std::fs::write(&path, input).unwrap();
+        } else {
+            assert!(!path.exists());
+        }
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64"));
+        command.args(["cartridge", "inspect"]).arg(&path);
+        let text = command.output().unwrap();
+        let json = command.args(["--format", "json"]).output().unwrap();
+        assert_eq!(text.status.code(), Some(1));
+        assert_eq!(json.status.code(), Some(1));
+        assert!(text.stdout.is_empty());
+        assert_eq!(json.stderr, text.stderr);
+        assert!(!json.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "format": "pinch64-cartridge-startup", "version": 1,
+                "outcome": "error", "stage": stage, "requests_attempted": 0,
+            })
+        );
+        if let Some(input) = input {
+            assert_eq!(std::fs::read(&path).unwrap(), input);
+        } else {
+            assert!(!path.exists());
+        }
+    }
 }
 
 #[test]

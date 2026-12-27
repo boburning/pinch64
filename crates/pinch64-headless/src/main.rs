@@ -240,6 +240,9 @@ enum CartridgeAction {
     Inspect {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        /// Output encoding. Inspection does not boot or authenticate the image.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
     },
     /// Preview a save file from another emulator and convert it for Pinch64.
     ///
@@ -828,8 +831,8 @@ fn main() -> ExitCode {
         }
         Some(Command::Cartridge { action }) => {
             let result = match *action {
-                CartridgeAction::Inspect { image } => {
-                    inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
+                CartridgeAction::Inspect { image, format } => {
+                    inspect_cartridge(&image, format).map(|()| ExitCode::SUCCESS)
                 }
                 CartridgeAction::MigrateSave {
                     profile,
@@ -1211,16 +1214,83 @@ fn read_cartridge(path: &Path, format: Format) -> Result<CartridgeImage, String>
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))
 }
 
-fn inspect_cartridge(path: &Path) -> Result<(), String> {
-    let image = read_cartridge(path, Format::Text)?;
+fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
+    let image = read_cartridge(path, format)?;
     let header = image.header();
+    let checksum = image.ipl2_checksum(CartridgeCic::Nus6102.seed());
+    let checksum_matches = checksum == CartridgeCic::Nus6102.checksum();
+    let cic = CartridgeCic::identify(&image);
+    let plan = pinch64_host::LaunchHardware::for_play(&image, None, false);
+    if matches!(format, Format::Json) {
+        use pinch64_core::{BootTelevision, EepromMode, FlashModel, SaveDevice, SaveSource};
+        use pinch64_host::ExpansionPakUse;
+
+        let save_board = plan.save_board.map(|board| {
+            let (device, flash_model) = match board.device {
+                SaveDevice::Eeprom => ("eeprom", None),
+                SaveDevice::Sram => ("sram", None),
+                SaveDevice::FlashRam(FlashModel::Matsushita) => {
+                    ("flashram", Some("matsushita_fallback"))
+                }
+                SaveDevice::FlashRam(FlashModel::Mx29l1100) => ("flashram", Some("mx29l1100")),
+            };
+            serde_json::json!({
+                "device": device,
+                "bytes": board.bytes,
+                "source": match board.source {
+                    SaveSource::Homebrew => "homebrew_declaration",
+                    SaveSource::HeaderHint => "header_hint",
+                },
+                "flash_model": flash_model,
+                "eeprom_mode": matches!(board.device, SaveDevice::Eeprom).then_some(
+                    match plan.hardware.eeprom_mode {
+                        EepromMode::Timed => "timed",
+                        EepromMode::Buffered => "buffered",
+                    },
+                ),
+            })
+        });
+        let report = serde_json::json!({
+            "format": "pinch64-cartridge-inspect",
+            "version": 1,
+            "outcome": "inspected",
+            "bytes": image.bytes().len(),
+            "cartridge_sha256": result::lower_hex(&image.sha256()),
+            "header_entry": result::hex32(header.entry_word),
+            "game_code": result::lower_hex(&header.game_code),
+            "rom_version": header.version,
+            "ipl2_checksum_6102": result::lower_hex(&checksum),
+            "ipl2_matches_6102": checksum_matches,
+            "cic": cic.map(CartridgeCic::name),
+            "player_hardware": {
+                "television": if plan.television.is_pal() { "pal" } else { "ntsc" },
+                "television_source": match plan.television {
+                    BootTelevision::PalDestination => "header_destination",
+                    BootTelevision::NtscDefault => "default",
+                    BootTelevision::NtscRegionFree => "region_free_declaration",
+                },
+                "save_board": save_board,
+                "joybus_clock": plan.joybus_clock,
+                "expansion_pak": plan.hardware.expansion_pak,
+                "expansion_use": match plan.expansion_use {
+                    ExpansionPakUse::Unspecified => "unspecified",
+                    ExpansionPakUse::Unused => "declared_unused",
+                    ExpansionPakUse::Recommended => "declared_recommended",
+                    ExpansionPakUse::Required => "declared_required",
+                    ExpansionPakUse::VerifiedRequired => "verified_required",
+                },
+                "rdram_bytes": if plan.hardware.expansion_pak { 8 << 20 } else { 4 << 20 },
+            },
+        });
+        println!("{report}");
+        return Ok(());
+    }
     println!("Bytes {}", image.bytes().len());
     println!("SHA-256 {}", result::lower_hex(&image.sha256()));
     println!("Header entry {}", result::hex32(header.entry_word));
     println!("Game code {}", result::lower_hex(&header.game_code));
     println!("Version {}", header.version);
-    let checksum = image.ipl2_checksum(CartridgeCic::Nus6102.seed());
-    let check = if checksum == CartridgeCic::Nus6102.checksum() {
+    let check = if checksum_matches {
         "match"
     } else {
         "mismatch"
@@ -1229,11 +1299,10 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
         "IPL2 checksum (CIC 6102/7101) {} ({check})",
         result::lower_hex(&checksum)
     );
-    match CartridgeCic::identify(&image) {
+    match cic {
         Some(cic) => println!("CIC {}", cic.name()),
         None => println!("CIC unrecognized"),
     }
-    let plan = pinch64_host::LaunchHardware::for_play(&image, None, false);
     println!("Television {}", plan.television_description());
     println!("Cartridge save board {}", plan.save_board_description());
     println!(
