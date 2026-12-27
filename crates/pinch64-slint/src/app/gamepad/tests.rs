@@ -197,6 +197,47 @@ fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
 }
 
 #[test]
+fn an_unusable_controller_is_named_without_disturbing_other_pages() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-unknown-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let names = |view: &GamepadView| view.unknown.iter().collect::<Vec<_>>();
+    for phase in [Phase::Home, Phase::Paused] {
+        let mut editor = Editor::new(&settings);
+        let mut view = player.observe(false);
+        view.phase = phase;
+        assert!(editor.open(&view));
+        let first = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(names(&first), Vec::<SharedString>::new());
+        view.unknown_controllers = ["Plain adapter".to_owned(), String::new()].into();
+        let named = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(names(&named), ["Plain adapter", ""]);
+        assert_eq!((named.page, named.status), (first.page, Status::Idle));
+        assert!(editor.observe(&mut player, &view, true).is_none());
+        if phase == Phase::Paused {
+            // Controls stay open as they are, and the list is right on return.
+            let edit = command(&named, Action::Edit, 2);
+            editor.request(&mut player, &view, &profile, edit);
+            let controls = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!(controls.page, Page::Controls);
+            view.unknown_controllers = Default::default();
+            assert!(editor.observe(&mut player, &view, true).is_none());
+            let back = GamepadCommand {
+                action: Action::Back,
+                index: 0,
+                key: controls.key.clone(),
+            };
+            editor.request(&mut player, &view, &profile, back);
+            let seats = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!(seats.page, Page::Assignments);
+            assert_eq!(names(&seats), Vec::<SharedString>::new());
+        }
+    }
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
 fn paused_menu_uses_the_reviewed_port_and_rejects_stale_actions() {
     // Exercise navigation with a synthetic paused observation. The live
     // service stays at Home, so it must refuse any attempted profile write.

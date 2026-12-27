@@ -614,6 +614,10 @@ pub struct Observation {
     pub moving_gamepad_sticks: u32,
     pub missing_gamepads: u32,
     pub reconnect_port: Option<usize>,
+    /// The names of connected controllers that can't be used, because their
+    /// buttons aren't known. A name can be empty. They have no port and don't
+    /// change `gamepad_revision`.
+    pub unknown_controllers: Arc<[String]>,
     /// The slot that saving and loading a state use, from 0.
     pub state_slot: usize,
     /// Whether that slot has a state, from this session or an earlier one.
@@ -2214,15 +2218,6 @@ impl Player {
         pad.connected().then(|| pad.name().unwrap_or_default())
     }
 
-    /// The names of connected controllers that can't be used, because their
-    /// buttons aren't known. A name can be empty.
-    pub fn unknown_controllers(&self) -> impl Iterator<Item = &str> {
-        self.sdl
-            .iter()
-            .flat_map(|io| &io.unknown)
-            .map(|(_, name)| name.as_str())
-    }
-
     pub fn swap_gamepads(
         &mut self,
         first: usize,
@@ -3008,6 +3003,7 @@ impl Player {
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
                     missing_gamepads: 0,
+                    unknown_controllers: Default::default(),
                     reconnect_port: None,
                     state_slot: output.state_slot,
                     has_state: output.states[output.state_slot].is_some(),
@@ -3147,6 +3143,7 @@ impl Player {
         if let Some(io) = &self.sdl {
             view.gamepad_revision = io.gamepad_revision;
             view.missing_gamepads = io.missing;
+            view.unknown_controllers = io.unknown.iter().map(|(_, name)| name.clone()).collect();
             view.reconnect_port = io.reconnect_port;
         }
         if identifying {
@@ -3393,33 +3390,29 @@ struct UnassignedPad {
     primary_armed: bool,
 }
 
-/// Follow the connected controllers that SDL has no button layout for, and
-/// return whether the list changed. SDL reports every controller as a
-/// joystick first, then those it knows as gamepads.
-fn follow_unknown(sdl: &Sdl, unknown: &mut Vec<(JoystickId, String)>, event: &Event) -> bool {
+/// Follow the connected controllers that SDL has no button layout for. SDL
+/// reports every controller as a joystick first, then those it knows as
+/// gamepads.
+fn follow_unknown(sdl: &Sdl, unknown: &mut Vec<(JoystickId, String)>, event: &Event) {
     match *event {
-        Event::JoyDeviceAdded { which, .. } => {
-            if unknown.iter().any(|&(id, _)| id == which)
-                || sdl.gamepad().is_ok_and(|pads| pads.is_gamepad(which))
-            {
-                return false;
-            }
-            // A device that is already gone, or that SDL can't open, has
-            // nothing to tell.
-            let Ok(device) = sdl.joystick().map(|joysticks| joysticks.open(which)) else {
-                return false;
-            };
-            let Ok(device) = device else { return false };
-            unknown.push((which, device.name()));
-            true
+        Event::JoyDeviceAdded { which, .. }
+            if !unknown.iter().any(|&(id, _)| id == which)
+                && !sdl.gamepad().is_ok_and(|pads| pads.is_gamepad(which)) =>
+        {
+            // Another program can keep the device from opening. It is still
+            // connected, only without a name.
+            let name = sdl
+                .joystick()
+                .ok()
+                .and_then(|joysticks| joysticks.open(which).ok())
+                .map_or_else(String::new, |device| device.name());
+            unknown.push((which, name));
         }
         // SDL can learn a layout while the controller is connected.
         Event::JoyDeviceRemoved { which, .. } | Event::GamepadAdded { which, .. } => {
-            let before = unknown.len();
             unknown.retain(|&(id, _)| id != which);
-            unknown.len() != before
         }
-        _ => false,
+        _ => {}
     }
 }
 
@@ -3562,9 +3555,7 @@ impl DesktopIo {
             if let Some(audio) = &mut self.audio {
                 audio.event(&event);
             }
-            if follow_unknown(&self.sdl, &mut self.unknown, &event) {
-                self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
-            }
+            follow_unknown(&self.sdl, &mut self.unknown, &event);
             if let Some(gamepads) = &mut self.gamepads {
                 match event {
                     Event::GamepadAdded { which, .. }
@@ -7233,7 +7224,8 @@ mod tests {
         let adapter = attach("Plain adapter", JoystickType::Unknown);
         io.pump(None, false, None, false);
         assert_eq!(names(io), ["Plain adapter"]);
-        assert_ne!(io.gamepad_revision, revision);
+        // It takes no port, and nothing about the ports has changed.
+        assert_eq!(io.gamepad_revision, revision);
         assert!(io.gamepads.as_ref().unwrap().pad(0).is_none());
 
         // A gamepad that SDL knows is never listed.
@@ -7242,11 +7234,24 @@ mod tests {
         assert_eq!(names(io), ["Plain adapter"]);
         assert!(io.gamepads.as_ref().unwrap().pad(0).is_some());
 
+        // A layout learned while it is connected makes it a gamepad.
+        let late = attach("Late adapter", JoystickType::Unknown);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter", "Late adapter"]);
+        let guid = joysticks.open(late.id()).unwrap().guid().string();
+        let mapping = format!("{guid},Late adapter,a:b0,");
+        io.sdl.gamepad().unwrap().add_mapping(&mapping).unwrap();
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter"]);
+        assert!(io.gamepads.as_ref().unwrap().pad(1).is_some());
+        drop(late);
+        io.pump(None, false, None, false);
+
         let revision = io.gamepad_revision;
         drop(adapter);
         io.pump(None, false, None, false);
         assert_eq!(names(io), Vec::<String>::new());
-        assert_ne!(io.gamepad_revision, revision);
+        assert_eq!(io.gamepad_revision, revision);
         drop(pad);
         io.pump(None, false, None, false);
     }

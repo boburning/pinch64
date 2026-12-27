@@ -516,7 +516,8 @@ export component GamepadPanel inherits Rectangle {
                             color: root.connected ? Theme.secondary : Theme.text;
                         }
                     }
-                    if root.page == GamepadPage.home || root.overview : VerticalLayout {
+                    if root.gamepads.unknown.length > 0 && (root.page == GamepadPage.home || root.overview) : VerticalLayout {
+                        spacing: 9px;
                         for name in root.gamepads.unknown : Explanation {
                             text: name == ""
                                 ? @tr("A controller is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.")
