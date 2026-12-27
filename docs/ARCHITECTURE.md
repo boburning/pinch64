@@ -2765,11 +2765,14 @@ retires owes stall ticks for its accesses:
 | Data-cache store miss in installed RDRAM without a dirty victim | 37–38 on the known row, 45 otherwise |
 | Data-cache store miss with a dirty victim in ordinary RDRAM | 45 within one bank, 43 across banks, plus any wait for prior service |
 | Fallback data-cache fill | 44, plus 44 for a dirty victim |
-| Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
-| D-cache Hit Writeback Invalidate (CACHE 0x15) | 6 on a hit, plus 4 if dirty |
-| D-cache Index Load Tag (CACHE 0x05) | 5 |
-| I-cache Index Invalidate (CACHE 0x00) | 5 |
-| D-cache Index Writeback Invalidate (CACHE 0x01) | 6, plus 4 for a valid dirty line |
+| D-cache Hit Writeback (CACHE 0x19) | 4 on a miss, 6 on a clean hit, 44 on a dirty hit |
+| D-cache Hit Writeback Invalidate (CACHE 0x15) | 4 on a miss, 6 on a clean hit, 10 on a dirty hit |
+| D-cache Hit Invalidate (CACHE 0x11) | 4 on a miss, 6 on a hit |
+| D-cache Index Writeback Invalidate (CACHE 0x01) | 4 for an invalid line, 6 for a clean one, 10 for a dirty one |
+| D-cache Create Dirty Exclusive (CACHE 0x0d) | 6, plus 4 for a dirty victim |
+| D-cache Index Load Tag and Index Store Tag (CACHE 0x05 and 0x09) | 5 |
+| I-cache Index Load Tag and Index Store Tag (CACHE 0x04 and 0x08) | 6 |
+| I-cache Index Invalidate, Hit Invalidate and Hit Writeback (CACHE 0x00, 0x10 and 0x18) | 5 |
 
 The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
 measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
@@ -3105,8 +3108,9 @@ CACHE operations, DMA, scanout or refresh against that reservation.
 For Index Writeback Invalidate D, [Accu64 #32](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L694-L726)
 measured 2,561–2,562 Count on 512 clean lines. The [timed loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_program.S#L108-L117)
 has three opening clocks and four instructions per line. At two clocks
-per Count this leaves six stalls per index. Apply the same base to an
-invalid index and supported uncached aliases by inference. The
+per Count this leaves six stalls per index. Apply the same base to
+supported uncached aliases by inference. An invalid index takes four, from
+the base timings below. The
 [spaced sweep](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L644-L675)
 adds 31–33 Count for 16 dirty lines 32 indices apart. Charge four more
 clocks per dirty victim, consistent with the [short controls](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L156-L168).
@@ -3141,8 +3145,24 @@ six Count in either opening phase. Each dirty line added two more
 Count in either position. At two clocks per Count, each hit therefore
 uses the same six extra clocks as the indexed operation and four more
 if dirty. Replacing the following NOP with SYNC left the contrast
-unchanged. A tag miss still owes no stall by assumption. These controls
-do not measure misses, dense bursts or Hit Writeback without invalidation.
+unchanged. These controls do not measure misses, dense bursts or Hit
+Writeback without invalidation.
+
+nemu64-test measures the [base of every CACHE operation](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/cache_instruction_timing.rs#L92-L120)
+except Fill, on a warm loop with nothing to write back. Including the issue
+clock, the data cache takes five for a hit operation that misses and for
+Index Writeback Invalidate of an invalid line, six for either tag operation
+and seven for Create Dirty Exclusive on a line it already holds. The
+instruction cache takes six for Index Invalidate and for a hit operation
+that misses, and seven for either tag operation. Accu64's seven for both
+writeback invalidates of a clean line fits: a data-cache operation on a
+line that is there takes two clocks more than on one that is not.
+
+By inference, Hit Invalidate and a clean Hit Writeback D take those seven
+clocks on a hit. Create Dirty Exclusive on a miss takes the same as a
+writeback invalidate, dirty victim included. An instruction-cache hit
+operation takes its miss time on a hit, and Hit Writeback I charges nothing
+for its transfer.
 
 The comparison isolates the CACHE cost. Using the earlier operand for
 OR and the retained Count for SUBU distinguishes the four and three
@@ -3342,9 +3362,7 @@ the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48
 at CEN64's fill magnitude. The same ares
 [CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
 calls that timed write-back on dirty hits for both explicit operations.
-Keep that estimate for Hit Writeback D only. Hit Invalidate D discards
-the line without writing it back and owes no modeled stall.
-Create Dirty Exclusive remains untimed.
+Keep that estimate for Hit Writeback D only.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill (superseded here) and 40 for a data fill.
@@ -3363,8 +3381,7 @@ until service ends. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects incurs no memory stall. An instruction-cache line
 filled for an instruction that then takes an exception stays filled, uncharged.
-CACHE operations outside the table add no stall of their own. A failed
-SC that makes no access charges nothing. Run budgets and reports count
+A failed SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 While the CPU owes [stall ticks](../crates/pinch64-core/src/reference.rs)

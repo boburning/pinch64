@@ -161,6 +161,12 @@ pub(crate) const INSTRUCTION_LINE_FILL: u32 = 44;
 /// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
 /// per lap, including the four issue clocks.
 pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
+/// nemu64-test measures seven clocks for Index Load Tag I and Index Store
+/// Tag I.
+const INSTRUCTION_INDEX_TAG: u32 = 7 - 1;
+/// nemu64-test measures six clocks for Hit Invalidate I and Hit Writeback I
+/// that miss. A hit is not measured and takes the same.
+pub(crate) const INSTRUCTION_HIT_OPERATION: u32 = 6 - 1;
 
 /// Admit on the nearest RCP edge, then resume on or after return.
 /// Only the phase within a three-CPU-clock period matters.
@@ -306,16 +312,36 @@ pub(crate) const DATA_LINE_FILL: u32 = 44;
 /// at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
 /// nemu64-test measures seven clocks for an independent warm LD
-/// followed by Index Load Tag D. One belongs to LD.
-pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
+/// followed by Index Load Tag D. One belongs to LD. Alone, Index Load Tag D
+/// and Index Store Tag D each take six.
+const DATA_INDEX_TAG: u32 = 6 - 1;
+/// The stall of Index Load Tag or Index Store Tag (4, 5, 8 and 9). Odd
+/// operations select the data cache.
+pub(crate) const fn index_tag(operation: usize) -> u32 {
+    if operation & 1 == 0 {
+        INSTRUCTION_INDEX_TAG
+    } else {
+        DATA_INDEX_TAG
+    }
+}
 
-/// Uncontended D-cache Index Writeback Invalidate or a matching Hit
-/// Writeback Invalidate. Accu64 #32 measures ten clocks per clean
+/// nemu64-test measures five clocks for each D-cache hit operation that
+/// misses and for Index Writeback Invalidate D of an invalid line.
+pub(crate) const DATA_LINE_ABSENT: u32 = 5 - 1;
+/// nemu64-test measures seven clocks for Create Dirty Exclusive D that
+/// hits, as Accu64 does for both writeback invalidates of a clean line.
+pub(crate) const DATA_LINE_PRESENT: u32 = 7 - 1;
+
+/// Uncontended D-cache Index Writeback Invalidate of a valid line or a
+/// matching Hit Writeback Invalidate. Accu64 #32 measures ten clocks per clean
 /// four-instruction lap. In #1418–1420 two clean hits add six Count
 /// over NOPs, plus two Count for each dirty line.
 pub(crate) const fn data_write_back_invalidate(dirty: bool) -> u32 {
-    let clean = 10 - 4;
-    if dirty { clean + 4 } else { clean }
+    if dirty {
+        DATA_LINE_PRESENT + 4
+    } else {
+        DATA_LINE_PRESENT
+    }
 }
 
 /// Admission pressure between dirty Index Writeback Invalidate D

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    DelaySlot, LOOP_PC, Machine, NativeCpu, PhysicalAddress, VirtualAddress, boot_payload_at,
-    budget, check_dirty_cache_bytes, copy,
+    DelaySlot, GuestTime, LOOP_PC, Machine, NativeCpu, PhysicalAddress, RunRequest, VirtualAddress,
+    boot_payload_at, budget, check_dirty_cache_bytes, copy,
 };
 
 const BASE: u32 = 0x2680;
@@ -57,6 +57,15 @@ fn native_hot_block_uses_a_loaded_index_and_observes_its_own_store() {
     assert_eq!(machine.state_digest(), oracle.state_digest());
     let stats = engine.stats();
     assert!(stats.retired >= 7 && stats.writes > 0, "{stats:?}");
+}
+
+/// A request that ends too soon for a data-cache fill inside the block,
+/// wherever the device deadlines happen to be.
+fn without_fills(machine: &Machine, instructions: u64) -> RunRequest {
+    RunRequest {
+        event_at: Some(GuestTime::from_ticks(machine.cpu.time.ticks() + 64)),
+        ..budget(instructions)
+    }
 }
 
 pub(super) fn warm() -> (Machine, NativeCpu) {
@@ -300,7 +309,8 @@ fn native_restart_drops_a_retained_block_that_never_retired_work() {
     engine.restart();
     machine.cpu.gpr[2] += 32;
     let digest = machine.state_digest();
-    assert_eq!(machine.run_native_block(&budget(9), 0, &mut engine), None);
+    let request = without_fills(&machine, 9);
+    assert_eq!(machine.run_native_block(&request, 0, &mut engine), None);
     assert_eq!(engine.stats().zero_retirement_entries, 1);
     assert_eq!(engine.stats().reused_blocks, 0);
     assert_eq!(engine.stats().reused_retired, 0);
@@ -353,8 +363,9 @@ fn native_hot_block_leaves_a_cold_read_and_the_last_store_wait_to_stepping() {
     let mut reference = copy(&machine);
     let before = engine.stats();
     let ticks = machine.cpu.time.ticks();
+    let request = without_fills(&machine, 7);
     assert_eq!(
-        machine.run_native_block(&budget(7), 0, &mut engine),
+        machine.run_native_block(&request, 0, &mut engine),
         Some((5, None))
     );
     assert_eq!(machine.cpu.time.ticks() - ticks, 6);
@@ -420,7 +431,8 @@ fn native_hot_block_preserves_the_first_miss_and_respects_instruction_visibility
     ] {
         machine.cpu.gpr[2] = address;
         let digest = machine.state_digest();
-        assert_eq!(machine.run_native_block(&budget(30), 0, &mut engine), None);
+        let request = without_fills(&machine, 30);
+        assert_eq!(machine.run_native_block(&request, 0, &mut engine), None);
         assert_eq!(machine.state_digest(), digest);
     }
     assert_eq!(
@@ -843,11 +855,8 @@ fn native_hot_block_earns_a_second_chance_only_by_retiring_work() {
     // load. It cannot keep this block resident for another sweep.
     sweep(&mut engine);
     machine.cpu.gpr[2] += 32;
-    assert!(
-        machine
-            .run_native_block(&budget(9), 0, &mut engine)
-            .is_none()
-    );
+    let request = without_fills(&machine, 9);
+    assert!(machine.run_native_block(&request, 0, &mut engine).is_none());
     assert_eq!(
         engine.stats().zero_retirement_entries,
         live.zero_retirement_entries + 1
