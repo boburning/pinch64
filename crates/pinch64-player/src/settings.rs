@@ -263,7 +263,7 @@ impl Player {
     /// None restores the default keyboard map. Reassigning a key swaps the
     /// displaced action according to the shared bindings policy.
     pub fn change_key(&mut self, profile: &Path, binding: Option<(usize, u8)>) -> bool {
-        if !self.can_edit_bindings() {
+        if !self.can_edit_settings() {
             return false;
         }
         let old = self.key_bindings;
@@ -282,7 +282,7 @@ impl Player {
     /// Replace every key with a complete layout, such as a one-handed one.
     /// On acceptance, wait for Observation::edit_result before another edit.
     pub fn choose_key_layout(&mut self, profile: &Path, layout: keyboard::Layout) -> bool {
-        if !self.can_edit_bindings() {
+        if !self.can_edit_settings() {
             return false;
         }
         let old = self.key_bindings;
@@ -369,7 +369,7 @@ impl Player {
         port: usize,
         binding: Option<(usize, u8)>,
     ) -> bool {
-        if !self.can_edit_bindings() || self.game_buttons().0.problem.is_some() {
+        if !self.can_edit_settings() || self.game_buttons().0.problem.is_some() {
             return false;
         }
         let old = self.buttons();
@@ -394,7 +394,7 @@ impl Player {
     }
 
     pub fn change_stick(&mut self, profile: &Path, port: usize, dead: u8, full: u8) -> bool {
-        if !self.can_edit_bindings() {
+        if !self.can_edit_settings() {
             return false;
         }
         let old = self.sticks();
@@ -426,7 +426,7 @@ impl Player {
         toggles: u16,
         repeats: u16,
     ) -> bool {
-        if !self.can_edit_bindings() {
+        if !self.can_edit_settings() {
             return false;
         }
         let old = self.toggles();
