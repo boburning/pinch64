@@ -571,6 +571,9 @@ pub(crate) struct Dpc {
     hold: freeze::Hold,
     /// Time that other RDRAM traffic took from the work in progress.
     debt: contention::Debt,
+    /// The pictures that the VI reads beside that work, as they stood at the
+    /// DPC write that brought its last commands.
+    scan: Option<crate::vi::PictureScan>,
 }
 
 /// A device DMA transfer that may still access RDRAM: its physical start
@@ -1022,6 +1025,9 @@ impl Dpc {
             self.intake_used = 0;
         }
         self.load_through = plan.through;
+        if !fetched.is_empty() {
+            self.scan = plan.scan;
+        }
         self.syncs.extend(plan.syncs);
         self.tmem.extend(plan.uploads);
         for word in fetched.iter() {
@@ -1303,6 +1309,10 @@ impl Dpc {
                 hash.update(due.to_be_bytes());
             }
             self.hash_debt(hash);
+            if let Some(scan) = &self.scan {
+                hash.update(b"DPSC\0");
+                scan.hash(hash);
+            }
         }
         self.hash_cmd(hash, work);
         self.hash_intakes(hash, now.ticks());
@@ -1785,7 +1795,7 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
 
     fn dma_started(&mut self, length: u32) {
         if let Some(dp) = &mut self.dp {
-            dp.contend(self.time.ticks(), contention::sp_dma(length));
+            dp.contend_dma(self.time.ticks(), length);
         }
     }
 

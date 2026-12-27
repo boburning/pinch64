@@ -87,7 +87,8 @@ impl LineReads {
 
 /// When the VI reads its picture from RDRAM, and what that costs the RDP.
 /// Later fields are taken to keep the registers and nominal line length.
-pub(crate) struct Scan {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PictureScan {
     /// Tick at which a picture starts, about a field ahead at most.
     start: u64,
     /// Ticks from the first picture line to the last.
@@ -96,14 +97,45 @@ pub(crate) struct Scan {
     /// Longer drawing time while a picture is read, in 64ths.
     share: u64,
     origin: u32,
+    /// The same for what a cache line transfer and an RSP DMA take from the
+    /// RDP.
+    line: u8,
+    dma: u8,
 }
 
-impl Scan {
+impl PictureScan {
+    fn reads(&self, tick: u64) -> bool {
+        let since = (tick.wrapping_sub(self.start) as i64).rem_euclid(self.field as i64);
+        (since as u64) < self.picture
+    }
+
+    /// What a transfer beside the RDP at `tick` takes from it, if that is
+    /// `ticks` with the VI off.
+    pub(crate) fn traffic_ticks(&self, tick: u64, ticks: u32, dma: bool) -> u32 {
+        if !self.reads(tick) {
+            return ticks;
+        }
+        let share = u32::from(if dma { self.dma } else { self.line });
+        ticks + (ticks * share + 32) / 64
+    }
+
+    /// A field has a length, and no share is above 1.
+    pub(crate) fn valid(&self) -> bool {
+        i64::try_from(self.field).is_ok_and(|field| field > 0) && self.line <= 64 && self.dma <= 64
+    }
+
+    /// Leaves out what only planned draws use.
+    pub(crate) fn hash(&self, hash: &mut Sha256) {
+        for value in [self.start, self.picture, self.field] {
+            hash.update(value.to_be_bytes());
+        }
+        hash.update([self.line, self.dma]);
+    }
+
     /// The extra time of a draw to `image` at `tick`, now or later, that
     /// takes `ticks` with the VI off.
     pub(crate) fn draw_ticks(&self, tick: u64, ticks: u64, image: u32) -> u64 {
-        let since = (tick.wrapping_sub(self.start) as i64).rem_euclid(self.field as i64);
-        if since as u64 >= self.picture {
+        if !self.reads(tick) {
             return 0;
         }
         // Reading the megabyte that is drawn to costs more, except when the
@@ -190,7 +222,7 @@ impl Vi {
     }
 
     /// The scan as the registers stand, or `None` without a picture.
-    pub(crate) fn scan(&self) -> Option<Scan> {
+    pub(crate) fn scan(&self) -> Option<PictureScan> {
         let half_lines = i64::from(self.v_sync) + 1;
         let start = i64::from(self.v_video >> 17) * 2;
         let end = (i64::from(self.v_video & 0x3ff) & !1).min(half_lines);
@@ -219,7 +251,14 @@ impl Vi {
             2 => 2,
             _ => wide / 8,
         };
-        Some(Scan {
+        // v56, and v59 for instruction fills, 320x240 in mode 0 and 640 wide
+        // in mode 2. Not measured in mode 3 or for other widths.
+        let (line, dma) = match self.control >> 8 & 3 {
+            0 | 1 => (22, 16),
+            2 => (9, 6),
+            _ => (0, 0),
+        };
+        Some(PictureScan {
             start: self
                 .next_tick
                 .saturating_add(ticks((start - next_line).rem_euclid(half_lines))),
@@ -227,6 +266,8 @@ impl Vi {
             field,
             share: share.into(),
             origin: self.origin,
+            line,
+            dma,
         })
     }
 
@@ -661,6 +702,32 @@ mod tests {
             let ratio = 1.0 + extra as f64 / 1e7;
             assert!((ratio - console).abs() < 0.02, "{control:x}: {ratio}");
         }
+    }
+
+    #[test]
+    fn traffic_beside_the_rdp_costs_the_factor_measured_for_each_mode() {
+        // N64Research ac4def44 hw/v56, NTSC: what a transfer takes from the
+        // RDP with the VI on over the same with it off. Means over whole
+        // lists, which also run through the blanking. (mode, width, line,
+        // DMA)
+        for (control, width, line, dma) in [(0x1_3012, 320, 1.32, 1.23), (0x3242, 640, 1.13, 1.09)]
+        {
+            let mut vi = Vi::showing(control, 0, 18, true);
+            vi.write(12, width * 1024 / 640);
+            let scan = vi.scan().unwrap();
+            for (dma, console) in [(false, line), (true, dma)] {
+                let cost: u32 = (0..1_000)
+                    .map(|at| scan.traffic_ticks(scan.start + scan.field * at / 1_000, 640, dma))
+                    .sum();
+                let factor = f64::from(cost) / 640_000.0;
+                assert!(
+                    (factor - console).abs() < 0.02,
+                    "{control:x} {dma}: {factor}"
+                );
+            }
+        }
+        let mode_3 = Vi::showing(0x3302, 0, 18, true).scan().unwrap();
+        assert_eq!(mode_3.traffic_ticks(mode_3.start, 640, false), 640);
     }
 
     #[test]

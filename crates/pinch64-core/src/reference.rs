@@ -3712,7 +3712,10 @@ impl Machine {
         {
             self.observe_sp_device_access();
             if rsp_dma {
-                self.contend_rdp(crate::dp::contention::sp_dma(value));
+                let now = self.cpu.time.ticks();
+                if let Some(dp) = self.dp.as_mut() {
+                    dp.contend_dma(now, value);
+                }
             }
             if posted {
                 self.sp_status_write.post(self.cpu.time.ticks());
