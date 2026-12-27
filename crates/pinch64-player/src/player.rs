@@ -2214,6 +2214,15 @@ impl Player {
         pad.connected().then(|| pad.name().unwrap_or_default())
     }
 
+    /// The names of connected controllers that can't be used, because their
+    /// buttons aren't known. A name can be empty.
+    pub fn unknown_controllers(&self) -> impl Iterator<Item = &str> {
+        self.sdl
+            .iter()
+            .flat_map(|io| &io.unknown)
+            .map(|(_, name)| name.as_str())
+    }
+
     pub fn swap_gamepads(
         &mut self,
         first: usize,
@@ -3229,6 +3238,9 @@ struct DesktopIo {
     calibration: stick_center::Calibration,
     audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
+    /// Connected controllers whose buttons SDL doesn't know, with their
+    /// names. They can't be used as gamepads.
+    unknown: Vec<(JoystickId, String)>,
     events: EventPump,
     quit_requested: bool,
     menu_buttons_held: [u16; gamepad::PORTS],
@@ -3381,6 +3393,36 @@ struct UnassignedPad {
     primary_armed: bool,
 }
 
+/// Follow the connected controllers that SDL has no button layout for, and
+/// return whether the list changed. SDL reports every controller as a
+/// joystick first, then those it knows as gamepads.
+fn follow_unknown(sdl: &Sdl, unknown: &mut Vec<(JoystickId, String)>, event: &Event) -> bool {
+    match *event {
+        Event::JoyDeviceAdded { which, .. } => {
+            if unknown.iter().any(|&(id, _)| id == which)
+                || sdl.gamepad().is_ok_and(|pads| pads.is_gamepad(which))
+            {
+                return false;
+            }
+            // A device that is already gone, or that SDL can't open, has
+            // nothing to tell.
+            let Ok(device) = sdl.joystick().map(|joysticks| joysticks.open(which)) else {
+                return false;
+            };
+            let Ok(device) = device else { return false };
+            unknown.push((which, device.name()));
+            true
+        }
+        // SDL can learn a layout while the controller is connected.
+        Event::JoyDeviceRemoved { which, .. } | Event::GamepadAdded { which, .. } => {
+            let before = unknown.len();
+            unknown.retain(|&(id, _)| id != which);
+            unknown.len() != before
+        }
+        _ => false,
+    }
+}
+
 fn guest_button(button: Button) -> Option<u16> {
     gamepad::BUTTONS
         .iter()
@@ -3399,6 +3441,7 @@ impl DesktopIo {
             audio: None,
             calibration: Default::default(),
             gamepads: gamepads.map(gamepad::Gamepads::new),
+            unknown: Vec::new(),
             events,
             quit_requested: false,
             menu_buttons_held: [0; gamepad::PORTS],
@@ -3518,6 +3561,9 @@ impl DesktopIo {
             }
             if let Some(audio) = &mut self.audio {
                 audio.event(&event);
+            }
+            if follow_unknown(&self.sdl, &mut self.unknown, &event) {
+                self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
             }
             if let Some(gamepads) = &mut self.gamepads {
                 match event {
@@ -7165,6 +7211,46 @@ mod tests {
         io.pump(None, false, None, false);
     }
 
+    fn check_unknown_controller(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let names = |io: &DesktopIo| -> Vec<String> {
+            io.unknown.iter().map(|(_, name)| name.clone()).collect()
+        };
+        assert_eq!(names(io), Vec::<String>::new());
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = |name, kind| {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .name(name)
+                        .joystick_type(kind)
+                        .with_buttons([Button::South]),
+                )
+                .unwrap()
+        };
+        let revision = io.gamepad_revision;
+        let adapter = attach("Plain adapter", JoystickType::Unknown);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter"]);
+        assert_ne!(io.gamepad_revision, revision);
+        assert!(io.gamepads.as_ref().unwrap().pad(0).is_none());
+
+        // A gamepad that SDL knows is never listed.
+        let pad = attach("Known gamepad", JoystickType::Gamepad);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter"]);
+        assert!(io.gamepads.as_ref().unwrap().pad(0).is_some());
+
+        let revision = io.gamepad_revision;
+        drop(adapter);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), Vec::<String>::new());
+        assert_ne!(io.gamepad_revision, revision);
+        drop(pad);
+        io.pump(None, false, None, false);
+    }
+
     fn check_menu_repeat(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -8032,6 +8118,7 @@ mod tests {
         check_speed_hotkeys(&mut io);
         check_home_activate(&mut io);
         check_menu_repeat(&mut io);
+        check_unknown_controller(&mut io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);

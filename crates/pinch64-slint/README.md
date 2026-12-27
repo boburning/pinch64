@@ -800,6 +800,10 @@ disconnect**. To move or adjust a gamepad, open **Gamepads…** while paused. On
 either page, tilt the left stick to identify the pad. Moving it leaves the
 keyboard on controller 1 and keeps each Pak in its original port.
 
+Some controllers and adapters don't tell a program which button is which.
+**Gamepads…** names such a controller and says that it can't be used. Many have
+a mode switch or button, such as X and D, and work in the other position.
+
 If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**
 and choose **Reconnect**.

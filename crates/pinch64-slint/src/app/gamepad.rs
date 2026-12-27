@@ -77,6 +77,11 @@ fn devices(player: &Player, now: Observed) -> [GamepadDevice; PORTS] {
     })
 }
 
+fn unknown(player: &Player) -> ModelRc<SharedString> {
+    let names = player.unknown_controllers().map(SharedString::from);
+    ModelRc::new(VecModel::from(names.collect::<Vec<_>>()))
+}
+
 fn assignment(
     devices: &[GamepadDevice; PORTS],
     index: usize,
@@ -453,6 +458,7 @@ impl Editor {
         match ui.page {
             Page::Home => {
                 ui.devices = devices(player, now).into();
+                ui.unknown = unknown(player);
                 add(Action::TogglePause, 0);
             }
             Page::Assignments => {
@@ -468,6 +474,7 @@ impl Editor {
                     }
                 }
                 ui.devices = devices.into();
+                ui.unknown = unknown(player);
             }
             Page::Controls | Page::Source => {
                 // Controller 1 also lists its shortcuts' sources, unless

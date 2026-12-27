@@ -167,6 +167,13 @@ Feature: Play and navigate with a keyboard or gamepads
       And each Pak stays in its original port
 
     @implemented
+    Scenario: Connect a controller whose buttons are unknown
+      Given I connected a controller that Pinch64 has no button layout for
+      When I open "Gamepads…"
+      Then it names the controller and says why it can't be used
+      And it suggests another position of the controller's mode switch
+
+    @implemented
     Scenario: Swap two gamepads
       Given gamepads are connected on controllers 1 and 2 and the game is paused
       When I select gamepad 1 and choose to swap it with gamepad 2
