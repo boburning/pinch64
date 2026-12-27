@@ -204,10 +204,26 @@ fn games_folder_lists_checks_and_opens() {
     button(&ui, "Games folder…").invoke_accessible_default_action();
     settle();
     assert!(ui.get_library().showing);
-    assert_eq!(button(&ui, "Check again").accessible_enabled(), Some(false));
+    assert!(shows(&ui, "Done"));
+    for unavailable in [
+        "Search games",
+        "Games in this folder",
+        "No picture",
+        "Add picture…",
+        "Check again",
+        "Add favorite",
+        "Open selected game",
+    ] {
+        assert!(!shows(&ui, unavailable), "{unavailable}");
+    }
     // The test window has no native parent for a chooser.
     key(&ui, Key::Return);
     assert_eq!(ui.get_library().status, LibraryStatus::NoPicker);
+    assert_eq!(told(&ui), ["Couldn’t open the file chooser."]);
+    assert_eq!(
+        button(&ui, "Choose folder…").accessible_enabled(),
+        Some(true)
+    );
     // Escape leaves, back to the button that opened it.
     key(&ui, Key::Escape);
     assert!(!ui.get_library().showing);

@@ -536,7 +536,6 @@ export component SessionPanel inherits FocusScope {
                     }
                     property <bool> there: other.game.found;
                     changed there => { if (!self.there && self.has-focus) { root.focus-back = true; } }
-                    watch-hover: true;
                     changed hovered => { if (self.hovered) { root.look-at-recent(other.row); } }
                     changed has-focus => { if (self.has-focus) { root.look-at-recent(other.row); } }
                     viewport: scroll.bounds;

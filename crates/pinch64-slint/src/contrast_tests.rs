@@ -4,6 +4,7 @@
 //! desktop notifications and assistive technology require separate exercises.
 
 use super::*;
+use crate::surface_tests::capture;
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use slint::platform::{Key, WindowEvent};
 use slint::{Color, LogicalSize, ModelRc, StandardListViewItem, VecModel};
@@ -63,8 +64,12 @@ fn check_margin(ui: &AppWindow, name: &str, expected: Color) {
 }
 
 fn action_outline(ui: &AppWindow) -> Vec<[u8; 3]> {
+    button_outline(ui, "Open game")
+}
+
+fn button_outline(ui: &AppWindow, name: &str) -> Vec<[u8; 3]> {
     let image = ui.window().take_snapshot().unwrap();
-    let button = find(ui, "Open game");
+    let button = find(ui, name);
     let origin = button.absolute_position();
     let x = (origin.x + 16.) as usize;
     (0..6)
@@ -75,15 +80,153 @@ fn action_outline(ui: &AppWindow) -> Vec<[u8; 3]> {
         .collect()
 }
 
-#[test]
-fn contrast_controls_keep_text_and_focus_visible() {
+fn software_window() -> AppWindow {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
         threading: false,
         renderer_name: Some("software".into()),
     })))
     .unwrap();
-    let ui = AppWindow::new().unwrap();
+    AppWindow::new().unwrap()
+}
+
+#[test]
+fn secondary_actions_show_hover_focus_and_held_input() {
+    let ui = software_window();
+    app::brand::connect(&ui, None);
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Nowhere,
+        ..Default::default()
+    });
+    ui.set_text_size(12.);
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.window().set_size(LogicalSize::new(800., 600.));
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |action| seen.borrow_mut().push(action));
+    ui.show().unwrap();
+    let theme = ui.global::<Theme>();
+    let name = "Game setup…";
+    let outline = || button_outline(&ui, name);
+    for (dark, edge, focus, fill, pressed) in [
+        (
+            true,
+            [129, 115, 134],
+            [255, 208, 106],
+            [48, 41, 54],
+            [64, 51, 68],
+        ),
+        (
+            false,
+            [135, 116, 140],
+            [99, 36, 109],
+            [255, 253, 250],
+            [239, 224, 237],
+        ),
+    ] {
+        theme.set_dark(dark);
+        theme.set_scheme_known(true);
+        let idle = outline();
+        assert_eq!(idle[0], edge);
+        assert_eq!(idle[5], fill);
+        capture(&ui, if dark { "home-dark" } else { "home-light" });
+        let origin = find(&ui, name).absolute_position();
+        let inside = slint::LogicalPosition::new(origin.x + 20., origin.y + 12.);
+        let away = slint::LogicalPosition::new(2., 2.);
+        let button = slint::platform::PointerEventButton::Left;
+        let send = |event| ui.window().dispatch_event(event);
+        send(WindowEvent::PointerMoved { position: inside });
+        assert_ne!(outline(), idle);
+        send(WindowEvent::PointerPressed {
+            position: inside,
+            button,
+        });
+        assert_eq!(outline()[5], pressed);
+        send(WindowEvent::PointerMoved { position: away });
+        assert_eq!(outline()[5], fill);
+        send(WindowEvent::PointerMoved { position: inside });
+        assert_eq!(outline()[5], pressed);
+        send(WindowEvent::PointerReleased {
+            position: away,
+            button,
+        });
+        send(WindowEvent::PointerExited);
+        assert!(requests.borrow().is_empty());
+        tap(&ui, Key::Tab);
+        let focused = outline();
+        assert_eq!(focused[1], focus);
+        if dark {
+            capture(&ui, "home-focus");
+        }
+        // Scheme discovery must keep the target, ring and keyboard feedback.
+        theme.set_scheme_known(false);
+        assert_eq!(outline(), focused);
+        send(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        theme.set_scheme_known(true);
+        assert_eq!(outline()[5], pressed);
+        if dark {
+            capture(&ui, "home-held");
+        }
+        assert!(requests.borrow().is_empty());
+        send(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert_eq!(requests.take(), [Intent::Setup]);
+        assert_eq!(outline(), focused);
+        send(WindowEvent::KeyPressed {
+            text: Key::Space.into(),
+        });
+        assert_eq!(outline()[5], pressed);
+        tap(&ui, Key::Backtab);
+        send(WindowEvent::KeyReleased {
+            text: Key::Space.into(),
+        });
+        assert_eq!(outline(), idle);
+        assert!(requests.borrow().is_empty());
+    }
+    theme.set_high_contrast(true);
+    capture(&ui, "home-contrast");
+    // Highlight, Window and Button can all be the same in Windows contrast
+    // themes. The pointer must leave the keyboard focus cue intact.
+    let paper = Color::from_rgb_u8(255, 255, 255);
+    let ink = Color::from_rgb_u8(0, 0, 0);
+    theme.set_system_colors(SystemColors {
+        active: true,
+        window: paper,
+        text: ink,
+        button: paper,
+        button_text: ink,
+        disabled: ink,
+        highlight: paper,
+        highlighted_text: ink,
+    });
+    for (key, border) in [(Key::Tab, 1), (Key::Backtab, 3)] {
+        for (label, extra) in [("Open game", 0), (name, border)] {
+            let mut expected = button_outline(&ui, label);
+            assert_eq!(expected[extra], [255; 3]);
+            let p = find(&ui, label).absolute_position();
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(p.x + 20., p.y + 12.),
+            });
+            expected[extra] = [0; 3];
+            assert_eq!(button_outline(&ui, label), expected);
+            ui.window().dispatch_event(WindowEvent::PointerExited);
+            expected[extra] = [255; 3];
+            assert_eq!(button_outline(&ui, label), expected);
+        }
+        tap(&ui, key);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn contrast_controls_keep_text_and_focus_visible() {
+    let ui = software_window();
     let theme = ui.global::<Theme>();
     ui.set_screen(Screen {
         home: true,

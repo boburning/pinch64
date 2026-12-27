@@ -5488,8 +5488,8 @@ the toolkit migration decision is already approved.
 
 Keep most policy/state verification in Rust and UI checks focused on actual
 interaction risk. Most Slint semantic tests use fixed metrics without rendering.
-The contrast test takes headless software snapshots, checks the focus ring
-and samples text and background pixels without storing images.
+The contrast tests take headless software snapshots, check focus and
+press feedback and sample text and background pixels.
 The pseudolocale test renders the default and compact layouts in software.
 It checks action bounds and reading order, long labels, doubled text size,
 ZIP picker layout, untranslated data and both forms of the controller
@@ -5514,6 +5514,24 @@ release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
 ### Inspect the Slint player
+
+For before and after views of Home and first folder setup, use the existing
+software tests with a fresh private directory on each revision that supports
+capture. By default the tests write no images. On Linux, run from the root
+with a disposable Cargo target.
+
+```sh
+shots=$(mktemp -d) &&
+SLINT_EMIT_DEBUG_INFO=1 PINCH64_UI_CAPTURE_DIR="$shots" \
+  cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --exact \
+  contrast_tests::secondary_actions_show_hover_focus_and_held_input \
+  surface_tests::visibility_tests::home_pairs_fit_in_reading_order_and_the_first_folder_fits_large_text
+```
+
+Check that both tests ran. Inspect the seven PNGs in `$shots` for hierarchy,
+wrapping, focus and held feedback. Match the host, fonts, viewport and theme
+when comparing renders. Use the assertions for regressions and inspect the
+affected journey in the native player for real input and presentation.
 
 Use the [player build prerequisites](../tools/package/README.md#build-the-desktop-player)
 and run from the repository root. These are separate development builds.

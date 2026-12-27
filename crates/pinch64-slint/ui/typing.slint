@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ReleaseScope } from "button.slint";
+import { ButtonFace, ButtonPointer, ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 
 // Joins the text field that a gamepad presses to the one keyboard on screen.
@@ -45,33 +45,24 @@ component Cap inherits ReleaseScope {
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.cancel(); root.pressed(); }
-    private property <bool> down: touch.pressed || root.armed;
-    Rectangle {
-        border-width: root.has-focus && !root.primary ? 3px : 1px;
-        border-color: root.primary ? self.background : !root.has-focus ? Theme.control-line : root.down ? Theme.selection-text : Theme.control-focus;
-        border-radius: 6px;
-        background: root.down ? Theme.selection : root.primary ? Theme.action : touch.has-hover ? Theme.hover : Theme.raised;
+    face := ButtonFace {
+        primary: root.primary;
+        focused: root.has-focus;
+        hovered: touch.inside;
+        down: root.armed || (touch.pressed && touch.inside);
         Text {
+            y: face.offset;
+            height: parent.height;
             text: root.text;
-            color: root.down ? Theme.selection-text : root.primary ? Theme.action-text : Theme.control-text;
+            color: face.ink;
             // Large text must not leave its key.
             font-size: min(1.2rem, min(root.height * 0.5, root.width * 0.75 / max(1, root.characters * 0.6)));
             horizontal-alignment: center;
             vertical-alignment: center;
             accessible-role: none;
         }
-        // Inside the fill, as the other primary buttons have it.
-        if root.has-focus && root.primary : Rectangle {
-            x: 2px;
-            y: 2px;
-            width: parent.width - 4px;
-            height: parent.height - 4px;
-            border-radius: 4px;
-            border-width: 2px;
-            border-color: root.down ? Theme.selection-text : Theme.action-text;
-        }
     }
-    touch := TouchArea {
+    touch := ButtonPointer {
         clicked => { root.cancel(); root.pressed(); }
     }
 }

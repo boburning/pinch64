@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ActionList, ActionViewport, ReleaseScope } from "button.slint";
+import { ActionList, ActionViewport, ButtonFace, ButtonPointer, ReleaseScope } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
@@ -138,19 +138,18 @@ export component Setting inherits ReleaseScope {
     accessible-action-default => { if (root.enabled) { root.cancel(); root.clicked(root.key); } }
     revision: root.key;
     activate => { root.clicked(root.key); }
-    private property <bool> pressed: pointer.pressed || root.armed;
     min-width: 0px;
     height: max(36px, label.preferred-height + 16px);
-    Rectangle {
-        border-width: root.has-focus ? 3px : 1px;
-        border-color: !root.has-focus ? Theme.control-line
-            : root.pressed ? Theme.selection-text : Theme.control-focus;
-        border-radius: 6px;
-        background: !root.enabled ? Theme.surface : root.pressed ? Theme.selection
-            : pointer.has-hover ? Theme.hover : Theme.raised;
+    face := ButtonFace {
+        enabled: root.enabled;
+        focused: root.has-focus;
+        hovered: pointer.inside;
+        down: root.armed || (pointer.pressed && pointer.inside && pointer.pressed-key == root.key);
         label := Text {
             width: parent.width - 18px;
-            color: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.selection-text : Theme.control-text;
+            y: face.offset;
+            height: parent.height;
+            color: face.ink;
             text: root.note == "" ? root.text : @tr("{}\n{}", root.text, root.note);
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -158,7 +157,7 @@ export component Setting inherits ReleaseScope {
             accessible-role: none;
         }
     }
-    pointer := TouchArea {
+    pointer := ButtonPointer {
         enabled: root.enabled;
         property <string> pressed-key;
         pointer-event(event) => {

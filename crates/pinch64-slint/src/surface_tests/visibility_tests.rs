@@ -1039,6 +1039,96 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
 }
 
 #[test]
+fn home_pairs_fit_in_reading_order_and_the_first_folder_fits_large_text() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    app::brand::connect(&ui, None);
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Nowhere,
+        ..Default::default()
+    });
+    ui.set_text_size(12.);
+    ui.window().set_size(LogicalSize::new(800., 600.));
+    ui.show().unwrap();
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        draw(&ui);
+        let mut bottom = 0.;
+        for (first, second) in [
+            ("Open game", "Game setup…"),
+            ("Games folder…", "Play with another player…"),
+            ("Gamepads…", "Controls…"),
+            ("Settings…", "Diagnostics…"),
+            ("Open N64 files with Pinch64", "Check for updates"),
+        ] {
+            inside(&ui, first);
+            inside(&ui, second);
+            let (a, b) = (button(&ui, first), button(&ui, second));
+            let (left, right) = if rtl { (&b, &a) } else { (&a, &b) };
+            assert!(
+                left.absolute_position().x + left.size().width < right.absolute_position().x,
+                "{first}"
+            );
+            assert!(
+                a.absolute_position().y > bottom && b.absolute_position().y > bottom,
+                "{first}"
+            );
+            bottom = (a.absolute_position().y + a.size().height)
+                .max(b.absolute_position().y + b.size().height);
+        }
+    }
+    ui.global::<Theme>().set_rtl(false);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(24.);
+    draw(&ui);
+    capture(&ui, "home-compact");
+    let open = button(&ui, "Open game");
+    assert!(
+        open.absolute_position().y + open.size().height
+            < button(&ui, "Game setup…").absolute_position().y
+    );
+
+    ui.set_library(LibraryView {
+        showing: true,
+        status: LibraryStatus::Ready,
+        ..Default::default()
+    });
+    draw(&ui);
+    capture(&ui, "folder-compact");
+    for name in ["Choose folder…", "Done"] {
+        inside(&ui, name);
+    }
+    let heading = ElementHandle::find_by_accessible_label(&ui, "Games folder")
+        .next()
+        .unwrap();
+    assert!(heading.absolute_position().y >= 0.);
+    assert!(
+        heading.absolute_position().y + heading.size().height
+            < button(&ui, "Choose folder…").absolute_position().y
+    );
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let seen = actions.clone();
+    ui.on_library_action(move |action, _, _| seen.borrow_mut().push(action));
+    for command in [
+        MenuCommand::Activate,
+        MenuCommand::Next,
+        MenuCommand::Activate,
+    ] {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    }
+    assert_eq!(
+        actions.take(),
+        [LibraryAction::ChooseFolder, LibraryAction::Back]
+    );
+    ui.hide().unwrap();
+}
+
+#[test]
 fn hidden_home_button_in_a_nested_layout_needs_a_second_press() {
     let ui = compact();
     ui.set_screen(Screen {

@@ -36,33 +36,104 @@ export struct LibraryView {
     refused: bool,
 }
 
-export component LibraryPanel inherits Rectangle {
+component LibraryPage inherits Rectangle {
     in property <LibraryView> library;
+    in property <bool> enabled;
+    in property <string> status;
+    out property <string> choice-error: root.library.status == LibraryStatus.not-saved
+        ? @tr("Couldn’t save this choice. Check the profile folder.")
+        : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the file chooser.") : "";
+    callback action(LibraryAction, int, string);
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+
+    // Both stay, unlike those for hotkey results in AppWindow. A screen
+    // reader can miss the message of an announcer that was just replaced.
+    Announcement { text: root.library.told == 1 ? root.status : ""; }
+    Announcement { text: root.library.told == 2 ? root.status : ""; }
+}
+
+component FolderTitle inherits Text {
+    horizontal-alignment: Theme.reading;
+    text: @tr("Games folder");
+    color: Theme.text;
+    font-size: clamp(1.2rem, 21px, 30px);
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+// Before a folder is chosen there is no list to search or selection to
+// describe. Keep this separate from a configured folder with no matches.
+export component FirstFolder inherits LibraryPage {
+    in property <length> available;
+    private property <string> hint: @tr("Choose a folder to see your games here. Your files stay in place.");
+    status: root.choice-error != "" ? root.choice-error : root.hint;
+    height: min(root.available, content.preferred-height);
+
+    scroll := ActionList {
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: scroll.visible-width;
+            alignment: start;
+            padding: root.available < 400px ? 14px : 24px;
+            spacing: root.available < 400px ? 8px : 14px;
+            FolderTitle {}
+            Text {
+                horizontal-alignment: Theme.reading;
+                text: root.hint;
+                color: Theme.secondary;
+                wrap: word-wrap;
+            }
+            if root.choice-error != "" : Text {
+                horizontal-alignment: Theme.reading;
+                text: root.choice-error;
+                color: Theme.error;
+                wrap: word-wrap;
+            }
+            WrappedButton {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                primary: true;
+                caption: @tr("Choose folder…");
+                description: root.status;
+                enabled: root.enabled;
+                init => { if (self.enabled) { self.focus(); } }
+                changed enabled => { if (self.enabled) { self.focus(); } }
+                clicked => { root.action(LibraryAction.choose-folder, 0, root.library.key); }
+            }
+            WrappedButton {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Done");
+                enabled: root.enabled;
+                clicked => { root.action(LibraryAction.back, 0, root.library.key); }
+            }
+        }
+    }
+}
+
+export component LibraryPanel inherits LibraryPage {
     in property <image> picture;
     private property <bool> left-off: root.library.picture == PictureState.left-off;
     in property <[StandardListViewItem]> rows;
-    in property <bool> enabled;
-    callback action(LibraryAction, int, string);
     callback selected(int, string);
     callback search(string);
 
     private property <string> key: root.library.key;
-    private property <bool> chosen: root.library.folder != "";
     private property <bool> checking: root.library.status == LibraryStatus.checking;
     // What the search found matters more than an incomplete check, but not
     // more than a failure. A running check can still find a first match.
     private property <bool> counting: root.library.searching && (root.rows.length > 0 || !root.checking)
         && (root.checking || root.library.status == LibraryStatus.ready || root.library.status == LibraryStatus.partial);
     private property <bool> failing: !root.checking && root.library.status != LibraryStatus.ready && !root.counting;
-    private property <string> hint: @tr("Choose the folder that holds your games. Pinch64 lists them here and leaves the files as they are.");
-    private property <string> status:
-        root.library.status == LibraryStatus.not-saved ? @tr("Couldn’t save this choice. Check the profile folder.")
-        : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the file chooser.")
+    status: root.choice-error != "" ? root.choice-error
         : root.library.status == LibraryStatus.favorite-not-saved ? @tr("Couldn’t save your favorites. Check the profile folder.")
         : root.library.status == LibraryStatus.picture-not-read ? @tr("Couldn’t use this picture. Choose a PNG or JPEG file.")
         : root.library.status == LibraryStatus.picture-not-saved ? @tr("Couldn’t change the picture. Check the profile folder.")
         : root.library.status == LibraryStatus.picture-busy ? @tr("Other pictures are still being added. Try again later.")
-        : !root.chosen ? root.hint
         : root.counting && root.rows.length == 0 ? @tr("No games match your search.")
         : root.counting && root.checking ? @tr("{n} game found so far. Still checking…" | "{n} games found so far. Still checking…" % root.rows.length)
         : root.counting ? @tr("{n} game found" | "{n} games found" % root.rows.length)
@@ -95,14 +166,10 @@ export component LibraryPanel inherits Rectangle {
         }
     }
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
     init => {
         // The first rows can arrive before this panel does.
         list.keep-row(root.library.selected);
-        if (root.chosen) { list.focus(); } else { choose.focus(); }
+        list.focus();
     }
 
     scope := ReleaseScope {
@@ -116,7 +183,7 @@ export component LibraryPanel inherits Rectangle {
                 if (!field.composing) { field.clear(); }
                 return accept;
             }
-            if (event.modifiers.control && (event.text == "f" || event.text == "F") && root.chosen) {
+            if (event.modifiers.control && (event.text == "f" || event.text == "F")) {
                 field.start();
                 return accept;
             }
@@ -152,15 +219,8 @@ export component LibraryPanel inherits Rectangle {
                 height: scroll.content-height;
                 padding: 14px;
                 spacing: 10px;
+                FolderTitle {}
                 Text {
-                    horizontal-alignment: Theme.reading;
-                    text: @tr("Games folder");
-                    color: Theme.text;
-                    font-size: clamp(1.2rem, 21px, 30px);
-                    font-weight: 700;
-                    wrap: word-wrap;
-                }
-                if root.chosen : Text {
                     horizontal-alignment: Theme.reading;
                     text: root.library.folder;
                     color: Theme.secondary;
@@ -184,7 +244,7 @@ export component LibraryPanel inherits Rectangle {
                 }
                 field := SearchField {
                     label: @tr("Search games");
-                    enabled: root.enabled && root.chosen;
+                    enabled: root.enabled;
                     edited(text) => {
                         let before = root.key;
                         root.search(text);
@@ -348,7 +408,7 @@ export component LibraryPanel inherits Rectangle {
                         x: parent.row-x(done.width + parent.gap, self.width);
                         y: parent.stacked ? done.y + done.height + parent.gap : 0px;
                         caption: @tr("Choose folder…");
-                        description: root.chosen ? root.library.folder : root.hint;
+                        description: root.library.folder;
                         enabled: root.enabled;
                         clicked => {
                             root.asked = LibraryAction.choose-folder;
@@ -362,7 +422,7 @@ export component LibraryPanel inherits Rectangle {
                         x: parent.row-x(done.width + parent.gap + choose.width + parent.gap, self.width);
                         y: parent.stacked ? choose.y + choose.height + parent.gap : 0px;
                         caption: @tr("Check again");
-                        enabled: root.enabled && root.chosen && root.library.status != LibraryStatus.checking;
+                        enabled: root.enabled && root.library.status != LibraryStatus.checking;
                         clicked => { root.action(LibraryAction.check, 0, root.key); }
                     }
                     favorite := WrappedButton {
@@ -396,9 +456,4 @@ export component LibraryPanel inherits Rectangle {
             }
         }
     }
-
-    // Both stay, unlike those for hotkey results in AppWindow. A screen
-    // reader can miss the message of an announcer that was just replaced.
-    Announcement { text: root.library.told == 1 ? root.status : ""; }
-    Announcement { text: root.library.told == 2 ? root.status : ""; }
 }
