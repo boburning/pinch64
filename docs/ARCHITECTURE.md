@@ -4289,8 +4289,9 @@ and #1120](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/rdp
 raise raw MI.DP 158–184 Count after END for a list with one 33-entry load,
 which leaves 51–103 ticks for the fixed part. Its midpoint also reproduces the
 whole lists of cases 402 and 403, so it may hold part of the unmodeled
-LoadSync time. In v34d each load, with a LoadSync before it and a PipeSync
-after it, takes about 44 ticks more than the model. Visible scanout does not
+LoadSync time. In v34d each load, with a LoadSync before it and a PipeSync and
+SyncTile after it, takes about 40 ticks more than the model, which lacks the
+46 ticks a SyncTile takes beyond its issue (case 406). Visible scanout does not
 lengthen cases 402 and 403. A load of 45 rows stopped the console, and with S
 reversed it loaded nothing but took roughly 600 ticks (#1119, #1120). Both
 kinds keep their issue time, as do images of other sizes and more than 256
@@ -4353,9 +4354,13 @@ the bit clear 989–1,005 Count after the second END while the model falls
 at +1,041. Accu64 #1405's lone 512-byte load reads the bit clear
 (`0A0`) before the +96 arm's append. Pinch64 sets it at +122.5 Count.
 The exact read time is unqualified. Loads from 8- and 32-bit images and
-palettes set no TMEM_BUSY. In N64Research's cases 390–403 the console counts
-16 RCP clocks for 16 palette entries, 268 for 256, and only 128 for a CI8 32×32
-tile that takes about 900.
+palettes set no TMEM_BUSY, though the console does. N64Research's cases 398–403
+count within 8% of what this window would give, except 16 RCP clocks against 28
+for 16 palette entries and 128 against about 880 for a CI8 32×32 tile. A FREEZE
+inside a window stalls the DPC for good, which was measured for one 16-bit
+LoadBlock only, so here it pauses these loads. Rows under 64 bytes count one
+clock per doubleword, and 16-bit tiles share that: 8×8 counts 16 against the
+model's 184 and 16×16 64 against 428 (cases 390 and 391).
 
 **FREEZE hold.** Accu64 TFR1 (VI stopped, SP halted, a primed 512-byte
 RGBA16 LoadBlock or a NoOp between LoadSync and FullSync, FREEZE at +48
@@ -4369,7 +4374,7 @@ it stalls the upload for good: FROZEN and TMEM_BUSY stay set, DPC_TMEM
 gains 210 RCP clocks between cuts about 157 Count apart, and after the
 thaw STATUS reads `0x0F0`, CURRENT is at END and raw MI.DP stays clear
 past +32,768 Count. Pinch64 holds outstanding work at the FREEZE write,
-except that an upload whose service began runs on to just before its
+except that a 16-bit upload whose service began runs on to just before its
 TMEM_BUSY rise, a choice fitted to the 142–166 calibration (a hold at the
 write gives 192); on the thaw every later edge moves by the hold, and a
 thaw that would move one past guest time stops. Intakes already
@@ -4380,8 +4385,8 @@ set while the modeled TMEM_BUSY is set stalls the DPC: that window and
 any open CMD_BUSY interval never end, PIPE_BUSY stays set with
 START_GCLK clear, no later work runs or raises MI.DP, and a later START
 or END stops. The hold point of PipeSync, fill and drain service other
-than TFR1's NoOp drain and FREEZE in an upload window's fall delay are
-extrapolated. The model's LoadSync list drains early (above), so an
+than TFR1's NoOp drain, of palette, 8-bit and 32-bit loads (which stand still
+at the write), and FREEZE in an upload window's fall delay are extrapolated. The model's LoadSync list drains early (above), so an
 early FREEZE written 55 Count or more after END, still inside TFR1's
 24-Count write aperture, falls outside the NoOp calibration, and from
 +64 finds the list already finished. START_GCLK during a stall's hold is

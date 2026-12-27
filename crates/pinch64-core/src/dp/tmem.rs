@@ -39,10 +39,14 @@
 //! the prefix END. The exact read tick is unqualified.
 //! FREEZE holds or stalls the window ([`super::freeze`]). It ignores
 //! uploads from other than 16-bit images, palettes and loads the estimate
-//! does not cover. N64Research ac4def44 cases 390..403 count far less than
-//! the service for some of those: 16 RCP clocks for 16 palette entries, 268
-//! for 256, and 128 for a CI8 32x32 tile that takes about 900. A window for
-//! the whole service would let a FREEZE stall work the console finishes.
+//! does not cover. The console does set TMEM_BUSY for those: N64Research
+//! ac4def44 cases 398..403 count within 8% of what this window would give,
+//! except 16 RCP clocks against 28 for 16 palette entries and 128 against
+//! about 880 for a CI8 32x32 tile. FREEZE inside a window stalls the DPC for
+//! good and was measured for one 16-bit LoadBlock only, so it pauses these
+//! loads instead. Rows under 64 bytes count one clock per doubleword, and
+//! 16-bit tiles share that: 8x8 counts 16 against the model's 184 and 16x16
+//! 64 against 428 (cases 390 and 391).
 //! Loads whose modeled service is 61 ticks or less (a
 //! LoadBlock of 40 bytes or less) get no window.
 

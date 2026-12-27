@@ -63,7 +63,8 @@ const SYNC_DRAIN_TICKS: u64 = 116;
 /// and CI8 tiles) fit the 16-bit cost within 2%, and v34b to v34d time I8,
 /// CI8, RGBA32 and RGBA16 loads of the same shape alike. With the picture on,
 /// those four cases take 7 to 11 ticks more per load for up to 256
-/// doublewords and 43 for 512, so they get no [`scanout_ticks`].
+/// doublewords and 43 for 512, so they get no [`scanout_ticks`]. That cost
+/// rests on lone 16-bit loads; its residuals are noted there.
 fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64> {
     let size = image >> 19 & 3;
     let texels_per_word = match size {
@@ -109,8 +110,9 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64>
 /// for the fixed cost beside the modeled commands. The midpoint, 77, also
 /// gives the whole lists of cases 402 and 403, 3 or 4 ticks per load long
 /// once the empty list's time is taken off. It may therefore hold part of
-/// the LoadSync's unmodeled time. Each v34d load, which also has Set Texture
-/// Image, SetTile and a PipeSync, takes 44 ticks more, unexplained. Visible
+/// the LoadSync's unmodeled time. Each v34d load, which also has a PipeSync
+/// and a SyncTile, takes about 40 ticks more, less than the 46 a SyncTile
+/// takes beyond its issue (case 406), which is not modeled either. Visible
 /// scanout added nothing to cases 402 and 403.
 ///
 /// A load of 45 rows hung the console (#1119). With S reversed it loaded
@@ -169,12 +171,12 @@ pub(super) struct Transfer {
     /// service or SyncFull drain. Zero without commands.
     pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
-    /// TMEM_BUSY for each modeled upload, in order.
+    /// TMEM_BUSY for each modeled 16-bit upload, in order.
     pub(super) uploads: Vec<super::tmem::Busy>,
 }
 
 impl Dpc {
-    /// Times `data`'s commands from `time`. With `scanout`, uploads take the
+    /// Times `data`'s commands from `time`. With `scanout`, 16-bit uploads take the
     /// [`scanout_ticks`] contention too.
     pub(super) fn plan(
         &self,
@@ -547,6 +549,23 @@ mod tests {
         }
     }
 
+    /// A list written with one CPU END at tick 0.
+    fn submitted(words: &[u64]) -> Dpc {
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        assert!(dpc.write(
+            4,
+            words.len() as u32 * 8,
+            GuestTime::from_ticks(0),
+            |address, _| Some(words[address as usize / 8].to_be_bytes()),
+            Submitter::Cpu.into(),
+            None
+        ));
+        dpc
+    }
+
     const RGBA16: u64 = 0x3d10_0000_0000_0000;
     const RGBA32: u64 = 0x3d18_0000_0000_0000;
     const CI8: u64 = 0x3d48_0000_0000_0000;
@@ -592,11 +611,16 @@ mod tests {
         for same in [(CI8, block(2_048)), (RGBA32, block(512))] {
             assert_eq!(service(same.0, same.1), service(RGBA16, block(1_024)));
         }
-        // The picture lengthens only 16-bit loads.
-        let visible =
-            |image: u64| upload_ticks((image >> 32) as u32, [0x3400_0000, 0x000f_c0fc], true);
-        assert_eq!(visible(CI8), service(CI8, tile(64, 64)));
-        assert_eq!(visible(RGBA16), None);
+        // 128 doublewords. The model adds scanout time to 16-bit loads only.
+        for (image, load, added) in [
+            (RGBA16, tile(32, 16), 63),
+            (RGBA32, tile(16, 16), 0),
+            (CI8, tile(64, 16), 0),
+        ] {
+            let command = [(load >> 32) as u32, load as u32];
+            let visible = upload_ticks((image >> 32) as u32, command, true);
+            assert_eq!(visible, service(image, load).map(|ticks| ticks + added));
+        }
         // 4-bit images and loads beyond TMEM keep their issue time.
         assert_eq!(service(0x3d40_0000_0000_0000, tile(32, 32)), None);
         assert_eq!(service(RGBA32, tile(64, 32)), None);
@@ -606,12 +630,13 @@ mod tests {
     #[test]
     fn palette_loads_match_two_console_studies() {
         // N64Research v34d: 159 and 418 RCP clocks for each LoadSync, Set
-        // Texture Image, SetTile, LoadTLUT and PipeSync. The model is short.
+        // Texture Image, SetTile, LoadTLUT, PipeSync and SyncTile. The
+        // model lacks a SyncTile's service, 46 ticks.
         for (entries, clocks) in [(16, 159), (256, 418)] {
-            let model = 5 * COMMAND_TICKS
+            let model = 6 * COMMAND_TICKS
                 + PIPE_SYNC_EXTRA
                 + service(RGBA16, palette(0, entries - 1)).unwrap();
-            assert!((40..50).contains(&(clocks * 3 / 2 - model)), "{entries}");
+            assert!((35..46).contains(&(clocks * 3 / 2 - model)), "{entries}");
         }
         // rdp_timing_005 cases 402 and 403: 673 and 2,749 RCP clocks from END
         // to the end of eight LoadSync and LoadTLUT pairs and a SyncFull.
@@ -631,20 +656,22 @@ mod tests {
             0x3000_0000_0100_0000 | 52 << 46 | 84 << 14 | 58 << 34 | 58 << 2,
             0x2900_0000_0000_0000,
         ];
-        let mut dpc = Dpc {
-            output: RdpOutput::Host,
-            ..Dpc::default()
-        };
-        assert!(dpc.write(
-            4,
-            48,
-            GuestTime::from_ticks(0),
-            |address, _| Some(words[address as usize / 8].to_be_bytes()),
-            Submitter::Cpu.into(),
-            None
-        ));
-        assert!(within(dpc.next_due().unwrap(), [158, 184]));
-        assert!((0..400).all(|tick| !dpc.tmem_busy(tick)));
+        assert!(within(submitted(&words).next_due().unwrap(), [158, 184]));
+    }
+
+    #[test]
+    fn only_16_bit_loads_set_tmem_busy() {
+        let sync = 0x2900_0000_0000_0000;
+        for (image, load, busy) in [
+            (RGBA16, tile(32, 16), true),
+            (CI8, tile(64, 16), false),
+            (RGBA32, tile(16, 16), false),
+            (RGBA16, palette(0, 255), false),
+        ] {
+            let dpc = submitted(&[image, load, sync]);
+            let end = dpc.next_due().unwrap();
+            assert_eq!((0..end).any(|tick| dpc.tmem_busy(tick)), busy, "{load:x}");
+        }
     }
 
     #[test]
