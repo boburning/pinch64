@@ -314,13 +314,15 @@ export component GamepadPanel inherits Rectangle {
             : root.page == GamepadPage.source && root.gamepads.binding >= root.actions.length
             ? @tr("Choose what to press while holding Back for {}. Choosing one that another shortcut uses swaps them. Without Back it stays a game control.", root.shortcuts[root.gamepads.binding - root.actions.length])
             : root.page == GamepadPage.source
-            ? @tr("Choose an input for N64 {}. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding])
+            ? (root.gamepads.own-buttons
+                ? @tr("Choose an input for N64 {} on controller {}, in this game only. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding], root.gamepads.port + 1)
+                : @tr("Choose an input for N64 {} on controller {}, in every game without its own buttons. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding], root.gamepads.port + 1))
             : root.page == GamepadPage.reset
             ? (root.gamepads.own-buttons
                 ? @tr("Restore the default buttons for controller {} in this game? Everything else will stay the same, and so will the buttons for every other game.", root.gamepads.port + 1)
                 : root.gamepads.port == 0
-                ? @tr("Restore the default buttons for controller 1? Stick settings, toggle and repeat buttons, Back shortcuts and the other controllers will stay the same.")
-                : @tr("Restore the default buttons for controller {}? Stick settings, toggle and repeat buttons and the other controllers will stay the same.", root.gamepads.port + 1))
+                ? @tr("Restore the default buttons for controller 1 in every game without its own buttons? Stick settings, toggle and repeat buttons, Back shortcuts and the other controllers will stay the same.")
+                : @tr("Restore the default buttons for controller {} in every game without its own buttons? Stick settings, toggle and repeat buttons and the other controllers will stay the same.", root.gamepads.port + 1))
             : root.page == GamepadPage.repair
             ? (root.gamepads.buttons-problem == ButtonsProblem.newer
                 ? @tr("A newer version of Pinch64 saved this game’s own buttons. To keep using them, cancel and update Pinch64. Otherwise the game will have the buttons for every game here and in the newer version. The file stays in the profile folder under another name. Saves and other games don’t change.")
