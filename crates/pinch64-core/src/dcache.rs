@@ -37,6 +37,19 @@ impl DataLine {
             return Some(false);
         }
         let backing = backing_address(index, self.tag);
+        if let Some(mi) = ram.repeat.as_mut().filter(|mi| mi.repeating()) {
+            // The last doubleword is the one that repeats.
+            let pattern = self.data[8..].try_into().expect("half of a line");
+            return mi
+                .write_repeat(
+                    backing,
+                    pattern,
+                    ram.data,
+                    ram.hidden.as_deref_mut(),
+                    layout,
+                )
+                .then_some(false);
+        }
         if let Some(range) = layout.range(backing, LINE_BYTES) {
             ram.data[range.clone()].copy_from_slice(&self.data);
             crate::hidden_rdram::transfer(ram.hidden.as_deref_mut(), ram.data, range);
@@ -390,6 +403,7 @@ mod tests {
         let mut ram = Rdram {
             data: &mut data,
             hidden: None,
+            repeat: None,
         };
         let layout = RdramMap::Chips {
             selected: [Some(1), Some(0), None, None],
@@ -429,6 +443,7 @@ mod tests {
         let mut ram = Rdram {
             data: &mut data,
             hidden: None,
+            repeat: None,
         };
         let result = cache
             .line(
