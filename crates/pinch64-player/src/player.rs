@@ -1215,6 +1215,10 @@ pub enum Picture {
 /// is guest time, so a slow host cannot reach it early.
 const NO_PICTURE_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
 
+/// Guest time after which a game that ends keeps the point to continue from.
+/// One opened for a moment has nothing to come back to.
+pub const KEEPS_END_TICKS: u64 = 60 * pinch64_host::GUEST_TICKS_PER_SECOND;
+
 impl Output {
     fn picture(&self) -> Picture {
         if self.pictured {
@@ -4540,8 +4544,7 @@ impl Active {
         let time = self.session.machine().observe_cpu().time;
         // The player could end it, so it didn't go wrong.
         self.settled();
-        // A game opened for a moment has nothing to come back to.
-        if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
+        if time.ticks() >= KEEPS_END_TICKS {
             self.keep_end();
         }
     }

@@ -2,7 +2,7 @@
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, state-slot, capture, load, undo-load, undo-save, restart, gamepads, keyboard, controls, setup, paks, cheats,
-    copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background, resume-games, reopen-last,
+    copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background, resume-games, reopen-last, switch-games,
     picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing, picture-resolution,
     quick-save, quick-load, continue-game, next-slot, previous-slot, screenshot,
     mute, quieter, louder, volume }
@@ -57,8 +57,8 @@ export global StateSlotText {
             : @tr("State slot {} of {} · Saved {}", slot, slots, saved);
     }
 }
-// Settings that have their own page in the pause menu.
-export enum SettingsPage { none, picture, speed }
+// Settings that have their own page in the pause menu, and the other games.
+export enum SettingsPage { none, picture, speed, switch }
 
 export struct ProgressView {
     warning: CardWarning,
@@ -109,6 +109,12 @@ export struct RecentGame {
     continues: bool,
 }
 
+// A game to switch to, and its row in the recent games.
+export struct SwitchGame {
+    row: int,
+    game: RecentGame,
+}
+
 // The picture of one recent game. All at once, so that a picture never
 // stands beside the name of another game.
 export struct RecentPicture {
@@ -121,6 +127,10 @@ export struct RecentPicture {
 }
 
 export struct Screen {
+    // Another recent game can take the place of the open one.
+    can-switch: bool,
+    // The open game has run long enough to be continued later.
+    keeps-place: bool,
     home: bool,
     failed: bool,
     save-blocked: bool,

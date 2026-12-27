@@ -52,6 +52,7 @@ mod reopen;
 mod room;
 mod setup;
 mod shot;
+mod switch;
 mod updates;
 mod volume;
 mod window;
@@ -118,6 +119,8 @@ pub struct Desktop {
     speed_readable: bool,
     launch_readable: bool,
     reopen: reopen::Reopen,
+    /// The game to switch to once the open one has ended.
+    next: Option<switch::Next>,
     /// Display settings could be read, so they can be edited.
     display_readable: bool,
     /// The pause menu row whose setting is being saved.
@@ -341,6 +344,7 @@ impl Desktop {
             speed_readable: settings.speed,
             launch_readable: settings.launch,
             reopen,
+            next: None,
             display_readable: settings.display,
             row_saving: None,
             quick: None,
@@ -501,6 +505,14 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
+        ui.on_switch_game(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().switch_to(&ui, row);
+            }
+        });
+        let (state, window) = weak();
         ui.on_look_at_recent(move |row| {
             if let (Some(state), Some(ui), Ok(row)) =
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
@@ -645,6 +657,7 @@ impl Desktop {
 
         desktop.borrow().recents.project();
         ui.set_recent_games(desktop.borrow().recents.model());
+        ui.set_switch_games(desktop.borrow().recents.others_model());
         desktop.borrow_mut().project(ui);
         if let Some(game) = launch.game {
             let (state, window) = weak();
@@ -697,11 +710,12 @@ impl Desktop {
     }
 
     fn project_recent_picture(&mut self, ui: &AppWindow) {
-        let home = self.view.phase == Phase::Home && !self.library.showing();
+        let listed = self.view.phase == Phase::Home && !self.library.showing()
+            || self.progress.page == progress::Page::Switch;
         if self.library.take_added_picture() {
             self.recents.picture_changed();
         }
-        self.recents.project_picture(ui, home);
+        self.recents.project_picture(ui, listed);
     }
 
     #[cfg(test)]
@@ -1004,6 +1018,14 @@ impl Desktop {
             .request_with(action, shown_picture(&self.picture))
     }
 
+    /// End the open game, or ask first if that would lose a save.
+    fn end_game(&mut self) -> bool {
+        self.progress.end(&self.view, |action| {
+            self.player
+                .request_with(action, shown_picture(&self.picture))
+        })
+    }
+
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
         if self.picking
             || self.closing
@@ -1131,10 +1153,8 @@ impl Desktop {
             Intent::Advance => self.player.request(Action::Advance),
             Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
-            Intent::EndGame if stopped => self.progress.end(&self.view, |action| {
-                self.player
-                    .request_with(action, shown_picture(&self.picture))
-            }),
+            Intent::EndGame if stopped => self.end_game(),
+            Intent::SwitchGames if stopped => self.show_switch(),
             Intent::SaveDetails if stopped && self.view.save_failures().next().is_some() => {
                 self.progress.page = progress::Page::SaveDetails;
                 true
@@ -1572,6 +1592,7 @@ impl Desktop {
         if self.keys.context(self.context()) || self.view.pending == Pending::Opening {
             self.publish_keys();
         }
+        self.follow_switch(ui);
         if self.closing {
             self.close(ui);
         }
@@ -1720,6 +1741,8 @@ impl Desktop {
             speed_editable: self.speed_readable && self.row_saving.is_none(),
             resumes: self.player.launch_settings().resume,
             reopens: self.player.launch_settings().reopen,
+            can_switch: self.can_switch(),
+            keeps_place: self.keeps_place(),
             launch_editable: self.launch_readable && self.row_saving.is_none(),
             picture_scope: match view.own_display {
                 Some(true) => PictureScope::ThisGame,

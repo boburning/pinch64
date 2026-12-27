@@ -126,6 +126,22 @@ Feature: Save and load the exact point of a game
         | I end the game              |
         | the game saves its progress |
 
+  Rule: Switch games
+
+    @implemented
+    Scenario: Switch to another recent game and back
+      Given I played two games for more than a minute each
+      When I choose "Switch games…" in the pause menu and then the other game
+      Then the open game ends as "End game" does
+      And the other game plays on from where I left it
+      And I can switch back the same way
+
+    @implemented @edge
+    Scenario: The open game can't end
+      Given the open game's progress can't be written
+      When I choose another game in "Switch games…"
+      Then the open game stays open and the pause menu says why
+
   Rule: Continue where you left off
 
     @implemented
