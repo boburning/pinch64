@@ -3175,7 +3175,7 @@ invalidates of a clean line. Create Dirty Exclusive on another line takes
 the same as a writeback invalidate, dirty victim included. Hit Writeback I
 takes its miss time on a hit and charges nothing for its transfer. Dirty hit
 writebacks share the service of the indexed operation above, which agrees
-with HWI1 and slows only trains longer than it measured. The longer
+with HWI1 and slows only longer or denser trains than it measured. The longer
 uncached read that HWI1 finds after four adjacent dirty lines isn't modeled.
 
 The comparison isolates the CACHE cost. Using the earlier operand for

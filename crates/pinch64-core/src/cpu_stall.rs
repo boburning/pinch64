@@ -310,8 +310,8 @@ pub(crate) const MAX_DATA_LINE_STALL: u32 =
 
 /// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
-/// Fallback dirty victim. CEN64 writes the victim inside the fill's interlock. Like ares, charge it separately
-/// at CEN64's fill magnitude.
+/// Fallback dirty victim. CEN64 writes the victim inside the fill's
+/// interlock. Like ares, charge it separately at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
 /// nemu64-test measures seven clocks for an independent warm LD
 /// followed by Index Load Tag D. One belongs to LD. Alone, Index Load Tag D
@@ -360,7 +360,8 @@ pub(crate) const fn data_write_back_invalidate(dirty: bool) -> u32 {
     }
 }
 
-/// Admission pressure between explicit writebacks of dirty lines. The line is already published. Keep only the amount of
+/// Admission pressure between explicit writebacks of dirty lines, by index
+/// or by hit. The line is already published. Keep only the amount of
 /// service yet to elapse, aging it across other work and idle skips.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct IndexWriteback {
@@ -380,7 +381,11 @@ impl IndexWriteback {
     // adjacent dirty hits cost no more than four spaced ones.
     const OVERLAP: u8 = 26;
     const ISSUE: u8 = 1 + data_write_back_invalidate(true) as u8;
-    const MAX_AT_ISSUE: u8 = Self::OVERLAP + Self::SERVICE - Self::ISSUE;
+    const MAX_AT_ISSUE: u8 = {
+        // Every writeback that posts takes at least this long.
+        assert!(data_write_back(true) >= data_write_back_invalidate(true));
+        Self::OVERLAP + Self::SERVICE - Self::ISSUE
+    };
 
     pub(crate) fn remaining(self, now: u64) -> u8 {
         u64::from(self.clocks).saturating_sub(now - self.at) as u8
