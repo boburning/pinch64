@@ -3106,8 +3106,10 @@ fn desktop_controls_on_the_semantic_backend() {
     // Room for the Controls row without scrolling.
     ui.window().set_size(LogicalSize::new(420., 480.));
     home_controls(&ui);
-    ui.window().set_size(LogicalSize::new(420., 400.));
+    // Room for every row of Gamepads… too, also with Windows's font.
+    ui.window().set_size(LogicalSize::new(420., 560.));
     gamepad_controls(&ui);
+    ui.window().set_size(LogicalSize::new(420., 400.));
     report_preview(&ui);
     assert!(!profile.exists());
     setup_controls(&ui, &profile);
