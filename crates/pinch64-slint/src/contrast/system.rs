@@ -11,6 +11,7 @@ pub struct Watch {
     colors: UISettings,
     enabled: Option<i64>,
     palette: Option<i64>,
+    text: Option<i64>,
 }
 
 impl Drop for Watch {
@@ -20,6 +21,9 @@ impl Drop for Watch {
         }
         if let Some(token) = self.palette {
             let _ = self.colors.RemoveColorValuesChanged(token);
+        }
+        if let Some(token) = self.text {
+            let _ = self.colors.RemoveTextScaleFactorChanged(token);
         }
     }
 }
@@ -43,6 +47,9 @@ fn system_colors(settings: &UISettings) -> windows::core::Result<SystemColors> {
 }
 
 fn apply(ui: &AppWindow, accessibility: &AccessibilitySettings, colors: &UISettings) {
+    if let Ok(scale) = colors.TextScaleFactor() {
+        ui.set_desktop_text(scale as f32);
+    }
     let Ok(high) = accessibility.HighContrast() else {
         return;
     };
@@ -79,11 +86,19 @@ pub fn watch(ui: &AppWindow) -> Option<Watch> {
             Ok(())
         }))
         .ok();
+    let weak = ui.as_weak();
+    let text = colors
+        .TextScaleFactorChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = weak.upgrade_in_event_loop(refresh);
+            Ok(())
+        }))
+        .ok();
     apply(ui, &accessibility, &colors);
     Some(Watch {
         accessibility,
         colors,
         enabled,
         palette,
+        text,
     })
 }

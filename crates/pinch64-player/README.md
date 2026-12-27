@@ -236,6 +236,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `launch.bin` | Whether a game that opens goes on from where it ended last, and whether the last one opens when the player starts. |
 | `launch-<digest>.bin` | Where one game starts when it opens: like every other, where it ended last or from its beginning. `change_game_start` goes to the next choice, or returns the game to the shared one if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `reopen.lock` | Held by the window that may open the last game by itself. It has a byte in it until that has worked (`ReopenMark`). |
+| `text.bin` | How large the player's own text is, in percent of its normal size. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `delete_own_display` deletes it. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |

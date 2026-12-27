@@ -118,6 +118,7 @@ pub struct Desktop {
     keyboard: keyboard::Editor,
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
+    text_size_readable: bool,
     launch_readable: bool,
     reopen: reopen::Reopen,
     /// The game to switch to once the open one has ended.
@@ -353,6 +354,7 @@ impl Desktop {
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
+            text_size_readable: settings.text_size,
             launch_readable: settings.launch,
             reopen,
             next: None,
@@ -398,6 +400,7 @@ impl Desktop {
             && settings.speed
             && settings.display
             && settings.volume
+            && settings.text_size
             && settings.launch
             && settings.layouts
             && window_readable
@@ -1153,6 +1156,11 @@ impl Desktop {
                 let accepted = self.player.change_launch(&self.profile, next);
                 self.save_row(intent, accepted)
             }
+            Intent::TextSize if self.text_size_readable && self.row_saving.is_none() => {
+                let next = self.player.text_size().next();
+                let accepted = self.player.change_text_size(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
             Intent::GameStart if self.row_saving.is_none() => {
                 let accepted = self.player.change_game_start(&self.profile);
                 self.save_row(intent, accepted)
@@ -1830,6 +1838,8 @@ impl Desktop {
             background: speed.background,
             volume: view.volume.level().into(),
             muted: view.volume.muted(),
+            text_size: self.player.text_size().percent().into(),
+            text_size_editable: self.text_size_readable && self.row_saving.is_none(),
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,

@@ -267,6 +267,10 @@ export struct OpenWithView {
 
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
+    // 12px is Slint's own default. The text only ever gets larger.
+    default-font-size: 12px * max(1, root.desktop-text) * max(1, root.screen.text-size / 100);
+    // How much larger than normal the desktop asks for text, up to 2.25.
+    in property <float> desktop-text: 1;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
     // screenshot, fullscreen, the GameShark button, which the app reads
@@ -699,7 +703,7 @@ export component AppWindow inherits Window {
                         text: "Pinch64";
                         color: Theme.text;
                         font-weight: 700;
-                        font-size: 21px;
+                        font-size: clamp(1.2rem, 21px, 30px);
                     }
                     title := Text {
                         horizontal-alignment: Theme.reading;
@@ -1121,7 +1125,7 @@ export component AppWindow inherits Window {
                                         : root.screen.opening ? @tr("Opening game…")
                                         : @tr("Open a game");
                                     color: Theme.text;
-                                    font-size: 25px;
+                                    font-size: clamp(1.2rem, 25px, 30px);
                                     font-weight: 700;
                                     wrap: word-wrap;
                                 }

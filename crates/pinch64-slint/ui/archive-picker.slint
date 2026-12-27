@@ -272,7 +272,7 @@ export component ArchivePicker inherits Rectangle {
                 horizontal-alignment: Theme.reading;
                 text: root.importing ? @tr("Choose the matching game") : @tr("Choose a game from the archive");
                 color: Theme.text;
-                font-size: 21px;
+                font-size: clamp(1.2rem, 21px, 24px);
                 font-weight: 700;
                 wrap: word-wrap;
             }

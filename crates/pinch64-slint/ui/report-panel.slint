@@ -88,7 +88,7 @@ export component ReportPanel inherits FocusScope {
                     text: @tr("Diagnostics report");
                     wrap: word-wrap;
                     font-weight: 700;
-                    font-size: 22px;
+                    font-size: clamp(1.2rem, 22px, 30px);
                     color: Theme.text;
                     accessible-role: text;
                     accessible-label: self.text;

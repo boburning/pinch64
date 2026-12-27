@@ -508,7 +508,7 @@ export component GamepadPanel inherits Rectangle {
                     : root.page == GamepadPage.setup ? @tr("Set up {}", root.controller-name(root.gamepads.setup-name))
                     : @tr("Controller {} controls", root.gamepads.port + 1);
                 color: Theme.text;
-                font-size: 22px;
+                font-size: clamp(1.2rem, 22px, 30px);
                 font-weight: 700;
             }
             if root.overview && root.gamepads.reconnect >= 0 : Explanation {

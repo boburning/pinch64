@@ -21,6 +21,7 @@ pub mod setup;
 mod sound;
 pub mod speed;
 pub mod stick_settings;
+pub mod text_size;
 pub mod toggles;
 pub mod volume;
 pub mod window;

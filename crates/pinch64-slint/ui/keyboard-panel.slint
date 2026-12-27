@@ -80,7 +80,7 @@ export component ControlsPanel inherits FocusScope {
         spacing: 10px;
         GuideText {
             text: @tr("Controls");
-            font-size: 22px;
+            font-size: clamp(1.2rem, 22px, 30px);
             font-weight: 700;
         }
         scroll := ActionList {
@@ -189,7 +189,7 @@ export component KeyboardPanel inherits Rectangle {
             wrap: word-wrap;
             min-width: 0px;
             color: Theme.text;
-            font-size: 20px;
+            font-size: clamp(1.2rem, 20px, 30px);
             font-weight: 700;
             accessible-role: text;
             accessible-label: self.text;
