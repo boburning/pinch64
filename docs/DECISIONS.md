@@ -617,8 +617,9 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
   under the same privacy rules. It does not start the rest of phase B.
 - **Cost measure.** The fifth-against-first clause compared only two games, and cost rose with
   games that needed scripted play. From here cost is judged by phase B's measure: the median cost
-  of the last ten games against the first ten. Choosing cheap games first biases the trend
-  downward, so it is read with the order of choice stated.
+  of the last ten games against the first ten. That ratio measures observed cost, not a learning rate.
+  Choosing games by how cheap they are confounds it, because later games are then harder in
+  themselves. So it is reported with the order and basis of choice and each game's route depth.
 - **No claim for the whole catalogue.** A corpus-wide bring-up run and automatic preparation in
   the player wait until two things are shown on catalogue games: a route that reaches well past
   each game's opening area passes, and a native build shows a real speed gain. The second round's
