@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP: issue, PipeSync, draws,
-//! ordinary 16-bit texture uploads and the SyncFull drain. Command fetch
+//! Incremental guest time to raw MI.DP: issue, PipeSync, draws, ordinary
+//! texture and palette uploads and the SyncFull drain. Command fetch
 //! and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
@@ -58,10 +58,17 @@ const SYNC_DRAIN_TICKS: u64 = 116;
 /// The 8x8 residual gives 27 ticks for each extra 64-byte block that
 /// separate row transfers need. Assume aligned rows and no contention
 /// beyond [`scanout_ticks`].
+///
+/// Only bytes and rows count, not the texel size: cases 398..401 (RGBA32
+/// and CI8 tiles) fit the 16-bit cost within 2%, and v34b and v34d time I8,
+/// CI8, RGBA32 and RGBA16 loads of the same shape alike.
 fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64> {
-    if image >> 19 & 3 != 2 {
-        return None;
-    }
+    let texels_per_word = match image >> 19 & 3 {
+        // A load from a 4-bit image hangs the console in v34. Accu64 #1410
+        // completes 4x4 ones. None of 22 retail games sampled used one.
+        0 => return None,
+        size => 16 >> size,
+    };
     let (sl, tl) = (high >> 12 & 0xfff, high & 0xfff);
     let (sh, th) = (low >> 12 & 0xfff, low & 0xfff);
     // Commands rev. 5947. Block S is integral and the low field is DXT.
@@ -75,7 +82,7 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64>
             (th >> 2).checked_sub(tl >> 2)? + 1,
         )
     };
-    let row_words = width.div_ceil(4);
+    let row_words = width.div_ceil(texels_per_word);
     let words = row_words * rows;
     if words > super::RDP_TMEM_BYTES as u32 / 8 {
         return None;
@@ -85,6 +92,27 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64>
     Some(u64::from(
         32 + 5 * words + 9 * (rows - 1) + 27 * extra_blocks + contention,
     ))
+}
+
+/// LoadTLUT: 77 ticks, then 13/8 for each 16-bit palette entry.
+/// N64Research ac4def44 cases 402 and 403 (eight loads of 16 or 256
+/// entries) and v34d (512 loads) both give 1.62 ticks per entry. Accu64
+/// d5bf30a7 rdp-texture.md #1119 and #1120: a list with one 33-entry load
+/// raises raw MI.DP 158..184 Count after END, which leaves 51..103 ticks
+/// for the fixed cost beside the modeled commands. The midpoint, 77, also
+/// gives the whole lists of cases 402 and 403. Each v34d load, which has
+/// other commands around it, takes about 44 ticks more, most of it the
+/// LoadSync's unmodeled time. Visible scanout added nothing to either case.
+///
+/// Several rows hang the console (#1119) and reversed S loads nothing
+/// (#1120). Leave both, and other image sizes, at their issue time.
+fn palette_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
+    let whole = |word: u32, shift: u32| word >> shift & 0x3ff;
+    if image >> 19 & 3 != 2 || whole(high, 2) != whole(low, 2) {
+        return None;
+    }
+    let entries = whole(low, 14).checked_sub(whole(high, 14))? + 1;
+    (entries <= 256).then(|| u64::from(77 + (entries * 13).div_ceil(8)))
 }
 
 /// Further upload service while the VI scans a picture line: 7/8 tick for
@@ -195,8 +223,13 @@ impl Dpc {
                 }
                 0x3f => color = header,
                 0x3d => image = header[0],
-                0x33 | 0x34 => {
-                    if let Some(cost) = upload_ticks(image, header, scanout) {
+                0x30 | 0x33 | 0x34 => {
+                    let cost = if opcode == 0x30 {
+                        palette_ticks(image, header)
+                    } else {
+                        upload_ticks(image, header, scanout)
+                    };
+                    if let Some(cost) = cost {
                         let start = plan.through;
                         plan.through = plan.through.checked_add(cost)?;
                         super::tmem::plan_window(&mut plan.uploads, start..plan.through)?;
@@ -486,6 +519,123 @@ mod tests {
 
     fn within(tick: u64, [low, high]: [u64; 2]) -> bool {
         (2 * low..=2 * high).contains(&tick)
+    }
+
+    /// The service of one load command after its Set Texture Image, or `None`
+    /// where it takes only its issue time.
+    fn service(image: u64, load: u64) -> Option<u64> {
+        let words = |command: u64| [(command >> 32) as u32, command as u32];
+        let [image, load] = [words(image), words(load)];
+        if load[0] >> 24 == 0x30 {
+            palette_ticks(image[0], load)
+        } else {
+            upload_ticks(image[0], load, false)
+        }
+    }
+
+    const RGBA16: u64 = 0x3d10_0000_0000_0000;
+    const RGBA32: u64 = 0x3d18_0000_0000_0000;
+    const CI8: u64 = 0x3d48_0000_0000_0000;
+    const I8: u64 = 0x3d88_0000_0000_0000;
+
+    const fn tile(width: u64, rows: u64) -> u64 {
+        0x3400_0000_0700_0000 | (width - 1) << 14 | (rows - 1) << 2
+    }
+
+    const fn block(texels: u64) -> u64 {
+        0x3300_0000_0700_0000 | (texels - 1) << 12
+    }
+
+    const fn palette(first: u64, last: u64) -> u64 {
+        0x3000_0000_0700_0000 | first << 46 | last << 14
+    }
+
+    #[test]
+    fn loads_of_every_texel_size_match_the_n64research_cases() {
+        // rdp_timing_005 cases 390..401: RCP clocks of eight LoadSync and
+        // load pairs. Every list has the same other work, so the smallest
+        // LoadBlock (case 394, 841 clocks) stands for it.
+        for (image, load, clocks) in [
+            (RGBA16, tile(8, 8), 2_041),
+            (RGBA16, tile(16, 16), 3_973),
+            (RGBA16, tile(32, 32), 8_725),
+            (RGBA16, tile(64, 32), 15_529),
+            (RGBA32, tile(16, 16), 4_513),
+            (RGBA32, tile(32, 16), 7_993),
+            (CI8, tile(32, 32), 7_597),
+            (CI8, tile(64, 64), 17_017),
+        ] {
+            let console = (clocks - 841) * 3 / 16;
+            let model = service(image, load).unwrap() - service(RGBA16, block(64)).unwrap();
+            assert!(
+                model.abs_diff(console) * 100 <= console * 2,
+                "{load:x}: {model} {console}"
+            );
+        }
+        // v34b and v34d: the same bytes in the same rows take the same time.
+        assert_eq!(service(I8, tile(64, 32)), service(RGBA16, tile(32, 32)));
+        assert_eq!(service(CI8, tile(64, 32)), service(RGBA16, tile(32, 32)));
+        for same in [(CI8, block(2_048)), (RGBA32, block(512))] {
+            assert_eq!(service(same.0, same.1), service(RGBA16, block(1_024)));
+        }
+        // 4-bit images and loads beyond TMEM keep their issue time.
+        assert_eq!(service(0x3d40_0000_0000_0000, tile(32, 32)), None);
+        assert_eq!(service(RGBA32, tile(64, 32)), None);
+        assert_eq!(service(RGBA32, tile(32, 32)), Some(2_871));
+    }
+
+    #[test]
+    fn palette_loads_match_two_console_studies() {
+        // N64Research v34d: 159 and 418 RCP clocks for each LoadSync, Set
+        // Texture Image, SetTile, LoadTLUT and PipeSync. The unmodeled part
+        // of the LoadSync leaves the model short.
+        for (entries, clocks) in [(16, 159), (256, 418)] {
+            let model = 5 * COMMAND_TICKS
+                + PIPE_SYNC_EXTRA
+                + service(RGBA16, palette(0, entries - 1)).unwrap();
+            assert!((40..50).contains(&(clocks * 3 / 2 - model)), "{entries}");
+        }
+        // rdp_timing_005 cases 402 and 403: 673 and 2,749 RCP clocks from END
+        // to the end of eight LoadSync and LoadTLUT pairs and a SyncFull.
+        for (entries, clocks) in [(16, 673), (256, 2_749)] {
+            let load = service(RGBA16, palette(0, entries - 1)).unwrap();
+            let model = 8 * (2 * COMMAND_TICKS + load) + COMMAND_TICKS + SYNC_DRAIN_TICKS;
+            assert!(model.abs_diff(clocks * 3 / 2) <= 10, "{entries}: {model}");
+        }
+        // Accu64 #1119 and #1120: PipeSync, NoOp, Set Texture Image, SetTile,
+        // LoadTLUT of entries 52 to 84 in row 58, SyncFull. Raw MI.DP came
+        // 158..203 and 151..184 Count after END on the two arms.
+        let words = [
+            0x2700_0000_0000_0000,
+            0,
+            RGBA16,
+            0x3500_0000_0100_0000,
+            palette(52, 84) | 58 << 34 | 58 << 2,
+            0x2900_0000_0000_0000,
+        ];
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        assert!(dpc.write(
+            4,
+            48,
+            GuestTime::from_ticks(0),
+            |address, _| Some(words[address as usize / 8].to_be_bytes()),
+            Submitter::Cpu.into(),
+            None
+        ));
+        assert!(within(dpc.next_due().unwrap(), [158, 184]));
+    }
+
+    #[test]
+    fn unusual_palette_loads_keep_their_issue_time() {
+        assert_eq!(service(RGBA16, palette(0, 255)), Some(77 + 416));
+        assert_eq!(service(RGBA16, palette(0, 256)), None);
+        // Reversed S loads nothing, and several rows hang the console.
+        assert_eq!(service(RGBA16, palette(21, 13)), None);
+        assert_eq!(service(RGBA16, palette(0, 15) | 4), None);
+        assert_eq!(service(CI8, palette(0, 15)), None);
     }
 
     #[test]

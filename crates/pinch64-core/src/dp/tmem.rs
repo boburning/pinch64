@@ -38,8 +38,12 @@
 //! before the +96 arm's append. The model sets it at +122.5 Count after
 //! the prefix END. The exact read tick is unqualified.
 //! FREEZE holds or stalls the window ([`super::freeze`]). It ignores
-//! uploads the estimate does not cover (4-bit and 8-bit images, oversized
-//! loads and TLUT loads).
+//! uploads the estimate does not cover (4-bit images and oversized loads).
+//! 8-bit, 32-bit and palette loads use the same delays, extrapolated.
+//! N64Research ac4def44 cases 390..403 count about 16 and 268 RCP clocks for
+//! 16 and 256 palette entries, where the model gives 28 and 288, and only
+//! one clock per doubleword for tile rows under 64 bytes, where the model
+//! counts the whole service.
 //! Loads whose modeled service is 61 ticks or less (a
 //! LoadBlock of 40 bytes or less) get no window.
 

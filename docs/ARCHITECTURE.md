@@ -4226,15 +4226,16 @@ Counter state survives restore and depends only on guest time.
 General memory contention, depth-dependent raster timing and counter accuracy
 during unqualified fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
-**Texture uploads and completion.** On a 16-bit Set Texture Image, LoadBlock
-and LoadTile add guest CPU clocks after their own command time. The CPU
-samples before retirement, the RSP at its shared tick. LoadBlock has one row
+**Texture uploads and completion.** On an 8-, 16- or 32-bit Set Texture Image,
+LoadBlock and LoadTile add guest CPU clocks after their own command time, and
+so does LoadTLUT on a 16-bit one. The CPU samples before retirement, the RSP at
+its shared tick. LoadBlock has one row
 of integral S coordinates. LoadTile uses the integral parts of the S and T
 endpoints. Each span is inclusive. Skip the timing estimate for reversed
-extents, transfers larger than TMEM after row padding, other image sizes and
-TLUTs. Command framing, renderer work and memory effects still apply.
+extents, transfers larger than TMEM after row padding and 4-bit images.
+Command framing, renderer work and memory effects still apply.
 
-For a row of `w` doublewords (four texels per word, rounded up) and `h`
+For a row of `w` doublewords (its texels' bytes, rounded up) and `h`
 rows, use `32 + 5*w*h + 9*(h-1) + 27*extra` ticks. Here `extra` counts the
 additional 64-byte blocks when each row starts a separate transfer,
 `h*ceil(w/8) - ceil(w*h/8)`. This estimates the incremental time to raw
@@ -4268,6 +4269,25 @@ MI.DP over a matched no-load list.
   also accounts for 64-byte blocks. Pinch64 uses a nominal aligned cost.
   Actual address alignment, source stride, page crossings, concurrent
   traffic and format-specific anomalies remain unqualified.
+- The same runs show that only bytes and rows count, not the texel size.
+  RGBA32 and CI8 tiles (cases 398–401) fit the formula within 2%. With 512
+  loads each, [v34b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34b_ntsc_001.txt)
+  and [v34d](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34d_ntsc_001.txt)
+  time 2 KiB as I8, CI8 and RGBA16 tiles, and as CI8, RGBA32 and RGBA16
+  blocks, within 0.1% of each other. A load declared 4-bit stopped the
+  console there, though Accu64 #1410 completes 4×4 ones, so it takes only
+  its issue time.
+
+A LoadTLUT of `n` entries in one row takes `77 + 13*n/8` ticks, rounded up.
+Cases 402 and 403 (16 and 256 entries) and v34d give the slope. [Accu64 #1119
+and #1120](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/rdp-texture.md#forward-and-reversed-s-multi-row-loadtlut)
+raise raw MI.DP 158–184 Count after END for a list with one 33-entry load,
+which leaves 51–103 ticks for the fixed part. Its midpoint also reproduces the
+whole lists of cases 402 and 403. In v34d each load, with a LoadSync before it
+and a PipeSync after it, takes about 44 ticks more than the model. Visible
+scanout does not lengthen these loads. Several rows stop the console and
+reversed S loads nothing (#1119, #1120); both keep their issue time, as do
+images of other sizes and more than 256 entries.
 
 The command time and drain come from [Accu64
 8dd51ed](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
@@ -4284,7 +4304,7 @@ brackets allow 3.71–4.08 ticks per command, so four is the only whole value.
 Pinch64 uses a 58-Count drain. In LBI1 the no-upload LBC1 and LBL1 masks
 refill past 240 bytes at 58–98 Count, as 30 commands at four ticks would;
 LBC1's upload-minus-mask brackets check the upload estimate only. While
-the VI scans a picture line at the write, a 16-bit upload takes 7/8 tick
+the VI scans a picture line at the write, a texture upload takes 7/8 tick
 more for each doubleword past the first 56. Accu64's visible-minus-closed
 DPC_TMEM contrasts for lone loads bound this: LBL1 +190–202 RCP clocks for
 3,200 bytes and +106–118 for 2,048, inside LBC1's +178–206 and +92–138,
@@ -4305,7 +4325,7 @@ further delay SFR1 shows after LoadSync; TMS1's 512-byte arm,
 6–28 Count later than the model; and the much larger shortfall
 of #1408's lists of 16 LoadSyncs.
 
-TMEM_BUSY is set from 150 ticks after a modeled 16-bit upload's service
+TMEM_BUSY is set from 150 ticks after a modeled upload's service
 begins until 89 ticks after it ends. TMS1 (LoadSync, LoadBlock, FullSync)
 raises it 77–109 Count after END and clears it 95–133 Count (128 bytes)
 and 208–241 Count (512 bytes) after END; a NoOp leaves it clear and
