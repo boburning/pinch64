@@ -4522,7 +4522,10 @@ and image read, all taken from the state at the command.
 - They are chosen for N64Research's console times of game triangles in their
   own lists, VI off. Each time below is a difference to a list with No_Ops
   in the triangles' place, whose 2.67 clocks each are added back. The ratios
-  are this model to the console:
+  are these rates to the console, with lines and pixels of the game triangles
+  as the study's emulator logged them. It counts at least one pixel a line,
+  this model takes the width at the middle of the line, so the model itself
+  is a few points lower:
 
   | Triangles | Without the extra | With it |
   | --- | ---: | ---: |
@@ -4531,13 +4534,15 @@ and image read, all taken from the state at the command.
   | One frame, one cycle ([v107](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v107_ntsc_001.txt)): image read | 0.81 | 0.97 |
   | The same frame: depth | 0.76 | 0.96 |
   | The same frame: both | 0.92 | 1.00 |
-  | Strips 1 to 8 pixels wide (v107): image read | 0.66–0.75 | 0.91–0.95 |
-  | The same strips: depth | 0.64–0.74 | 0.83–0.89 |
-  | The same strips: both | 0.83–0.92 | 0.92–0.99 |
+  | Strips 1 to 8 pixels wide (v107): image read | 0.65–0.75 | 0.86–0.95 |
+  | The same strips: depth | 0.64–0.74 | 0.82–0.89 |
+  | The same strips: both | 0.83–0.92 | 0.91–0.99 |
 
+  Single groups of v89 range from 0.67 to 1.42, with failed depth tests at
+  the high end. Those that mostly pass go from 0.90 to 0.95.
   Two cycles with image read alone have only triangles of three lines
   ([v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt)), now 0.89 to 0.98. Opaque triangles in one cycle get no extra
-  and stay at 0.86 in that frame and 0.80 to 0.93 as strips.
+  and stay at 0.86 in that frame and 0.73 to 0.89 as strips.
 - The console also takes a fixed time for each triangle in the strips, but
   adding one makes the smallest game triangles too long. Triangles of one
   mode and height drawn alone
@@ -4548,15 +4553,16 @@ and image read, all taken from the state at the command.
   the console's time at 2 to 16 lines and 0.53 to 0.62 at one line. Upright,
   slanted and pointed ones 4 and 12 pixels wide
   ([v23](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v23_ntsc_002.txt)) take 0.80 to 0.90. Those 24 to 64
-  pixels wide in v22 are at 0.76 to 1.25.
-- Triangles that pass a depth test on top of each other are up to 20% too
+  pixels wide in v22 are at 0.76 to 1.25. With depth alone, v22's triangles up
+  to 8 pixels wide take 0.70 to 0.83 at three lines.
+- Triangles that pass a depth test on top of each other are up to 21% too
   long in the `tri` cases and up to 47% in v23.
 - The same study keeps the
   [triangles of whole graphics tasks](https://github.com/Nekokabu/N64Research/tree/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/rdp_timing/replay_v36)
   with the time from its own tuned model. Against that, the triangles of the
   v87 (VI off), v97 and v103 logs take 0.94, 0.98 and 0.89, and took 0.90,
   0.94 and 0.81 without the extra. The first two logs are one game, the
-  third mostly another.
+  third mostly parts of two lists of another, repeated.
 - Accu64 [#1131](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#repeated-opaque-triangles)
   and [#1132](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#framebuffer-reads-and-z-traffic)
   are a second source of blended depth triangles. The model gives 20%
@@ -4573,18 +4579,18 @@ and image read, all taken from the state at the command.
   of Accu64's
   [zero-width edges](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#zero-width-edge-service-by-height).
 
-Without the pixels, the model cannot tell which depth tests fail and
-charges each as a pass. Of the modeled time, the cases that fail all of
-them mostly take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles
-at 16 bits. Small blended triangles that fail are charged 4 to 31% too much
-at 3 to 8 lines (v22, v24). Scenes with much hidden overdraw are charged too
-much.
-Compare-only and update-only depth are charged as both, which is up to 3%
-and 10 to 14% too much for small triangles (v24), and 4- and 8-bit color
-images as 16-bit. Lines outside the scissor, or whose edges cross by a
-quarter pixel or more, are charged nothing, which was not measured. In fill cycle, triangles and
-texture rectangles still take only issue time. Active VI and other RDRAM
-traffic, which slow the console further, are not included.
+Without the pixels, the model cannot tell which depth tests fail and charges
+each as a pass. Of the modeled time, the cases that fail all of them mostly
+take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles at 16 bits. Small
+blended triangles that fail are charged 4 to 31% too much at 3 to 8 lines
+(v22, v24). Scenes with much hidden overdraw are charged too much.
+Compare-only and update-only depth are charged as both. That is up to 3% and
+10 to 14% too much for small triangles in v24, and 7% for passing
+compare-only triangles in v89. 4- and 8-bit color images are charged as
+16-bit. Lines outside the scissor, or whose edges cross by a quarter pixel
+or more, are charged nothing, which was not measured. In fill cycle,
+triangles and texture rectangles still take only issue time. Active VI and
+other RDRAM traffic, which slow the console further, are not included.
 
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the

@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn triangle_strips_match_the_console() {
+    fn triangle_strips_are_near_the_console() {
         // N64Research task_timing v107, one-cycle, VI off: RCP clocks for
         // strips of 30 and 8 lines, 1 and 8 pixels wide. They were measured
         // against No_Ops in the strips' place, so the 20 or 22 No_Ops of
@@ -339,7 +339,13 @@ mod tests {
             within(ticks, clocks * 3 / 2, 18);
             assert!(ticks < clocks * 3 / 2);
         }
-        // v22: the same in one cycle, one line high.
+        // v22: three lines high and 8 wide, with only image read or depth.
+        for (other, clocks, percent) in [(0x40, 190, 3), (0x30, 255, 23)] {
+            let modes = [two_cycle[0], other];
+            let ticks = extra_ticks(&upright(3, 8, 0), RGBA16, modes, SCREEN);
+            within(ticks, clocks * 3 / 2, percent);
+        }
+        // v22: blended with depth in one cycle, one line high.
         let flat = extra_ticks(&upright(1, 4, 0), RGBA16, [OPAQUE[0], 0x70], SCREEN);
         within(flat, 134 * 3 / 2, 45);
         assert!(flat < 134 * 3 / 2);
