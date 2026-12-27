@@ -1214,6 +1214,21 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         ..Default::default()
     });
     inside(ui, "Close");
+    // A paused game's page names an unusable controller too.
+    let page = ui.get_gamepads();
+    ui.set_gamepads(GamepadView {
+        focus_row: -1,
+        unknown: ["Plain adapter".into()].into(),
+        ..page.clone()
+    });
+    settle();
+    let unusable = "Plain adapter is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, unusable)
+            .next()
+            .is_some()
+    );
+    ui.set_gamepads(page);
     settle();
     route(vec![TogglePause]);
     assert!(!ui.get_gamepads().showing);
