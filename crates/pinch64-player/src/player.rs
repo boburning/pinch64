@@ -30,7 +30,7 @@ use pinch64_host::{
     pak_directory,
 };
 use pinch64_room::Code as RoomCode;
-use pinch64_sdl::display::Settings as DisplaySettings;
+use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as DisplaySettings};
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
 use pinch64_sdl::setup::Setup;
@@ -518,9 +518,11 @@ pub struct Observation {
     /// game opens, and that decides the size of its frames. It uses none of
     /// the others.
     pub display: DisplaySettings,
-    /// Whether the open game has display settings of its own. None without a
+    /// Whether the open game uses display settings of its own. None without a
     /// game, or if its file can't be used, so it has the shared ones.
     pub own_display: Option<bool>,
+    /// The open game uses the shared display settings and keeps its own.
+    pub own_display_kept: bool,
     /// Why the game's own display settings can't be used. No display setting
     /// can change then, until [`Player::repair_own_display`].
     pub display_problem: Option<Unusable>,
@@ -2782,7 +2784,7 @@ impl Player {
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::Launch { next, .. } => self.launch_settings = next,
                         Change::Display { next, .. } => self.display = next,
-                        Change::GameDisplay { next, .. } => output.game_display.own = next,
+                        Change::GameDisplay { next, .. } => output.game_display.saved = Some(next),
                         Change::RepairPorts { .. } => {
                             output.game_ports = Some(GamePorts::default());
                             output.game_ports_problem = None;
@@ -2864,7 +2866,8 @@ impl Player {
                     own_display: output
                         .game_display
                         .readable
-                        .then_some(output.game_display.own.is_some()),
+                        .then_some(output.game_display.uses_own()),
+                    own_display_kept: output.game_display.saved.is_some_and(|game| !game.in_use),
                     display_problem: output.game_display.problem,
                     double_refused: output.double_refused,
                     own_buttons: output
@@ -3908,16 +3911,16 @@ pub(crate) struct GameDisplay {
     pub(crate) readable: bool,
     /// Why its file can't be used.
     pub(crate) problem: Option<Unusable>,
-    pub(crate) own: Option<DisplaySettings>,
+    pub(crate) saved: Option<GameDisplaySettings>,
 }
 
 impl GameDisplay {
     fn load(profile: &Path, digest: [u8; 32]) -> Self {
         match DisplaySettings::load_game(profile, digest) {
-            Ok(own) => Self {
+            Ok(saved) => Self {
                 readable: true,
                 problem: None,
-                own,
+                saved,
             },
             Err(error) => {
                 report_error!("read the game's display settings: {error}");
@@ -3929,9 +3932,15 @@ impl GameDisplay {
         }
     }
 
-    /// The game's own settings, or else the shared ones.
+    pub(crate) fn uses_own(self) -> bool {
+        self.saved.is_some_and(|game| game.in_use)
+    }
+
+    /// The game's own settings if it uses them, or else the shared ones.
     pub(crate) fn in_use(self, shared: DisplaySettings) -> DisplaySettings {
-        self.own.unwrap_or(shared)
+        self.saved
+            .filter(|game| game.in_use)
+            .map_or(shared, |game| game.settings)
     }
 }
 

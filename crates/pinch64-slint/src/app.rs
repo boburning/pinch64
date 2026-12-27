@@ -1723,6 +1723,7 @@ impl Desktop {
             launch_editable: self.launch_readable && self.row_saving.is_none(),
             picture_scope: match view.own_display {
                 Some(true) => PictureScope::ThisGame,
+                Some(false) if view.own_display_kept => PictureScope::OwnKept,
                 Some(false) => PictureScope::EveryGame,
                 None => match view.display_problem {
                     Some(Unusable::Damaged) => PictureScope::Damaged,
@@ -1883,6 +1884,7 @@ fn picture_rows_follow_the_file_in_use() {
     for (own, readable, scope, editable) in [
         (Some(true), true, PictureScope::ThisGame, true),
         (Some(false), true, PictureScope::EveryGame, true),
+        (Some(false), true, PictureScope::OwnKept, true),
         // A change meant for the game must not reach every other one.
         (None, true, PictureScope::Damaged, false),
         (None, true, PictureScope::Newer, false),
@@ -1895,6 +1897,7 @@ fn picture_rows_follow_the_file_in_use() {
         let desktop = &mut *app.borrow_mut();
         desktop.display_readable = readable;
         desktop.view.own_display = own;
+        desktop.view.own_display_kept = scope == PictureScope::OwnKept;
         desktop.view.display_problem = match scope {
             PictureScope::Damaged => Some(Unusable::Damaged),
             PictureScope::Newer => Some(Unusable::Newer),
