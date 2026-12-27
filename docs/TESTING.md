@@ -4576,7 +4576,7 @@ target/release/pinch64 cartridge run \
 - the Vulkan device and both RDRAM modes named in the rendered logs
 - every nemu64-test entry equal to `baseline.json`, with no skips
 - nonzero `native_retired` in the native CPU walk
-- the RSP block run exits 0, its output says `Failed 0 of 4637 tests`, and its
+- the RSP block run exits 0, its output says `Failed 0 of 4742 tests`, and its
   `rsp_blocks` has nonzero `compiled` and `segment_calls`
 
 Anything missing leaves its row open.
