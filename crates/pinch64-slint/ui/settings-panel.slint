@@ -39,6 +39,10 @@ export component SettingsPanel inherits Rectangle {
     callback request(Intent);
     // A long message in large text would leave no room for the list and Back.
     private property <bool> roomy: self.height >= 20rem;
+    private property <string> problem: root.screen.status;
+    changed problem => {
+        if (!root.roomy && root.problem != "") { scroll.content-y = 0px; }
+    }
 
     background: Theme.surface;
     border-color: Theme.divider;
@@ -58,12 +62,13 @@ export component SettingsPanel inherits Rectangle {
             font-size: 22px;
         }
         // In view wherever the list is.
-        if root.roomy && root.screen.status != "" : Problem {
-            text: root.screen.status;
+        if root.roomy && root.problem != "" : Problem {
+            text: root.problem;
         }
         scroll := ActionList {
             vertical-stretch: 1;
-            follow: true;
+            // A message in the list comes first.
+            follow: root.roomy || root.problem == "" ? rows.preferred-height : 0px;
             content-height: rows.preferred-height;
             rows := VerticalLayout {
                 width: scroll.visible-width;
@@ -71,8 +76,8 @@ export component SettingsPanel inherits Rectangle {
                 padding-right: 18px;
                 spacing: 8px;
                 alignment: start;
-                if !root.roomy && root.screen.status != "" : Problem {
-                    text: root.screen.status;
+                if !root.roomy && root.problem != "" : Problem {
+                    text: root.problem;
                     init => { scroll.content-y = 0px; }
                 }
                 if root.warning != "" : Problem {

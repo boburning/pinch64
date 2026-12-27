@@ -13,15 +13,16 @@ export struct ActionViewport {
     scrollable: bool,
     top: length,
     height: length,
-    // Keep the focused row in view when the list moves or shrinks.
-    follow: bool,
+    // Unless 0, the focused row comes into view when this changes, such as
+    // with the height of the rows, and when the list moves or shrinks.
+    follow: length,
 }
 
 // A button can sit inside another layout. Use window coordinates for
 // its position so rows and nested controls can share the same list.
 export component ActionList inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
-    in property <bool> follow;
+    in property <length> follow;
     out property <ActionViewport> bounds: {
         scrollable: true,
         top: root.absolute-position.y,

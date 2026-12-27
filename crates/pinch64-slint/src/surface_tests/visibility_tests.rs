@@ -3005,7 +3005,9 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
         slow_speed: 50,
         ..Default::default()
     };
-    let problem = ui.global::<crate::PlayerMessages>().get_volume_not_saved();
+    let messages = ui.global::<crate::PlayerMessages>();
+    let volume = messages.get_volume_not_saved();
+    let picture = messages.get_display_not_saved();
     ui.show().unwrap();
     for (text, width, height) in [
         (0., 1060., 690.),
@@ -3029,32 +3031,50 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
                 keystroke(&ui, Key::DownArrow);
                 draw(&ui);
             }
-            ui.set_screen(Screen {
-                status: problem.clone(),
-                ..home.clone()
-            });
-            draw(&ui);
-            draw(&ui);
             let case = format!("{text}px in {width}x{height}, row {steps}");
-            let back = button(&ui, "Back");
-            assert!(
-                back.absolute_position().y + back.size().height <= height - 12.,
-                "Back is cut off with {case}"
-            );
-            let message = ElementHandle::find_by_accessible_label(&ui, &problem)
-                .next()
-                .unwrap_or_else(|| panic!("no message with {case}"));
-            assert!(
-                message.absolute_position().y + 20. < back.absolute_position().y,
-                "the message is out of view with {case}"
-            );
-            // A row in view acts at once. In large text the message takes the
-            // list, and the first press shows the row again.
-            requests.take();
-            keystroke(&ui, Key::Space);
-            if text == 0. {
+            // A second problem can follow without a pause between them.
+            for problem in [&volume, &picture] {
+                ui.set_screen(Screen {
+                    status: problem.clone(),
+                    ..home.clone()
+                });
+                draw(&ui);
+                draw(&ui);
+                let back = button(&ui, "Back");
+                assert!(
+                    back.absolute_position().y + back.size().height <= height - 12.,
+                    "Back is cut off with {case}"
+                );
+                let message = ElementHandle::find_by_accessible_label(&ui, problem)
+                    .next()
+                    .unwrap_or_else(|| panic!("no message with {case}"));
+                let title = ElementHandle::find_by_accessible_label(&ui, "Settings")
+                    .next()
+                    .unwrap();
+                let top = message.absolute_position().y;
+                assert!(
+                    top >= title.absolute_position().y + title.size().height
+                        && top + 20. < back.absolute_position().y,
+                    "the message is out of view with {case}"
+                );
+                // A row in view acts at once. In large text the message takes
+                // the list, and the first press shows the row again.
+                requests.take();
+                keystroke(&ui, Key::Space);
+                if requests.borrow().is_empty() {
+                    assert_ne!(text, 0., "{case}");
+                    draw(&ui);
+                    keystroke(&ui, Key::Space);
+                }
                 assert_eq!(requests.borrow().len(), 1, "{case}");
             }
+            // Without the message, the row that was used is still in view.
+            ui.set_screen(home.clone());
+            draw(&ui);
+            draw(&ui);
+            requests.take();
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.borrow().len(), 1, "after a problem, {case}");
         }
     }
 }

@@ -11,7 +11,7 @@ export component MenuButton inherits WrappedButton {
     init => { if (preferred && self.enabled) { self.focus(); } }
     changed enabled => { if (preferred && self.enabled) { self.focus(); } }
     changed viewport => {
-        if (self.viewport.follow && self.has-focus) {
+        if (self.viewport.follow != 0px && self.has-focus) {
             self.reveal(self.absolute-position.y, self.height);
         }
     }

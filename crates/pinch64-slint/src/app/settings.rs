@@ -182,3 +182,20 @@ fn the_settings_for_every_game_change_on_home() {
     app.borrow_mut().closing = true;
     super::Desktop::finish(app).unwrap();
 }
+
+#[test]
+fn a_stopped_session_closes_the_page() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut player, _) = pinch64_player::Player::connect(folder.path(), || {}).unwrap();
+    let mut view = player.observe(false);
+    player.finish().unwrap();
+    let mut settings = Settings::default();
+    settings.open();
+    view.pending = Pending::SavingSettings;
+    settings.reconcile(&view, false);
+    assert!(settings.showing());
+    view.pending = Pending::None;
+    view.problem = Problem::Worker;
+    settings.reconcile(&view, false);
+    assert!(!settings.showing());
+}
