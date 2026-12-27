@@ -47,7 +47,7 @@ To build a reproducible archive with notices and a manifest, use
 [tools/package](../../tools/package/README.md).
 
 A core from a release shows its version and the start of its commit, such as
-`0.1.0 0123456789ab`, in RetroArch's window title and menu. The release page
+`0.1.0 0123456789ab`, in RetroArch's window title. The release page
 names the same commit. Include both in a problem report. A core you built with
 Cargo shows only the version.
 
