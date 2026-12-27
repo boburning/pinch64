@@ -3022,7 +3022,8 @@ fn the_keyboard_reaches_every_setting_on_home() {
         speed_editable: true,
         launch_editable: true,
         display_editable: true,
-        // A choice for one game still has no row.
+        // A choice for one game has no row here, and its problem no note.
+        game_start: GameStart::Damaged,
         game_start_editable: true,
         volume: 100,
         slow_speed: 50,
@@ -3041,6 +3042,11 @@ fn the_keyboard_reaches_every_setting_on_home() {
         draw(&ui);
         draw(&ui);
         assert!(find("Open game").is_none());
+        let own = ElementHandle::find_by_element_type_name(&ui, "Text").find(|text| {
+            let label = text.accessible_label();
+            label.is_some_and(|label| label.contains("it opens like every game"))
+        });
+        assert!(own.is_none());
         requests.take();
         // From the first row to Back, with the arrow key.
         for intent in [
