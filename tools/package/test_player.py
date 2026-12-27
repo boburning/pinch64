@@ -421,6 +421,60 @@ class Rebuild(TemporaryFiles):
             self.assertEqual(export.call_count, 2)
 
 
+    def test_metadata_mismatch_names_fields_without_accepting_or_leaking_values(self):
+        repo = self.root / "repo"
+        self.write(repo / libretro.SUBMODULE / ".git")
+        work = self.root / "out"
+
+        def build(source, where, commit, renderer, epoch, offline, pgo):
+            second = where.name == "verify"
+            self.write(where / "unpacked" / player.PLAYER, b"same")
+            self.write(where / "unpacked/MANIFEST.json", json.dumps({
+                "profile_guided": {"profile_text_sha256": "private-value-b" if second else "private-value-a"},
+                "files": {"SBOM.cdx.json": {"sha256": "another-value-b" if second else "another-value-a"}},
+            }).encode())
+            self.write(where / "unpacked/SBOM.cdx.json", json.dumps({
+                "components": [{"version": 2 if second else 1}],
+            }).encode())
+            return self.write(where / "package", where.name.encode()), {}
+
+        output = io.StringIO()
+        with patch.object(player, "run", side_effect=[COMMIT, RENDERER, str(EPOCH)]), \
+                patch.object(player, "export"), patch.object(player, "build", build), \
+                contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(player.Failure, "archive mismatch: MANIFEST.json"):
+                player.candidate(repo, "HEAD", work, False, True, pgo=True)
+        recorded = output.getvalue()
+        self.assertIn('MANIFEST.json: differing field "/profile_guided/profile_text_sha256"', recorded)
+        self.assertIn('MANIFEST.json: differing field "/files/SBOM.cdx.json/sha256"', recorded)
+        self.assertIn('SBOM.cdx.json: differing field "/components/0/version"', recorded)
+        self.assertNotIn("private-value", recorded)
+        self.assertNotIn("another-value", recorded)
+        self.assertNotIn("verified:", recorded)
+
+    def test_metadata_diagnostic_is_bounded_and_does_not_hide_invalid_or_equal_json(self):
+        first, second = self.root / "first", self.root / "second"
+        for name, a, b in (
+            ("MANIFEST.json", b'{"a": 1}', b'{"a":1}'),
+            ("SBOM.cdx.json", b'{"a": 1}', b'invalid'),
+        ):
+            self.write(first / name, a)
+            self.write(second / name, b)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            player.report_metadata_differences(first, second, player.inventory(first), player.inventory(second))
+        self.assertIn("MANIFEST.json: parsed values match; bytes or file metadata differ", output.getvalue())
+        self.assertIn("SBOM.cdx.json: could not compare structured metadata", output.getvalue())
+        self.assertEqual(list(player.differing_json_fields({"a/b~": None}, {"a/b~": False})), ["/a~1b~0"])
+        self.write(first / "MANIFEST.json", json.dumps(dict.fromkeys(map(str, range(25)), 1)).encode())
+        self.write(second / "MANIFEST.json", json.dumps(dict.fromkeys(map(str, range(25)), 2)).encode())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            player.report_metadata_differences(first, second, player.inventory(first), player.inventory(second))
+        self.assertEqual(output.getvalue().count("MANIFEST.json: differing field"), 20)
+        self.assertIn("MANIFEST.json: additional differing fields omitted", output.getvalue())
+
+
 class ProfileGuided(TemporaryFiles):
     """Training builds one feature graph and runs only generated public images."""
 
