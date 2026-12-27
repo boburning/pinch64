@@ -212,7 +212,7 @@ impl Vi {
         // N64Research ac4def44, NTSC: v45 and task_timing v88 at 320 16-bit
         // pixels, v15 and v45 at 640. The line between them is assumed.
         // Anti-aliasing reads the lines around each one too.
-        let bytes = (width * (self.x_scale & 0xfff) >> 10) << (self.control & 1) << 1;
+        let bytes = ((width * (self.x_scale & 0xfff)) >> 10) << (self.control & 1) << 1;
         let wide = (bytes.saturating_sub(640) / 40).min(16);
         let share = match self.control >> 8 & 3 {
             0 | 1 => 8 + wide,
