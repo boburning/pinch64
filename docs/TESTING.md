@@ -5993,6 +5993,23 @@ itself, and damaged headers are resealed so that their checksums are right. Repe
 measurements. Android document providers and real libretro frontends qualify delivery
 and progress ownership in their existing M4-05/M4-06 scopes.
 
+## X11 connections
+
+Use a private Xvfb server for the two ignored Slint tests. One owns the drop
+selection and the other blanks and wakes the screen. Set `PINCH64_TEST_XVFB=1`
+only for the test process on that private display. On Ubuntu 24.04 run the
+[Linux player checks](../.github/workflows/player.yml) with `-nolisten unix`
+to leave only the abstract socket. Repeat without that option to allow a
+filesystem socket. Keep TCP disabled and unset `WAYLAND_DISPLAY` and
+`WAYLAND_SOCKET` for both. When changing runner images, check which sockets
+the system libxcb supports.
+
+In the running player, check the [drop replies](#compressed-cartridge-qualification)
+on each display that opens Home. With the X saver set to a short timeout,
+verify that it activates at idle, stays off during play and activates again on
+pause. A window and guest pixels alone cannot prove either extra connection
+works. Xvfb cannot establish physical monitor wake or controller behavior.
+
 ## Product boundary qualification
 
 Apply these checks to the affected path in the existing package. Use authored
