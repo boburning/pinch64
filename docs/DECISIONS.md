@@ -600,7 +600,7 @@ clocks, and A4 rests on those.
 
 Phase A has not passed. A4's median was met, at about 7.5 agent session hours against a limit of
 12. The fifth game cost more than the first, so A4's second clause missed a second time. A2 passed
-on four of five new games, one of them with no decompilation. The fifth passed only on a route
+on four of five new games, one of them with no decompilation. The remaining game passed only on a route
 whose marks were changed after a base-runtime run, which the guide does not allow, so it is not
 counted. A1's shares were met on all five games, and its absent-starts clause was shown on two of
 the three keyed games. A3 had one qualifying span where its gate needs two games, and that span is
@@ -617,10 +617,8 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
   under the same privacy rules. It does not start the rest of phase B.
 - **Cost measure.** The fifth-against-first clause compared only two games, and cost rose with
   games that needed scripted play. From here cost is judged by phase B's measure: the median cost
-  of the last ten games against the first ten, counted from the second round's first game. No
-  trend is claimed before twenty games. Choosing cheap games first biases the trend downward, so
-  it is read with the order of choice stated. Phase B's rule still applies: if cost per game does
-  not fall, improve the guide and tools before adding games.
+  of the last ten games against the first ten. Choosing cheap games first biases the trend
+  downward, so it is read with the order of choice stated.
 - **No claim for the whole catalogue.** A corpus-wide bring-up run and automatic preparation in
   the player wait until two things are shown on catalogue games: a route that reaches well past
   each game's opening area passes, and a native build shows a real speed gain. The second round's
@@ -630,7 +628,10 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
 - **The third keyed game's key clause stays partly scored.** Its key gave addresses for only about
   a third of the map's starts, because the decompilation was not built. None of those was absent.
   The clause is not shown for the rest of that map, so it is recorded as partly scored and not as
-  passed. The owner decided the scope with that known.
+  passed. The decompilation is not built to complete it.
+
+Working reading, not part of the owner's decision: the count starts at the second round's first
+game, so no trend is claimed before twenty games.
 
 Nothing else is authorized. The [December 26 authorizations](#december-26-committed-direction)
 stand, and anything a player runs still waits for the base runtime's gate and the owner's D23 and
