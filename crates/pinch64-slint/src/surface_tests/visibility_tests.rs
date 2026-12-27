@@ -1928,6 +1928,7 @@ fn repeated_setting_changes_stay_on_their_row() {
         can_resume: true,
         speed_editable: true,
         display_editable: true,
+        picture_scope: crate::PictureScope::ThisGame,
         ..Default::default()
     };
     ui.set_screen(paused.clone());
@@ -1967,6 +1968,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             Page::Picture,
             &[
                 Intent::PictureScope,
+                Intent::PictureDelete,
                 Intent::PictureSize,
                 Intent::PictureCrop,
                 Intent::PictureScaling,
@@ -2008,6 +2010,10 @@ fn repeated_setting_changes_stay_on_their_row() {
         keystroke(&ui, Key::Space);
         assert_eq!(requests.take(), [opener]);
     }
+    let paused = Screen {
+        picture_scope: crate::PictureScope::EveryGame,
+        ..paused
+    };
     show(Page::Picture, Intent::PictureScope);
     // The rows say each choice.
     use crate::{PictureScope as Scope, PictureSize as Size, TelevisionLines as Lines};
@@ -2092,6 +2098,37 @@ fn repeated_setting_changes_stay_on_their_row() {
                     assert!(text.is_some(), "{why}");
                 }
             }
+        }
+    }
+    // Only a game with its own has something to delete. A canceled question
+    // returns the focus to the row.
+    for (picture_scope, offered) in [
+        (Scope::ThisGame, true),
+        (Scope::EveryGame, false),
+        (Scope::OwnKept, true),
+        (Scope::Damaged, false),
+        (Scope::Unreadable, false),
+    ] {
+        ui.set_screen(Screen {
+            picture_scope,
+            ..paused.clone()
+        });
+        show(Page::None, Intent::Picture);
+        show(Page::Picture, Intent::PictureDelete);
+        let row = ElementHandle::find_by_accessible_label(
+            &ui,
+            "Delete this game’s own picture settings…",
+        )
+        .next();
+        assert_eq!(row.is_some(), offered);
+        if let Some(row) = row {
+            let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                .next()
+                .unwrap();
+            let y = row.absolute_position().y - list.absolute_position().y;
+            assert!(y >= -1. && y + row.size().height <= list.size().height + 1.);
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [Intent::PictureDelete]);
         }
     }
     use crate::GameResolution as Resolution;

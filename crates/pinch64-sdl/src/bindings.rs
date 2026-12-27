@@ -116,16 +116,27 @@ impl SettingsFile<'_> {
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     fs::rename(&path, kept)?;
-                    #[cfg(unix)]
-                    File::open(profile)
-                        .and_then(|folder| folder.sync_all())
-                        .map_err(WriteStateError::DirectorySync)?;
-                    return Ok(());
+                    return sync_folder(profile);
                 }
                 Err(error) => return Err(error.into()),
             }
         }
         Err(io::Error::from(io::ErrorKind::AlreadyExists).into())
+    }
+
+    /// Delete this file, so that there is none.
+    pub fn delete(
+        &self,
+        profile: &Path,
+        still_current: impl FnOnce() -> io::Result<bool>,
+    ) -> Result<(), WriteStateError> {
+        let path = self.path(profile)?;
+        let _guard = self.lock(&path)?;
+        if !still_current()? {
+            return Err(self.changed().into());
+        }
+        fs::remove_file(path)?;
+        sync_folder(profile)
     }
 
     /// Save a payload, unless the file has it already.
@@ -226,6 +237,17 @@ impl SettingsFile<'_> {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Make a changed or deleted name in the profile last. Windows has no such
+/// call for a folder.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn sync_folder(profile: &Path) -> Result<(), WriteStateError> {
+    #[cfg(unix)]
+    File::open(profile)
+        .and_then(|folder| folder.sync_all())
+        .map_err(WriteStateError::DirectorySync)?;
+    Ok(())
 }
 
 pub(crate) fn valid_row(row: &[u8], supported: impl Fn(u8) -> bool) -> bool {
@@ -344,5 +366,37 @@ mod tests {
         assert_eq!(Settings::unusable_game(profile, digest), Unusable::Unread);
         assert!(repair(Unusable::Unread).is_err());
         assert!(path.is_dir());
+    }
+
+    #[test]
+    fn deleting_takes_only_the_record_the_player_saw() {
+        let TestProfile(profile) = &TestProfile::new();
+        let [digest, other] = [[0xaf; 32], [0xb0; 32]];
+        let own = GameSettings {
+            in_use: false,
+            settings: Settings::default().next_crop(),
+        };
+        assert!(Settings::delete_game(profile, digest, own).is_err());
+        for game in [digest, other] {
+            Settings::save_game(own, profile, game, None).unwrap();
+        }
+        // Another player on this profile changed it, or is writing.
+        let seen = GameSettings {
+            in_use: true,
+            ..own
+        };
+        assert!(Settings::delete_game(profile, digest, seen).is_err());
+        let path = profile.join(game_name("display", digest));
+        let lock = File::open(path.with_extension("lock")).unwrap();
+        let held = SaveLock::acquire(lock).unwrap();
+        assert!(Settings::delete_game(profile, digest, own).is_err());
+        assert_eq!(Settings::load_game(profile, digest).unwrap(), Some(own));
+        drop(held);
+
+        Settings::delete_game(profile, digest, own).unwrap();
+        assert!(!path.exists());
+        assert_eq!(Settings::load_game(profile, digest).unwrap(), None);
+        assert_eq!(Settings::load_game(profile, other).unwrap(), Some(own));
+        assert!(Settings::delete_game(profile, digest, own).is_err());
     }
 }

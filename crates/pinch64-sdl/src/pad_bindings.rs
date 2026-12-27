@@ -124,6 +124,12 @@ impl GameBindings {
             Ok(Self::load(profile, digest)? == previous)
         })
     }
+
+    /// Delete the game's record if it is still this one, so that it has none.
+    pub fn delete(self, profile: &Path, digest: [u8; 32]) -> Result<(), WriteStateError> {
+        game_file(&game_name("gamepads", digest))
+            .delete(profile, || Ok(Self::load(profile, digest)? == Some(self)))
+    }
 }
 
 impl GameBindings {
@@ -245,6 +251,10 @@ mod tests {
         assert!(shared.save(profile, game, None).is_err());
         shared.save(profile, game, Some(own)).unwrap();
         assert_eq!(GameBindings::load(profile, game).unwrap(), Some(shared));
+        assert!(own.delete(profile, game).is_err());
+        assert_eq!(GameBindings::load(profile, game).unwrap(), Some(shared));
+        shared.delete(profile, game).unwrap();
+        assert!(!path.exists() && shared.delete(profile, game).is_err());
 
         // Another version or game, unknown values and other lengths are kept.
         let mut wrong = Vec::new();

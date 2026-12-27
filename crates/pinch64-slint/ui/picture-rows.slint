@@ -27,7 +27,7 @@ export component PictureRows inherits VerticalLayout {
     in property <bool> resolution: true;
     // An open game can have its own settings.
     in property <bool> scoped: true;
-    // The game's own settings can be repaired from here.
+    // The game's own settings can be repaired or deleted from here.
     in property <bool> repairs: true;
     in property <ActionViewport> viewport;
     callback reveal(length, length);
@@ -67,6 +67,15 @@ export component PictureRows inherits VerticalLayout {
         min-width: 0px;
         accessible-role: text;
         accessible-label: self.text;
+    }
+    if root.scoped && root.repairs && (root.screen.picture-scope == PictureScope.this-game
+        || root.screen.picture-scope == PictureScope.own-kept) : MenuButton {
+        caption: @tr("Delete this game’s own picture settings…");
+        enabled: root.enabled;
+        preferred: root.preferred == Intent.picture-delete;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.picture-delete); }
     }
     MenuButton {
         caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")

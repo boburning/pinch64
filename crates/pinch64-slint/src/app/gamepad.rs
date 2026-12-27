@@ -35,6 +35,7 @@ struct Observed {
     presence: [Presence; PORTS],
     pause: bool,
     own_buttons: Option<bool>,
+    own_buttons_kept: bool,
     buttons_problem: Option<Unusable>,
 }
 
@@ -52,8 +53,14 @@ impl Observed {
                 presence: view.presence,
                 pause: view.pause_on_disconnect,
                 own_buttons: view.own_buttons,
+                own_buttons_kept: view.own_buttons_kept,
                 buttons_problem: view.buttons_problem,
             })
+    }
+
+    /// Whether the open game has buttons of its own, in use or kept.
+    fn has_own_buttons(self) -> bool {
+        self.own_buttons == Some(true) || self.own_buttons_kept
     }
 }
 
@@ -308,7 +315,8 @@ impl Editor {
                             Status::ShortcutSaved
                             | Status::OwnButtons
                             | Status::SharedButtons
-                            | Status::Repaired => {}
+                            | Status::Repaired
+                            | Status::DeletedOwn => {}
                             // This says nothing about the shared buttons.
                             _ if view.own_buttons == Some(true) => {}
                             _ => self.view.pad_warning = false,
@@ -317,11 +325,12 @@ impl Editor {
                     // Hotplug can retire a control during the save. Stay
                     // at Assignments in that case, but still report errors.
                     let changed = self.view.page == Page::Assignments;
-                    // These change in place. A repair can't be tried again
-                    // once the file has its other name.
+                    // These change in place. A repair or deletion can't be
+                    // tried again once the file has its other name or none.
                     if !changed
                         && (result == EditResult::Saved
-                            || saved == Status::Repaired && result == EditResult::Unsynced)
+                            || matches!(saved, Status::Repaired | Status::DeletedOwn)
+                                && result == EditResult::Unsynced)
                         && !matches!(
                             saved,
                             Status::RangeSaved
@@ -496,6 +505,9 @@ impl Editor {
                     if now.own_buttons.is_some() {
                         add(Action::ButtonScope, port);
                     }
+                    if now.has_own_buttons() {
+                        add(Action::AskDelete, port);
+                    }
                     if matches!(
                         now.buttons_problem,
                         Some(Unusable::Damaged | Unusable::Newer)
@@ -536,6 +548,7 @@ impl Editor {
             }
             Page::Reset => add(Action::ConfirmReset, port),
             Page::Repair => add(Action::ConfirmRepair, port),
+            Page::DeleteOwn => add(Action::ConfirmDelete, port),
             Page::Toggles => {
                 for action in 0..ACTIONS {
                     add(Action::Toggle, action);
@@ -619,6 +632,15 @@ impl Editor {
                     Action::ButtonScope
                 } else {
                     Action::AskRepair
+                };
+                self.focus = Some((row, port));
+            }
+            Page::DeleteOwn => {
+                self.view.page = Page::Controls;
+                let row = if self.observed.is_some_and(Observed::has_own_buttons) {
+                    Action::AskDelete
+                } else {
+                    Action::ButtonScope
                 };
                 self.focus = Some((row, port));
             }
@@ -743,6 +765,14 @@ impl Editor {
             }
             Action::ConfirmRepair => {
                 self.submitted(player.repair_own_buttons(profile), Status::Repaired);
+            }
+            Action::AskDelete => {
+                self.view.page = Page::DeleteOwn;
+                // Cancel stands first.
+                self.focus = None;
+            }
+            Action::ConfirmDelete => {
+                self.submitted(player.delete_own_buttons(profile), Status::DeletedOwn);
             }
             Action::OpenToggles => {
                 self.view.page = Page::Toggles;

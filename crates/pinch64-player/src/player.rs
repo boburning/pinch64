@@ -538,6 +538,8 @@ pub struct Observation {
     /// Whether the open game uses gamepad buttons of its own. None without a
     /// game, or if its file can't be used, so it has the shared ones.
     pub own_buttons: Option<bool>,
+    /// The open game uses the shared gamepad buttons and keeps its own.
+    pub own_buttons_kept: bool,
     /// Why the game's own gamepad buttons can't be used. No button can change
     /// then, until [`Player::repair_own_buttons`].
     pub buttons_problem: Option<Unusable>,
@@ -2821,6 +2823,8 @@ impl Player {
                         }
                         Change::Display { next, .. } => self.display = next,
                         Change::GameDisplay { next, .. } => output.game_display.saved = Some(next),
+                        Change::DeleteButtons { .. } => output.game_buttons.saved = None,
+                        Change::DeleteDisplay { .. } => output.game_display.saved = None,
                         Change::RepairPorts { .. } => {
                             output.game_ports = Some(GamePorts::default());
                             output.game_ports_problem = None;
@@ -2912,6 +2916,7 @@ impl Player {
                         .game_buttons
                         .readable
                         .then_some(output.game_buttons.saved.is_some_and(|game| game.in_use)),
+                    own_buttons_kept: output.game_buttons.saved.is_some_and(|game| !game.in_use),
                     buttons_problem: output.game_buttons.problem,
                     audio_unavailable: false,
                     audio_health: output.audio_health,

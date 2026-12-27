@@ -1145,6 +1145,9 @@ impl Desktop {
             Intent::PictureScope if self.row_saving.is_none() => {
                 self.progress.ask_repair(&self.view)
             }
+            Intent::PictureDelete if self.row_saving.is_none() => {
+                self.progress.ask(Question::PictureDelete, &self.view)
+            }
             Intent::PictureSize
             | Intent::PictureCrop
             | Intent::PictureScaling
@@ -1257,10 +1260,22 @@ impl Desktop {
         {
             return;
         }
-        if self.progress.repair(&self.view, key, Instant::now()) {
-            self.message = SharedString::default();
+        let now = Instant::now();
+        let change = if self.progress.repair(&self.view, key, now) {
             let accepted = self.player.repair_own_display(&self.profile);
-            if !self.save_row(Intent::PictureScope, accepted) {
+            Some((Intent::PictureScope, accepted))
+        } else if self.progress.delete_picture(&self.view, key, now) {
+            let accepted = self.player.delete_own_display(&self.profile);
+            Some((Intent::PictureDelete, accepted))
+        } else {
+            None
+        };
+        if let Some((row, accepted)) = change {
+            self.message = SharedString::default();
+            if accepted {
+                // The question has chosen the row for the focus.
+                self.row_saving = Some(row);
+            } else {
                 self.message = ui
                     .global::<crate::PlayerMessages>()
                     .get_action_unavailable();
@@ -1268,7 +1283,7 @@ impl Desktop {
             self.observe(ui, false);
             return;
         }
-        if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
+        if let Some(action) = self.progress.review_action(&self.view, key, now) {
             self.message = SharedString::default();
             let copying = matches!(action, Action::CopySaves { .. });
             if self.request_shown(action) {
@@ -1471,12 +1486,15 @@ impl Desktop {
                     | Intent::PictureLines
                     | Intent::PictureFlashing
                     | Intent::PictureResolution
+                    | Intent::PictureDelete
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
                     self.message = if row == Intent::PictureScope && next.display_problem.is_some()
                     {
                         messages.get_display_not_repaired()
+                    } else if row == Intent::PictureDelete {
+                        messages.get_display_not_deleted()
                     } else if row == Intent::GameStart && next.game_start_problem.is_some() {
                         messages.get_start_not_reset()
                     } else if picture {
@@ -1892,6 +1910,108 @@ impl Desktop {
         self.find_moved();
         self.project_recent_picture(ui);
     }
+}
+
+// The Windows package runner has no Vulkan device.
+#[cfg(slint_inspection)]
+#[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+#[test]
+fn a_game_can_lose_its_own_picture_settings_and_buttons_after_a_question() {
+    use crate::guest;
+    use i_slint_backend_testing::ElementHandle;
+    use setup::folder::tests::{connect, press};
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = tempfile::tempdir().unwrap();
+    let (profile, game) = (folder.path().join("profile"), folder.path().join("a.z64"));
+    std::fs::write(&game, guest::rom(guest::vi_ntsc(0x10_0000))).unwrap();
+    let (ui, app) = connect(&profile, false, None);
+    let until = |done: &dyn Fn() -> bool| {
+        let begun = Instant::now();
+        while !done() {
+            assert!(begun.elapsed().as_secs() < 60);
+            app.borrow_mut().observe(&ui, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let opened = app
+        .borrow_mut()
+        .player
+        .open(game, profile.clone(), true, false);
+    assert!(opened);
+    until(&|| {
+        let view = &app.borrow().view;
+        view.phase == Phase::Paused || view.problem != Problem::None
+    });
+    if app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+        eprintln!("skipped: no Vulkan device");
+        app.borrow_mut().closing = true;
+        drop(Desktop::finish(app));
+        return;
+    }
+    assert_eq!(app.borrow().view.problem, Problem::None);
+    let saved = || {
+        until(&|| {
+            let app = app.borrow();
+            app.view.pending == Pending::None && app.row_saving.is_none()
+        })
+    };
+    let usable = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .any(|row| row.accessible_enabled() == Some(true))
+    };
+    let record = |kind: &str| {
+        let mut files = std::fs::read_dir(&profile).unwrap();
+        files.find_map(|file| {
+            let path = file.unwrap().path();
+            let name = path.file_name()?.to_str()?;
+            (name.starts_with(kind) && name.ends_with(".bin")).then_some(path)
+        })
+    };
+
+    const PICTURE: &str = "Delete this game’s own picture settings";
+    // The pause menu shows only its first rows here.
+    ui.invoke_request(Intent::Picture);
+    press(&ui, "Picture settings · Every game");
+    saved();
+    press(&ui, &format!("{PICTURE}…"));
+    press(&ui, "Cancel");
+    let path = record("display-").unwrap();
+    // Another window changes them during the question, so they stay.
+    let seen = std::fs::read(&path).unwrap();
+    let mut other = seen.clone();
+    *other.last_mut().unwrap() ^= 1;
+    for (bytes, deleted) in [(&other, false), (&seen, true)] {
+        press(&ui, &format!("{PICTURE}…"));
+        std::fs::write(&path, bytes).unwrap();
+        until(&|| usable(PICTURE));
+        press(&ui, PICTURE);
+        saved();
+        assert_eq!(path.exists(), !deleted);
+        let told = ui.get_screen().status;
+        assert_eq!(told.contains("Couldn’t delete the picture"), !deleted);
+        if !deleted {
+            assert_eq!(&std::fs::read(&path).unwrap(), bytes);
+            ui.invoke_request(Intent::Picture);
+        }
+    }
+    assert!(usable("Picture settings · Every game") && !usable(&format!("{PICTURE}…")));
+    press(&ui, "Back to pause menu");
+
+    const BUTTONS: &str = "Delete this game’s own buttons";
+    ui.invoke_request(Intent::Gamepads);
+    press(&ui, "Controller 3 controls");
+    press(&ui, "Buttons · Every game");
+    until(&|| usable("Buttons · This game"));
+    let path = record("gamepads-").unwrap();
+    press(&ui, &format!("{BUTTONS}…"));
+    press(&ui, "Cancel");
+    assert!(path.exists());
+    press(&ui, &format!("{BUTTONS}…"));
+    press(&ui, BUTTONS);
+    until(&|| usable("Buttons · Every game"));
+    assert!(!path.exists() && !usable(&format!("{BUTTONS}…")));
+    app.borrow_mut().closing = true;
+    drop(Desktop::finish(app));
 }
 
 #[cfg(slint_inspection)]

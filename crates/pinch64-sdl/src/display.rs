@@ -212,6 +212,17 @@ impl Settings {
         })
     }
 
+    /// Delete a game's record if it is still this one, so that it has none.
+    pub fn delete_game(
+        profile: &Path,
+        digest: [u8; 32],
+        previous: GameSettings,
+    ) -> Result<(), WriteStateError> {
+        game_file(&game_name("display", digest)).delete(profile, || {
+            Ok(Self::load_game(profile, digest)? == Some(previous))
+        })
+    }
+
     /// Why [`Self::load_game`] failed.
     pub fn unusable_game(profile: &Path, digest: [u8; 32]) -> Unusable {
         game_file(&game_name("display", digest)).unusable(profile)

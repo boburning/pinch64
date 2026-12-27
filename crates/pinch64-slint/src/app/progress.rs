@@ -102,6 +102,14 @@ fn repair_question(view: &Observation) -> Option<Question> {
     }
 }
 
+/// Whether the paused game has display settings of its own to delete, in use
+/// or kept. A room's menu asks no questions.
+fn can_delete_picture(view: &Observation) -> bool {
+    view.phase == Phase::Paused
+        && view.room.is_none()
+        && (view.own_display == Some(true) || view.own_display_kept)
+}
+
 fn available(question: Question, view: &Observation) -> bool {
     view.pending == Pending::None
         && match question {
@@ -113,6 +121,7 @@ fn available(question: Question, view: &Observation) -> bool {
             Question::PictureDamaged | Question::PictureNewer => {
                 repair_question(view) == Some(question)
             }
+            Question::PictureDelete => can_delete_picture(view),
             Question::End => {
                 matches!(view.phase, Phase::Paused | Phase::Interrupted) && view.save_programming
             }
@@ -190,7 +199,8 @@ impl Progress {
             | Intent::PictureScaling
             | Intent::PictureLines
             | Intent::PictureFlashing
-            | Intent::PictureResolution => Page::Picture,
+            | Intent::PictureResolution
+            | Intent::PictureDelete => Page::Picture,
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed
             }
@@ -260,15 +270,36 @@ impl Progress {
         repair_question(view).is_some_and(|question| self.ask(question, view))
     }
 
-    /// Whether the player has just confirmed that.
-    pub fn repair(&mut self, view: &Observation, key: u64, now: Instant) -> bool {
+    /// Whether the player has just confirmed this question about the game's own
+    /// display settings. The row that is there in any case gets the focus.
+    fn confirmed(
+        &mut self,
+        view: &Observation,
+        question: Question,
+        key: u64,
+        now: Instant,
+    ) -> bool {
         let confirmed = self.review.as_ref().is_some_and(|review| {
-            Some(review.question) == repair_question(view)
+            review.question == question
                 && key == self.serial
                 && review.applies(view)
                 && review.ready(now)
         });
-        confirmed && self.back()
+        if confirmed {
+            self.back();
+            self.focus = Intent::PictureScope;
+        }
+        confirmed
+    }
+
+    /// Whether the player has just confirmed the repair.
+    pub fn repair(&mut self, view: &Observation, key: u64, now: Instant) -> bool {
+        repair_question(view).is_some_and(|question| self.confirmed(view, question, key, now))
+    }
+
+    /// Whether the player has just confirmed the deletion.
+    pub fn delete_picture(&mut self, view: &Observation, key: u64, now: Instant) -> bool {
+        self.confirmed(view, Question::PictureDelete, key, now)
     }
 
     pub fn ask_copy_end(&mut self, folder: std::path::PathBuf, view: &Observation) -> bool {
@@ -314,6 +345,7 @@ impl Progress {
                 Question::Replace => Intent::Capture,
                 Question::Restart => Intent::Restart,
                 Question::PictureDamaged | Question::PictureNewer => Intent::PictureScope,
+                Question::PictureDelete => Intent::PictureDelete,
                 Question::None => unreachable!(),
             };
         } else if self.page != Page::Menu {
@@ -348,8 +380,11 @@ impl Progress {
             Question::Replace => Action::CaptureState,
             Question::Restart => Action::Restart,
             Question::Card => Action::Resume,
-            // See `Self::repair`.
-            Question::PictureDamaged | Question::PictureNewer | Question::None => return None,
+            // See `Self::confirmed`.
+            Question::PictureDamaged
+            | Question::PictureNewer
+            | Question::PictureDelete
+            | Question::None => return None,
         };
         self.back();
         Some(action)
@@ -1271,5 +1306,41 @@ mod tests {
         view.display_problem = Some(Unusable::Damaged);
         view.phase = Phase::Interrupted;
         assert_eq!(repair_question(&view), None);
+    }
+
+    #[test]
+    fn deleting_picture_settings_asks_first() {
+        let now = Instant::now();
+        let after = now + Duration::from_millis(760);
+        let question = Question::PictureDelete;
+        let mut view = paused();
+        assert!(!Progress::default().ask(question, &view), "none to delete");
+        for (own, kept) in [(Some(true), false), (Some(false), true)] {
+            view.own_display = own;
+            view.own_display_kept = kept;
+            // Cancel changes nothing and returns to the row.
+            let mut progress = reviewing(&view, question, now);
+            progress.page = Page::Picture;
+            let key = progress.serial;
+            assert_eq!(progress.project(&view).question, question);
+            assert!(progress.back());
+            assert_eq!(
+                (progress.page, progress.focus),
+                (Page::Picture, Intent::PictureDelete)
+            );
+            assert!(!progress.delete_picture(&view, key, after));
+
+            let mut progress = reviewing(&view, question, now);
+            assert!(progress.review_action(&view, key, after).is_none());
+            assert!(!progress.repair(&view, key, after));
+            assert!(!progress.delete_picture(&view, key, now), "too soon");
+            assert!(!progress.delete_picture(&view, key - 1, after));
+            assert!(progress.delete_picture(&view, key, after));
+            assert!(!progress.delete_picture(&view, key, after), "only once");
+            // Its own row goes away.
+            assert_eq!(progress.focus, Intent::PictureScope);
+        }
+        view.phase = Phase::Interrupted;
+        assert!(!available(question, &view));
     }
 }

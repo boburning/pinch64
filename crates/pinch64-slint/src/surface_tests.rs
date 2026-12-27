@@ -3269,6 +3269,14 @@ fn desktop_controls_on_the_semantic_backend() {
             assert!(detail.contains(warning), "{detail}");
         }
     }
+    progress.question = Question::PictureDelete;
+    ui.set_progress(progress.clone());
+    assert!(shown("Delete this game’s own picture settings?"));
+    for label in ["Cancel", "Delete this game’s own picture settings"] {
+        inside(&ui, label);
+        let detail = button(&ui, label).accessible_description().unwrap();
+        assert!(detail.contains("You can’t undo this."), "{detail}");
+    }
     progress.question = Question::Replace;
     ui.set_progress(progress.clone());
     inside(&ui, "Cancel");

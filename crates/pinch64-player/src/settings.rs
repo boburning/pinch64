@@ -90,6 +90,15 @@ pub(crate) enum Change {
         next: display::GameSettings,
         digest: [u8; 32],
     },
+    /// Return the game to the shared settings, and keep none of its own.
+    DeleteButtons {
+        old: pad_bindings::GameBindings,
+        digest: [u8; 32],
+    },
+    DeleteDisplay {
+        old: display::GameSettings,
+        digest: [u8; 32],
+    },
     /// Return the game to the shared settings, and keep its unusable file.
     RepairButtons {
         reason: Unusable,
@@ -123,7 +132,10 @@ impl SettingsWrite {
     pub(crate) fn is_display(&self) -> bool {
         matches!(
             self.change,
-            Change::Display { .. } | Change::GameDisplay { .. } | Change::RepairDisplay { .. }
+            Change::Display { .. }
+                | Change::GameDisplay { .. }
+                | Change::DeleteDisplay { .. }
+                | Change::RepairDisplay { .. }
         )
     }
 
@@ -154,6 +166,10 @@ impl SettingsWrite {
             Change::Display { old, next } => next.save(&self.profile, *old),
             Change::GameDisplay { old, next, digest } => {
                 display::Settings::save_game(*next, &self.profile, *digest, *old)
+            }
+            Change::DeleteButtons { old, digest } => old.delete(&self.profile, *digest),
+            Change::DeleteDisplay { old, digest } => {
+                display::Settings::delete_game(&self.profile, *digest, *old)
             }
             Change::RepairButtons { reason, digest } => {
                 pad_bindings::GameBindings::set_aside(&self.profile, *digest, *reason)
@@ -294,6 +310,17 @@ impl Player {
             },
         };
         self.change_game_buttons(profile, next)
+    }
+
+    /// Delete the paused game's own gamepad buttons, in use or not, and return
+    /// it to the shared ones. On acceptance, wait for Observation::edit_result
+    /// before another edit.
+    pub fn delete_own_buttons(&mut self, profile: &Path) -> bool {
+        let (game, digest) = self.game_buttons();
+        self.can_edit_bindings()
+            && game.saved.is_some_and(|old| {
+                self.queue_settings(profile, Change::DeleteButtons { old, digest })
+            })
     }
 
     /// Return the paused game to the shared gamepad buttons if its own can't
@@ -465,6 +492,17 @@ impl Player {
             },
         };
         self.change_game_display(profile, next)
+    }
+
+    /// Delete the paused game's own display settings, in use or not, and
+    /// return it to the shared ones. On acceptance, wait for
+    /// Observation::edit_result before another edit.
+    pub fn delete_own_display(&mut self, profile: &Path) -> bool {
+        let (game, digest) = self.game_display();
+        self.can_edit_bindings()
+            && game.saved.is_some_and(|old| {
+                self.queue_settings(profile, Change::DeleteDisplay { old, digest })
+            })
     }
 
     /// Return the paused game to the shared display settings if its own can't
