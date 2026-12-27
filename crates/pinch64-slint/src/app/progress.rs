@@ -122,6 +122,9 @@ fn available(question: Question, view: &Observation) -> bool {
                 repair_question(view) == Some(question)
             }
             Question::PictureDelete => can_delete_picture(view),
+            Question::EndUnkept => {
+                view.phase == Phase::Paused && view.unkept_ends > 0 && !view.save_blocked
+            }
             Question::End => {
                 matches!(view.phase, Phase::Paused | Phase::Interrupted) && view.save_programming
             }
@@ -228,9 +231,7 @@ impl Progress {
         if view.save_programming {
             return self.ask(Question::End, view);
         }
-        let accepted = submit(Action::Return {
-            discard_programming: false,
-        });
+        let accepted = submit(Action::End { lose_place: false });
         // Keep Retry selected if saving fails again. A fast refusal
         // can finish between observations of the worker. A first failure
         // selects its details, whichever row an earlier action kept.
@@ -340,7 +341,7 @@ impl Progress {
         if let Some(review) = self.review.take() {
             self.focus = match review.question {
                 Question::Card => Intent::Resume,
-                Question::End => Intent::EndGame,
+                Question::End | Question::EndUnkept => Intent::EndGame,
                 Question::CopyEnd => Intent::CopyEnd,
                 Question::Replace => Intent::Capture,
                 Question::Restart => Intent::Restart,
@@ -372,6 +373,7 @@ impl Progress {
             Question::End => Action::Return {
                 discard_programming: true,
             },
+            Question::EndUnkept => Action::End { lose_place: true },
             Question::CopyEnd => Action::CopySaves {
                 parent: review.destination.take()?,
                 end_after_copy: true,
@@ -617,9 +619,7 @@ mod tests {
             assert_eq!(seen.take(), [Intent::EndGame]);
             assert!(progress.end(&view, |action| matches!(
                 action,
-                Action::Return {
-                    discard_programming: false
-                }
+                Action::End { lose_place: false }
             )));
             if busy {
                 view.pending = Pending::Returning;
@@ -1306,6 +1306,34 @@ mod tests {
         view.display_problem = Some(Unusable::Damaged);
         view.phase = Phase::Interrupted;
         assert_eq!(repair_question(&view), None);
+    }
+
+    #[test]
+    fn ending_without_the_point_to_continue_from_asks_first() {
+        let now = Instant::now();
+        let after = now + Duration::from_millis(760);
+        let question = Question::EndUnkept;
+        let mut view = paused();
+        view.save_programming = false;
+        assert!(!Progress::default().ask(question, &view), "nothing failed");
+        view.unkept_ends = 1;
+        let mut progress = reviewing(&view, question, now);
+        let key = progress.serial;
+        assert_eq!(progress.project(&view).question, question);
+        assert!(progress.review_action(&view, key, now).is_none(), "early");
+        assert!(matches!(
+            progress.review_action(&view, key, after),
+            Some(Action::End { lose_place: true })
+        ));
+        // Cancel stays in the game, with the row to try it again.
+        let mut progress = reviewing(&view, question, now);
+        let key = progress.serial;
+        assert!(progress.back());
+        assert_eq!(progress.focus, Intent::EndGame);
+        assert!(progress.review_action(&view, key, after).is_none());
+        // A save problem comes first.
+        view.save_blocked = true;
+        assert!(!available(question, &view));
     }
 
     #[test]

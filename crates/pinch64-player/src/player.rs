@@ -615,6 +615,9 @@ pub struct Observation {
     /// higher number. It stays on Home after a session that ended with a
     /// failure.
     pub state_unkept: u32,
+    /// How often [`Action::End`] left this game open because the point where
+    /// it would have ended could not be written.
+    pub unkept_ends: u32,
     /// Whether that is so for the current slot.
     pub slot_unkept: bool,
     /// What the game looked like when the current slot's state was saved.
@@ -779,6 +782,13 @@ pub enum Action {
         /// with progress that can't be written; without it, the room stays
         /// open then, and [`RoomView::refused_ends`] counts that.
         discard_programming: bool,
+    },
+    /// End the game like [`Action::Return`], but only once the point where it
+    /// ends is written, if it leaves one. Otherwise it stays open, and
+    /// [`Observation::unkept_ends`] counts that.
+    End {
+        /// Also without that point. The player knows, so Home doesn't say it.
+        lose_place: bool,
     },
     CopySaves {
         parent: PathBuf,
@@ -1173,6 +1183,7 @@ struct Output {
     states: Saved,
     /// Set by the state writer, beside the worker.
     state_unkept: Arc<Unkept>,
+    unkept_ends: u32,
     /// Set by the state writer, too.
     state_pictures: Arc<Pictures>,
     states_kept: Arc<Kept>,
@@ -2370,6 +2381,9 @@ impl Player {
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) if output.room.is_some() => Pending::Returning,
+            (Action::End { .. }, Phase::Paused | Phase::Interrupted, Pending::None) => {
+                Pending::Returning
+            }
             (
                 Action::CopySaves {
                     end_after_copy,
@@ -2708,6 +2722,7 @@ impl Player {
                 | Action::UndoLoad
                 | Action::Continue
                 | Action::Return { .. }
+                | Action::End { .. }
         ) {
             return self.request(action);
         }
@@ -2975,6 +2990,7 @@ impl Player {
                         .map(|failed| failed.load(Ordering::Relaxed))
                         .max()
                         .unwrap_or(0),
+                    unkept_ends: output.unkept_ends,
                     slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
                         != 0,
                     undo_save: output.undo_save(),
@@ -4596,27 +4612,29 @@ impl Active {
         }
     }
 
-    /// Keep where the game ends, once its progress is written.
-    fn keep_left_off(&mut self) {
+    /// Keep where the game ends, once its progress is written. False if the
+    /// write failed, which can work later.
+    fn keep_left_off(&mut self) -> bool {
         let time = self.session.machine().observe_cpu().time;
-        // The player could end it, so it didn't go wrong.
-        self.settled();
-        if time.ticks() >= KEEPS_END_TICKS {
-            self.keep_end();
+        let kept = time.ticks() < KEEPS_END_TICKS || self.keep_end();
+        if kept {
+            // The player could end it, so it didn't go wrong.
+            self.settled();
         }
+        kept
     }
 
     /// The point is only a convenience, so anything in the way leaves the
     /// earlier one. Home says so if it was expected.
-    fn keep_end(&self) {
+    fn keep_end(&self) -> bool {
         if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
-            return;
+            return true;
         }
         if let Some(state) = self.point() {
-            self.state_files.keep_left_off(&state, self.picture_now());
-        } else {
-            self.state_files.lost_end();
+            return self.state_files.keep_left_off(&state, self.picture_now());
         }
+        self.state_files.lost_end();
+        true
     }
 
     fn keep_undo(&mut self, before: Option<Left>, next: UndoLoad) {
@@ -5678,19 +5696,36 @@ fn run(
                     output.pending = Pending::None;
                 }
             }
-            Action::Return {
-                discard_programming,
-            } => {
+            Action::Return { .. } | Action::End { .. } => {
+                let discard_programming = matches!(
+                    action,
+                    Action::Return {
+                        discard_programming: true
+                    }
+                );
                 let shown = exchange.output.lock().unwrap().shown.take();
+                let mut unkept = false;
                 let finished = active.as_mut().is_none_or(|active| {
                     active.see(shown);
                     active.mixer.clear(&exchange.audio);
-                    active.prepare_return(discard_programming)
+                    if !active.prepare_return(discard_programming) {
+                        return false;
+                    }
+                    if active.keep_left_off() {
+                        return true;
+                    }
+                    match action {
+                        Action::End { lose_place: false } => {
+                            unkept = true;
+                            return false;
+                        }
+                        Action::End { lose_place: true } => {}
+                        _ => active.state_files.lost_end(),
+                    }
+                    active.settled();
+                    true
                 });
                 if finished {
-                    if let Some(active) = &mut active {
-                        active.keep_left_off();
-                    }
                     let state_unkept = Active::end(active.take());
                     *exchange.output.lock().unwrap() = Output {
                         state_unkept,
@@ -5703,6 +5738,7 @@ fn run(
                         output.state_result = StateResult::Idle;
                     }
                     output.hold = None;
+                    output.unkept_ends += u32::from(unkept);
                     let game = active.as_mut().unwrap();
                     game.end_rewind(&mut output);
                     output.left_off = game.continues_from();
@@ -5736,7 +5772,9 @@ fn run(
                 "Game progress may be incomplete after shutdown.",
             ));
         }
-        active.keep_left_off();
+        if !active.keep_left_off() {
+            active.settled();
+        }
     }
     Ok(())
 }

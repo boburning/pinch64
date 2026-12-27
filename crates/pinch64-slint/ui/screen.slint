@@ -19,7 +19,7 @@ export enum GameResolution { original, double, original-next, double-next, doubl
 // The largest 4:3 picture, the largest one that is a whole multiple of the
 // game's lines, or the full window.
 export enum PictureSize { fit, whole, stretch }
-export enum Question { none, restart, replace, end, copy-end, card, picture-damaged, picture-newer, picture-delete }
+export enum Question { none, restart, replace, end, end-unkept, copy-end, card, picture-damaged, picture-newer, picture-delete }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, undone, unavailable, save-pending,
     protect-progress, failed, recover, recovered, protect-pak, different-paks, take-pak-out, restarted, restart-failed, restart-stopped,

@@ -283,6 +283,30 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     std::fs::rename(b.with_extension("away"), &b).unwrap();
     ui.invoke_request(Intent::Back);
 
+    // A switch waits for the answer if the point couldn't be written. That
+    // takes a minute of play, so the player's refusal is only set here.
+    ui.invoke_request(Intent::SwitchGames);
+    {
+        let app = &mut *app.borrow_mut();
+        app.next = Some(Next {
+            game: app.recents.games()[1].clone(),
+            left_off: None,
+            fullscreen: false,
+        });
+        for _ in 0..2 {
+            app.view.unkept_ends = 1;
+            app.ask_unkept_end(&ui);
+            app.follow_switch(&ui);
+            assert!(app.next.is_some() && app.progress.confirming());
+        }
+        // Each refusal is asked about once.
+        app.progress.back();
+        app.ask_unkept_end(&ui);
+        app.follow_switch(&ui);
+        assert!(app.next.is_none() && !app.progress.confirming());
+        assert_eq!(app.progress.focus, Intent::SwitchGames);
+    }
+
     // What Home has to say is not lost behind the next game.
     pause();
     ui.invoke_request(Intent::SwitchGames);

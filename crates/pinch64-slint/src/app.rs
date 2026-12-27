@@ -153,6 +153,8 @@ pub struct Desktop {
     unwritable: Option<SharedString>,
     /// The last failed state write that was reported.
     state_unkept: u32,
+    /// The last [`Observation::unkept_ends`] that the player was asked about.
+    unkept_ends: u32,
     /// The hotkeys last given to the window.
     hotkeys: Option<[u8; pinch64_player::speed::HOTKEYS]>,
     setup: setup::Editor,
@@ -366,6 +368,7 @@ impl Desktop {
             pointer: pointer::Pointer::default(),
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
+            unkept_ends: 0,
             hotkeys: None,
             setup: setup::Editor::new(settings.hardware, profile, launch.portable),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -1026,6 +1029,17 @@ impl Desktop {
             .request_with(action, shown_picture(&self.picture))
     }
 
+    /// Ask before the game ends without the point to continue from.
+    fn ask_unkept_end(&mut self, ui: &AppWindow) {
+        let ends = self.view.unkept_ends;
+        if std::mem::replace(&mut self.unkept_ends, ends) != ends
+            && ends > 0
+            && !self.progress.ask(Question::EndUnkept, &self.view)
+        {
+            self.message = ui.global::<crate::PlayerMessages>().get_could_not_end();
+        }
+    }
+
     /// End the open game, or ask first if that would lose a save.
     fn end_game(&mut self) -> bool {
         self.progress.end(&self.view, |action| {
@@ -1613,6 +1627,7 @@ impl Desktop {
             // A refused open never started the device timer.
             self.ensure_timer(ui);
         }
+        self.ask_unkept_end(ui);
         self.project(ui);
         self.menu.sample(
             devices,

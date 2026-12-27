@@ -409,9 +409,15 @@ window shows; right after a load, a new state takes the picture of the state
 loaded. The state's digest follows the image in the file, so a picture beside
 any other state is not shown. It is read when the game opens and with its
 state. A failed picture never fails the state. The point where a game ended
-last has one too, taken with `Action::Return` and removed with its state.
+last has one too, taken with `Action::Return` or `Action::End` and removed with
+its state.
 `left_off_picture` reads it while no game is open, by the digest of the game
 after any patch, and from the game's cheats folder if it was played with cheats.
+
+`Action::End` ends a game only once that point is written, if the game leaves
+one. After a failed write the game stays paused and `unkept_ends` counts it.
+`lose_place` then ends it anyway. After `Action::Return`, Home reports a point
+that couldn't be written.
 
 `can_go_on` says, by the same digest, whether to offer that point while no game
 is open. It reads only the head of the state and compares file times, so it

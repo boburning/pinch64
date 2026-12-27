@@ -479,17 +479,18 @@ impl StateFiles {
         forget_try(&self.end);
     }
 
-    /// Replace where the game ended last.
-    pub(crate) fn keep_left_off(&self, state: &State, picture: Option<Arc<StatePicture>>) {
+    /// Replace where the game ended last. False if that could not be
+    /// written. The earlier one stays then, unless only the last step failed.
+    pub(crate) fn keep_left_off(&self, state: &State, picture: Option<Arc<StatePicture>>) -> bool {
         let bytes = state.encode();
         if let Err(error) = store(&self.end, &bytes) {
             report_error!("keep where the game ended: {error}");
-            self.lost_end();
-            return;
+            return false;
         }
         let picture = picture.map(StatePicture::small);
         store_picture(&self.end, &bytes, picture.as_deref());
         forget_try(&self.end);
+        true
     }
 
     /// Where the game ended could not be kept.
