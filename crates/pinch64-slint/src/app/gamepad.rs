@@ -192,6 +192,8 @@ pub(super) struct Editor {
     moved: u32,
     unknown: std::sync::Arc<[String]>,
     setup: Option<SetupStep>,
+    /// The page already shows a step of it.
+    asking: bool,
     view: GamepadView,
 }
 
@@ -210,6 +212,7 @@ impl Editor {
             moved: 0,
             unknown: Default::default(),
             setup: None,
+            asking: false,
             view: GamepadView {
                 pad_warning: !settings.pads,
                 stick_warning: !settings.sticks,
@@ -473,7 +476,12 @@ impl Editor {
 
     fn project(&mut self, player: &Player, now: Observed) {
         let ui = &mut self.view;
-        self.serial += 1;
+        // The steps of a setup are one page, so that each press on the
+        // controller doesn't move the focus from Cancel back to Skip.
+        if self.setup.is_none() || !self.asking {
+            self.serial += 1;
+        }
+        self.asking = self.setup.is_some();
         ui.key = self.serial.to_string().into();
         let unknown = self.unknown.iter().map(SharedString::from);
         ui.unknown = ModelRc::new(VecModel::from(unknown.collect::<Vec<_>>()));

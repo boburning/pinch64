@@ -2518,7 +2518,7 @@ impl Player {
         if prepare_input {
             output.renderer_refusal = None;
             if self.sdl.is_none() {
-                self.sdl = DesktopIo::new()
+                self.sdl = DesktopIo::with_layouts(&self.layouts)
                     .inspect_err(|error| report_error!("desktop input/audio: {error}"))
                     .ok();
             }
@@ -2646,8 +2646,7 @@ impl Player {
     /// because it can hold up the event thread.
     pub fn open_gamepads(&mut self) {
         if self.sdl.is_none() {
-            self.sdl = DesktopIo::new()
-                .inspect(|io| io.learn(self.layouts.iter()))
+            self.sdl = DesktopIo::with_layouts(&self.layouts)
                 .inspect_err(|error| report_error!("desktop input: {error}"))
                 .ok();
         }
@@ -3433,6 +3432,11 @@ fn guest_button(button: Button) -> Option<u16> {
 }
 
 impl DesktopIo {
+    /// Also use the controllers that the player set up.
+    fn with_layouts(layouts: &pinch64_sdl::layouts::Layouts) -> Result<Self, String> {
+        Self::new().inspect(|io| io.learn(layouts.iter()))
+    }
+
     fn new() -> Result<Self, String> {
         let sdl = sdl3::init().map_err(|error| error.to_string())?;
         let events = sdl.event_pump().map_err(|error| error.to_string())?;
@@ -7273,7 +7277,7 @@ mod tests {
     }
 
     fn check_controller_setup(io: &mut DesktopIo) {
-        use pinch64_sdl::layouts::Heard;
+        use pinch64_sdl::layouts::{Control, Heard};
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
         let joysticks = io.sdl.joystick().unwrap();
@@ -7309,7 +7313,7 @@ mod tests {
             press(io, a);
             press(io, a);
             let setup = io.setup.as_ref().unwrap();
-            assert_eq!(setup.heard(), Heard::Used(pinch64_sdl::layouts::Control::A));
+            assert_eq!(setup.heard(), Heard::Used(Control::A));
             press(io, b);
             let setup = io.setup.as_mut().unwrap();
             while setup.skip() {}
@@ -7339,6 +7343,34 @@ mod tests {
         give(io, 0, 1);
         assert_eq!(io.gamepads.as_ref().unwrap().port_of(id), Some(0));
         assert_eq!([held(io, 0), held(io, 1)], [0x8000, 0x4000]);
+
+        // An axis can tell where it rests only after the setup began. SDL's
+        // word for it counts, so the whole travel of this trigger is used.
+        let trigger = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Late to tell its rest")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_axes([sdl3::gamepad::Axis::LeftX]),
+            )
+            .unwrap();
+        pump(io);
+        io.setup = controller_setup::Setup::open(&io.sdl, trigger.id(), Path::new(""));
+        let pull = joysticks.open(trigger.id()).unwrap();
+        for value in [i16::MIN, i16::MAX, i16::MIN] {
+            pull.set_virtual_axis(0, value).unwrap();
+            joysticks.update();
+        }
+        pump(io);
+        let setup = io.setup.as_mut().unwrap();
+        assert_eq!(setup.control(), Some(Control::B));
+        while setup.skip() {}
+        let mapping = setup.finish().unwrap().mapping();
+        assert!(mapping.contains(",*,a:a0,"), "{mapping}");
+        io.setup = None;
+        drop(pull);
+        drop(trigger);
+        pump(io);
 
         begin(io);
         drop(raw);
@@ -7421,8 +7453,48 @@ mod tests {
 
         let (player, settings) = Player::connect(&profile, || {}).unwrap();
         assert!(settings.layouts);
-        assert_eq!(player.layouts.iter().count(), 1);
+        let old = player.layouts.clone();
+        assert_eq!(old.iter().count(), 1);
         player.finish().unwrap();
+
+        // A game that opens before Home looked for gamepads has it too. SDL
+        // knows the one above by now, so this takes another.
+        let other = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Only in the profile")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South, Button::East]),
+            )
+            .unwrap();
+        let mut capture = pinch64_sdl::layouts::Capture::new(Vec::new());
+        for down in [true, false] {
+            capture.hear(pinch64_sdl::layouts::Input::Button(0, down));
+        }
+        while capture.control().is_some() {
+            capture.skip();
+        }
+        let guid = joysticks.open(other.id()).unwrap().guid().raw().data;
+        old.with(capture.finish(guid).unwrap())
+            .save(&profile, &old)
+            .unwrap();
+        drop(io);
+        let (mut player, _) = Player::connect(&profile, || {}).unwrap();
+        let (send, requests) = std::sync::mpsc::channel();
+        let worker = player.requests.replace(send);
+        assert!(player.open(PathBuf::from("game.z64"), profile.clone(), false, false));
+        assert!(matches!(requests.try_recv(), Ok(Action::Open(_))));
+        let io = player.sdl.take().unwrap();
+        let port = |id| io.gamepads.as_ref().unwrap().port_of(id);
+        assert!(port(connection.id()).is_some());
+        assert!(
+            port(other.id()).is_some(),
+            "the launch didn't use the profile"
+        );
+        player.requests = worker;
+        drop(other);
+        drop(player);
+
         std::fs::write(profile.join("controllers.bin"), b"damaged").unwrap();
         let (player, settings) = Player::connect(&profile, || {}).unwrap();
         assert!(!settings.layouts);

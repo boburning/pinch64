@@ -30,6 +30,23 @@ pub struct SetupStep {
     pub heard: Heard,
 }
 
+/// Where SDL takes an axis of an open controller to rest.
+#[allow(unsafe_code)]
+fn initial(id: JoystickId, axis: u8) -> Option<i16> {
+    use sdl3::sys::joystick::{SDL_GetJoystickAxisInitialState, SDL_GetJoystickFromID};
+    let mut value = 0;
+    // SAFETY: SDL checks the pointer, which is null for a controller that
+    // isn't open, and writes only to `value`. Setup keeps it open meanwhile.
+    unsafe {
+        SDL_GetJoystickAxisInitialState(
+            SDL_GetJoystickFromID(id.into()),
+            i32::from(axis),
+            &mut value,
+        )
+    }
+    .then_some(value)
+}
+
 impl Setup {
     pub(super) fn open(sdl: &Sdl, id: JoystickId, profile: &Path) -> Option<Self> {
         let device = sdl.joystick().ok()?.open(id).ok()?;
@@ -46,6 +63,13 @@ impl Setup {
     }
 
     fn hear(&mut self, input: Input) {
+        if let Input::Axis(axis, _) = input
+            && let Some(rest) = initial(self.id, axis)
+        {
+            // Many axes read as an end until their first report. SDL
+            // corrects that by the time it sends the first motion.
+            self.capture.set_rest(axis, rest);
+        }
         match self.capture.hear(input) {
             // A release after a refused input leaves the refusal shown.
             Heard::Nothing => {}
@@ -56,6 +80,11 @@ impl Setup {
     /// What the last input did.
     pub(super) fn heard(&self) -> Heard {
         self.heard
+    }
+
+    /// The control asked for.
+    pub(super) fn control(&self) -> Option<Control> {
+        self.capture.control()
     }
 
     /// Go on without the control asked for, if there is one.
@@ -181,7 +210,7 @@ impl Player {
         let setup = self.sdl.as_ref()?.setup.as_ref()?;
         Some(SetupStep {
             name: setup.device.name(),
-            control: setup.capture.control(),
+            control: setup.control(),
             held: setup.capture.is_held(),
             heard: setup.heard(),
         })

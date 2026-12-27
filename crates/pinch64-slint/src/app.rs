@@ -399,6 +399,7 @@ impl Desktop {
             && settings.display
             && settings.volume
             && settings.launch
+            && settings.layouts
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()

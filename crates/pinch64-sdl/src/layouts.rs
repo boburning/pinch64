@@ -209,6 +209,9 @@ impl Layout {
                 text.push_str(&format!("{}:{},", control.output(), source.element()));
             }
         }
+        // The outputs are places. Without this, SDL reads them as a GameCube
+        // controller's labels where it knows one, and moves them.
+        text.push_str("hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,");
         text
     }
 }
@@ -322,9 +325,10 @@ pub enum Heard {
 }
 
 /// Travel from rest that counts as pressed, and below which it is released.
-/// Both are wide, for worn sticks.
-const PRESSED: i32 = 0x5000;
-const RELEASED: i32 = 0x2800;
+/// An adapter can pass an N64 stick's own range on, of which a worn stick
+/// reaches about half of what the axis could report.
+const PRESSED: i32 = 0x3800;
+const RELEASED: i32 = 0x1c00;
 
 /// Asks for every control in turn.
 #[derive(Debug)]
@@ -334,6 +338,8 @@ pub struct Capture {
     step: usize,
     /// The input that has to be released before the next control.
     held: Option<Source>,
+    /// An input that was skipped while held. It says nothing until released.
+    ignored: Option<Source>,
     sources: [Option<Source>; CONTROLS],
 }
 
@@ -344,6 +350,7 @@ impl Capture {
             rest,
             step: 0,
             held: None,
+            ignored: None,
             sources: [None; CONTROLS],
         }
     }
@@ -366,10 +373,23 @@ impl Capture {
         self.sources.iter().any(Option::is_some)
     }
 
-    /// Go on without the control asked for.
+    /// Go on without the control asked for. This also gives up an input that
+    /// never comes back to its rest.
     pub fn skip(&mut self) {
-        if self.held.is_none() && self.control().is_some() {
+        if self.control().is_some() {
+            if let Some(held) = self.held.take() {
+                self.sources[self.step] = None;
+                self.ignored = Some(held);
+            }
             self.step += 1;
+        }
+    }
+
+    /// Correct where an axis rests, which some controllers tell only once it
+    /// moves.
+    pub fn set_rest(&mut self, axis: u8, value: i16) {
+        if let Some(rest) = self.rest.get_mut(usize::from(axis)) {
+            *rest = value;
         }
     }
 
@@ -383,8 +403,17 @@ impl Capture {
             return Heard::Nothing;
         }
         let (Some(control), Some(mut source)) = (self.control(), self.pressed(input)) else {
+            if self
+                .ignored
+                .is_some_and(|ignored| self.is_released(ignored, input))
+            {
+                self.ignored = None;
+            }
             return Heard::Nothing;
         };
+        if self.ignored.is_some_and(|ignored| ignored.overlaps(source)) {
+            return Heard::Nothing;
+        }
         if control.is_stick() {
             // A stick is asked for in its first direction only. SDL counts
             // down as positive.
@@ -542,7 +571,8 @@ mod tests {
             layout.mapping(),
             "03000000341200007856000000010000,*,a:b1,x:b2,lefttrigger:a2,start:b9,\
              leftshoulder:b6,rightshoulder:b7,-righty:-a4,+righty:+a4,-rightx:-a3,+rightx:+a3,\
-             dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1~,"
+             dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1~,\
+             hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,"
         );
         capture.skip();
         assert_eq!(capture.hear(Input::Button(1, true)), Heard::Nothing);
@@ -557,7 +587,7 @@ mod tests {
             Heard::Used(Control::A)
         );
         // Small movements and diagonals say nothing.
-        assert_eq!(capture.hear(Input::Axis(0, 0x4fff)), Heard::Nothing);
+        assert_eq!(capture.hear(Input::Axis(0, 0x3800)), Heard::Nothing);
         assert_eq!(capture.hear(Input::Axis(7, 32767)), Heard::Nothing);
         assert_eq!(capture.hear(Input::Hat(0, 3)), Heard::Nothing);
         tilt(&mut capture, 0, 32767);
@@ -580,14 +610,57 @@ mod tests {
         capture.skip();
         capture.skip();
         let mapping = capture.finish(GUID).unwrap().mapping();
-        assert!(mapping.ends_with(",*,a:b0,x:+a0,leftx:a1~,"), "{mapping}");
+        assert!(
+            mapping.contains(",*,a:b0,x:+a0,leftx:a1~,hint:"),
+            "{mapping}"
+        );
+    }
+
+    #[test]
+    fn a_worn_stick_passed_on_as_it_is_reaches_far_enough() {
+        let mut capture = Capture::new(vec![0]);
+        while capture.control() != Some(Control::StickRight) {
+            capture.skip();
+        }
+        // 60 of the 80 that a new stick reports, on an axis with 128 steps.
+        tilt(&mut capture, 0, 60 * 256);
+        assert_eq!(capture.control(), Some(Control::StickUp));
+    }
+
+    #[test]
+    fn an_axis_can_tell_its_rest_once_it_moves() {
+        let mut capture = Capture::new(vec![-32768]);
+        capture.set_rest(0, 128);
+        capture.set_rest(7, 128);
+        assert_eq!(capture.hear(Input::Axis(0, 128)), Heard::Nothing);
+        while capture.control() != Some(Control::StickRight) {
+            capture.skip();
+        }
+        tilt(&mut capture, 0, 32767);
+        capture.skip();
+        capture.skip();
+        let mapping = capture.finish(GUID).unwrap().mapping();
+        assert!(mapping.contains(",*,leftx:a0,hint:"), "{mapping}");
+    }
+
+    #[test]
+    fn a_skip_gives_up_an_input_that_stays_held() {
+        let mut capture = Capture::new(vec![0]);
+        assert_eq!(capture.hear(Input::Axis(0, 32767)), Heard::Learned);
+        capture.skip();
+        assert!(!capture.is_held() && !capture.learned());
+        assert_eq!(capture.control(), Some(Control::B));
+        // It doesn't answer for the next control until it was released.
+        assert_eq!(capture.hear(Input::Axis(0, 32000)), Heard::Nothing);
+        press(&mut capture, 1);
+        assert_eq!(capture.hear(Input::Axis(0, 0)), Heard::Nothing);
+        assert_eq!(capture.hear(Input::Axis(0, 32767)), Heard::Learned);
     }
 
     #[test]
     fn a_trigger_can_report_its_rest_late() {
         let mut capture = Capture::new(vec![0]);
         assert_eq!(capture.hear(Input::Axis(0, 32767)), Heard::Learned);
-        capture.skip();
         assert_eq!(capture.control(), Some(Control::A), "it is still held");
         assert_eq!(capture.hear(Input::Axis(0, -32768)), Heard::Released);
         assert_eq!(capture.control(), Some(Control::B));

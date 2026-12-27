@@ -274,6 +274,22 @@ fn an_unusable_controller_can_be_set_up_on_home_only() {
             let page = editor.observe(&mut player, &view, true).unwrap();
             assert_eq!((page.page, page.status), (Page::Home, Status::SetupLost));
 
+            // The steps of one setup share a key, so the focus stays.
+            let now = Observed::read(&view).unwrap();
+            let mut keys = Vec::new();
+            for control in [Control::A, Control::B] {
+                editor.setup = Some(SetupStep {
+                    name: String::new(),
+                    control: Some(control),
+                    held: false,
+                    heard: Heard::Released,
+                });
+                editor.project(&player, now);
+                keys.push(editor.view.key.clone());
+            }
+            assert_ne!(keys[0], page.key);
+            assert_eq!(keys[0], keys[1]);
+
             // It goes during the setup.
             editor.view.page = Page::Setup;
             let page = editor.observe(&mut player, &view, true).unwrap();

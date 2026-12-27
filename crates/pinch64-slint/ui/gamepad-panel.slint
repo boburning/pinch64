@@ -431,7 +431,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.center-cleared ? @tr("Left stick center correction cleared.")
             : result == GamepadStatus.measured ? @tr("Left stick travel measured.")
             : result == GamepadStatus.travel-cleared ? @tr("Left stick travel correction cleared.")
-            : result == GamepadStatus.set-up ? @tr("The controller is set up and works now.")
+            : result == GamepadStatus.set-up ? @tr("The controller is set up. Pinch64 uses up to four at a time.")
             : result == GamepadStatus.setup-canceled ? @tr("Setup canceled. Nothing changed.")
             : result == GamepadStatus.setup-empty ? @tr("Every control was skipped, so nothing changed.")
             : result == GamepadStatus.setup-lost ? @tr("The controller is disconnected or can’t be opened. Nothing changed.")
