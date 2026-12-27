@@ -80,6 +80,8 @@ pub(crate) trait DpcPort {
     /// Whether an SP DMA over `span` must wait until deferred RDP output is
     /// published. The refused COP0 move then remains owed.
     fn refuse_dma(&mut self, span: crate::dp::DmaSpan) -> bool;
+    /// An SP DMA with `length` starts or queues beside the RDP's work.
+    fn dma_started(&mut self, length: u32);
     /// Whether a submission's RDRAM effects await the host.
     fn output_pending(&self) -> bool;
 }
@@ -192,6 +194,10 @@ impl DpcPort for CurrentDpc<'_> {
         unreachable!("local RSP slice excludes DMA starts")
     }
 
+    fn dma_started(&mut self, _: u32) {
+        unreachable!("local RSP slice excludes DMA starts")
+    }
+
     fn output_pending(&self) -> bool {
         unreachable!("local RSP slice cannot submit output")
     }
@@ -213,6 +219,10 @@ impl DpcPort for NoLocalDpc {
     }
 
     fn refuse_dma(&mut self, _: crate::dp::DmaSpan) -> bool {
+        unreachable!("local RSP slice excludes DMA starts")
+    }
+
+    fn dma_started(&mut self, _: u32) {
         unreachable!("local RSP slice excludes DMA starts")
     }
 
@@ -1104,13 +1114,14 @@ impl Rsp {
                 }
                 (register @ 0..=7, 4) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
-                    if self
-                        .dma
-                        .requested_span(4 * register, right)
-                        .is_some_and(|span| dpc.refuse_dma(span))
+                    let span = self.dma.requested_span(4 * register, right);
+                    if span.is_some_and(|span| dpc.refuse_dma(span))
                         || !self.write_reg(address, right)
                     {
                         return Err(unsupported);
+                    }
+                    if span.is_some() {
+                        dpc.dma_started(right);
                     }
                 }
                 // $c8–$c15 are the DPC registers in CPU order. A single-stepped
