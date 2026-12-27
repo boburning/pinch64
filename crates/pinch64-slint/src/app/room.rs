@@ -4047,11 +4047,72 @@ mod tests {
         assert!(guest.find(theirs_now).is_some() && guest.find(&failed).is_none());
         ours.save(&profile, theirs).unwrap();
         // The text size is this computer's own too, and the menu stays.
-        guest.press("Text size · 100%");
-        until(&|| guest.ui.get_screen().text_size == 125);
+        guest
+            .ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 400.));
+        settle();
+        let position = slint::LogicalPosition::new(210., 300.);
+        while guest.find("Text size · 100%").is_none() {
+            guest
+                .ui
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.,
+                    delta_y: -40.,
+                });
+            settle();
+        }
+        let row = guest.find("Text size · 100%").unwrap();
+        let (corner, size) = (row.absolute_position(), row.size());
+        let position =
+            slint::LogicalPosition::new(corner.x + size.width / 2., corner.y + size.height / 2.);
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            guest.ui.window().dispatch_event(event);
+        }
+        // It stays in view, and has the focus.
+        until(&|| guest.find("Text size · 125%").is_some());
         assert_eq!(guest.ui.get_text_size(), 15.);
         assert_eq!(host.ui.get_text_size(), 0.);
+        settle();
+        guest.tap(Key::Return);
+        until(&|| guest.find("Text size · 150%").is_some());
         assert!(paused(&guest) && guest.ui.get_room().menu);
+        // One that can't be saved is said at the top, every time.
+        let ours = guest.app.borrow().player.text_size();
+        ours.next().save(&profile, ours).unwrap();
+        let failed = guest.ui.global::<PlayerMessages>().get_speed_not_saved();
+        for _ in 0..2 {
+            guest
+                .ui
+                .invoke_room_action(RoomAction::TextSize, SharedString::default());
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+            assert_eq!(guest.announced(&failed), 0);
+            // It comes back sooner than a message takes to be announced.
+            let begun = std::time::Instant::now();
+            while guest.ui.get_screen().status != failed {
+                assert!(begun.elapsed().as_secs() < 60);
+                guest.app.borrow_mut().observe(&guest.ui, false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+            assert_eq!(guest.announced(&failed), 0);
+            settle();
+            assert!(guest.find("Paused").is_some());
+            assert_eq!(guest.announced(&failed), 1);
+        }
+        ours.save(&profile, ours.next()).unwrap();
+        guest
+            .ui
+            .window()
+            .set_size(slint::LogicalSize::new(700., 720.));
+        settle();
         guest.press("Picture…");
         host.press("Resume");
         until(&|| playing(&host) && playing(&guest));

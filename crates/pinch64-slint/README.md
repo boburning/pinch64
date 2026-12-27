@@ -990,7 +990,8 @@ While the game is paused, **Picture…** changes how this computer alone draws
 it. The page has the choices of the [pause menu](#controls) of a game alone,
 also for this game only, except **Game resolution**: a game together is always
 drawn at its original one. The page closes when someone goes on with the game,
-and when the menu has news, such as a lost connection.
+and when the menu has news, such as a lost connection. **Text size** is for this
+computer alone too.
 
 If the connection is lost for more than five seconds, **Connection lost**
 comes up on both computers. The game stands still and goes on by itself, where
