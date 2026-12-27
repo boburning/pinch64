@@ -168,8 +168,10 @@ Save in the game, wait for writes to finish and close normally. Reopen
 the same game with the same profile. An archive entry and its equivalent raw
 image share cartridge saves.
 
-In the pause menu's picture settings, **Soften flashing** is off by default.
-It reduces some fast, large flashes, but the first flashes, small flashes and
+**Soften flashing** is off by default. On Home, choose **Settings…** and
+**Picture** before opening a game, or use the picture settings in the pause
+menu. A game with its own picture settings keeps its choices. This option
+reduces some fast, large flashes, but the first flashes, small flashes and
 alternating patterns can remain. This is not medical protection. Do not rely
 on this option if flashing can harm you.
 
