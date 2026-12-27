@@ -35,7 +35,9 @@ const COPY: Row = (320, 13);
 /// triangles in their own lists (task_timing v89 two-cycle, v107 one-cycle)
 /// and its strips (v107), and for parts of game lists (v51). The smallest
 /// game triangles leave no room for a fixed cost beside it. 32-bit color was
-/// not measured, nor what the kind of depth access changes in one cycle.
+/// not measured. Compare alone has its own cost only where it was: in two
+/// cycles with image read. There 8 and 0 favor triangles that pass the depth
+/// test. All the v51 parts, failing ones included, would fit about 0 and -5.
 const TRIANGLE_LINE: [[[u64; 2]; 3]; 2] = [
     [[0, 12 * 24], [12 * 24, 6 * 24], [12 * 24, 6 * 24]],
     [[0, 12 * 24], [8 * 24, 0], [8 * 24, 8 * 24]],
@@ -353,12 +355,57 @@ mod tests {
             assert_eq!(cost(sheared(8, width, 8)), cost(upright(8, width + 6, 0)));
         }
         // N64Research rdp_timing v36, `bar_shear8` less `bar_base`: RCP
-        // clocks a triangle of that shape, 4 and 13 pixels wide.
+        // clocks a triangle of that shape, 4 and 13 pixels wide. At 32 and
+        // 64 pixels the added pixels cost the console a third less.
         for (width, clocks) in [(4, 843.7 - 708.9), (13, 1_057.7 - 932.7)] {
             let added = cost(sheared(8, width, 8)) - cost(upright(8, width, 0));
             let measured = clocks * 1.5;
             assert!((added as f64 / measured - 1.0).abs() < 0.3, "{added}");
         }
+        // `sheared` starts at x = 40 on line 16: its first line reaches 50,
+        // and the scissor cuts that to five pixels.
+        let cut = [
+            0xed00_0000 | (45 << 14) | (16 << 2),
+            (320 << 14) | (17 << 2),
+        ];
+        let part = |edges, scissor| extra_ticks(&edges, RGBA16, modes, scissor);
+        let line = |width| extra_ticks(&upright(1, width, 0), RGBA16, modes, SCREEN);
+        assert_eq!(part(sheared(8, 4, 8), cut), line(5));
+        for parity in 0..2 {
+            let field = [SCREEN[0], SCREEN[1] | (1 << 25) | (parity << 24)];
+            let half = part(sheared(8, 4, 8), field);
+            // Rounding can take half a tick from each.
+            assert!((half * 2).abs_diff(cost(sheared(8, 4, 8))) <= 1);
+        }
+    }
+
+    #[test]
+    fn a_line_is_as_wide_as_the_quarter_lines_that_are_open() {
+        let modes = [OPAQUE[0] | 1 << 20, 0x70];
+        let cost = |edges| extra_ticks(&edges, RGBA16, modes, SCREEN);
+        // Left edge at x = 40. The right one is at 48, and after `middle`
+        // quarters at `below`, both upright. One line, quarters high to low.
+        let line = |high: u32, middle: u32, low: u32, below: u32| {
+            let at = |quarter: u32| 16 * 4 + quarter;
+            let first = [0x0f80_0000 | at(low), (at(middle) << 16) | at(high)];
+            cost([first, [below << 16, 0], [40 << 16, 0], [48 << 16, 0]])
+        };
+        let whole = |width| cost(upright(1, width, 0));
+        // The middle vertex inside the line: the wider part counts.
+        assert_eq!(line(0, 2, 4, 60), whole(20));
+        assert_eq!(line(0, 2, 4, 44), whole(8));
+        // Closed after the middle: the open quarters count.
+        assert_eq!(line(0, 1, 4, 30), whole(8));
+        assert_eq!(line(0, 0, 4, 30), 0);
+        // A partial line reaches only as far as its own quarters: eight
+        // pixels a line are two between neighboring quarters.
+        let slanted = |high: u32, low: u32| {
+            let at = |quarter: u32| 16 * 4 + quarter;
+            let first = [0x0f80_0000 | at(low), (at(low) << 16) | at(high)];
+            cost([first, [0; 2], [40 << 16, 0], [48 << 16, 8 << 16]])
+        };
+        assert_eq!(slanted(0, 2), whole(10));
+        assert_eq!(slanted(2, 4), whole(14));
     }
 
     #[test]
@@ -366,19 +413,24 @@ mod tests {
         // N64Research rdp_timing v51: a game's two-cycle triangles, 24 to 75
         // from one place of its list, less the list with No_Ops in place of
         // all its triangles, whose 2.67 clocks are added back. RCP clocks a
-        // triangle, and the means of its lines and pixels a line.
-        for (other, rows, width, clocks) in [
-            (0x70, 22, 9, 2_285),
-            (0x70, 13, 3, 1_098),
-            (0x70, 11, 5, 960),
-            (0x30, 4, 2, 230),
-            (0x30, 5, 2, 291),
-            (0x50, 6, 2, 362),
-            (0x50, 5, 2, 298),
+        // triangle, and the means of its lines and pixels a line. These data
+        // helped choose the rates. Of the 17 parts with one depth access
+        // these are different shapes within 11%. The first of a list, 56
+        // pixels wide, is 10% short. Five of small triangles are 22 to 33%
+        // too long, and the last case here is one of those.
+        for (other, rows, width, clocks, percent) in [
+            (0x70, 22, 9, 2_285, 11),
+            (0x70, 14, 3, 1_098, 11),
+            (0x70, 11, 5, 960, 11),
+            (0x30, 4, 2, 230, 11),
+            (0x30, 5, 2, 291, 11),
+            (0x50, 6, 2, 362, 11),
+            (0x50, 5, 2, 298, 11),
+            (0x70, 4, 1, 222, 34),
         ] {
             let modes = [OPAQUE[0] | 1 << 20, other];
             let ticks = extra_ticks(&upright(rows, width, 0), RGBA16, modes, SCREEN);
-            within(ticks, clocks * 3 / 2, 11);
+            within(ticks, clocks * 3 / 2, percent);
         }
     }
 
