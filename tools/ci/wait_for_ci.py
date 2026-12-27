@@ -606,9 +606,24 @@ def main():
         scope = f"--pr {args.pr}" if args.pr else "--main"
         public = " --public" if args.public else ""
         budget = f" --timeout {args.timeout}" if args.timeout else ""
+        resume = (f"python3 -I tools/ci/wait_for_ci.py {scope} "
+                  f"{' '.join(args.commits)}{public}{budget}")
+        if args.merge_message is not None:
+            # Paths may contain shell syntax. Preserve the argument data rather
+            # than guessing quoting rules for POSIX shells, cmd or PowerShell.
+            argv = ["python3", "-I", "tools/ci/wait_for_ci.py", "--pr", str(args.pr), *args.commits]
+            if args.public:
+                argv.append("--public")
+            if args.timeout is not None:
+                argv.extend(["--timeout", str(args.timeout)])
+            argv.extend(["--merge-message", str(args.merge_message)])
+            resume = "argument vector (JSON): " + json.dumps(argv, ensure_ascii=True)
         print(f"Unverified. {reason}\nInspect {target} for {' '.join(args.commits)}\n"
-              f"Resume after reconciling: python3 -I tools/ci/wait_for_ci.py {scope} "
-              f"{' '.join(args.commits)}{public}{budget}", file=sys.stderr)
+              f"Resume after reconciling: {resume}", file=sys.stderr)
+        if args.merge_message is not None:
+            print("No message export is confirmed. If the destination exists, inspect it and "
+                  "choose a new path; never overwrite or reuse an unconfirmed file. "
+                  "Pass the JSON argument values using your shell's quoting rules.", file=sys.stderr)
         return 1
     finally:
         print(f"{api.reads} API reads ({api.unchanged} unchanged), "

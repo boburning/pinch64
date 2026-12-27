@@ -1018,6 +1018,9 @@ gh api -X PUT "repos/boburning/pinch64/pulls/$number/merge" --input "$message"
 
 The optional file is a proposed request, not merge permission. It is written
 only after the wait succeeds, refuses overwrite and retains the body verbatim.
+On failure or interruption, reconcile the candidate and any existing output.
+Recovery prints a JSON argument list that preserves the export option without
+assuming a shell's path quoting. Use a fresh path if an unconfirmed file exists.
 The waiter performs only mechanical title/message checks for this export; it
 does not decide whether the wording is accurate. A connector can instead read
 the current PR and send the same explicit fields. In GitHub's merge dialog,
@@ -1332,11 +1335,9 @@ Once review and verification pass and material findings and applicable threads
 are resolved, the implementation owner can merge autonomously. Refresh the target
 and reassess conflicts or relevant interactions. Reuse applicable review and
 verification across unrelated base advances. Keep the candidate steady through
-`Required` and squash-merge against its exact head (for example,
-`gh api -X PUT repos/boburning/pinch64/pulls/<number>/merge -f merge_method=squash -f sha=<sha>`
-or `gh pr merge <number> --squash --match-head-commit <sha>`).
-Use the [reviewed title and body](#squash-message-and-release-authority) for the
-squash message. Confirm the actual merge and apply the
+`Required` and squash-merge against its exact head using the
+[reviewed message and guarded request](#squash-message-and-release-authority).
+Confirm the actual merge and apply the
 [post-merge checks and cleanup](#complete-a-merged-pr).
 Merged head branches are deleted automatically. Merge readiness, feature acceptance,
 and release qualification each require their own evidence. Keep outstanding

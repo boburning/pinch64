@@ -703,6 +703,43 @@ class Transport(unittest.TestCase):
         self.assertIn("/pull/5", error.getvalue())
         self.assertIn(HEAD, error.getvalue())
 
+    def test_export_recovery_preserves_options_and_arbitrary_path_as_data(self):
+        for failure in (KeyboardInterrupt(), RuntimeError("CI failed"), OSError("write failed")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'a spaced \'quoted\' "message" Pokémon.json'
+                argv = ["wait_for_ci.py", "--pr", "5", HEAD, "--public", "--timeout", "42",
+                        "--merge-message", str(path)]
+
+                def fail(*_):
+                    if isinstance(failure, OSError):
+                        path.write_text("partial output")
+                    raise failure
+
+                with patch.object(ci.sys, "argv", argv), patch.object(ci, "wait", side_effect=fail), \
+                        patch.object(ci.sys, "stderr", io.StringIO()) as error:
+                    self.assertEqual(ci.main(), 1)
+                prefix = "Resume after reconciling: argument vector (JSON): "
+                line = next(s for s in error.getvalue().splitlines() if s.startswith(prefix))
+                self.assertEqual(json.loads(line[len(prefix):]),
+                                 ["python3", "-I", "tools/ci/wait_for_ci.py", *argv[1:]])
+                self.assertIn("No message export is confirmed", error.getvalue())
+                self.assertIn("choose a new path", error.getvalue())
+                self.assertEqual(path.exists(), isinstance(failure, OSError))
+
+    def test_cli_refuses_existing_export_or_main_before_network_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "merge.json"
+            path.write_text("earlier request")
+            for scope in (["--pr", "5"], ["--main"]):
+                argv = ["wait_for_ci.py", *scope, HEAD, "--merge-message", str(path)]
+                with self.subTest(scope=scope), patch.object(ci.sys, "argv", argv), \
+                        patch.object(ci, "wait") as waiter, patch.object(ci.sys, "stderr", io.StringIO()), \
+                        self.assertRaises(SystemExit) as error:
+                    ci.main()
+                self.assertEqual(error.exception.code, 2)
+                waiter.assert_not_called()
+            self.assertEqual(path.read_text(), "earlier request")
+
     def test_disabled_preview_falls_back_and_uses_conditional_reads(self):
         api = ci.GitHub("gh")
         results = [
