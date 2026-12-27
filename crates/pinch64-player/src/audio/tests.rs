@@ -817,6 +817,10 @@ fn fast_forward_speed_counts_deliveries_at_the_same_instant() {
         let first = step as usize * 1_600;
         mixer.deliver_uncounted(&buffer, &[tone(first, 800)], now);
         mixer.deliver_uncounted(&buffer, &[tone(first + 800, 800)], now);
+        if step == 0 {
+            // The second batch adds guest audio before any real time passes.
+            assert_eq!(mixer.fast.unwrap().speed(), None);
+        }
         pull_frames(&buffer, 800);
     }
     let speed = mixer.fast.unwrap().speed().unwrap();

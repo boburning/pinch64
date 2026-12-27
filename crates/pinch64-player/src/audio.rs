@@ -216,7 +216,11 @@ struct FastClock {
 impl FastClock {
     /// The measured speed, or `None` before any real time has passed.
     fn speed(&self) -> Option<f64> {
-        (self.real > 0.0).then(|| self.guest / self.real)
+        if self.real > 0.0 {
+            Some(self.guest / self.real)
+        } else {
+            None
+        }
     }
 }
 
