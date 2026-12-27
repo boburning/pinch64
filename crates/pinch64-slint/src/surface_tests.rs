@@ -4459,6 +4459,22 @@ fn recent_games_on_home() {
     tap(Key::Return);
     let pressed = [("continue", 0), ("open", 0), ("continue", 0)];
     assert_eq!(calls.take(), pressed);
+    // Where names go on by themselves, it starts the game over instead.
+    let seen = calls.clone();
+    ui.on_start_recent(move |row| seen.borrow_mut().push(("start", row)));
+    let mut screen = ui.get_screen();
+    screen.resumes = true;
+    ui.set_screen(screen.clone());
+    settle();
+    assert_eq!(
+        button(&ui, "Start over").accessible_description().unwrap(),
+        "Start Alpha.z64 from its beginning, with your save"
+    );
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("start", 0)]);
+    screen.resumes = false;
+    ui.set_screen(screen);
+    settle();
     // Its focus goes to the row when that is no longer possible.
     ui.get_recent_games()
         .set_row_data(0, game("Alpha.z64", "/games", false));

@@ -99,6 +99,8 @@ jobs:
         run: python3 -I -B -m unittest discover -s tools/package
       - name: Check benchmark result comparisons
         run: python3 -I -B -m unittest discover -s tools/bench
+      - name: Check the headless native build tools
+        run: python3 -I -B -m unittest discover -v -s research/pinch64-hybrid/tools
       - name: Check the public site generator
         run: python3 -I -B -m unittest discover -s tools/site
       - name: Check the desktop control runner's process deadline

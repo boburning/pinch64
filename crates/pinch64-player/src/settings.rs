@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
-    Unusable, display, game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, speed,
+    Unusable, display, game_ports::GamePorts, keyboard, launch, pad_bindings, setup::Setup, speed,
     stick_settings, toggles, volume::Volume,
 };
 
@@ -103,6 +103,10 @@ pub(crate) enum Change {
         reason: Unusable,
         digest: [u8; 32],
     },
+    Launch {
+        old: launch::Settings,
+        next: launch::Settings,
+    },
 }
 
 impl SettingsWrite {
@@ -135,6 +139,7 @@ impl SettingsWrite {
             Change::GameButtons { old, next, digest } => next.save(&self.profile, *digest, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
             Change::Toggles { old, next } => next.save(&self.profile, *old),
+            Change::Launch { old, next } => next.save(&self.profile, *old),
             Change::Speed { old, next } => next.save(&self.profile, *old),
             Change::Display { old, next } => next.save(&self.profile, *old),
             Change::GameDisplay { old, next, digest } => {
@@ -164,6 +169,7 @@ pub struct SettingsStatus {
     pub speed: bool,
     pub display: bool,
     pub volume: bool,
+    pub launch: bool,
     pub hardware: bool,
 }
 
@@ -176,6 +182,7 @@ impl Player {
         let speed = speed::Settings::load(profile);
         let display = display::Settings::load(profile);
         let volume = Volume::load(profile);
+        let launch = launch::Settings::load(profile);
         let status = SettingsStatus {
             keyboard: keys.is_ok(),
             pads: pads.is_ok(),
@@ -184,6 +191,7 @@ impl Player {
             speed: speed.is_ok(),
             display: display.is_ok(),
             volume: volume.is_ok(),
+            launch: launch.is_ok(),
             hardware: self.load_setup(profile),
         };
         self.key_bindings = keys.unwrap_or_default();
@@ -193,6 +201,7 @@ impl Player {
         self.set_speed(speed.unwrap_or_default());
         self.display = display.unwrap_or_default();
         self.set_volume(volume.unwrap_or_default());
+        self.launch_settings = launch.unwrap_or_default();
         status
     }
 
@@ -386,6 +395,19 @@ impl Player {
         }
         let old = self.speed();
         self.queue_settings(profile, Change::Speed { old, next })
+    }
+
+    /// What the player chose for a game that opens. The frontend asks for it
+    /// with [`Player::open_resuming`].
+    pub fn launch_settings(&self) -> launch::Settings {
+        self.launch_settings
+    }
+
+    /// Save what happens when a game opens, from the next one on. On
+    /// acceptance, wait for Observation::edit_result before another edit.
+    pub fn change_launch(&mut self, profile: &Path, next: launch::Settings) -> bool {
+        let old = self.launch_settings;
+        self.can_edit_bindings() && self.queue_settings(profile, Change::Launch { old, next })
     }
 
     /// The display settings in use, as in Observation::display.

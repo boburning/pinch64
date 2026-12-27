@@ -98,6 +98,8 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.other-version ? @tr("Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.")
         : progress.status == PointStatus.other-memory ? @tr("This state needs the console memory and EEPROM choices it was saved with. End the game and check Game setup.")
         : progress.status == PointStatus.unreadable ? @tr("The state file is damaged or can’t be read. Your current game was kept.")
+        : progress.status == PointStatus.went-wrong ? @tr("The game stopped soon after it last continued where you left off. Resume to play from your save, or choose Continue where you left off to try again.")
+        : progress.status == PointStatus.unnoted ? @tr("Pinch64 couldn’t write to your profile folder, so the game didn’t go back by itself. Resume to play from your save, or choose Continue where you left off.")
         : progress.status == PointStatus.other-game ? @tr("This file has another game now, so it can’t continue where you left off.")
         : progress.status == PointStatus.failed ? @tr("The state couldn’t load. Your current game and progress were kept.")
         : progress.status == PointStatus.recover ? @tr("Graphics stopped during loading. Recover the current game to keep playing.")
@@ -441,6 +443,14 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.background); }
+                }
+                if root.menu && root.screen.paused : MenuButton {
+                    caption: root.screen.resumes ? @tr("When a game opens · Continue where you left off")
+                        : @tr("When a game opens · Start from the beginning");
+                    enabled: root.idle && root.screen.resumes-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.resume-games); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");

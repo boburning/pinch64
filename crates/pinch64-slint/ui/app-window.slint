@@ -156,6 +156,8 @@ export global PlayerMessages {
     out property <string> left-off-version: @tr("Another version of Pinch64 kept where you left off, so it can’t continue here. Resume to play from your save.");
     out property <string> left-off-memory: @tr("Where you left off needs the console memory it was played with. Resume to play from your save, or end the game and check Game setup.");
     out property <string> left-off-other-game: @tr("This file has another game now, so it can’t continue where you left off. Resume to play it from its save.");
+    out property <string> left-off-went-wrong: @tr("The game or Pinch64 stopped soon after the game last continued where you left off, so it waits here. Resume to play from your save, or choose Continue where you left off to try again.");
+    out property <string> left-off-unnoted: @tr("Pinch64 couldn’t write to your profile folder, so the game didn’t go back by itself. Resume to play from your save, or choose Continue where you left off.");
     out property <string> left-off-unusable: @tr("Where you left off couldn’t be used. Resume to play from your save.");
     pure public function continued(other-version: bool) -> string {
         return other-version
@@ -393,6 +395,7 @@ export component AppWindow inherits Window {
     callback forget-recent(int);
     // Go on from where this recent game ended last.
     callback continue-recent(int);
+    callback start-recent(int);
     in property <string> archive-key;
     out property <bool> game-focused: game-scope.has-focus;
     // Below the header, which fullscreen hides.
@@ -1236,8 +1239,10 @@ export component AppWindow inherits Window {
                                         reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 0;
                                         width: min(self.unwrapped-width, home.visible-width / 2);
-                                        caption: @tr("Continue");
-                                        description: @tr("Go on from where you left off in {}", parent.name);
+                                        // Whichever the name beside it doesn't do.
+                                        caption: root.screen.resumes ? @tr("Start over") : @tr("Continue");
+                                        description: root.screen.resumes ? @tr("Start {} from its beginning, with your save", parent.name)
+                                            : @tr("Go on from where you left off in {}", parent.name);
                                         enabled: !root.busy;
                                         watch-hover: true;
                                         changed hovered => { if (self.hovered) { root.look-at-recent(index); } }
@@ -1245,7 +1250,10 @@ export component AppWindow inherits Window {
                                             continuing = self.has-focus;
                                             if (self.has-focus) { root.look-at-recent(index); }
                                         }
-                                        clicked => { root.continue-recent(index); }
+                                        clicked => {
+                                            if (root.screen.resumes) { root.start-recent(index); }
+                                            else { root.continue-recent(index); }
+                                        }
                                     }
                                     if !game.found : WrappedButton {
                                         viewport: home.bounds;

@@ -46,6 +46,7 @@ pub use pinch64_sdl::display::{
 pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::{KEY_COUNT, Layout as KeyLayout};
+pub use pinch64_sdl::launch::Settings as LaunchSettings;
 pub use pinch64_sdl::library::{load_folder, save_folder};
 pub use pinch64_sdl::pad_bindings::ACTION_BUTTONS;
 pub use pinch64_sdl::recent::{self, AddOn, Played, Recent};

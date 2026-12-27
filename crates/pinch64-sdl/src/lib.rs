@@ -11,6 +11,7 @@ pub mod game_ports;
 pub mod gamepad;
 pub mod input;
 pub mod keyboard;
+pub mod launch;
 pub mod library;
 pub mod pad_bindings;
 mod portable;
