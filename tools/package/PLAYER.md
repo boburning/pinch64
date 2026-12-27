@@ -11,6 +11,7 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
 1. **Get it ready.**
    - **Windows:** choose **Extract All** on the downloaded ZIP, into a new folder.
      Keep the extracted files together and double-click `pinch64.exe`.
+     Windows may [warn you about it](#if-windows-warns-you) first.
    - **Linux AppImage:** allow the file to run as a program, usually in its
      properties in the file manager, and double-click it.
    - **Linux tar archive:** extract it into a new folder and run `./bin/pinch64`
@@ -223,12 +224,33 @@ To see whether a newer version is out, choose **Check for updates** on Home.
 Only then does Pinch64 ask GitHub. It can open the page of the newer release
 in your browser, and downloads or installs nothing itself.
 
+## If Windows warns you
+
+Windows may say **Windows protected your PC** when you first start a version.
+Pinch64 previews aren't signed, so Windows doesn't know who made them, and it
+warns about any new program that few people have started yet. The warning by
+itself doesn't mean that something is wrong with the file, or that it is safe.
+
+1. Go on only if you downloaded the ZIP from the
+   [Pinch64 release page](https://github.com/boburning/pinch64/releases).
+   Otherwise choose **Don't run**, delete it and download it there.
+2. Check that the ZIP is the published file. Open PowerShell in the folder with
+   the ZIP and run `Get-FileHash .\Pinch64-*-Windows-x64.zip | Format-List`. The
+   hash must match the line for that file in `SHA256SUMS` on the release page.
+   Capital letters make no difference. If it doesn't match, don't run it.
+3. If it matches, start `pinch64.exe` again and choose **More info**, then
+   **Run anyway**. That allows this one file. A new version can warn again.
+
+Leave Windows' protection on. If there is no **Run anyway**, or Windows says
+that Smart App Control or your organization blocked Pinch64, this preview can't
+run on that computer. If Windows names a virus or another threat, don't run the
+file, and [report it](https://github.com/boburning/pinch64/issues).
+
 ## If the player won't start
 
 - On Windows, extract the whole ZIP again if a runtime file such as
   `vcruntime140.dll` or `msvcp140.dll` is missing. Never download individual
-  DLLs. Previews are unsigned. If your system blocks one, leave the
-  protection in place.
+  DLLs.
 - Pinch64 says why it can't start, in a window on Windows and in a desktop
   notification on Linux. If a Linux desktop shows nothing, start the player in
   a terminal there. It is the only place that shows a missing Fontconfig or a

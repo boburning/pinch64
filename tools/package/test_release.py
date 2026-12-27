@@ -497,6 +497,9 @@ class Assemble(unittest.TestCase):
         text = (folder / "NOTES.md").read_text(encoding="utf-8")
         self.assertIn(f"/commit/{A}", text)
         self.assertIn(f"/blob/{A}/tools/package/PLAYER.md", text)
+        self.assertIn(f"/blob/{A}/tools/package/PLAYER.md#if-windows-warns-you", text)
+        self.assertIn("\n## If Windows warns you\n",
+                      (Path(__file__).parent / "PLAYER.md").read_text(encoding="utf-8"))
         self.assertIn("Get Pinch64", text)
         for name in PUBLIC:
             self.assertIn(f"[`{name}`](https://github.com/boburning/pinch64/releases/download/{TAG}/{name})", text)
