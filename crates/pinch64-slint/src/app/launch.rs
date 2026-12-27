@@ -124,9 +124,8 @@ impl GameOpen {
         }
     }
 
-    /// Whether the game goes on where it ended last, if the player set that
-    /// for games that open.
-    fn may_resume(&self) -> bool {
+    /// Whether the game starts where the player chose for games that open.
+    fn as_chosen(&self) -> bool {
         match self {
             Self::CommandLine | Self::Drop | Self::Listed => true,
             Self::LeftOff(_) | Self::Beginning => false,
@@ -485,14 +484,11 @@ impl Desktop {
             GameOpen::LeftOff(played) => Some(played),
             _ => None,
         };
-        let resumes = source.may_resume() && self.player.launch_settings().resume;
+        let chosen = source.as_chosen();
         let (launch, wait) = source.plan(self.awaiting_window);
-        let accepted = if resumes {
+        let accepted = if chosen {
             self.player
-                .open_resuming(path, add_on, self.profile.clone(), wait)
-        } else if wait {
-            self.player
-                .open_during_startup(path, add_on, self.profile.clone())
+                .open_as_chosen(path, add_on, self.profile.clone(), wait)
         } else if let Some(played) = played {
             self.player
                 .open_left_off(path, add_on, self.profile.clone(), played)
@@ -510,7 +506,7 @@ impl Desktop {
             // Only an ordinary start is a game to come back to.
             self.recents.opening(launch.ordinary().then_some(game));
             self.recovery = None;
-            self.going_on = resumes || played.is_some();
+            self.going_on = chosen || played.is_some();
             self.setup.launched(launch);
             ui.set_game_name(name);
             self.ensure_timer(ui);
@@ -806,10 +802,10 @@ fn a_retry_before_the_first_redraw_does_not_inherit_the_startup_wait() {
 #[test]
 fn only_an_ordinary_launch_may_go_on_where_the_game_ended() {
     for source in [GameOpen::CommandLine, GameOpen::Drop, GameOpen::Listed] {
-        assert!(source.may_resume());
+        assert!(source.as_chosen());
     }
     for source in [GameOpen::LeftOff([0; 32]), GameOpen::Beginning] {
-        assert!(!source.may_resume());
+        assert!(!source.as_chosen());
     }
     for (mode, may) in [
         (Launch::Play, true),
@@ -821,7 +817,7 @@ fn only_an_ordinary_launch_may_go_on_where_the_game_ended() {
         (Launch::HostRoom, false),
         (Launch::JoinRoom, false),
     ] {
-        assert_eq!(GameOpen::Picker(mode).may_resume(), may);
+        assert_eq!(GameOpen::Picker(mode).as_chosen(), may);
     }
 }
 
@@ -853,7 +849,7 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
         until(&|app| app.view.phase != Phase::Home || app.view.problem != Problem::None);
         app.borrow().view.state_result
     };
-    let end = || {
+    let pause = || {
         // Going on may have asked to play since the last look.
         app.borrow_mut().observe(&ui, false);
         until(&|app| app.view.pending == Pending::None);
@@ -861,6 +857,9 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
             assert!(app.borrow_mut().player.request(Action::Pause));
             until(&|app| app.view.phase == Phase::Paused);
         }
+    };
+    let end = || {
+        pause();
         let end = Action::Return {
             discard_programming: false,
         };
@@ -901,7 +900,39 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     end();
 
     assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    // The game's own choice comes first, and Home knows it.
+    let choose = |choice| {
+        pause();
+        while ui.get_screen().game_start != choice {
+            ui.invoke_request(crate::Intent::GameStart);
+            assert!(app.borrow().row_saving.is_some());
+            until(&|app| app.row_saving.is_none());
+        }
+        end();
+        until(&|app| app.recents.left_off(0).is_some() && !app.recents.looking_at_last());
+        let row = slint::Model::row_data(&ui.get_recent_games(), 0).unwrap();
+        assert_eq!(row.start, choice);
+    };
+    choose(crate::GameStart::Beginning);
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    ui.invoke_request(crate::Intent::ResumeGames);
+    until(&|app| app.row_saving.is_none());
+    assert!(!ui.get_screen().resumes);
     end();
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    choose(crate::GameStart::LeftOff);
+    assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    choose(crate::GameStart::LikeOthers);
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    ui.invoke_request(crate::Intent::ResumeGames);
+    until(&|app| app.row_saving.is_none());
+    choose(crate::GameStart::LeftOff);
+    assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    choose(crate::GameStart::LikeOthers);
     assert_eq!(open(GameOpen::Beginning), StateResult::Idle);
     until(&|app| app.view.pending == Pending::None);
     assert!(app.borrow_mut().player.request(Action::Pause));

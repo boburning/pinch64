@@ -1864,6 +1864,61 @@ fn the_picture_says_how_far_back_rewind_is() {
 }
 
 #[test]
+fn moving_down_to_a_reset_shows_what_it_does() {
+    testing_backend();
+    for game_start in [GameStart::Damaged, GameStart::Newer] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1060., 690.));
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            launch_editable: true,
+            game_start,
+            game_start_editable: true,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            focus: Intent::Resume,
+            ready: true,
+            ..Default::default()
+        });
+        let asked = Rc::new(RefCell::new(None));
+        let seen = asked.clone();
+        ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        // To the shared choice, then one row on.
+        let presses = |intent: Intent| {
+            keystroke(&ui, Key::Space);
+            asked.take() == Some(intent)
+        };
+        for _ in 0..30 {
+            if presses(Intent::ResumeGames) {
+                break;
+            }
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+        }
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+        draw(&ui);
+        let note = ElementHandle::find_by_element_type_name(&ui, "Text")
+            .find(|note| {
+                note.accessible_label()
+                    .is_some_and(|text| text.contains("it opens like every game"))
+            })
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let y = note.absolute_position().y - list.absolute_position().y;
+        assert!(y >= -1. && y + note.size().height <= list.size().height + 1.);
+        assert!(presses(Intent::GameStart));
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -2158,6 +2213,49 @@ fn repeated_setting_changes_stay_on_their_row() {
         assert_eq!(row.accessible_enabled(), Some(launch_editable));
         row.invoke_accessible_default_action();
         assert_eq!(requests.take(), [intent][..usize::from(launch_editable)]);
+    }
+    // The open game has its own choice, or a way back to the shared one.
+    for (game_start, editable, label) in [
+        (GameStart::LikeOthers, true, "Like every game"),
+        (GameStart::LeftOff, true, "Continue where you left off"),
+        (GameStart::Beginning, true, "Start from the beginning"),
+        (GameStart::Damaged, true, "Reset its damaged setting"),
+        (
+            GameStart::Newer,
+            true,
+            "Reset the setting of a newer version",
+        ),
+        (GameStart::Unreadable, false, "Couldn’t use its setting"),
+    ] {
+        ui.set_screen(Screen {
+            game_start,
+            game_start_editable: editable,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("When this game opens · {label}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap();
+        assert_eq!(row.accessible_enabled(), Some(editable));
+        let told = row.accessible_description().unwrap_or_default();
+        // What is wrong also stands in the menu.
+        let cause = match game_start {
+            GameStart::Damaged => "is damaged",
+            GameStart::Newer => "A newer version",
+            GameStart::Unreadable => "couldn’t open",
+            _ => "",
+        };
+        assert!(told.contains(cause), "{told}");
+        assert_eq!(told.is_empty(), cause.is_empty());
+        if !told.is_empty() {
+            let mut note = ElementHandle::find_by_accessible_label(&ui, &told);
+            assert!(note.next().is_some(), "{told}");
+        }
+        row.invoke_accessible_default_action();
+        assert_eq!(
+            requests.take(),
+            [Intent::GameStart][..usize::from(editable)]
+        );
     }
     show(Page::Picture, Intent::PictureScope);
     // Without a readable shared file a game can still get its own settings.
@@ -2924,6 +3022,9 @@ fn the_keyboard_reaches_every_setting_on_home() {
         speed_editable: true,
         launch_editable: true,
         display_editable: true,
+        // A choice for one game has no row here, and its problem no note.
+        game_start: GameStart::Damaged,
+        game_start_editable: true,
         volume: 100,
         slow_speed: 50,
         ..Default::default()
@@ -2941,6 +3042,11 @@ fn the_keyboard_reaches_every_setting_on_home() {
         draw(&ui);
         draw(&ui);
         assert!(find("Open game").is_none());
+        let own = ElementHandle::find_by_element_type_name(&ui, "Text").find(|text| {
+            let label = text.accessible_label();
+            label.is_some_and(|label| label.contains("it opens like every game"))
+        });
+        assert!(own.is_none());
         requests.take();
         // From the first row to Back, with the arrow key.
         for intent in [

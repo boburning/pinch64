@@ -2,15 +2,25 @@
 
 import { ActionViewport } from "button.slint";
 import { MenuButton } from "picture-rows.slint";
-import { Intent, Screen } from "screen.slint";
+import { GameStart, Intent, Screen } from "screen.slint";
+import { Theme } from "theme.slint";
 
 // What another window, an opened game and the start of Pinch64 do.
 export component PlayRows inherits VerticalLayout {
     in property <Screen> screen;
     in property <bool> enabled;
+    // Whether a game is open, which can have its own start.
+    in property <bool> scoped: true;
     in property <ActionViewport> viewport;
     callback reveal(length, length);
     callback request(Intent);
+    private property <string> start-problem: !root.scoped ? "" : root.screen.game-start == GameStart.damaged
+            ? @tr("This game’s own setting is damaged, so it opens like every game. Reset it to choose again. The file is kept under another name.")
+        : root.screen.game-start == GameStart.newer
+            ? @tr("A newer version of Pinch64 saved this game’s own setting, so it opens like every game. Update Pinch64 to use it. Or reset it: the file gets another name, and the newer version won’t find it either.")
+        : root.screen.game-start == GameStart.unreadable
+            ? @tr("Pinch64 couldn’t open this game’s own setting, so it opens like every game. Check the profile folder, then end the game and open it again.")
+        : "";
     spacing: 8px;
 
     MenuButton {
@@ -28,6 +38,29 @@ export component PlayRows inherits VerticalLayout {
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.resume-games); }
+    }
+    // Above its row, so that moving down to the row shows both.
+    if root.start-problem != "" : Text {
+        text: root.start-problem;
+        color: Theme.error;
+        horizontal-alignment: Theme.reading;
+        wrap: word-wrap;
+        min-width: 0px;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+    if root.scoped : MenuButton {
+        caption: root.screen.game-start == GameStart.like-others ? @tr("When this game opens · Like every game")
+            : root.screen.game-start == GameStart.left-off ? @tr("When this game opens · Continue where you left off")
+            : root.screen.game-start == GameStart.beginning ? @tr("When this game opens · Start from the beginning")
+            : root.screen.game-start == GameStart.unreadable ? @tr("When this game opens · Couldn’t use its setting")
+            : root.screen.game-start == GameStart.newer ? @tr("When this game opens · Reset the setting of a newer version")
+            : @tr("When this game opens · Reset its damaged setting");
+        description: root.start-problem;
+        enabled: root.enabled && root.screen.game-start-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.game-start); }
     }
     MenuButton {
         caption: root.screen.reopens ? @tr("When Pinch64 starts · Continue in your last game")

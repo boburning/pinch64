@@ -8,11 +8,15 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-use pinch64_player::{AddOn, Observation, Pending, Phase, Picture, Played, Recent, can_go_on};
+use pinch64_player::{
+    AddOn, GameStart as Chosen, Observation, Pending, Phase, Picture, Played, Recent, can_go_on,
+};
 use slint::{Model, ModelRc, VecModel};
 
 use super::artwork::{Job, Look, Pictures, Wake};
-use crate::{AppWindow, MissingFile, PictureState, RecentGame, RecentPicture, SwitchGame};
+use crate::{
+    AppWindow, GameStart, MissingFile, PictureState, RecentGame, RecentPicture, SwitchGame,
+};
 
 pub(super) fn file_label(game: &Path) -> String {
     game.file_name()
@@ -35,6 +39,16 @@ fn look(game: &Played) -> Look {
         own,
         played: own.or(game.patched),
         cheats: add_on.and_then(AddOn::cheats).is_some(),
+    }
+}
+
+impl From<Chosen> for GameStart {
+    fn from(start: Chosen) -> Self {
+        match start {
+            Chosen::LikeOthers => Self::LikeOthers,
+            Chosen::LeftOff => Self::LeftOff,
+            Chosen::Beginning => Self::Beginning,
+        }
     }
 }
 
@@ -141,10 +155,10 @@ pub(super) struct Recents {
     pictures: Pictures,
     /// The game whose picture Home shows, if it is not the latest.
     looked_at: Option<Played>,
-    /// The games to offer going on in, as of the last look, and the look
-    /// under way. Opening the game checks again.
-    going_on: Vec<Look>,
-    going_on_look: Option<Job<(), Vec<Look>>>,
+    /// The games to offer going on in and where they start when they open, as
+    /// of the last look, and the look under way. Opening the game checks again.
+    going_on: Vec<(Look, Chosen)>,
+    going_on_look: Option<Job<(), Vec<(Look, Chosen)>>>,
     profile: PathBuf,
     wake: Wake,
 }
@@ -208,12 +222,13 @@ impl Recents {
         let games: Vec<_> = self.games().iter().map(look).collect();
         let profile = self.profile.clone();
         let find = move || {
-            let mut games = games;
-            games.retain(|game| {
-                let played = game.played.as_ref();
-                played.is_some_and(|played| can_go_on(&profile, played, game.cheats))
+            let games = games.into_iter().filter_map(|game| {
+                let played = game.played?;
+                // One that can't be used counts as none.
+                let start = || Chosen::load(&profile, played).unwrap_or_default();
+                can_go_on(&profile, &played, game.cheats).then(|| (game, start()))
             });
-            games
+            games.collect()
         };
         self.going_on_look = Some(Job::start((), self.wake.clone(), find));
     }
@@ -223,10 +238,13 @@ impl Recents {
     pub(super) fn left_off(&self, row: usize) -> Option<(Played, [u8; 32])> {
         let game = self.games().get(row)?;
         let look = look(game);
-        let offered = self.going_on.contains(&look);
-        look.played
-            .filter(|_| offered)
-            .map(|played| (game.clone(), played))
+        self.offered(&look)?;
+        look.played.map(|played| (game.clone(), played))
+    }
+
+    fn offered(&self, look: &Look) -> Option<Chosen> {
+        let offered = self.going_on.iter().find(|(game, _)| game == look);
+        offered.map(|(_, start)| *start)
     }
 
     /// The rows of the games that aren't in play.
@@ -647,6 +665,7 @@ impl Recents {
                     },
                     found: gone.is_none(),
                     continues: gone.is_none() && self.left_off(row).is_some(),
+                    start: self.offered(&look(game)).unwrap_or_default().into(),
                 }
             })
             .collect()
@@ -737,6 +756,8 @@ mod tests {
         }
         let mut recents = load(profile);
         let answer = |recents: &mut Recents, looks: Vec<Look>| {
+            let looks = looks.into_iter().map(|look| (look, Chosen::LeftOff));
+            let looks: Vec<_> = looks.collect();
             let look = Job::start((), recents.wake.clone(), move || looks);
             recents.going_on_look = Some(look);
             for _ in 0..1000 {

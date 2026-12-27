@@ -361,8 +361,10 @@ impl super::Desktop {
             return;
         }
         self.going_on = false;
-        // It never ended, so it plays from its beginning.
-        if matches!(self.view.phase, Phase::Home | Phase::Playing) {
+        // It never ended or was not to go on, so it plays from its beginning.
+        if matches!(self.view.phase, Phase::Home | Phase::Playing)
+            || self.view.state_result == StateResult::Idle
+        {
             return;
         }
         // The worker did the first step while it opened the game.

@@ -190,7 +190,7 @@ fn startup_wait_belongs_to_the_accepted_request_and_ends_at_shutdown() {
             let Action::Open(request) = requests.recv().unwrap() else {
                 panic!("expected open");
             };
-            let Start::AwaitWindow(ready) = request.start else {
+            let Start::Chosen(_, Some(ready)) = request.start else {
                 panic!("positional launch missed the startup wait");
             };
             assert_eq!(ready.try_recv(), Err(mpsc::TryRecvError::Empty));
@@ -206,7 +206,7 @@ fn startup_wait_belongs_to_the_accepted_request_and_ends_at_shutdown() {
         })
         .unwrap();
         let open = |player: &mut Player| {
-            player.open_during_startup(PathBuf::from("game"), None, PathBuf::from("profile"))
+            player.open_as_chosen("game".into(), None, "profile".into(), true)
         };
         assert!(open(&mut player));
         prepared.recv_timeout(limit).unwrap();
@@ -246,6 +246,16 @@ fn ordinary_and_paused_starts_need_no_window() {
         assert!(player.open("game".into(), "profile".into(), paused, false));
         player.finish().unwrap();
     }
+    let mut player = Player::spawn(move |_, requests| {
+        let Action::Open(request) = requests.recv().unwrap() else {
+            panic!("expected open");
+        };
+        assert!(matches!(request.start, Start::Chosen(_, None)));
+        Ok(())
+    })
+    .unwrap();
+    assert!(player.open_as_chosen("game".into(), None, "profile".into(), false));
+    player.finish().unwrap();
 }
 
 #[test]
@@ -256,7 +266,7 @@ fn unreadable_startup_game_finishes_before_window_ready() {
         let _ = send.send(());
     })
     .unwrap();
-    assert!(player.open_during_startup(PathBuf::new(), None, PathBuf::new()));
+    assert!(player.open_as_chosen(PathBuf::new(), None, PathBuf::new(), true));
     wakes.recv_timeout(Duration::from_secs(5)).unwrap();
     let failed = player.observe(false);
     assert_eq!(failed.phase, Phase::Home);

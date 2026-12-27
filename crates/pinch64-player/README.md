@@ -42,8 +42,8 @@ Recheck content before publication. The [recovery code](src/progress.rs)
 also has to handle a change outside the application during review.
 
 A positional launch can start preparing a cartridge before the window
-requests its first redraw. In that case `open_during_startup` keeps the
-operation in `Opening` after preparation. The adapter calls `window_ready`
+requests its first redraw. In that case `open_as_chosen` with `startup` keeps
+the operation in `Opening` after preparation. The adapter calls `window_ready`
 on the first redraw request. Cancellation and shutdown also release the
 wait. If no redraw arrives, the worker times out this wait after three
 seconds. The prepared session can hold its save locks while waiting.
@@ -233,6 +233,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `launch.bin` | Whether a game that opens goes on from where it ended last, and whether the last one opens when the player starts. |
+| `launch-<digest>.bin` | Where one game starts when it opens: like every other, where it ended last or from its beginning. `change_game_start` goes to the next choice, or returns the game to the shared one if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `reopen.lock` | Held by the window that may open the last game by itself. It has a byte in it until that has worked (`ReopenMark`). |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
@@ -421,8 +422,9 @@ digest with the one offered, and restores the point before the first request
 runs. The session starts paused either way. `state_result` says `Loaded`, or why
 the game is at its beginning instead, and then nothing in the profile changed.
 
-`Player::open_resuming` does this for a game whose digest isn't known yet, for a
-player who turned on `LaunchSettings::resume` (`launch.bin`). Without a file for
+`Player::open_as_chosen` does this for a game whose digest isn't known yet, if
+the game's own `GameStart` (`launch-<digest>.bin`) asks for it, or else
+`LaunchSettings::resume` (`launch.bin`) does. Otherwise, and without a file for
 the point it plays from its beginning. Before it restores the point, it creates
 an empty file with the same name that ends in `-end.trying`. If it can't, it
 leaves the game at its beginning with `StateResult::Unnoted`. The file goes away
