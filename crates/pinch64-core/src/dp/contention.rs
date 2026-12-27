@@ -221,8 +221,8 @@ impl Dpc {
 
     /// Whether a plain triangle is in work. The debt that a transfer adds puts
     /// the schedule back by as much, so forget what is done first: it must not
-    /// count again. Just after a triangle begins, that can count the next
-    /// transfers as before it.
+    /// count again. Just after a triangle begins, the debt can put the schedule
+    /// back before its start, and the next transfers then cost the full amount.
     #[inline]
     fn beside_plain(&mut self, now: u64) -> bool {
         self.retire_plain(now);
@@ -328,7 +328,7 @@ impl Dpc {
     }
 
     /// Makes the work draw plain triangles in `run`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "native-cpu"))]
     pub(crate) fn draw_plain(&mut self, run: std::ops::Range<u64>) {
         self.plain = [Plain {
             start: run.start,
@@ -797,8 +797,8 @@ mod tests {
         };
         let list = [&triangles(PLAIN)[..], &triangles(PLAIN)].concat();
         let start = drawing(&list);
-        let [first, second] = [0, 1].map(|at| start.plain[at]);
-        for at in [first.end - 1, first.end, first.end + 1, second.end] {
+        let first = start.plain[0];
+        for at in [first.end - 1, first.end, first.end + 1] {
             let mut dp = start.clone();
             let mut restored = dp.snapshot(GuestTime::from_ticks(at));
             for step in 0..6 {

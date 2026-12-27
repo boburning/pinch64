@@ -4716,8 +4716,8 @@ part below, 0.053.
   | Instruction cache fill | 1.3 | 1.1 | 2.7 | 2.1 |
   | Data cache fill and writeback | 3.3 | 4.0 | 6.7 | 8.4 |
 
-  An RSP DMA costs the console 19 and 33 there, which is 0.52 and 0.75 of what
-  the study's model took before. The picture was read in anti-aliasing mode 0
+  An RSP DMA costs the console 19 and 33 there, 0.52 and 0.75 of what the study's
+  model took before (0.55 and 0.75 here). The picture was read in anti-aliasing mode 0
   and the shares apply in every mode. Other kinds of command take the full
   cost, though beside loads and state commands a console loses less too.
 - Against a [console

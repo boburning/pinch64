@@ -540,6 +540,36 @@ mod tests {
     }
 
     #[test]
+    fn a_stall_forgets_the_triangles_after_its_upload() {
+        // Two cycles without depth, then 128 pixels on each of 128 lines.
+        let triangle = [
+            0xef10_0000_0000_0000,
+            0x0880_0200_0200_0000,
+            0,
+            0,
+            128 << 48,
+        ];
+        let color = [0xff10_013f_0010_0000, 0xed00_0000_0050_03c0];
+        let list = [&color[..], &[IMAGE, TILE, LOAD_SYNC, LOAD_BLOCK], &triangle].concat();
+        let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let submit = |dpc: &mut Dpc, register, value, tick| {
+            let time = GuestTime::from_ticks(tick);
+            assert!(dpc.write(register, value, time, fetch, Submitter::Cpu.into(), None));
+            dpc.stage = crate::dp::OutputStage::Idle;
+        };
+        submit(&mut dpc, 0, 0, 0);
+        submit(&mut dpc, 4, 8 * list.len() as u32, 0);
+        assert_eq!(dpc.plain.len(), 1);
+        let busy = (0..10_000).find(|&at| dpc.tmem_busy(at)).unwrap();
+        submit(&mut dpc, 0x0c, SET_FREEZE, busy);
+        assert!(dpc.stalled() && dpc.valid_completion(busy));
+    }
+
+    #[test]
     fn a_thaw_past_guest_time_stops_before_any_effect() {
         let mut dpc = Dpc {
             output: RdpOutput::Host,
