@@ -3229,13 +3229,18 @@ fn a_faulty_runtime_never_takes_a_save_back() {
         bytes
     };
     // The game saves before `saved`, and the check at 600 finds a fault at
-    // about 700. Without a later save, play goes on from 300.
-    for (label, save, saved, expected) in [
-        ("none", None, 0, Some(300)),
-        ("early", Some(on_cartridge), 200, Some(300)),
-        ("cartridge", Some(on_cartridge), 400, Some(420)),
-        ("pak", Some(on_pak), 400, Some(420)),
-        ("late", Some(on_cartridge), 690, None),
+    // about 700. Without a later save, play goes on from 300. Or a game that
+    // has drawn nothing since `still` would have drawn from the state at 60,
+    // which is no longer kept. This one last drew at 0.
+    for (label, save, saved, still, expected) in [
+        ("none", None, 0, None, Some(300)),
+        ("early", Some(on_cartridge), 200, None, Some(300)),
+        ("cartridge", Some(on_cartridge), 400, None, Some(420)),
+        ("pak", Some(on_pak), 400, None, Some(420)),
+        ("late", Some(on_cartridge), 690, None, None),
+        ("still", None, 0, Some(0), Some(60)),
+        ("still, saved", Some(on_cartridge), 400, Some(0), Some(420)),
+        ("drew again", None, 0, Some(5), None),
     ] {
         let scratch = Scratch::new(&format!("guard-{label}"));
         let profile = &scratch.0;
@@ -3250,7 +3255,11 @@ fn a_faulty_runtime_never_takes_a_save_back() {
         active.guard = Some(guard);
         let exchange = Exchange::default();
         exchange.observation().phase = Phase::Playing;
+        let mut state = None;
         for field in 0..700 {
+            if field == 100 {
+                state = active.guard.as_mut().unwrap().take_kept(60);
+            }
             if let Some(save) = save
                 && field == saved
             {
@@ -3267,7 +3276,10 @@ fn a_faulty_runtime_never_takes_a_save_back() {
             differences: 1,
             ..Default::default()
         };
-        let found = guard::Found::Checked(600, audit);
+        let found = match still {
+            Some(drew) => guard::Found::Retraced(drew, state),
+            None => guard::Found::Checked(600, audit),
+        };
         answer.send((0, found)).unwrap();
         active.step(&exchange, &|| {}, true);
         let (field, barred) = active.guard.as_ref().unwrap().seen();

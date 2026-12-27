@@ -6,11 +6,12 @@
 //! constants are those of the test on #4.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use pinch64_core::ControllerState;
 use pinch64_core::flat::{self, Audit};
-use pinch64_host::Renderer;
+use pinch64_host::{Halt, Renderer};
 use pinch64_sdl::gamepad::PORTS;
 
 use super::*;
@@ -62,6 +63,8 @@ pub(super) enum Found {
     Checked(u64, Audit),
     /// The state from which the ordinary machine did draw.
     Retraced(u64, Option<Kept>),
+    /// The second session did not take the state from this field.
+    Refused(u64),
 }
 
 /// Each with the play that it is about, see [`Guard::play`].
@@ -98,6 +101,14 @@ pub(super) struct Guard {
     /// The runtime was at fault in this session.
     barred: bool,
     way: Option<Way>,
+    /// Ends what the second session is at.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Guard {
@@ -105,10 +116,11 @@ impl Guard {
         std::env::var_os("PINCH64_HYBRID_GUARD").filter(|value| value == "1")?;
         let twin = session.twin();
         let (guard, wanted, answer) = Self::new();
+        let stop = guard.stop.clone();
         std::thread::Builder::new()
             .name("guard".into())
             .spawn(move || match twin() {
-                Ok(twin) => check(twin, &wanted, &answer),
+                Ok(twin) => check(twin, &wanted, &answer, &stop),
                 Err(error) => report_error!("no second session: {error:?}"),
             })
             .ok()?;
@@ -133,6 +145,7 @@ impl Guard {
             looked: None,
             barred: false,
             way: None,
+            stop: Arc::default(),
         };
         (guard, wanted, answer)
     }
@@ -192,6 +205,12 @@ impl Guard {
     pub(super) fn seen(&self) -> (u64, bool) {
         (self.field, self.barred)
     }
+
+    /// The state from this field, which is then no longer kept.
+    pub(super) fn take_kept(&mut self, field: u64) -> Option<Kept> {
+        let at = self.kept.iter().position(|kept| kept.field == field)?;
+        self.kept.remove(at)
+    }
 }
 
 impl Active {
@@ -212,13 +231,16 @@ impl Active {
     pub(super) fn before_field(&mut self, ports: Ports) {
         let Some(guard) = &self.guard else { return };
         let ordinary = self.measure.ordinary(&mut self.session, guard.barred);
-        let state = guard
-            .field
-            .is_multiple_of(SPACING)
+        // On the ordinary machine for good, only a new way back needs a state.
+        let needed = !guard.barred || guard.way.is_some();
+        let state = (needed && guard.field.is_multiple_of(SPACING))
             .then(|| self.point())
             .flatten();
         let guard = self.guard.as_mut().expect("looked at above");
         guard.ordinary = ordinary;
+        if !needed {
+            guard.kept.clear();
+        }
         if let Some(state) = state {
             if guard.kept.len() == KEPT {
                 guard.kept.pop_front();
@@ -251,11 +273,14 @@ impl Active {
         }
         guard.field += 1;
         let still = guard.field >= guard.drew.0 + STILL;
-        if matches!(outcome, CartridgeField::Halted(_)) {
+        if let CartridgeField::Halted(halt) = &outcome {
+            if matches!(halt, Halt::Render(_)) {
+                return outcome;
+            }
             let base = guard.drew.0;
             let further = guard.way.as_ref().map(|way| (way.base, way.tried + 1));
             let (base, first) = further.unwrap_or((base, 0));
-            if (guard.ordinary && further.is_none()) || !self.go_back(base, first, exchange) {
+            if (guard.ordinary && further.is_none()) || !self.go_back(base, first, None, exchange) {
                 return outcome;
             }
             return CartridgeField::NoField;
@@ -266,7 +291,7 @@ impl Active {
             } else if still {
                 let (base, next) = (way.base, way.tried + 1);
                 guard.way = None;
-                self.go_back(base, next, exchange);
+                self.go_back(base, next, None, exchange);
                 return CartridgeField::NoField;
             }
         }
@@ -277,7 +302,7 @@ impl Active {
                 Found::Checked(field, audit) if audit.differences != 0 => {
                     eprintln!("guard: a check at field {field} found {audit:?}");
                     guard.barred = true;
-                    if now && self.go_back(field, 0, exchange) {
+                    if now && self.go_back(field, 0, None, exchange) {
                         return CartridgeField::NoField;
                     }
                 }
@@ -293,9 +318,20 @@ impl Active {
                     guard.barred = true;
                     let tried = BACK
                         .iter()
-                        .position(|&back| kept.field + back + SPACING > drew);
-                    if now && self.go_back(drew, tried.unwrap_or(BACK.len() - 1), exchange) {
+                        .position(|&back| kept.field + back + SPACING > drew)
+                        .unwrap_or(BACK.len() - 1);
+                    // A game that has drawn since does not stand still.
+                    let still = now && guard.drew.0 == drew;
+                    if still && self.go_back(drew, tried, Some(kept), exchange) {
                         return CartridgeField::NoField;
+                    }
+                }
+                Found::Refused(field) => {
+                    // The player has fitted something else. Start over with that.
+                    eprintln!("guard: field {field} could not be checked");
+                    if let Some(mut new) = Guard::from_environment(&self.session) {
+                        new.barred = guard.barred;
+                        *guard = new;
                     }
                 }
             }
@@ -306,27 +342,38 @@ impl Active {
         outcome
     }
 
-    /// Go back by the first of these distances from `base` that can be
-    /// entered, and on from there on the ordinary machine. A state from
+    /// Go back to `found`, or by the first of these distances from `base` that
+    /// can be entered, and on from there on the ordinary machine. A state from
     /// before the game last saved is refused, as it is for a rewind. Then the
     /// first one after it has to do. False if there is none.
-    fn go_back(&mut self, base: u64, first: usize, exchange: &Exchange) -> bool {
+    fn go_back(
+        &mut self,
+        base: u64,
+        first: usize,
+        found: Option<Kept>,
+        exchange: &Exchange,
+    ) -> bool {
         let Some(guard) = &mut self.guard else {
             return false;
         };
         guard.barred = true;
         let now = guard.field;
-        let Some((tried, wanted)) = BACK
-            .iter()
-            .enumerate()
-            .skip(first)
-            .find_map(|(tried, &back)| Some((tried, guard.before(base, back)?)))
-        else {
+        let wanted = if let Some(found) = &found {
+            // It may be too long ago to be among the kept ones still.
+            let after = guard.kept.partition_point(|kept| kept.field <= found.field);
+            Some((first, after))
+        } else {
+            BACK.iter()
+                .enumerate()
+                .skip(first)
+                .find_map(|(tried, &back)| Some((tried, guard.before(base, back)?)))
+        };
+        let Some((tried, wanted)) = wanted else {
             eprintln!("guard: field {now}, no state to go back to");
             return false;
         };
         let after: Vec<Kept> = guard.kept.range(wanted..).cloned().collect();
-        let chosen = after.into_iter().find(|kept| {
+        let chosen = found.into_iter().chain(after).find(|kept| {
             !self.save_blocked && kept.field + LONGEST >= now && self.refusal(&kept.state).is_none()
         });
         let Some(kept) = chosen else {
@@ -365,7 +412,12 @@ impl Active {
     }
 }
 
-fn check(mut twin: CartridgeSession, jobs: &Receiver<Ask>, found: &Sender<Answer>) {
+fn check(
+    mut twin: CartridgeSession,
+    jobs: &Receiver<Ask>,
+    found: &Sender<Answer>,
+    stop: &AtomicBool,
+) {
     pinch64_hybrid::stay_behind();
     // The guest sees most of what the renderer draws only when it reads it.
     flat::HIDE_DRAWS.set(true);
@@ -377,31 +429,32 @@ fn check(mut twin: CartridgeSession, jobs: &Receiver<Ask>, found: &Sender<Answer
     twin.set_pictures(false);
     while let Ok((play, job)) = jobs.recv() {
         let answer = match job {
+            Job::Check { kept, .. } if !enter(&mut twin, &kept.state, false) => {
+                Found::Refused(kept.field)
+            }
             Job::Check { kept, ports } => {
-                let mut audit = Audit::default();
-                if enter(&mut twin, &kept.state, false) {
-                    let start = crate::measure::thread_cpu_us();
-                    flat::start_audit();
-                    for ports in ports {
-                        if !run(&mut twin, ports)
-                            || crate::measure::thread_cpu_us() - start >= CHECK_US
-                        {
-                            break;
-                        }
+                let start = crate::measure::thread_cpu_us();
+                flat::start_audit();
+                for ports in ports {
+                    if !run(&mut twin, ports, stop)
+                        || crate::measure::thread_cpu_us() - start >= CHECK_US
+                    {
+                        break;
                     }
-                    audit = flat::end_audit();
                 }
-                Found::Checked(kept.field, audit)
+                Found::Checked(kept.field, flat::end_audit())
             }
             Job::Retrace { drew, from } => {
-                let draws = |kept: &Kept, ports: &[Ports], twin: &mut CartridgeSession| {
-                    if !enter(twin, &kept.state, true) {
+                let mut refused = false;
+                let mut draws = |kept: &Kept, ports: &[Ports]| {
+                    if !enter(&mut twin, &kept.state, true) {
+                        refused = true;
                         return false;
                     }
                     let mut drawn = 0;
                     for (field, &ports) in (kept.field..).zip(ports) {
                         let before = pinch64_hybrid::graphics_tasks();
-                        if !run(twin, ports) {
+                        if !run(&mut twin, ports, stop) {
                             return false;
                         }
                         let ends = field >= drew + STILL - ENDS;
@@ -409,10 +462,13 @@ fn check(mut twin: CartridgeSession, jobs: &Receiver<Ask>, found: &Sender<Answer
                     }
                     drawn >= DRAWS
                 };
-                let state = from
-                    .iter()
-                    .find(|(kept, ports)| draws(kept, ports, &mut twin));
-                Found::Retraced(drew, state.map(|(kept, _)| kept.clone()))
+                let state = from.iter().find(|(kept, ports)| draws(kept, ports));
+                let state = state.map(|(kept, _)| kept.clone());
+                if refused {
+                    Found::Refused(drew)
+                } else {
+                    Found::Retraced(drew, state)
+                }
             }
         };
         if found.send((play, answer)).is_err() {
@@ -431,9 +487,10 @@ fn enter(twin: &mut CartridgeSession, state: &State, ordinary: bool) -> bool {
     entered.is_ok()
 }
 
-fn run(twin: &mut CartridgeSession, ports: Ports) -> bool {
+/// Whether the game can go on after this field.
+fn run(twin: &mut CartridgeSession, ports: Ports, stop: &AtomicBool) -> bool {
     twin.apply_cheats();
     let outcome = twin.run_field_with_ports(ports);
     drop(twin.take_audio());
-    !matches!(outcome, CartridgeField::Halted(_))
+    !matches!(outcome, CartridgeField::Halted(_)) && !stop.load(Ordering::Relaxed)
 }
