@@ -230,6 +230,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `ports-<digest>.bin` | A game's saved connections and Paks, which can name a numbered card. If the file is damaged or from a newer version, no launch mounts a card that it could have changed, unless that port has a choice for this window. `repair_game_ports` returns the game to the profile's choices and keeps the file as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `controllers.bin` | The button layouts of controllers that the player set up because SDL has none, up to 32, by the kind of controller. |
+| `gamepad-order.bin` | Which kinds of gamepads come first when they are connected together, up to 32. |
 | `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. `delete_own_buttons` deletes it. `repair_own_buttons` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
