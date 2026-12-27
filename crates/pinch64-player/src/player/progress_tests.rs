@@ -3347,7 +3347,7 @@ fn a_game_goes_further_back_only_where_the_ordinary_machine_draws_from_there() {
     let scratch = Scratch::new("guard-further");
     // Whether it draws, in which look, and how many fields the first answer takes. The
     // state that it needs has to be there still after a long one.
-    for (damaged, looks, delay) in [(false, 2, 0), (true, 1, 0), (true, 2, 900)] {
+    for (damaged, looks, delay) in [(false, 2, 0), (true, 1, 0), (true, 2, 1150)] {
         let mut active = boot_with(
             &scratch.0,
             "wait.z64",
