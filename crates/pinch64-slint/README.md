@@ -32,13 +32,13 @@ These examples assume Cargo's default output location.
 **Windows PowerShell**
 
 ```powershell
-.\target\release\pinch64.exe --profile "$HOME\Pinch64 test"
+.\target\release\pinch64.exe --profile "$HOME\Pinch64 trial"
 ```
 
 **Linux**
 
 ```sh
-./target/release/pinch64 --profile "$HOME/Pinch64 test"
+./target/release/pinch64 --profile "$HOME/Pinch64 trial"
 ```
 
 Keep using the same profile path to see the same saves. The default profile
