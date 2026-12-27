@@ -282,6 +282,7 @@ jobs:
           grep -Fxq 'test rsp::ffi::checks_every_context_field_against_c ... ok' "$RUNNER_TEMP/context.log"
           cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid | tee "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cpu_tests::m0_matches_the_reference_after_every_word_and_as_one_burst ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cpu_tests::timing::m0_charges_the_same_time_across_request_cuts ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::reference::live_words_match_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::a_live_slot_survives_a_refused_word_and_imem_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test native::tests::a_transfer_at_the_split_keeps_its_slot ... ok' "$RUNNER_TEMP/hybrid.log"

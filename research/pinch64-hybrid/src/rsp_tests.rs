@@ -6,7 +6,7 @@ use pinch64_hybrid::rsp::{Burst, Error, Slot};
 
 mod reference;
 
-fn machine<T>(check: impl FnOnce(&mut Burst<'_>) -> T) -> T {
+pub(super) fn machine<T>(check: impl FnOnce(&mut Burst<'_>) -> T) -> T {
     // Two-byte alignment is sufficient for every vector access, even when
     // the host SIMD instructions work with 16-byte quantities.
     #[repr(C, align(16))]
@@ -38,7 +38,7 @@ fn machine<T>(check: impl FnOnce(&mut Burst<'_>) -> T) -> T {
     })
 }
 
-fn imem(b: &mut Burst<'_>, at: usize, words: &[u32]) {
+pub(super) fn imem(b: &mut Burst<'_>, at: usize, words: &[u32]) {
     for (i, word) in words.iter().enumerate() {
         let start = 4096 + at + i * 4;
         b.memory[start..start + 4].copy_from_slice(&word.to_be_bytes());
