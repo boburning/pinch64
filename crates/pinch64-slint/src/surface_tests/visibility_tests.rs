@@ -860,7 +860,7 @@ fn the_controls_guide_opens_on_the_game_keys() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &ui,
-            "By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… while paused.",
+            "By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… on Home or in the pause menu.",
         )
         .next()
         .is_some()

@@ -147,7 +147,7 @@ fn command(ui: &GamepadView, action: Action, index: i32) -> GamepadCommand {
 }
 
 #[test]
-fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
+fn home_edits_the_live_disconnect_preference_and_rejects_replay() {
     let profile = std::env::temp_dir().join(format!("pinch64-pad-home-{}", std::process::id()));
     assert!(!profile.exists());
     let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
@@ -157,7 +157,7 @@ fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
     assert!(editor.open(&view));
     let ui = editor.observe(&mut player, &view, true).unwrap();
     assert_eq!(ui.page, Page::Home);
-    assert_eq!(ui.commands.row_count(), 1);
+    assert_eq!(ui.commands.row_count(), 2);
     assert!(!ui.pause_on_disconnect);
     assert_eq!(ui.devices.row_count(), PORTS);
     // A tilted stick shows its controller. A hotplug forgets it, because the
@@ -235,6 +235,103 @@ fn an_unusable_controller_is_named_without_disturbing_other_pages() {
     }
     player.finish().unwrap();
     assert!(!profile.exists());
+}
+
+/// Another save that nobody collects, so the service refuses the next one.
+fn occupy(player: &mut Player, profile: &Path) {
+    assert!(player.change_speed(profile, player.speed()));
+}
+
+#[test]
+fn home_edits_the_buttons_for_every_game() {
+    let profile =
+        std::env::temp_dir().join(format!("pinch64-pad-home-edit-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let mut editor = Editor::new(&settings);
+    let mut view = player.observe(false);
+    assert!(editor.open(&view));
+    let home = editor.observe(&mut player, &view, true).unwrap();
+    assert!(home.home);
+    // Without a gamepad, only controller 1 has something to edit.
+    let edits = home
+        .commands
+        .iter()
+        .filter(|cmd| cmd.action == Action::Edit);
+    assert_eq!(edits.map(|cmd| cmd.index).collect::<Vec<_>>(), [0]);
+    let edit = command(&home, Action::Edit, 0);
+    editor.request(&mut player, &view, &profile, edit);
+    let first = editor.observe(&mut player, &view, true).unwrap();
+    let focused = first.commands.row_data(first.focus_row as usize).unwrap();
+    assert_eq!(
+        (first.page, focused.action),
+        (Page::Controls, Action::DeadZone)
+    );
+    editor.port = 1;
+    editor.view.page = Page::Controls;
+    editor.dirty = true;
+    let controls = editor.observe(&mut player, &view, true).unwrap();
+    let offers = |page: &GamepadView, action| page.commands.iter().any(|cmd| cmd.action == action);
+    for action in [
+        Action::Choose,
+        Action::DeadZone,
+        Action::OpenToggles,
+        Action::AskReset,
+    ] {
+        assert!(offers(&controls, action));
+    }
+    // Choices for one game, or that end with it, need a game.
+    for action in [
+        Action::ButtonScope,
+        Action::CaptureCenter,
+        Action::BeginTravel,
+    ] {
+        assert!(!offers(&controls, action));
+    }
+    let choose = command(&controls, Action::Choose, 0);
+    editor.request(&mut player, &view, &profile, choose);
+    let sources = editor.observe(&mut player, &view, true).unwrap();
+    let bind = command(&sources, Action::Bind, 1);
+    editor.request(&mut player, &view, &profile, bind);
+    assert_eq!(editor.view.status, Status::Saving);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while view.edit_result.is_none() {
+        assert!(std::time::Instant::now() < end);
+        view = player.observe(false);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let bound = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((bound.page, bound.status), (Page::Controls, Status::Bound));
+    assert_eq!(player.pad_source(1, 0), Some(1));
+
+    // Unplugging a gamepad leads back to Home's list.
+    view.edit_result = None;
+    view.gamepad_revision += 1;
+    let list = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((list.page, list.status), (Page::Home, Status::Changed));
+    // A save that ends after that says nothing, but a setup's result shows.
+    for (saved, status) in [
+        (Status::Bound, Status::Changed),
+        (Status::SetUp, Status::SetUp),
+    ] {
+        editor.view.status = Status::Changed;
+        editor.saving = Some(saved);
+        view.edit_result = Some(EditResult::Saved);
+        let list = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(
+            (list.page, list.status, list.showing),
+            (Page::Home, status, true)
+        );
+    }
+    view.edit_result = None;
+    editor.view.page = Page::Controls;
+    editor.back(&mut player);
+    assert_eq!(editor.view.page, Page::Home);
+    player.finish().unwrap();
+    let (player, _) = Player::connect(&profile, || {}).unwrap();
+    assert_eq!(player.pad_source(1, 0), Some(1), "kept for the next start");
+    player.finish().unwrap();
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]
@@ -377,6 +474,7 @@ fn paused_menu_uses_the_reviewed_port_and_rejects_stale_actions() {
             ..bind.clone()
         }
     ));
+    occupy(&mut player, &profile);
     editor.request(&mut player, &view, &profile, bind);
     let refused = editor.observe(&mut player, &view, true).unwrap();
     assert_eq!(refused.status, Status::Unavailable);
@@ -406,7 +504,7 @@ fn paused_menu_uses_the_reviewed_port_and_rejects_stale_actions() {
     view.phase = Phase::Playing;
     assert!(!editor.open(&view));
     player.finish().unwrap();
-    assert!(!profile.exists());
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]
@@ -830,8 +928,8 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
     assert_eq!(page.press_modes.iter().collect::<Vec<_>>(), modes);
     let focused = page.commands.row_data(page.focus_row as usize).unwrap();
     assert_eq!((focused.action, focused.index), (Action::Toggle, 0));
-    // The live service is at Home, so the change is refused and focus
-    // stays on the row.
+    // The busy service refuses the change, and focus stays on the row.
+    occupy(&mut player, &profile);
     let refused = press(
         &mut editor,
         &mut player,

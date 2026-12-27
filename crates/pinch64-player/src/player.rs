@@ -1905,6 +1905,7 @@ impl Player {
         (output.game_ports_problem, output.save_digest)
     }
 
+    /// Choices that belong to the paused game.
     pub(crate) fn can_edit_bindings(&self) -> bool {
         let output = self.exchange.observation();
         output.phase == Phase::Paused && output.pending == Pending::None
