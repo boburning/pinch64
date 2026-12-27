@@ -1312,11 +1312,11 @@ point. Continuing or loading a state restores the elapsed time in the game.
 If the game has already run for a minute, even a short visit can replace
 the point when you quit.
 
-If Pinch64 can't write the point, such as on a full drive, **End game** and
-**Switch games…** leave the game open and ask. **Cancel** stays in the game, so
-that you can make room and end it again. **End game anyway** ends it without a
-new point. Saves from inside the game are already written by then. Closing the
-window doesn't ask.
+If Pinch64 can't write the point, such as on a full drive, **End game**,
+**Switch games…** and closing the window leave the game open and ask. **Cancel**
+stays in the game, so that you can make room and end it again. **End game
+anyway** or **Close anyway** ends it without a new point. Saves from inside the
+game are already written by then.
 
 **Continue where you left off** appears only when the point can load. An update
 that changes what a state holds, changed saves or different Paks or cards can

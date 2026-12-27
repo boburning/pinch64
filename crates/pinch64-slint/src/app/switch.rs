@@ -216,8 +216,8 @@ impl Desktop {
 #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
 #[test]
 fn another_recent_game_takes_the_place_of_the_open_one() {
-    use super::setup::folder::tests::connect;
-    use crate::{SettingsPage, guest};
+    use super::{confirmation_delay, setup::folder::tests::connect};
+    use crate::{Question, SettingsPage, guest};
     use pinch64_player::{MenuCommand, StateResult};
     use slint::Model;
     use slint::winit_030::winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
@@ -458,6 +458,29 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     until(&|app| still(app, Phase::Home));
     assert!(app.borrow().next.is_none());
     assert_eq!(app.borrow().message, "Something to read");
-    app.borrow_mut().closing = true;
+
+    // A window that closes stays for the same question, and Close anyway
+    // goes on closing it.
+    open(&a);
+    pause();
+    let close_unkept = |ends| {
+        let app = &mut *app.borrow_mut();
+        app.view.unkept_ends = ends;
+        app.closing = true;
+        app.ending = true;
+        app.ask_unkept_end(&ui);
+        assert!(!app.closing && !app.ending && app.progress.asks(Question::CloseUnkept));
+        app.project(&ui);
+    };
+    close_unkept(1);
+    ui.invoke_request(Intent::Back);
+    assert!(!app.borrow().closing && !app.borrow().progress.confirming());
+    close_unkept(2);
+    let key = ui.get_progress().key;
+    std::thread::sleep(confirmation_delay().unwrap());
+    ui.invoke_confirm(key);
+    assert!(app.borrow().closing);
+    until(&|app| still(app, Phase::Home));
+    assert!(app.borrow().closing);
     Desktop::finish(app).unwrap();
 }

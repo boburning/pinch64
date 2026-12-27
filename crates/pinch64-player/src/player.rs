@@ -2399,7 +2399,8 @@ impl Player {
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) if output.room.is_some() => Pending::Returning,
-            (Action::End { .. }, Phase::Paused | Phase::Interrupted, Pending::None) => {
+            (Action::End { .. }, Phase::Paused | Phase::Interrupted, Pending::None)
+            | (Action::End { lose_place: false }, Phase::Playing, Pending::None) => {
                 Pending::Returning
             }
             (

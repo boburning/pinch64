@@ -202,7 +202,9 @@ Feature: Save and load the exact point of a game
     Scenario: The point can't be kept as the window closes
       Given the profile's "states" folder can't be written
       When I close the window after ten minutes of play
-      Then Pinch64 closes and the earlier point is kept
+      Then the window stays and asks whether to close without keeping your place
+      And "Cancel" returns to the pause menu
+      And "Close anyway" closes Pinch64, and the earlier point is kept
 
   Rule: Quick keys don't act at the wrong time
 

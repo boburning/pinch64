@@ -3313,16 +3313,29 @@ fn desktop_controls_on_the_semantic_backend() {
         let detail = button(&ui, label).accessible_description().unwrap();
         assert!(detail.contains("You can’t undo this."), "{detail}");
     }
-    progress.question = Question::EndUnkept;
-    ui.set_progress(progress.clone());
-    assert!(shown("End without keeping your place?"));
-    for label in ["Cancel", "End game anyway"] {
-        inside(&ui, label);
-        let detail = button(&ui, label).accessible_description().unwrap();
-        assert!(
-            detail.contains("you can’t continue from here later"),
-            "{detail}"
-        );
+    for (question, title, confirm) in [
+        (
+            Question::EndUnkept,
+            "End without keeping your place?",
+            "End game anyway",
+        ),
+        (
+            Question::CloseUnkept,
+            "Close without keeping your place?",
+            "Close anyway",
+        ),
+    ] {
+        progress.question = question;
+        ui.set_progress(progress.clone());
+        assert!(shown(title));
+        for label in ["Cancel", confirm] {
+            inside(&ui, label);
+            let detail = button(&ui, label).accessible_description().unwrap();
+            assert!(
+                detail.contains("you can’t continue from here later"),
+                "{detail}"
+            );
+        }
     }
     progress.question = Question::Replace;
     ui.set_progress(progress.clone());
