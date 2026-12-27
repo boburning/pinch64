@@ -806,9 +806,14 @@ game its own buttons, open **Gamepads…** while paused.
 To move a gamepad to another controller, choose **Select gamepad 2**, for
 example, and then where it goes: **Move to controller 1**, or **Swap with
 gamepad 1** if another one is there. This works on Home and while paused. On
-either page, tilt the left stick to identify the pad. Pinch64 doesn't remember
-the move for its next start. Moving a gamepad leaves the
+either page, tilt the left stick to identify the pad. Moving a gamepad leaves the
 keyboard on controller 1 and keeps each Pak in its original port.
+
+Pinch64 remembers which of the gamepads comes first. When the same ones are
+connected again, on Home or at the next start, they are in that order. A gamepad
+that is connected alone is controller 1. A gamepad that you connect during a
+game never takes the place of another one. Pinch64 can't tell two gamepads of the
+same kind apart, so it doesn't remember a swap of those.
 
 Some controllers and adapters don't tell a program which button is which.
 **Gamepads…** names such a controller. Many have a mode switch or button, such

@@ -400,6 +400,7 @@ impl Desktop {
             && settings.volume
             && settings.launch
             && settings.layouts
+            && settings.pad_order
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()

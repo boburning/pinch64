@@ -243,6 +243,7 @@ impl Editor {
                 speed_warning: !settings.speed,
                 toggle_warning: !settings.toggles,
                 layout_warning: !settings.layouts,
+                order_warning: !settings.pad_order,
                 ..GamepadView::default()
             },
         }
@@ -294,6 +295,7 @@ impl Editor {
             speed_warning: self.view.speed_warning,
             toggle_warning: self.view.toggle_warning,
             layout_warning: self.view.layout_warning,
+            order_warning: self.view.order_warning,
             ..GamepadView::default()
         };
         self.dirty = true;
@@ -314,6 +316,9 @@ impl Editor {
                 return std::mem::take(&mut self.dirty).then(|| self.view.clone());
             }
             let completion = self.saving.take().zip(view.edit_result);
+            // The move itself changed the assignments before it was saved.
+            self.dirty |= completion
+                .is_some_and(|(saved, _)| matches!(saved, Status::Moved | Status::Swapped));
             if completion.is_some() {
                 previous.revision.request = view.revision.request;
                 self.observed = Some(previous);
@@ -351,6 +356,8 @@ impl Editor {
                             Status::RangeSaved => self.view.stick_warning = false,
                             Status::TogglesSaved => self.view.toggle_warning = false,
                             Status::ShortcutSaved
+                            | Status::Moved
+                            | Status::Swapped
                             | Status::OwnButtons
                             | Status::SharedButtons
                             | Status::Repaired
@@ -385,6 +392,11 @@ impl Editor {
                     if !changed || result != EditResult::Saved {
                         self.view.status = match edit_status(result, saved) {
                             Status::Unchanged if saved == Status::Repaired => Status::NotRepaired,
+                            Status::Unchanged
+                                if matches!(saved, Status::Moved | Status::Swapped) =>
+                            {
+                                Status::OrderUnsaved
+                            }
                             status => status,
                         };
                     }
@@ -446,7 +458,7 @@ impl Editor {
     fn save_warning(&self) -> bool {
         matches!(
             self.view.status,
-            Status::Unchanged | Status::NotRepaired | Status::Unconfirmed
+            Status::Unchanged | Status::NotRepaired | Status::Unconfirmed | Status::OrderUnsaved
         )
     }
 
@@ -867,6 +879,16 @@ impl Editor {
                     Status::Moved
                 };
                 self.focus = Some((Action::Edit, index));
+                // A gamepad that takes a missing one's place says nothing
+                // about the order, and a room saves only picture settings.
+                if matches!(self.view.status, Status::Moved | Status::Swapped)
+                    && cmd.action != Action::Replace
+                    && observation.room.is_none()
+                    && player.keep_pad_order(profile)
+                {
+                    self.saving = Some(self.view.status);
+                    self.view.key = SharedString::default();
+                }
             }
             Action::Reconnect | Action::CancelReconnect => {
                 self.selected = None;

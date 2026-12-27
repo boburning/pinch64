@@ -33,6 +33,7 @@ use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as DisplaySettings};
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
+use pinch64_sdl::pad_order::Order;
 use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
@@ -1663,6 +1664,8 @@ pub struct Player {
     pub(crate) launch_settings: LaunchSettings,
     /// Buttons of the controllers that the player set up.
     pub(crate) layouts: pinch64_sdl::layouts::Layouts,
+    /// The order of gamepads that the profile keeps.
+    pub(crate) pad_order: Order,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1731,6 +1734,7 @@ impl Player {
             volume: Volume::default(),
             launch_settings: Default::default(),
             layouts: Default::default(),
+            pad_order: Order::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -2526,7 +2530,7 @@ impl Player {
         if prepare_input {
             output.renderer_refusal = None;
             if self.sdl.is_none() {
-                self.sdl = DesktopIo::with_layouts(&self.layouts)
+                self.sdl = DesktopIo::for_profile(&self.layouts, &self.pad_order)
                     .inspect_err(|error| report_error!("desktop input/audio: {error}"))
                     .ok();
             }
@@ -2654,7 +2658,7 @@ impl Player {
     /// because it can hold up the event thread.
     pub fn open_gamepads(&mut self) {
         if self.sdl.is_none() {
-            self.sdl = DesktopIo::with_layouts(&self.layouts)
+            self.sdl = DesktopIo::for_profile(&self.layouts, &self.pad_order)
                 .inspect_err(|error| report_error!("desktop input: {error}"))
                 .ok();
         }
@@ -2870,6 +2874,7 @@ impl Player {
                         Change::Layouts { next, .. } => {
                             controller_setup::replace(&mut self.layouts, self.sdl.as_ref(), next);
                         }
+                        Change::PadOrder { next, .. } => self.pad_order = next,
                         Change::GameStart { next, .. } => output.game_start = Some(next),
                         Change::RepairStart { .. } => {
                             output.game_start = Some(GameStart::default());
@@ -3232,6 +3237,7 @@ const KEY_ORDER: [Scancode; 18] = [
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
 mod controller_setup;
+mod pad_order;
 mod readback;
 mod reserve;
 mod rewind;
@@ -3259,6 +3265,10 @@ struct DesktopIo {
     quit_requested: bool,
     menu_buttons_held: [u16; gamepad::PORTS],
     gamepad_revision: u32,
+    /// Which gamepads come first, also while that isn't saved.
+    pad_order: Order,
+    /// Whether SDL's first events, about the connected gamepads, are in.
+    started: bool,
     missing: u32,
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
@@ -3440,9 +3450,16 @@ fn guest_button(button: Button) -> Option<u16> {
 }
 
 impl DesktopIo {
-    /// Also use the controllers that the player set up.
-    fn with_layouts(layouts: &pinch64_sdl::layouts::Layouts) -> Result<Self, String> {
-        Self::new().inspect(|io| io.learn(layouts.iter()))
+    /// Also use the controllers that the player set up, and the order that
+    /// the player gave the gamepads.
+    fn for_profile(
+        layouts: &pinch64_sdl::layouts::Layouts,
+        pad_order: &Order,
+    ) -> Result<Self, String> {
+        let mut io = Self::new()?;
+        io.learn(layouts.iter());
+        io.pad_order = pad_order.clone();
+        Ok(io)
     }
 
     fn new() -> Result<Self, String> {
@@ -3462,6 +3479,8 @@ impl DesktopIo {
             quit_requested: false,
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
+            pad_order: Order::default(),
+            started: false,
             missing: 0,
             unassigned: Vec::new(),
             reconnect_port: None,
@@ -3551,6 +3570,7 @@ impl DesktopIo {
     }
 
     fn pump_events(&mut self, menu: Option<ControllerMenu>, in_session: bool) -> Vec<MenuCommand> {
+        let revision = self.gamepad_revision;
         if !in_session {
             self.end_controller_session();
         }
@@ -3837,6 +3857,12 @@ impl DesktopIo {
         if self.missing == 0 && !self.unassigned.is_empty() {
             self.assign_unclaimed();
         }
+        // An open game keeps its gamepads where they are, unless it is the
+        // first to see them.
+        if (!in_session || !self.started) && self.gamepad_revision != revision {
+            self.arrange_pads();
+        }
+        self.started = true;
         if let Some(audio) = &mut self.audio {
             audio.poll(&self.sdl, Instant::now());
         }
@@ -5947,6 +5973,8 @@ pub(crate) static DESKTOP_IO_TEST: Mutex<()> = Mutex::new(());
 mod center_tests;
 #[cfg(test)]
 mod observation_tests;
+#[cfg(test)]
+mod pad_order_tests;
 #[cfg(test)]
 mod presence_tests;
 #[cfg(test)]
@@ -8458,7 +8486,8 @@ mod tests {
         check_menu_repeat(&mut io);
         check_unknown_controller(&mut io);
         check_controller_setup(&mut io);
-        let mut io = check_setup_is_kept(io);
+        let io = check_setup_is_kept(io);
+        let mut io = pad_order_tests::check_pad_order(io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
