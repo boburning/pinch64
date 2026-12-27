@@ -225,6 +225,13 @@ Feature: Open a game from a file or an archive
       And I can end the game and open another copy
       And "Recent games" does not list it, unless it was paused before that
 
+    @implemented @edge
+    Scenario: Open a save instead of a game
+      Given a ".sav", ".eep", ".sra", ".fla", ".srm" or ".mpk" file from another emulator
+      When I drop it on Home or open it with Pinch64
+      Then nothing starts and nothing is imported
+      And Home says that it is a save and where to import it
+
   Rule: No console firmware is needed for a cartridge
 
     @implemented
