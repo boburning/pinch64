@@ -4719,6 +4719,19 @@ part below, 0.053.
   | --- | ---: | ---: |
   | The megabyte drawn to ([v100](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v100_ntsc_001.txt)) | 3.28 to 3.53 | 2.87 to 3.30 |
   | Another one ([v101](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v101_ntsc_001.txt)) | 2.97 to 3.13 | 2.49 to 3.11 |
+- The RSP costs the RDP time just by running beside it, whatever it executes.
+  Each command that the RSP hands over takes 1/128 longer, or 2/128 when it
+  starts while the VI reads the picture in anti-aliasing modes 0 and 1, rounded to
+  whole ticks for each DPC_END write.
+  [task_timing v23](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v23_ntsc_002.txt)
+  ran microcode that only loops, with or without reading a DP or SP register,
+  beside finished game lists. By the study's figures the RDP lost 0.74 to 0.90%
+  of the time that both ran with the VI off, and 1.26 to 1.59% over whole
+  fields in one game's mode 0. This stands in for the time both run: a task
+  that hands work over mostly waits for room in its command buffer until the
+  work is nearly done. So the work that a halted RSP leaves behind is charged
+  too, and work from the CPU beside a running RSP is not. Modes 2 and 3 take
+  the share with the VI off, which was not measured there.
 - Not included: the kind of command in work, where in RDRAM the transfer lies,
   mode 3 and widths that v56 leaves out, PAL's own factors, instruction fills
   from the megabyte that the VI reads (1.57 times in modes 0 and 1 and 1.24 to

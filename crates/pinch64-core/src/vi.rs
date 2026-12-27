@@ -132,6 +132,12 @@ impl PictureScan {
         hash.update([self.line, self.dma]);
     }
 
+    /// Whether the picture read at `tick` raises what a running RSP costs the
+    /// RDP. Measured in anti-aliasing mode 0 only.
+    pub(crate) fn slows_rsp_work(&self, tick: u64) -> bool {
+        self.line == 22 && self.reads(tick)
+    }
+
     /// The extra time of a draw to `image` at `tick`, now or later, that
     /// takes `ticks` with the VI off.
     pub(crate) fn draw_ticks(&self, tick: u64, ticks: u64, image: u32) -> u64 {

@@ -61,6 +61,17 @@ pub(crate) fn sp_dma(length: u32) -> u32 {
     rows * (3 + 5 * beats / 3)
 }
 
+/// The 128ths that work from the RSP takes longer at `tick`, because the RSP
+/// runs beside it. N64Research ac4def44 `hw/task_timing_v23_ntsc_002.txt`, a
+/// microcode that only loops beside a game's list, whatever it reads: 0.74 to
+/// 0.90% of the time both run with the VI off, 1.26 to 1.59% with a game's VI in
+/// mode 0 over whole fields. An RSP that hands over work is running, and mostly
+/// waits for room in its command buffer until the work is nearly done. What it
+/// leaves behind when it halts is charged too, and work from the CPU is not.
+pub(super) fn rsp_share(scan: Option<&crate::vi::PictureScan>, tick: u64) -> u64 {
+    1 + u64::from(scan.is_some_and(|scan| scan.slows_rsp_work(tick)))
+}
+
 /// Ticks that later edges still have to move by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Debt {
@@ -545,6 +556,39 @@ mod tests {
         write(&mut dp, 0, 0, 5_000 * LINE, &list);
         write(&mut dp, 4, end, 5_000 * LINE, &list);
         assert_eq!(dp.contend((19 * 263 + 100) * LINE, DATA_FILL), 16);
+    }
+
+    #[test]
+    fn work_from_the_rsp_takes_longer_beside_it() {
+        // Lines 18 to 255 of a field that began at tick 0.
+        const LINE: u64 = 5_958;
+        let end_of = |submitter, vi: Option<&crate::vi::Vi>, line: u64, fills| {
+            let list = [&SCREEN[..3], &vec![FILL; fills], &[SYNC_FULL]].concat();
+            let mut dp = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            let source = crate::dp::Source { submitter, vi };
+            let time = GuestTime::from_ticks(line * LINE);
+            let fetch = |at: u32, _| Some(list[at as usize / 8].to_be_bytes());
+            for (register, value) in [(0, 0), (4, 8 * list.len() as u32)] {
+                assert!(dp.write(register, value, time, fetch, source, None));
+            }
+            dp.next_due().unwrap() - line * LINE
+        };
+        // The study's console: 0.74 to 0.90% of the time with the VI off, 1.26
+        // to 1.59% in mode 0. Mode 2 was not measured.
+        let [mode0, mode2] =
+            [0x1_3016, 0x1_3216].map(|c| crate::vi::Vi::showing(c, 0x30_0000, 18, true));
+        for (vi, line, low, high) in [
+            (None, 0, 740, 900),
+            (Some(&mode0), 100, 1_260, 1_590),
+            (Some(&mode2), 100, 740, 900),
+        ] {
+            let [cpu, rsp] = [Submitter::Cpu, Submitter::Rsp].map(|s| end_of(s, vi, line, 2));
+            let share = (rsp - cpu) * 100_000 / cpu;
+            assert!((low..=high).contains(&share), "{cpu} {rsp} {share}");
+        }
     }
 
     #[test]

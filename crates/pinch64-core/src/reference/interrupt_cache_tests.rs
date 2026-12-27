@@ -65,9 +65,10 @@ fn rsp_texture_sync_bounds_cached_work_even_when_a_video_read_is_due_first() {
     // As in boot/tests/vi_reads.rs, line 1 starts at NTSC clock 2048.
     // Groups 2 and 3 fall at dots 140 and 172 (ticks 5023 and 5269).
     // The 64-texel 16-bit LoadBlock takes 112 ticks in the qualified
-    // transfer case, each of the three commands 4 more, and the FullSync's
-    // drain 116. Put FullSync before, on and after group 2.
-    for (start, sync, following) in [(4572, 4812, 5023), (4783, 5023, 5269), (4872, 5112, 5269)] {
+    // transfer case, each of the three commands 4 more, the RSP running beside
+    // them during the picture 2, and the FullSync's drain 116. Put FullSync before, on and after
+    // group 2.
+    for (start, sync, following) in [(4572, 4814, 5023), (4781, 5023, 5269), (4872, 5114, 5269)] {
         let mut machine = Machine::new(VirtualAddress(0));
         let mut vi = Vi::cartridge(false);
         for (reg, value) in [

@@ -7,8 +7,8 @@
 //! measures a different interval on hardware.
 
 use super::{
-    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_commands, intake, raster,
-    rcp_counter_clock,
+    Dpc, GuestTime, OutputStage, SYNC_FULL, Source, Submitter, accesses_rdram, fill,
+    framed_commands, intake, raster, rcp_counter_clock,
 };
 
 // Host budget in distinct future edges. Every framed SyncFull takes one,
@@ -186,12 +186,13 @@ pub(super) struct Transfer {
 impl Dpc {
     /// Times `data`'s commands from `time`. While `vi` reads a picture, draws
     /// take longer. On a picture line at the write, 16-bit uploads take the
-    /// [`scanout_ticks`] contention.
+    /// [`scanout_ticks`] contention. Work from the RSP takes longer beside it
+    /// ([`super::contention::rsp_share`]).
     pub(super) fn plan(
         &self,
         data: &mut [intake::Fetched],
         time: GuestTime,
-        vi: Option<&crate::vi::Vi>,
+        Source { submitter, vi }: Source<'_>,
         through: u64,
     ) -> Option<Transfer> {
         let mut plan = Transfer {
@@ -212,6 +213,9 @@ impl Dpc {
         let mut color = self.state.register(0x3f).unwrap_or_default();
         let mut modes = self.state.register(0x2f).unwrap_or_default();
         let mut scissor = self.state.register(0x2d).unwrap_or_default();
+        // What the RSP takes from this work, in 128ths of a tick and rounded to
+        // the nearest one for the whole write.
+        let mut owed = 64;
         // Only the first command can have begun in an earlier transfer.
         let mut earlier = self.partial.as_slice();
         for (header, words) in framed_commands(&self.partial, data) {
@@ -221,6 +225,7 @@ impl Dpc {
             // Each command waits for the work before it, then takes its own
             // issue cost and any additional service.
             plan.through = plan.through.max(time.ticks());
+            let start = plan.through;
             for word in words.iter_mut() {
                 word.consumed = Some(plan.through);
             }
@@ -271,6 +276,11 @@ impl Dpc {
                     }
                 }
                 _ => {}
+            }
+            if submitter == Submitter::Rsp {
+                owed += (plan.through - start) * super::contention::rsp_share(scan.as_ref(), start);
+                plan.through = plan.through.checked_add(owed / 128)?;
+                owed %= 128;
             }
             // Every command takes time, so each SyncFull has its own edge.
             if opcode == SYNC_FULL {
@@ -366,7 +376,7 @@ impl Dpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dp::{RdpOutput, Source, Submitter};
+    use crate::dp::RdpOutput;
 
     #[test]
     fn a_rejected_upload_cannot_publish_an_earlier_sync_or_change_the_cursor() {
@@ -458,26 +468,25 @@ mod tests {
         let sync = 0x2900_0000_0000_0000u64.to_be_bytes();
         let image = 0x3d10_0000_0000_1000u64.to_be_bytes();
         let block = 0x3300_0000_0703_f400u64.to_be_bytes();
+        const CPU: Source<'_> = Source {
+            submitter: Submitter::Cpu,
+            vi: None,
+        };
         let now = GuestTime::from_ticks(0);
         let fetched = |bytes| intake::Fetched::new(0, false, bytes);
         assert!(
-            dpc.plan(
-                &mut [image, block].map(fetched),
-                now,
-                None,
-                dpc.load_through
-            )
-            .is_some()
+            dpc.plan(&mut [image, block].map(fetched), now, CPU, dpc.load_through)
+                .is_some()
         ); // no new edge
         assert!(
-            dpc.plan(&mut [sync].map(fetched), now, None, dpc.load_through)
+            dpc.plan(&mut [sync].map(fetched), now, CPU, dpc.load_through)
                 .is_none()
         );
         dpc.advance(GuestTime::from_ticks(1));
         let plan = dpc.plan(
             &mut [image, block, sync].map(fetched),
             GuestTime::from_ticks(1),
-            None,
+            CPU,
             dpc.load_through,
         );
         assert_eq!(

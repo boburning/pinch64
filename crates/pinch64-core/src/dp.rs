@@ -755,7 +755,7 @@ impl Dpc {
         source: Source<'_>,
         completion: Completion<'_, '_>,
     ) -> bool {
-        let Source { submitter, vi } = source;
+        let submitter = source.submitter;
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
         // The next fetched doubleword begins a transfer.
@@ -891,7 +891,7 @@ impl Dpc {
         // Held work owes no debt, so at most one of the two moves an edge.
         let delay = self.delay(time.ticks());
         let shift = |tick| thaw.map_or(tick, |thaw| thaw.shift(tick));
-        let Some(plan) = self.plan(fetched, time, vi, shift(self.delayed_end(delay))) else {
+        let Some(plan) = self.plan(fetched, time, source, shift(self.delayed_end(delay))) else {
             return false;
         };
         let transfers = fetched

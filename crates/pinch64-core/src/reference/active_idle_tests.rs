@@ -1130,15 +1130,16 @@ fn check_upload_deadline(machine: &Machine) {
     control.set_rdp_deferral(true);
     candidate.set_rdp_deferral(true);
     // 24 ticks through the RSP move, four commands at four ticks each,
-    // 112 ticks of upload service and the SyncFull's 116-tick drain.
+    // 112 ticks of upload service, one of those 128 again for the RSP running
+    // beside them and the SyncFull's 116-tick drain.
     let expected = RunReport {
         exit: ExecutionExit::InterruptDelivered,
-        retired: 268,
+        retired: 269,
     };
     assert_eq!(run_unbatched(&mut control, request(500)), expected);
     assert_eq!(run(&mut candidate, 500), expected);
     for m in [&mut control, &mut candidate] {
-        assert_eq!(m.cpu.time.ticks(), 298);
+        assert_eq!(m.cpu.time.ticks(), 299);
         assert!(m.dp.as_ref().unwrap().interrupt_pending());
         assert!(m.publish_rdp_output());
         m.complete_rdp(&[]).unwrap();
