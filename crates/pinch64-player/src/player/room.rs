@@ -832,6 +832,7 @@ fn play_in(
             native_rsp: Some(session.native_rsp()),
             expansion_active: session.hardware().expansion_pak,
             changed_boot_code: session.has_changed_boot_code(),
+            may_be_cut_off: session.may_be_cut_off(),
             // All of them stay connected in the game. Only the first can
             // play without a gamepad.
             active_presence: std::array::from_fn(|controller| {

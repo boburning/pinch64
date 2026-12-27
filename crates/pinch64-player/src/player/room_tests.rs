@@ -2196,6 +2196,8 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
     for player in [&mut host, &mut guest] {
         let view = until(player, |view| view.phase == Phase::Interrupted);
         assert_eq!(view.problem, Problem::GameStopped);
+        // The test's image is smaller than any cartridge.
+        assert!(view.may_be_cut_off);
         assert!(!player.request(Action::Restart));
     }
     assert_eq!(trace(&host), trace(&guest));
