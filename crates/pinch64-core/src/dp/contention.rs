@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What other RDRAM traffic costs the RDP work in progress.
+//! What other RDRAM traffic costs the RDP work in progress, and what cache
+//! line fills wait for it.
 //!
 //! Nekokabu/N64Research ac4def44, `3_DK64_Desync`, NTSC with the VI off, in
 //! RCP clocks that a game list's end moves for each transfer beside it:
@@ -27,7 +28,8 @@
 //! commands, patch 0060 of the study has 6.9 to 7.5 for a fill with its
 //! writeback), where in RDRAM the transfer lies, the writebacks of Create
 //! Dirty Exclusive and Hit Writeback I, Fill I, uncached CPU accesses, PI, SI
-//! and AI DMA, and the time the other side loses.
+//! and AI DMA, and the time that writebacks without a fill, uncached accesses
+//! and RSP DMA wait for the RDP.
 
 use super::{Dpc, freeze::Hold};
 
@@ -37,6 +39,18 @@ pub(crate) const DATA_FILL: u32 = 16;
 pub(crate) const INSTRUCTION_FILL: u32 = 10;
 /// CPU ticks for one 16-byte data cache writeback.
 pub(crate) const WRITE_BACK: u32 = 5;
+
+/// CPU ticks that a cache line fill waits for the RDP's work, and one more while
+/// the VI reads the picture. N64Research ac4def44 `hw/task_timing_v96_ntsc_001.txt`
+/// times fills at uneven intervals beside two game lists. In Count (2 ticks), a
+/// round takes 2.5 to 2.75 longer beside drawing with the VI off and 2.1 to 2.9
+/// beside other commands. With a game's VI both are 3.1 to 3.7. Of that, about
+/// 0.15 and 0.3 belong to the loop (the study's section on v96: its model, with
+/// a wait of 4 cycles, reads 2.14 to 2.31 and 2.29 to 2.55). Data fills,
+/// instruction fills and stores with a writeback agree within 0.7, so there is
+/// one value.
+const FILL_WAIT: u32 = 5;
+pub(crate) const MAX_FILL_WAIT: u32 = FILL_WAIT + 1;
 
 /// CPU ticks for an RSP DMA started with `length` in SP_RD_LEN or SP_WR_LEN.
 pub(crate) fn sp_dma(length: u32) -> u32 {
@@ -99,6 +113,21 @@ impl Dpc {
         self.load_through.saturating_add(self.debt.work.into())
     }
 
+    /// Whether command work is in progress. Held work uses no RDRAM.
+    #[inline]
+    fn working(&self, now: u64) -> bool {
+        self.work_end() > now && self.hold == Hold::None
+    }
+
+    /// CPU ticks that a cache line fill at `now` waits for the work in progress.
+    #[inline]
+    pub(crate) fn fill_wait(&self, now: u64) -> u32 {
+        if !self.working(now) {
+            return 0;
+        }
+        FILL_WAIT + u32::from(self.scan.is_some_and(|scan| scan.reads(now)))
+    }
+
     /// A cache transfer starts at `now` and takes `ticks` from the work in
     /// progress, or more beside a picture. Returns what it took, for
     /// [`Self::refund`].
@@ -115,7 +144,7 @@ impl Dpc {
 
     #[inline]
     fn take(&mut self, now: u64, ticks: u32, dma: bool) -> u32 {
-        if self.work_end() <= now || self.hold != Hold::None {
+        if !self.working(now) {
             return 0;
         }
         let ticks = self
@@ -454,6 +483,26 @@ mod tests {
                     assert!(started);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn fills_wait_only_for_work_in_progress() {
+        let mut dp = drawing(&SCREEN);
+        assert_eq!(dp.fill_wait(1), FILL_WAIT);
+        // Held work leaves RDRAM alone.
+        let mut held = dp.clone();
+        write(&mut held, 0xc, 8, 1, &SCREEN);
+        assert_eq!(held.fill_wait(2), 0);
+        let end = finish(&mut dp);
+        assert_eq!(drawing(&SCREEN).fill_wait(end - 1), FILL_WAIT);
+        assert_eq!(dp.fill_wait(end), 0);
+        // The console with the VI off, in Count: the means over data fills on
+        // the same row and another, instruction fills and stores with a
+        // writeback, beside drawing and beside other commands. Taking the
+        // loop's part off leaves about the same.
+        for count in [2.64, 2.35] {
+            assert!((f64::from(FILL_WAIT) / 2.0 - count).abs() < 0.2);
         }
     }
 

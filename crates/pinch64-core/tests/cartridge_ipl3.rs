@@ -11,7 +11,9 @@ const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 const SP_CLEAR_REQUESTED: VirtualAddress = VirtualAddress(0xffff_ffff_a400_03d4);
 /// Sync Pipe sets no RDP state and reads no RDRAM: a reference submission of
 /// the same length that records the same state as a rendered fill rectangle.
-const SYNC_PIPE: u32 = 0x2700_0000;
+/// Takes as long as the rectangle that these tests draw without a scissor, so
+/// cache fills beside either list wait alike.
+const NO_OP: u32 = 0;
 const FIRST_CHIP_CURRENT_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_04dc);
 
 #[test]
@@ -83,17 +85,17 @@ fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
 
 #[test]
 fn authentic_cartridge_guest_reads_committed_sram_after_cold_restart() {
-    check_sram_cold_restart(0x30, 32 * 1024, 0x0800, 0);
+    check_sram_cold_restart(NO_OPx30, 32 * 1024, 0x0800, 0);
 }
 
 #[test]
 fn authentic_cartridge_guest_reads_third_sram_bank_after_cold_restart() {
-    check_sram_cold_restart(0x40, 96 * 1024, 0x0808, 64 * 1024);
+    check_sram_cold_restart(NO_OPx40, 96 * 1024, 0x0808, 64 * 1024);
 }
 
 #[test]
 fn authentic_cartridge_guest_reads_contiguous_sram_after_cold_restart() {
-    check_sram_cold_restart(0x60, 128 * 1024, 0x0801, 64 * 1024);
+    check_sram_cold_restart(NO_OPx60, 128 * 1024, 0x0801, 64 * 1024);
 }
 
 fn check_sram_cold_restart(save_code: u8, capacity: usize, pi_address_upper: u32, offset: usize) {
@@ -1042,12 +1044,12 @@ fn check_flashram_cold_restart(
 
 #[test]
 fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
-    check_eeprom_cold_restart(0x10, 512, 0x80);
+    check_eeprom_cold_restart(NO_OPx10, 512, 0x80);
 }
 
 #[test]
 fn production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart() {
-    check_eeprom_cold_restart(0x20, 2048, 0xc0);
+    check_eeprom_cold_restart(NO_OPx20, 2048, 0xc0);
 }
 
 fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
@@ -1645,14 +1647,14 @@ fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
         })
     };
     for skip in 0..PHASES {
-        let mut rendered = start(0x3605_0028, skip);
+        let mut rendered = start(NO_OPx3605_0028, skip);
         let held = run(&mut rendered);
         assert_eq!(held.exit, ExecutionExit::RdpOutputPending, "skip {skip}");
         rendered.complete_rdp(&[]).unwrap();
         let rest = run(&mut rendered);
         assert_eq!(rest.exit, ExecutionExit::ReachedPc, "skip {skip}");
 
-        let mut reference = start(SYNC_PIPE, skip);
+        let mut reference = start(NO_OP, skip);
         let straight = run(&mut reference);
         assert_eq!(straight.exit, ExecutionExit::ReachedPc, "skip {skip}");
         assert_eq!(held.retired + rest.retired, straight.retired, "skip {skip}");
@@ -1753,7 +1755,7 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
         })
     };
 
-    let mut rendered = start(0x3605_0028);
+    let mut rendered = start(NO_OPx3605_0028);
     let held = run(&mut rendered);
     assert_eq!(held.exit, ExecutionExit::RdpOutputPending);
     assert_eq!(rendered.take_rdp_commands().unwrap().commands.len(), 2);
@@ -1770,7 +1772,7 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
     let rest = run(&mut rendered);
     assert_eq!(rest.exit, ExecutionExit::ReachedPc);
 
-    let mut reference = start(SYNC_PIPE);
+    let mut reference = start(NO_OP);
     let straight = run(&mut reference);
     assert_eq!(straight.exit, ExecutionExit::ReachedPc);
     assert_eq!(reference.take_rdp_commands().unwrap().commands.len(), 2);

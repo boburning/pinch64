@@ -104,7 +104,7 @@ pub(crate) struct PictureScan {
 }
 
 impl PictureScan {
-    fn reads(&self, tick: u64) -> bool {
+    pub(crate) fn reads(&self, tick: u64) -> bool {
         let since = (tick.wrapping_sub(self.start) as i64).rem_euclid(self.field as i64);
         (since as u64) < self.picture
     }
