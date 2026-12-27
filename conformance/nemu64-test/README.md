@@ -49,7 +49,7 @@ output and paraLLEl-RDP.
 
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
-git -C /tmp/nemu64-test checkout 9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c
+git -C /tmp/nemu64-test checkout 2084333b19399632d9f33a734b3c053392d60b65
 cargo build --locked --release -p pinch64-headless --features rdp
 python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-walk \
     --pinch64-source "$(git rev-parse HEAD)"
@@ -67,8 +67,8 @@ Supply the commit only for a binary built from that revision.
 
 Without the hook a missing summary ends the run with an error, the last
 report and text, no attributed skip and no new baseline. The pinned
-[runner](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/mod.rs#L711-L714)
-sends each progress line in three pieces. Its [IS-Viewer writer](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/isviewer.rs#L44-L50)
+[runner](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mod.rs#L717-L720)
+sends each progress line in three pieces. Its [IS-Viewer writer](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/isviewer.rs#L44-L50)
 waits **before** the length store. The last piece can still be in flight at
 a stop, so the last complete line may describe an earlier test.
 
@@ -77,7 +77,7 @@ directory. To walk past a reproducible blocker, use a separate patched
 checkout and output directory. Keep the original report for comparison.
 
 ```sh
-git -C /tmp/nemu64-test worktree add --detach /tmp/nemu64-diagnostic 9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c
+git -C /tmp/nemu64-test worktree add --detach /tmp/nemu64-diagnostic 2084333b19399632d9f33a734b3c053392d60b65
 git -C /tmp/nemu64-diagnostic apply "$PWD/conformance/nemu64-test/skip.patch"
 python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-diagnostic target/release/pinch64 /tmp/nemu64-stops \
     --pinch64-source "$(git rev-parse HEAD)"
@@ -193,20 +193,23 @@ earlier rounds and therefore omits their annotations.
 
 ## Current result
 
-The checked-in walk used `skip.patch` and the nested-transfer change for
-#391 at `5ebfa1cc80ecf56b21e16ed87942742a0a404a43`
-on Linux x86_64 with lavapipe and the reference engine. The record is v2 and
-carries the run identity.
+The checked-in walk ran the unmodified ROM on `main` at
+`20d3cd8daa4e8a21c905bf235d7346dd4ea7f1a7`, on Linux x86_64 with lavapipe
+and the reference engine. The record is v2 and carries the run identity.
 
-- All 1,040 entries pass, none fail and none are blocked. Seven names appear twice.
-- The ROM reports `Failed 0 of 4637 tests`.
+- All 1,121 entries pass, none fail and none are blocked. Seven names appear twice.
+- The ROM reports `Failed 0 of 4742 tests`.
+- A second walk with `--engine native` gave the same ordered `tests` array.
 
-The two tests that were blocked before, `BEQ: Within delay slot of J, but not
-taken` and `BGEZAL: Within delay slot of J, but not taken`, now run. An untaken
-branch in a taken jump's delay slot has no effect (Accu64 `165a09e` row 2320;
-see [Architecture](../../docs/ARCHITECTURE.md)). The
-[original VR4300 probes](../vr4300-delay-slot/README.md) can still capture both
-nested branch cases on a console.
+The move from `9a8b9f7` added 81 entries and removed none. The new tests
+found faults in jumps and `ERET` in delay slots
+([#2199](https://github.com/boburning/pinch64/issues/2199)), 32-bit
+addresses with stray upper bits
+([#2203](https://github.com/boburning/pinch64/issues/2203)) and MI Repeat
+([#2205](https://github.com/boburning/pinch64/issues/2205)), all fixed at
+this commit. The
+[original VR4300 probes](../vr4300-delay-slot/README.md) can still capture
+both nested branch cases on a console.
 
 ## Provenance and license
 
@@ -224,7 +227,7 @@ behavior. Its expectations come from nemu64-test, not from Pinch64.
 [n64-systemtest](https://github.com/lemmy-64/n64-systemtest/blob/196f5421173220eb2f63a7a99c64795dc0ea0698/README.md)
 directs users to nemu64-test. The two histories share
 [65abf15](https://github.com/thelemmy/nemu64-test/commit/65abf1591637174554495517242ca7ff29181955).
-The [pinned revision](https://github.com/thelemmy/nemu64-test/commit/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c)
+The [pinned revision](https://github.com/thelemmy/nemu64-test/commit/2084333b19399632d9f33a734b3c053392d60b65)
 includes later work such as the [COP0 move timings](https://github.com/thelemmy/nemu64-test/blob/69a7a1415ccdb607f1b58b1cd73f1b44bf608c57/src/tests/timing/mod.rs#L403-L423).
 The original suite was developed against hardware. Console verification of
 individual additions remains unconfirmed. Investigate failures against
