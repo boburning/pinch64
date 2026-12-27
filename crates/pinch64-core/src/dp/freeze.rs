@@ -25,8 +25,8 @@
 //!
 //! Model. When FREEZE sets with work outstanding, that work stands still
 //! from a hold point until FREEZE clears, then every later edge moves by the
-//! length of the hold. The hold point is the FREEZE write, except that an
-//! upload whose service began but whose TMEM_BUSY has not risen
+//! length of the hold. The hold point is the FREEZE write, except that a
+//! 16-bit upload whose service began but whose TMEM_BUSY has not risen
 //! ([`super::tmem`]) runs on until just before the rise. That exception is
 //! fitted to the +142..166 calibration: a hold at the write gives +192.
 //! Reads during the hold see CMD_BUSY, TMEM_BUSY, DPC_TMEM and the SyncFull
@@ -41,7 +41,8 @@
 //! early NoOp list's +16, and the active control's held gain 58.
 //!
 //! Not qualified, and extrapolated or stopped: the hold point of PipeSync,
-//! draw and SyncFull drain service other than TFR1's NoOp list (they
+//! draw and SyncFull drain service other than TFR1's NoOp list, and of
+//! palette, 8-bit and 32-bit loads, which have no TMEM_BUSY window (all
 //! stand still at the write as that drain does); FREEZE set in the window's
 //! 89-tick fall after the service ended (it stalls, as TMEM_BUSY reads set);
 //! START_GCLK during a stall's hold (TFR1 reads it only after the thaw); a
