@@ -359,7 +359,7 @@ static WANTED: std::sync::LazyLock<bool> =
 static RSP_NATIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static UNMEASURED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-fn clock_ns(clock: libc::clockid_t) -> i64 {
+pub(crate) fn clock_ns(clock: libc::clockid_t) -> i64 {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -411,9 +411,12 @@ fn end_paced_field() {
 /// day in ns, then the graphics tasks and full RDP syncs so far, then the CPU
 /// time of all other threads, then the audio tasks and RDP command words, then
 /// how often the picture on show moved to another frame buffer, then the
-/// three times in `rsp_code::HELD_NS`, then the RSP words that prepared code
-/// ran, then `compiled`: how many RSP blocks the ordinary machine has compiled
-/// and the ns that this thread spent on it, none if another thread compiles.
+/// three times in `rsp_code::HELD_NS`. `route_thread.py` takes exactly these
+/// eleven numbers, so a second line, `fieldrsp`, has the rest: the RSP words
+/// that prepared code ran, then `compiled`, which is how many RSP blocks the
+/// ordinary machine has compiled and the ns that this thread spent on it, none
+/// if another thread compiles, then the CPU time of the threads that prepare
+/// RSP code.
 pub fn report_field_cpu(video: Option<[u32; 14]>, compiled: [u64; 2]) {
     if !*WANTED {
         return;
@@ -431,7 +434,7 @@ pub fn report_field_cpu(video: Option<[u32; 14]>, compiled: [u64; 2]) {
         shown.0 = origin;
     }
     eprintln!(
-        "fieldcpu {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        "fieldcpu {} {} {} {} {} {} {} {} {} {} {}\nfieldrsp {} {} {} {}",
         thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
@@ -446,6 +449,7 @@ pub fn report_field_cpu(video: Option<[u32; 14]>, compiled: [u64; 2]) {
         count(&RSP_NATIVE),
         compiled[0],
         compiled[1],
+        count(&rsp_code::PREPARED_NS),
     );
     end_paced_field();
 }

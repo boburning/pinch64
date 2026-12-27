@@ -605,7 +605,10 @@ impl RspCode {
             .name("hybrid-prepare".into())
             .spawn(move || {
                 for request in incoming {
+                    let before = crate::clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
                     let response = answer(compiler, &directory, request);
+                    let spent = crate::clock_ns(libc::CLOCK_THREAD_CPUTIME_ID) - before;
+                    PREPARED_NS.fetch_add(spent as u64, std::sync::atomic::Ordering::Relaxed);
                     if outgoing.send(response).is_err() {
                         return;
                     }
@@ -883,6 +886,9 @@ impl Drop for RspCode {
         }
     }
 }
+
+/// CPU time in ns of the threads that prepare RSP code.
+pub(crate) static PREPARED_NS: AtomicU64 = AtomicU64::new(0);
 
 /// How long the machine waited, in this process, while its thread requested
 /// and installed RSP code, that thread's CPU time for it, and how long it
