@@ -2391,6 +2391,19 @@ fn home_button_releases() {
     };
     let active = |state| window_activation(&ui, state);
     active(true);
+    // Expose the painted action itself. A transparent replacement button
+    // can still cost a layer and report focus on a different element.
+    let open = button(&ui, "Open game");
+    assert_eq!(
+        open.accessible_role(),
+        Some(i_slint_backend_testing::AccessibleRole::Button)
+    );
+    assert_eq!(open.computed_opacity(), 1.);
+    press(Key::Return);
+    open.invoke_accessible_default_action();
+    assert_eq!(seen.take(), [Intent::OpenGame]);
+    release(Key::Return);
+    assert!(seen.take().is_empty(), "accessible action left Enter armed");
     for key in [Key::Return, Key::Space] {
         press(key);
         active(false);
@@ -2424,6 +2437,10 @@ fn home_button_releases() {
             ..home.clone()
         });
         settle();
+        let disabled = button(&ui, "Open game");
+        assert_eq!(disabled.accessible_enabled(), Some(false));
+        disabled.invoke_accessible_default_action();
+        assert!(seen.take().is_empty());
         ui.set_screen(home.clone());
         settle();
         release(key);
@@ -2446,7 +2463,7 @@ fn home_button_releases() {
     assert!(seen.take().is_empty());
     release(Key::Space);
     assert_eq!(seen.take(), [Intent::Setup]);
-    // The hover observer must leave activation to the underlying control.
+    // One pointer press activates the button exactly once, on release.
     for (label, intent) in [
         ("Open game", Intent::OpenGame),
         ("Game setup…", Intent::Setup),

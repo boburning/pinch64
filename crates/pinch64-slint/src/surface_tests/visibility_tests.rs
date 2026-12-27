@@ -1358,6 +1358,59 @@ fn a_hidden_key_mapping_cannot_begin_capture() {
 }
 
 #[test]
+fn enlarged_keyboard_rows_scroll_once_per_tab() {
+    let ui = compact();
+    ui.window().set_size(LogicalSize::new(420., 600.));
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 19])),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    // Fit one whole row with a little space to spare. The font also
+    // changes how much room the instructions leave, especially on Windows.
+    let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+        .next()
+        .unwrap();
+    let row = button(&ui, "Left-hand keys").size().height;
+    let outside = 600. - list.size().height;
+    ui.window()
+        .set_size(LogicalSize::new(420., outside + row + 16.));
+    draw(&ui);
+    assert!(row + 4. <= list.size().height && list.size().height < 2. * row);
+    // A second scroll can push the focused row past the top.
+    for label in ["Left-hand keys", "Right-hand keys", "Stick left · F"] {
+        keystroke(&ui, Key::Tab);
+        within_scroll(&ui, "KeyboardPanel", label);
+    }
+    keystroke(&ui, Key::Backtab);
+    within_scroll(&ui, "KeyboardPanel", "Right-hand keys");
+    keystroke(&ui, Key::Tab);
+    // While listening, the user can scroll away. Cancel should reveal
+    // the original mapping, even though the instructions change height.
+    let mapping = button(&ui, "Stick left · F");
+    let mut editing = ui.get_keyboard();
+    editing.capture = 1;
+    ui.set_keyboard(editing.clone());
+    draw(&ui);
+    wheel(&ui, &list, true, -100_000.);
+    assert!(mapping.absolute_position().y + mapping.size().height <= list.absolute_position().y);
+    editing.capture = 0;
+    editing.status = KeyboardStatus::Canceled;
+    ui.set_keyboard(editing);
+    draw(&ui);
+    within_scroll(&ui, "KeyboardPanel", "Stick left · F");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_saved_layout_keeps_focus_on_its_button() {
     let ui = compact();
     ui.set_screen(Screen {
