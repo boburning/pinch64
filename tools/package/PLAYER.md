@@ -33,8 +33,8 @@ If something doesn't start, see [what you need](#what-you-need) and
 
 ## Coming from an older version
 
-Save inside the game first: save states from Preview 16 and earlier don't load
-in the new version. [Keep progress safe](#keep-progress-safe) has the details.
+Save inside the game first: save states from Preview 17 and earlier don't load
+in this version. [Keep progress safe](#keep-progress-safe) has the details.
 
 Your saves and settings are in a folder called the profile. Close the player
 and back up that whole folder before you start another version, and keep your
@@ -215,10 +215,11 @@ To try an upgrade with existing progress, close the player and work with
 a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
-Save in the game before you upgrade. **Save states from Preview 16 and
-earlier cannot load in the new save-state format.** Keep the old version's
-executable and a full copy of its stopped profile if you rely on those states.
-Later versions can load states from other builds with the same layout, but
+Save in the game before you upgrade. **Save states from Preview 17 and
+earlier cannot load in this version because the stored console state changed.**
+Keep the old version's executable and a full copy of its stopped profile if you
+rely on those states. Ordinary in-game saves are separate.
+Versions can load states from other builds with the same layout, but
 there is no promise that every state will load. If the new version refuses an
 old state or stops offering **Continue where you left off**, use the game's
 own saves to pick up where you last saved.
