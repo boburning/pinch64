@@ -15,6 +15,11 @@ export component MenuButton inherits WrappedButton {
             self.reveal(self.absolute-position.y, self.height);
         }
     }
+    // Larger text moves every row of the list.
+    private property <length> text-size: 1rem;
+    changed text-size => {
+        if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+    }
 }
 
 // How the window draws the picture, for a list of actions.

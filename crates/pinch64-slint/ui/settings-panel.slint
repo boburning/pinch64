@@ -3,7 +3,7 @@
 import { ActionList } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
-import { Intent, Screen, VolumeText } from "screen.slint";
+import { Intent, Screen, TextSizeText, VolumeText } from "screen.slint";
 import { Theme } from "theme.slint";
 
 export struct SettingsView {
@@ -59,7 +59,7 @@ export component SettingsPanel inherits Rectangle {
         spacing: 12px;
         Heading {
             text: @tr("Settings");
-            font-size: 22px;
+            font-size: clamp(1.2rem, 22px, 30px);
         }
         // In view wherever the list is.
         if root.roomy && root.problem != "" : Problem {
@@ -93,6 +93,13 @@ export component SettingsPanel inherits Rectangle {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     init => { self.focus(); }
                     clicked => { root.request(Intent.volume); }
+                }
+                MenuButton {
+                    caption: TextSizeText.row(root.screen.text-size);
+                    enabled: root.enabled && root.screen.text-size-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.text-size); }
                 }
                 PlayRows {
                     scoped: false;

@@ -38,6 +38,7 @@ use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
+use pinch64_sdl::text_size::TextSize;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::volume::Volume;
 use pinch64_sdl::{
@@ -1661,6 +1662,7 @@ pub struct Player {
     pub(crate) pad_bindings: PadBindings,
     pub(crate) display: DisplaySettings,
     pub(crate) volume: Volume,
+    pub(crate) text_size: TextSize,
     pub(crate) launch_settings: LaunchSettings,
     /// Buttons of the controllers that the player set up.
     pub(crate) layouts: pinch64_sdl::layouts::Layouts,
@@ -1732,6 +1734,7 @@ impl Player {
             pad_bindings: PadBindings::default(),
             display: DisplaySettings::default(),
             volume: Volume::default(),
+            text_size: TextSize::default(),
             launch_settings: Default::default(),
             layouts: Default::default(),
             pad_order: Order::default(),
@@ -2873,6 +2876,7 @@ impl Player {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
+                        Change::TextSize { next, .. } => self.text_size = next,
                         Change::Launch { next, .. } => self.launch_settings = next,
                         Change::Layouts { next, .. } => {
                             controller_setup::replace(&mut self.layouts, self.sdl.as_ref(), next);
