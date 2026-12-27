@@ -1207,6 +1207,19 @@ impl Desktop {
                 self.speed_readable,
                 intent,
             ),
+            Intent::Starting if self.view.phase == Phase::Paused => {
+                let first = if self.speed_readable {
+                    Intent::Background
+                } else if self.launch_readable {
+                    Intent::ResumeGames
+                } else if ui.get_screen().game_start_editable {
+                    Intent::GameStart
+                } else {
+                    Intent::Back
+                };
+                self.progress.open_page(progress::Page::Starting, first);
+                true
+            }
             Intent::Progress if stopped => {
                 self.progress.page = progress::Page::Progress;
                 self.progress.select(Intent::Back);
@@ -2370,6 +2383,8 @@ fn a_page_accepts_only_its_rows() {
         (progress::Page::Speed, Intent::Rewind, true),
         (progress::Page::Speed, Intent::PictureCrop, false),
         (progress::Page::Speed, Intent::EndGame, false),
+        (progress::Page::Starting, Intent::Background, true),
+        (progress::Page::Starting, Intent::Rewind, false),
         (progress::Page::Picture, Intent::PictureCrop, true),
         (progress::Page::Picture, Intent::Rewind, false),
         (progress::Page::Progress, Intent::Rewind, false),

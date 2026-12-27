@@ -16,9 +16,21 @@ pub(super) enum Page {
     Progress,
     Picture,
     Speed,
+    /// What another window, an opened game and the start of Pinch64 do.
+    Starting,
     /// The other recent games.
     Switch,
     SaveDetails,
+}
+
+impl Page {
+    /// Whether only its own rows and Back act there, during a pause.
+    fn has_choices(self) -> bool {
+        matches!(
+            self,
+            Self::Picture | Self::Speed | Self::Starting | Self::Switch
+        )
+    }
 }
 
 /// Local navigation never owns the guest, its save state or the outcome
@@ -207,8 +219,11 @@ impl Progress {
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed
             }
+            Intent::Background | Intent::ResumeGames | Intent::GameStart | Intent::ReopenLast => {
+                Page::Starting
+            }
             Intent::Back => return true,
-            _ => return !matches!(self.page, Page::Picture | Page::Speed | Page::Switch),
+            _ => return !self.page.has_choices(),
         };
         self.page == page
     }
@@ -247,7 +262,7 @@ impl Progress {
 
     /// Something else needs the menu that a page with settings covers.
     pub fn leave_settings(&mut self) {
-        if matches!(self.page, Page::Picture | Page::Speed | Page::Switch) {
+        if self.page.has_choices() {
             self.page = Page::Menu;
             self.focus = Intent::Resume;
         }
@@ -354,6 +369,7 @@ impl Progress {
                 Page::SaveDetails => Intent::SaveDetails,
                 Page::Picture => Intent::Picture,
                 Page::Speed => Intent::Speed,
+                Page::Starting => Intent::Starting,
                 Page::Switch => Intent::SwitchGames,
                 Page::Menu | Page::Progress => Intent::Progress,
             };
@@ -399,9 +415,7 @@ impl Progress {
             self.page = Page::Menu;
             self.focus = Intent::Resume;
             self.review = None;
-        } else if view.phase == Phase::Interrupted
-            && matches!(self.page, Page::Picture | Page::Speed | Page::Switch)
-        {
+        } else if view.phase == Phase::Interrupted && self.page.has_choices() {
             // The first page says why the game stopped.
             self.leave_settings();
         } else if self.review.as_ref().is_some_and(|r| !r.applies(view)) {
@@ -414,17 +428,13 @@ impl Progress {
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
             Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
-            // A hotkey keeps focus on its row, and so does a setting on the
-            // first page, even beside a save problem the player already
+            // A hotkey keeps focus on its row, and so does the row of a page, even beside a save problem the player already
             // passed. Only a stopped game, which removes Resume, moves it.
             Intent::QuickSave
             | Intent::QuickLoad
             | Intent::Picture
             | Intent::Speed
-            | Intent::Background
-            | Intent::ResumeGames
-            | Intent::ReopenLast
-            | Intent::GameStart
+            | Intent::Starting
             | Intent::SwitchGames
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
@@ -435,10 +445,7 @@ impl Progress {
             | Intent::QuickLoad
             | Intent::Picture
             | Intent::Speed
-            | Intent::Background
-            | Intent::ResumeGames
-            | Intent::ReopenLast
-            | Intent::GameStart
+            | Intent::Starting
             | Intent::SwitchGames
                 if view.phase == Phase::Interrupted =>
             {
@@ -485,6 +492,7 @@ impl Progress {
             settings: match self.page {
                 Page::Picture => SettingsPage::Picture,
                 Page::Speed => SettingsPage::Speed,
+                Page::Starting => SettingsPage::Starting,
                 Page::Switch => SettingsPage::Switch,
                 _ => SettingsPage::None,
             },
@@ -688,10 +696,7 @@ mod tests {
             Intent::QuickLoad,
             Intent::Picture,
             Intent::Speed,
-            Intent::Background,
-            Intent::ResumeGames,
-            Intent::ReopenLast,
-            Intent::GameStart,
+            Intent::Starting,
         ] {
             let progress = Progress {
                 focus: intent,
@@ -869,6 +874,13 @@ mod tests {
                 Intent::Rewind,
                 Intent::PictureCrop,
                 Intent::Speed,
+            ),
+            (
+                Page::Starting,
+                SettingsPage::Starting,
+                Intent::GameStart,
+                Intent::Rewind,
+                Intent::Starting,
             ),
         ] {
             let mut progress = Progress {
