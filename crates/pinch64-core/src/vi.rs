@@ -139,15 +139,18 @@ impl PictureScan {
     }
 
     /// The extra time of a draw to `image` at `tick`, now or later, that
-    /// takes `ticks` with the VI off.
-    pub(crate) fn draw_ticks(&self, tick: u64, ticks: u64, image: u32) -> u64 {
+    /// takes `ticks` with the VI off. A `light` draw loses 25/64 as much as
+    /// others in anti-aliasing modes 0 and 1. It was measured in mode 0 only.
+    pub(crate) fn draw_ticks(&self, tick: u64, ticks: u64, image: u32, light: bool) -> u64 {
         if !self.reads(tick) {
             return 0;
         }
         // Reading the megabyte that is drawn to costs more, except when the
         // VI reads so little that no share was measured.
         let same = self.share != 0 && image >> 20 & 0xf == self.origin >> 20;
-        (ticks * (self.share + 2 * u64::from(same)) + 32) / 64
+        let share = self.share + 2 * u64::from(same);
+        let part = if light && self.line == 22 { 25 } else { 64 };
+        (ticks * share * part + 32 * 64) / (64 * 64)
     }
 }
 
@@ -681,17 +684,19 @@ mod tests {
     fn drawing_slows_by_the_share_measured_for_each_mode() {
         // N64Research ac4def44, NTSC: drawing time with the VI on over the
         // time with it off.
-        for (control, width, origin, console, whole_field) in [
+        for (control, width, origin, console, whole_field, light) in [
             // v88: ten rows of four game lists, nearly all inside a picture.
-            (0x1_3012, 320, 0x20_0000, 1.128, false),
+            (0x1_3012, 320, 0x20_0000, 1.128, false, false),
+            // v88: a sky of two-cycle triangles without depth.
+            (0x1_3012, 320, 0x20_0000, 1.052, false, true),
             // v15: whole lists that also run through the blanking.
-            (0x1_3052, 640, 0x20_0000, 1.324, true),
+            (0x1_3052, 640, 0x20_0000, 1.324, true, false),
             // v45: means of eight kinds, in another and the same megabyte.
-            (0x3242, 640, 0x20_0000, 1.028, true),
-            (0x3242, 640, 0x40_0000, 1.056, true),
+            (0x3242, 640, 0x20_0000, 1.028, true, false),
+            (0x3242, 640, 0x40_0000, 1.056, true, false),
             // v15 and v43.
-            (0x3302, 640, 0x20_0000, 1.036, true),
-            (0x3302, 320, 0x20_0000, 1.005, true),
+            (0x3302, 640, 0x20_0000, 1.036, true, false),
+            (0x3302, 320, 0x20_0000, 1.005, true, false),
         ] {
             let mut vi = Vi::showing(control, origin, 18, true);
             vi.write(12, width * 1024 / 640);
@@ -703,10 +708,23 @@ mod tests {
                 scan.picture
             };
             let extra: u64 = (0..1_000)
-                .map(|at| scan.draw_ticks(scan.start + ticks * at / 1_000, 10_000, 0x40_0000))
+                .map(|at| {
+                    scan.draw_ticks(scan.start + ticks * at / 1_000, 10_000, 0x40_0000, light)
+                })
                 .sum();
             let ratio = 1.0 + extra as f64 / 1e7;
-            assert!((ratio - console).abs() < 0.02, "{control:x}: {ratio}");
+            let error = if light { 0.005 } else { 0.02 };
+            assert!((ratio - console).abs() < error, "{control:x}: {ratio}");
+        }
+        // Without a measurement, modes 2 and 3 treat all draws alike.
+        for control in [0x3242, 0x3302] {
+            let mut vi = Vi::showing(control, 0x20_0000, 18, true);
+            vi.write(12, 0x400); // 1,280 bytes a line, where mode 3 has a share.
+            let scan = vi.scan().unwrap();
+            let [light, other] =
+                [true, false].map(|light| scan.draw_ticks(scan.start, 10_000, 0x20_0000, light));
+            assert!(light > 0);
+            assert_eq!(light, other);
         }
     }
 
@@ -748,7 +766,7 @@ mod tests {
                 for _ in 0..4 * 263 {
                     let line = later.next_tick;
                     later.advance(line, false);
-                    let reads = scan.draw_ticks(line + 100, 64, 0x10_0000) != 0;
+                    let reads = scan.draw_ticks(line + 100, 64, 0x10_0000, false) != 0;
                     assert_eq!(reads, later.picture_line(), "{now} {line}");
                 }
             }
@@ -784,7 +802,7 @@ mod tests {
                 vi.write(7, h_sync);
                 for tick in [now, now + 5_900, now + 10_000_000] {
                     if let Some(scan) = vi.scan() {
-                        assert!(scan.draw_ticks(tick, 64, 0) <= 10);
+                        assert!(scan.draw_ticks(tick, 64, 0, false) <= 10);
                     }
                 }
             }
