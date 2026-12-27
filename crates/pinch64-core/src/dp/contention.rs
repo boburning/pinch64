@@ -20,12 +20,14 @@
 //! traffic cannot change what a local RSP lead reads
 //! ([`super::intake::CurrentView`]).
 //!
+//! While the VI reads a picture, each transfer costs more
+//! ([`crate::vi::PictureScan::traffic_ticks`]).
+//!
 //! Not modeled: the kind of command in work (beside mostly loads and state
 //! commands, patch 0060 of the study has 6.9 to 7.5 for a fill with its
-//! writeback), where in RDRAM the transfer lies, the VI, which multiplies
-//! these costs by 1.07 to 1.57 in v56, the writebacks of Create Dirty
-//! Exclusive and Hit Writeback I, Fill I, uncached CPU accesses, PI, SI and AI
-//! DMA, and the time the other side loses.
+//! writeback), where in RDRAM the transfer lies, the writebacks of Create
+//! Dirty Exclusive and Hit Writeback I, Fill I, uncached CPU accesses, PI, SI
+//! and AI DMA, and the time the other side loses.
 
 use super::{Dpc, freeze::Hold};
 
@@ -97,13 +99,28 @@ impl Dpc {
         self.load_through.saturating_add(self.debt.work.into())
     }
 
-    /// Another master's transfer starts at `now` and takes `ticks` from the
-    /// work in progress. Returns what it took, for [`Self::refund`].
+    /// A cache transfer starts at `now` and takes `ticks` from the work in
+    /// progress, or more beside a picture. Returns what it took, for
+    /// [`Self::refund`].
     #[inline]
     pub(crate) fn contend(&mut self, now: u64, ticks: u32) -> u32 {
+        self.take(now, ticks, false)
+    }
+
+    /// The same for an RSP DMA of `length`, as written to SP_RD_LEN or
+    /// SP_WR_LEN.
+    pub(crate) fn contend_dma(&mut self, now: u64, length: u32) {
+        self.take(now, sp_dma(length), true);
+    }
+
+    #[inline]
+    fn take(&mut self, now: u64, ticks: u32, dma: bool) -> u32 {
         if self.work_end() <= now || self.hold != Hold::None {
             return 0;
         }
+        let ticks = self
+            .scan
+            .map_or(ticks, |scan| scan.traffic_ticks(now, ticks, dma));
         self.add_debt(ticks)
     }
 
@@ -166,6 +183,7 @@ impl Dpc {
 
     pub(super) fn clear_debt(&mut self) {
         self.debt = Debt::default();
+        self.scan = None;
     }
 
     /// Keeps the work in progress busy until `tick`.
@@ -182,8 +200,9 @@ impl Dpc {
 
     /// Held work owes nothing, and what the work owes DPC_CURRENT owes too.
     pub(super) fn valid_debt(&self) -> bool {
-        self.debt == Debt::default()
-            || (self.hold == Hold::None && self.debt.work <= self.debt.intake)
+        self.scan.is_none_or(|scan| scan.valid())
+            && (self.debt == Debt::default()
+                || (self.hold == Hold::None && self.debt.work <= self.debt.intake))
     }
 
     pub(super) fn hash_debt(&self, hash: &mut sha2::Sha256) {
@@ -436,6 +455,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn traffic_costs_more_only_while_the_picture_is_read() {
+        // Lines 18 to 255 of a field that began at tick 0.
+        let vi = crate::vi::Vi::showing(0x1_3016, 0x30_0000, 18, true);
+        const LINE: u64 = 5_958;
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let list = [&SCREEN[..3], &[FILL; 60], &[SYNC_FULL]].concat();
+        let end = 8 * list.len() as u32;
+        write(&mut dp, 0, 0, 0, &list);
+        let source = crate::dp::Source {
+            submitter: Submitter::Cpu,
+            vi: Some(&vi),
+        };
+        let fetch = |at: u32, _| Some(list[at as usize / 8].to_be_bytes());
+        assert!(dp.write(4, end, GuestTime::from_ticks(0), fetch, source, None));
+        dp.stage = OutputStage::Idle;
+        assert_eq!(dp.contend(10 * LINE, DATA_FILL), 16);
+        assert_eq!(dp.contend(100 * LINE, DATA_FILL), 22);
+        assert_eq!(dp.contend(100 * LINE, INSTRUCTION_FILL), 13);
+        assert_eq!(dp.contend(258 * LINE, DATA_FILL), 16);
+        // The next field, also after a write without commands.
+        write(&mut dp, 0x0c, 0x40, 200 * LINE, &list);
+        let mut restored = dp.snapshot(GuestTime::from_ticks(200 * LINE));
+        assert!(restored.valid_completion(200 * LINE));
+        for dp in [&mut dp, &mut restored] {
+            assert_eq!(dp.contend((263 + 10) * LINE, DATA_FILL), 16);
+            assert_eq!(dp.contend((263 + 100) * LINE, DATA_FILL), 22);
+        }
+        assert_eq!(dp.owed(), restored.owed());
+        // New work without a picture.
+        finish(&mut dp);
+        write(&mut dp, 0, 0, 5_000 * LINE, &list);
+        write(&mut dp, 4, end, 5_000 * LINE, &list);
+        assert_eq!(dp.contend((19 * 263 + 100) * LINE, DATA_FILL), 16);
     }
 
     #[test]
