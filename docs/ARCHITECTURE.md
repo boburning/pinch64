@@ -4671,9 +4671,9 @@ costs give 0.043.
   the picture, which multiplies these costs by 1.07 to 1.57 in v56, uncached
   CPU accesses (2.7 for a word store in v42), CACHE Fill I, Hit Writeback I and
   Create Dirty Exclusive, PI, SI and AI DMA, and the time that the CPU and the
-  RSP lose to the RDP. Beside loads and state commands the study's patches 0059
-  and 0060 have 1.7 to 6.3 for a data fill, 1.7 to 7.1 for an instruction fill
-  and 6.9 to 7.5 for a fill with its writeback.
+  RSP lose to the RDP. With the VI off and mostly loads and state commands in
+  work, the study's patches 0059 and 0060 have 1.7 to 6.3 for a data fill, 1.7
+  to 7.1 for an instruction fill and 6.9 to 7.5 for a fill with its writeback.
 - The research runtime `research/pinch64-hybrid` counts its own cache fills and
   does not charge them.
 

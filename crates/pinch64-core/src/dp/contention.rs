@@ -20,12 +20,12 @@
 //! traffic cannot change what a local RSP lead reads
 //! ([`super::intake::CurrentView`]).
 //!
-//! Not modeled: the kind of command in work (beside loads and state commands
-//! patch 0060 of the study has 6.9 to 7.5 for a fill with its writeback),
-//! where in RDRAM the transfer lies, the VI, which multiplies these costs by
-//! 1.07 to 1.57 in v56, the writebacks of Create Dirty Exclusive and Hit
-//! Writeback I, Fill I, uncached CPU accesses, PI, SI and AI DMA, and the time
-//! the other side loses.
+//! Not modeled: the kind of command in work (beside mostly loads and state
+//! commands, patch 0060 of the study has 6.9 to 7.5 for a fill with its
+//! writeback), where in RDRAM the transfer lies, the VI, which multiplies
+//! these costs by 1.07 to 1.57 in v56, the writebacks of Create Dirty
+//! Exclusive and Hit Writeback I, Fill I, uncached CPU accesses, PI, SI and AI
+//! DMA, and the time the other side loses.
 
 use super::{Dpc, freeze::Hold};
 
@@ -400,6 +400,40 @@ mod tests {
                 }
                 assert_eq!(dp.next_due(), restored.next_due());
                 assert_eq!(seen(&dp, at + 90), seen(&restored, at + 90));
+            }
+        }
+    }
+
+    #[test]
+    fn a_delay_keeps_a_start_before_its_fetch() {
+        // The second transfer starts while the first still arrives, so its
+        // fetch can begin before its START shows.
+        const START: u32 = 0x100;
+        let end = START + 8 * SCREEN.len() as u32;
+        for states in [0, 7, 28] {
+            let first = [&SCREEN[..1], &vec![SCREEN[0]; states]].concat();
+            let mut list = first.clone();
+            list.resize(START as usize / 8, 0);
+            list.extend(SCREEN);
+            for second in (0..130).step_by(3) {
+                for at in second + 1..260 {
+                    let mut dp = drawing(&first);
+                    write(&mut dp, 0, START, second, &list);
+                    write(&mut dp, 4, end, second, &list);
+                    dp.contend(second, INSTRUCTION_FILL);
+                    let mut restored = dp.snapshot(GuestTime::from_ticks(at));
+                    write(&mut dp, 0x0c, 0x40, at, &list);
+                    write(&mut restored, 0x0c, 0x40, at, &list);
+                    assert!(dp.valid_completion(at), "{states} {second} {at}");
+                    let mut started = false;
+                    for tick in at..at + 200 {
+                        let current = dp.reported_current(tick);
+                        assert_eq!(current, restored.reported_current(tick));
+                        assert!(!started || current >= START, "{second} {at} {tick}");
+                        started |= current >= START;
+                    }
+                    assert!(started);
+                }
             }
         }
     }

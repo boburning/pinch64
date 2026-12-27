@@ -94,15 +94,10 @@ impl Intake {
         self.first + 8 * self.doublewords
     }
 
-    /// A fetch that has not begun, or a START that does not show yet, moves
-    /// with the commands it waits for.
+    /// A fetch that has not begun moves with the commands it waits for. A
+    /// START moves by the same rule, so it cannot pass a fetch that stays.
     fn delayed(self, delay: super::contention::Delay) -> Self {
-        let latency = if self.doublewords == 0 {
-            0
-        } else {
-            LATENCY_TICKS
-        };
-        let begins = self.tick.saturating_sub(latency);
+        let begins = self.tick.saturating_sub(LATENCY_TICKS);
         Self {
             tick: self.tick + (delay.intake(begins) - begins),
             ..self
