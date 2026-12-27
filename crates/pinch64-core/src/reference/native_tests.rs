@@ -4775,6 +4775,54 @@ fn native_fills_outside_deferred_rdp_output_proceed() {
     assert_eq!(owed(&stepped), owed(&reference));
 }
 
+/// Work that ends between two cache fills owes the first alone, whichever
+/// engine runs them and wherever the host cuts the run.
+#[test]
+fn fills_near_the_end_of_the_work_count_alike_in_every_engine() {
+    let mut program = Vec::new();
+    for line in 0..3 {
+        // ALU words, then a load that misses, across instruction lines.
+        program.extend([0x25ce_ffff; 6]); // addiu t6, t6, -1
+        program.push(0x8daf_0000 | 16 * line); // lw t7, 16 * line(t5)
+        program.extend([0x25ce_ffff; 5]);
+    }
+    let words = program.len() as u64;
+    let mut cold = deferred_draw(&program);
+    cold.cpu_stall = Some(Default::default());
+    cold.cpu.gpr[13] = 0xffff_ffff_8004_0000;
+    let start = cold.cpu.time.ticks();
+    let cold = cold.snapshot();
+    let ending = |end: u64| {
+        let mut machine = Machine::new(VirtualAddress(0));
+        machine.restore(&cold);
+        machine.dp.as_mut().unwrap().outlast(end);
+        machine
+    };
+    let result = |m: &Machine| (m.dp.as_ref().unwrap().owed(), m.cpu.time.ticks());
+    let mut native = NativeCpu::default();
+    let mut stepped = ending(start);
+    stepped.run_integer_ir(budget(words));
+    let mut seen = std::collections::BTreeSet::new();
+    for end in (start + 1..stepped.cpu.time.ticks() + 40).step_by(3) {
+        let (mut stepped, mut whole, mut compiled) = (ending(end), ending(end), ending(end));
+        stepped.run_integer_ir(budget(words));
+        whole.run(budget(words));
+        compiled.run_native(budget(words), &mut native);
+        assert_eq!(result(&whole), result(&stepped), "work ends at {end}");
+        assert_eq!(result(&compiled), result(&stepped), "work ends at {end}");
+        seen.insert(stepped.dp.as_ref().unwrap().owed());
+        let (mut stepped, mut cut) = (ending(end), ending(end));
+        for _ in 0..words / 4 {
+            stepped.run_integer_ir(budget(4));
+            cut.run(budget(4));
+            assert_eq!(result(&cut), result(&stepped), "work ends at {end}");
+        }
+    }
+    // Five instruction lines, the first always beside the work, and three
+    // data lines end up in the debt one after another.
+    assert_eq!(seen.len(), 5 + 3, "{seen:?}");
+}
+
 /// A store that waits for the output returns its line, so its fill delays
 /// the draw only once the store runs.
 #[test]

@@ -401,15 +401,19 @@ impl Dpc {
             .count()
     }
 
-    /// Forgets intakes that no longer change CURRENT at `now`.
-    /// Fetches that have not begun to arrive move with the commands they
-    /// wait for.
+    pub(super) fn last_arrival(&self) -> u64 {
+        self.intakes.back().map_or(0, |last| last.last_arrival())
+    }
+
+    /// Fetches that have not begun move with the commands they wait for.
     pub(super) fn shift_intakes(&mut self, delay: super::contention::Delay) {
         for intake in &mut self.intakes {
-            intake.tick = delay.intake(intake.tick);
+            let begins = intake.tick.saturating_sub(LATENCY_TICKS);
+            intake.tick += delay.intake(begins) - begins;
         }
     }
 
+    /// Forgets intakes that no longer change CURRENT at `now`.
     pub(super) fn retire_intakes(&mut self, now: u64) {
         if self.intake_free <= self.work_now(now) {
             self.intake_used = 0;

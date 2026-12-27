@@ -5,23 +5,26 @@
 //! Nekokabu/N64Research ac4def44, `3_DK64_Desync`, NTSC with the VI off, in
 //! RCP clocks that a game list's end moves for each transfer beside it:
 //!
-//! - `hw/v42_ntsc_001.txt`, ten lists: a data cache fill 10.4 on average, an
-//!   instruction cache fill 6.4, a fill with a writeback 13.6, a 64-byte RSP
-//!   DMA 10 and a 512-byte one 72.
-//! - `hw/v57_ntsc_001.txt`, two lists: an RSP DMA of 168 bytes 26 to 29, of
-//!   344 bytes 45 to 49 and of 1,024 bytes 145 to 150.
+//! - `hw/v42_ntsc_001.txt`, means of ten lists: a data cache fill 10.4, an
+//!   instruction cache fill 6.4, a fill with a writeback 13.8, a 64-byte RSP
+//!   DMA 9.4 and a 512-byte one 71.9.
+//! - `hw/v57_ntsc_001.txt`, four lists and three places in RDRAM: an RSP DMA
+//!   of 168 bytes 26 to 34, of 344 bytes 45 to 53 and of 1,024 bytes 145 to
+//!   155. A straight line through v42's lengths gives 25, 49 and 144.
 //!
-//! Model: a transfer that starts while command work is outstanding adds its
-//! cost to a debt. The debt moves the later edges when guest time reaches
+//! Model: a transfer that is requested while command work is outstanding adds
+//! its cost to a debt. The debt moves the later edges when guest time reaches
 //! the next SyncFull, or at the next DPC write, whichever comes first. Until
-//! then STATUS, DPC_TMEM and DPC_CURRENT read the old schedule. DPC_CURRENT
-//! follows only at a DPC write, so CPU traffic cannot change what a local
-//! RSP lead reads ([`super::intake::CurrentView`]).
+//! then STATUS, DPC_TMEM and DPC_CURRENT read the old schedule. The intake
+//! (DPC_CURRENT, DMA_BUSY and CBUF_READY) follows only at a DPC write, so CPU
+//! traffic cannot change what a local RSP lead reads
+//! ([`super::intake::CurrentView`]).
 //!
-//! Not modeled: the kind of command in work (a fill costs almost nothing
-//! beside loads and state commands), where in RDRAM the transfer lies, the
-//! VI, which raises these costs by a fifth to a half in v56, uncached CPU
-//! accesses, PI, SI and AI DMA, and the time the other side loses.
+//! Not modeled: the kind of command in work (part 34 of the study has 0 to
+//! 2.6 for a data fill beside loads and state commands), where in RDRAM the
+//! transfer lies, the VI, which multiplies these costs by 1.07 to 1.57 in
+//! v56, the writebacks of Create Dirty Exclusive and Hit Writeback I, Fill I,
+//! uncached CPU accesses, PI, SI and AI DMA, and the time the other side loses.
 
 use super::{Dpc, freeze::Hold};
 
@@ -48,10 +51,10 @@ pub(super) struct Debt {
     intake: u32,
 }
 
-/// Edges at or after `from` move by the debt.
+/// Edges after `now` move by the debt. An edge at `now` already shows.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Delay {
-    from: u64,
+    now: u64,
     debt: Debt,
 }
 
@@ -59,15 +62,24 @@ impl Delay {
     /// A command work edge after the delay. [`Dpc::delay`] has checked the
     /// latest one.
     fn work(self, tick: u64) -> u64 {
-        if tick >= self.from {
+        if tick > self.now {
             tick + u64::from(self.debt.work)
         } else {
             tick
         }
     }
 
+    /// A SyncFull edge. One due at `now` has yet to raise MI.DP.
+    fn sync(self, due: u64) -> u64 {
+        if due == self.now {
+            due + u64::from(self.debt.work)
+        } else {
+            self.work(due)
+        }
+    }
+
     pub(super) fn intake(self, tick: u64) -> u64 {
-        if tick >= self.from {
+        if tick > self.now {
             tick + u64::from(self.debt.intake)
         } else {
             tick
@@ -115,13 +127,14 @@ impl Dpc {
             || self.work_through(now).is_none()
             || self
                 .last_edge()
+                .max(self.last_arrival())
                 .checked_add(self.debt.intake.into())
                 .is_none()
         {
             return Delay::default();
         }
         Delay {
-            from: now,
+            now,
             debt: self.debt,
         }
     }
@@ -135,7 +148,7 @@ impl Dpc {
     pub(super) fn delay_work(&mut self, delay: Delay) {
         self.load_through = self.delayed_end(delay);
         for due in &mut self.syncs {
-            *due = delay.work(*due);
+            *due = delay.sync(*due);
         }
         self.shift_cmd(|tick| delay.work(tick));
         self.shift_tmem(|tick| delay.work(tick));
@@ -225,9 +238,9 @@ mod tests {
     }
 
     #[test]
-    fn transfers_cost_what_was_measured_beside_other_lists() {
-        // N64Research ac4def44 hw/v56, VI off, four lists of three games:
-        // means in RCP clocks. The costs come from v42 and v57.
+    fn costs_agree_with_a_second_console_run() {
+        // N64Research ac4def44 hw/v56, VI off: means in RCP clocks over four
+        // of the lists that v42 and v57, the sources of the costs, use.
         for (ticks, clocks) in [
             (DATA_FILL, 10.24),
             (INSTRUCTION_FILL, 6.28),
@@ -315,6 +328,52 @@ mod tests {
         assert_eq!(shows(&dp, 1_000), Some(next + 16));
         assert_eq!(dp.next_due(), quiet.next_due().map(|due| due + 16));
         assert!(dp.valid_completion(1_000));
+    }
+
+    /// The registers that follow the schedule, and MI.DP.
+    fn seen(dp: &Dpc, tick: u64) -> [u32; 4] {
+        let time = GuestTime::from_ticks(tick);
+        let [current, status, tmem] = [0x08, 0x0c, 0x1c].map(|at| dp.read(at, time).unwrap());
+        [current, status, tmem, dp.interrupt.into()]
+    }
+
+    #[test]
+    fn a_write_keeps_what_already_shows() {
+        // A 16-bit LoadBlock of 512 bytes, then three fetches of draws.
+        let image = [0xfd10_0000_0000_0000u64, 0xf510_0000_0700_0000];
+        let load = [0xe600_0000_0000_0000, 0xf300_0000_070f_f100];
+        let list = [&image[..], &load, &SCREEN[..4], &[FILL; 60], &[SYNC_FULL]].concat();
+        let end = 2_000;
+        for at in 1..end {
+            let mut dp = drawing(&list);
+            dp.contend(0, DATA_FILL);
+            // The continuing machine has not retired its past edges.
+            let mut restored = dp.snapshot(GuestTime::from_ticks(at));
+            let before = seen(&dp, at);
+            assert_eq!(seen(&restored, at), before);
+            for dp in [&mut dp, &mut restored] {
+                // Clear TMEM_CTR.
+                write(dp, 0x0c, 0x40, at, &list);
+                let after = seen(dp, at);
+                assert_eq!(after[..2], before[..2], "tick {at}");
+                assert_eq!(after[2], 0);
+                assert!(dp.valid_completion(at));
+            }
+            for later in (at..end).step_by(61) {
+                assert_eq!(seen(&dp, later), seen(&restored, later), "{at} {later}");
+            }
+            assert_eq!(finish(&mut dp), finish(&mut restored));
+        }
+    }
+
+    #[test]
+    fn a_sync_due_at_a_write_moves_with_its_work() {
+        let quiet = finish(&mut drawing(&SCREEN));
+        let mut dp = drawing(&SCREEN);
+        dp.contend(1, DATA_FILL);
+        write(&mut dp, 0x0c, 0x40, quiet, &SCREEN);
+        assert!(dp.valid_completion(quiet));
+        assert_eq!(finish(&mut dp), quiet + 16);
     }
 
     #[test]

@@ -340,7 +340,8 @@ impl Machine {
                 // A miss fills here as a step would, and the word then owes
                 // the same fill clocks. A word that declines to run here
                 // returns the line and RDRAM row, so its ordinary step
-                // misses and fills again.
+                // misses and fills again. The fill is timed at its own issue.
+                self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
                 if !self.resident_instruction_fill(pc, physical, &mut displaced) {
                     break;
                 }
