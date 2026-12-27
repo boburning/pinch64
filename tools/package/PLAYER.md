@@ -172,17 +172,19 @@ image share cartridge saves.
 
 ## Change the controls
 
-You can change the controls on Home, before you open a game. Changes are saved
-at once.
+You can change the controls on Home, before you open a game. Changes to keys
+and buttons are saved at once.
 
 - **Keys:** choose **Controls…**, then **Change keys…**. Choose a control and
   press the new key. **Left-hand keys** and **Right-hand keys** put the whole
   game within reach of one hand.
 - **Gamepad buttons:** choose **Gamepads…**, then **Controller 1 controls**.
+  Choose an N64 button, then pick the gamepad button for it from the list.
+- **A stick that drifts:** on the same page, raise **Left stick dead zone**.
 
 While a game is paused, **Keyboard…** and **Gamepads…** in the menu do the same.
-There you can also give one game its own gamepad buttons, move a gamepad to
-another player, or correct a stick that drifts.
+There you can also give one game its own gamepad buttons or move a gamepad to
+another controller. Pinch64 doesn't remember such a move for the next start.
 
 If a gamepad does nothing, open **Gamepads…** on Home:
 
@@ -190,10 +192,12 @@ If a gamepad does nothing, open **Gamepads…** on Home:
   your computer sees it.
 - **The page says that Pinch64 doesn't know its buttons:** if the gamepad has a
   mode switch or button, such as X and D, try the other position. Otherwise
-  choose **Set up** and its name, and press the button that Pinch64 asks for each
-  time. It remembers them for the next time you connect it.
-- **It is listed:** tilt its left stick to see which entry it is. Only the
-  gamepad on controller 1 plays in a game for one player.
+  choose **Set up** and its name. Each time, press the button that Pinch64 asks
+  for, or choose **Skip this one** if the gamepad has none. Pinch64 remembers
+  them for the next time you connect it.
+- **It is listed:** tilt its left stick to see which entry it is. A game for one
+  player uses controller 1. If yours is on another one, open a game, pause it
+  and move the gamepad to controller 1 in **Gamepads…**.
 
 ## Keep progress safe
 
