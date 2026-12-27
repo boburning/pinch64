@@ -815,6 +815,8 @@ class Releases(unittest.TestCase):
         self.assertIn("File details", source)
         self.assertIn("source archives and checksums", source)
         self.assertIn("double-click <code>pinch64.exe</code>", source)
+        self.assertIn("Allow the file to run as a program", source)
+        self.assertIn("run <code>./bin/pinch64</code> there", source)
         self.assertIn(f'{build.REPO}/blob/{data["tag_name"]}/tools/package/PLAYER.md', [item["href"] for item in anchors])
         for asset in data["assets"][5:]:
             self.assertNotIn(asset["name"], source)
@@ -868,6 +870,8 @@ class Releases(unittest.TestCase):
         self.assertIn("No Windows player package is listed for this release", source)
         self.assertIn("No Linux AppImage is listed for this release", source)
         self.assertIn("Without FUSE: extract the archive", source)
+        self.assertIn("/tools/package/PLAYER.md", source)
+        self.assertNotIn("pinch64.exe", source)
         self.assertIn(data["assets"][0]["browser_download_url"], source)
         self.assertFalse(any(attrs.get("class") == "button" for tag, attrs in Elements(source).elements if tag == "a"))
 
@@ -920,6 +924,8 @@ class Releases(unittest.TestCase):
         self.assertIn("These downloads belong to v1", source)
         self.assertIn("/releases/download/v1/pinch64-linux.tar.gz", source)
         self.assertNotIn("/releases/download/v2/", source)
+        self.assertIn("/blob/v1/tools/package/PLAYER.md", source)
+        self.assertNotIn("/blob/v2/", source)
 
     def test_a_newer_sources_release_does_not_hide_or_warn_about_packages(self):
         preview = release("v0.1.0-preview.4", True, "2026-12-13T12:00:00Z")
