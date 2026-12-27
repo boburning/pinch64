@@ -2001,9 +2001,6 @@ fn larger_text_can_read_the_flashing_warning_and_act() {
         }
         let row = button(&ui, "Soften flashing · Off");
         let why = row.accessible_description().unwrap();
-        let note = ElementHandle::find_by_element_type_name(&ui, "Text")
-            .find(|note| note.accessible_label().as_deref() == Some(why.as_str()))
-            .unwrap();
         let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
             .next()
             .unwrap();
@@ -2014,9 +2011,12 @@ fn larger_text_can_read_the_flashing_warning_and_act() {
         assert!(height > 0.);
         let (mut start, mut end) = (false, false);
         for _ in 0..80 {
-            let y = note.absolute_position().y - list.absolute_position().y;
-            start |= y >= -1. && y < height;
-            end |= y + note.size().height > 0. && y + note.size().height <= height + 1.;
+            // Slint's search excludes completely clipped elements.
+            if let Some(note) = ElementHandle::find_by_accessible_label(&ui, &why).next() {
+                let y = note.absolute_position().y - list.absolute_position().y;
+                start |= y >= -1. && y < height;
+                end |= y + note.size().height > 0. && y + note.size().height <= height + 1.;
+            }
             if start && end {
                 break;
             }
