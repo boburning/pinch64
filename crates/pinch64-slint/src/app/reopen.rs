@@ -44,8 +44,15 @@ impl Reopen {
         reopen
     }
 
-    /// Keep other windows from opening the game that this one may have open.
-    pub(super) fn hold(&mut self, profile: &Path) {
+    /// The player asks for it now, so an earlier failure no longer counts.
+    /// This also keeps other windows from opening the game that this one has
+    /// open.
+    pub(super) fn turn_on(&mut self, profile: &Path) {
+        self.hold(profile);
+        self.settle();
+    }
+
+    fn hold(&mut self, profile: &Path) {
         if self.mark.is_some() {
             return;
         }
@@ -102,17 +109,12 @@ impl Reopen {
                 return;
             }
             Phase::Interrupted => self.stopped = true,
-            Phase::Home if pending == Pending::None => self.ended(),
+            // The player could leave the game, or it never opened. A window
+            // that closes comes by here too, unless something went wrong.
+            Phase::Home if pending == Pending::None && self.mine && !self.stopped => self.settle(),
             _ => {}
         }
         self.playing = None;
-    }
-
-    /// The player could leave the game, or it never opened.
-    pub(super) fn ended(&mut self) {
-        if self.mine && !self.stopped {
-            self.settle();
-        }
     }
 
     fn settle(&mut self) {
@@ -129,14 +131,14 @@ impl super::Desktop {
         let Some(since) = self.reopen.waiting else {
             return;
         };
-        if !self.idle() || since.elapsed() > PATIENCE {
-            self.reopen.give_up();
-            return;
-        }
-        if self.recents.looking_at_last() {
+        let looking = self.recents.looking_at_last();
+        if looking && self.idle() && since.elapsed() <= PATIENCE {
             return;
         }
         self.reopen.give_up();
+        if looking || !self.idle() {
+            return;
+        }
         let Some(game) = self.recents.last_left_off() else {
             return;
         };
@@ -200,19 +202,74 @@ mod tests {
         let mut reopen = attempt();
         reopen.follow(Phase::Interrupted, none, now);
         reopen.follow(Phase::Home, none, now);
-        reopen.ended();
         drop(reopen);
         assert!(failed());
+
+        // So may one that takes the worker or the graphics card with it.
+        // Neither view shows a game.
+        let profile = folder.path().join("profile");
+        let (mut player, _) = pinch64_player::Player::connect(&profile, || {}).unwrap();
+        let mut view = player.observe(false);
+        for (problem, state_result) in [
+            (Problem::Worker, StateResult::Idle),
+            (Problem::None, StateResult::RecoverRenderer),
+        ] {
+            let mut reopen = attempt();
+            (view.problem, view.state_result) = (problem, state_result);
+            reopen.observe(&view);
+            assert!(reopen.trying);
+        }
+        player.finish().unwrap();
 
         // Home says nothing about an earlier process, but a game that plays
         // does.
         let mut reopen = Reopen::start(folder.path(), true);
         reopen.follow(Phase::Home, none, now);
-        reopen.ended();
         assert!(reopen.trying);
         reopen.follow(Phase::Playing, none, now);
         reopen.follow(Phase::Playing, none, now + WORKS);
         drop(reopen);
         assert!(!failed());
+
+        // So does turning it on again.
+        drop(attempt());
+        let mut reopen = Reopen::start(folder.path(), false);
+        assert!(reopen.trying);
+        reopen.turn_on(folder.path());
+        drop(reopen);
+        assert!(!failed());
+    }
+
+    #[test]
+    fn a_click_stays_on_home() {
+        use slint::winit_030::winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = tempfile::tempdir().unwrap();
+        let ui = AppWindow::new().unwrap();
+        let startup = crate::startup::Startup {
+            profile: folder.path().to_owned(),
+            brand: None,
+            game: None,
+            portable: false,
+            exit_after_game: false,
+            fullscreen: false,
+            add_on: None,
+        };
+        let app = super::super::Desktop::connect(&ui, startup).unwrap();
+        for (state, waits) in [
+            (ElementState::Released, true),
+            (ElementState::Pressed, false),
+        ] {
+            let desktop = &mut *app.borrow_mut();
+            desktop.reopen.waiting = Some(Instant::now());
+            let click = WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state,
+                button: MouseButton::Left,
+            };
+            desktop.event(&ui, &click);
+            assert_eq!(desktop.reopen.waits(), waits);
+        }
+        super::super::Desktop::finish(app).unwrap();
     }
 }

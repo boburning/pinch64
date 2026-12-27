@@ -270,7 +270,6 @@ impl Desktop {
         desktop.recents.finish();
         let failed = desktop.exit_after.failed();
         desktop.player.finish()?;
-        desktop.reopen.ended();
         // A window preference is best-effort. Save once after a real close,
         // never in the resize path or while a guest write can still fail.
         if desktop.closing {
@@ -1090,7 +1089,7 @@ impl Desktop {
                 let next = self.player.launch_settings().toggle_reopen();
                 let accepted = self.player.change_launch(&self.profile, next);
                 if accepted && next.reopen {
-                    self.reopen.hold(&self.profile);
+                    self.reopen.turn_on(&self.profile);
                 }
                 self.save_row(intent, accepted)
             }

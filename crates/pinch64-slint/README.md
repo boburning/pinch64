@@ -1327,9 +1327,10 @@ does, without your asking.
 - A game on the command line, or one that you open with Pinch64 from your
   desktop, always comes first.
 - Only one window does this at a time. A second one shows Home.
-- If the game or Pinch64 stops before the game has played for ten seconds, the
-  next start shows Home and says why. Choose the game there to play it. Once a
-  game has played for ten seconds, Pinch64 opens the last one by itself again.
+- If the game or Pinch64 stops before the game has played for ten seconds
+  without a pause, the next start shows Home and says why. Choose the game there
+  to play it. Once a game has played that long, or you turn the setting off and
+  on again, Pinch64 opens the last game by itself again.
 
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then
