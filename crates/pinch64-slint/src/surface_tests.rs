@@ -1303,6 +1303,41 @@ fn gamepad_shortcuts(ui: &AppWindow) {
             .next()
             .is_some()
     );
+    // Changing or resetting N64 buttons names the games and the controller. A
+    // game that keeps its own without using them follows the shared ones too.
+    for (own, page, told) in [
+        (
+            false,
+            GamepadPage::Source,
+            "N64 A on controller 3, in this game and every other one that isn’t using its own buttons.",
+        ),
+        (
+            true,
+            GamepadPage::Source,
+            "N64 A on controller 3, in this game only.",
+        ),
+        (
+            false,
+            GamepadPage::Reset,
+            "for controller 3 in this game and every other one that isn’t using its own buttons?",
+        ),
+        (true, GamepadPage::Reset, "for controller 3 in this game?"),
+    ] {
+        ui.set_gamepads(GamepadView {
+            page,
+            port: 2,
+            own_buttons: own,
+            commands: commands(GamepadAction::ConfirmReset, &[2]),
+            ..controls.clone()
+        });
+        let mut texts = ElementHandle::find_by_element_type_name(ui, "Text");
+        assert!(
+            texts.any(|text| text
+                .accessible_label()
+                .is_some_and(|text| text.contains(told))),
+            "{told}"
+        );
+    }
     // A game's own buttons make the warning about the shared ones moot.
     for own in [false, true] {
         ui.set_gamepads(GamepadView {
