@@ -919,7 +919,8 @@ fn auto_card_warning(
 // With an unfinished note, the same card bytes can occur at cold startup
 // and in the middle of a save. Only a checked mount can rule out startup
 // with an already damaged card. Keep this distinction local to libretro.
-// As with the enclosing state, trust captures from this build's encoder.
+// As with the enclosing state, trust captures from Pinch64's encoders. Other
+// builds write it too, so change its version when its meaning changes.
 const AUTO_WRITE: &[u8] = b"pinch64/libretro/auto-pak-write/v1\0";
 
 fn auto_write_prefix(

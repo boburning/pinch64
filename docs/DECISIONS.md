@@ -443,7 +443,8 @@ earlier state. A state can go on
 with other timing than in the build that saved it, because the machine changed.
 Rooms, movies, headless state files and libretro's other loads (netplay,
 run-ahead or an unreported purpose) need the same machine on both sides and stay
-bound to the exact build.
+bound to the exact build. RetroArch reports the states in its own input recordings
+as ordinary loads, so those can start in another build and diverge.
 
 ## D32 delivery boundaries
 

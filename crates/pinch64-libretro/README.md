@@ -439,7 +439,8 @@ before saving again. With logging enabled, look for
 On refusal Pinch64 returns false to the frontend. For normal loads and
 frontends without a state context query, it requests one on-screen
 warning on the next video-enabled run. If you successfully load a state
-before then, the pending warning clears. If several attempts fail, the
+before then, the pending warning clears, or gives way to the notice for
+[another version](#states-from-another-version). If several attempts fail, the
 warning describes the last ordinary refusal. The frontend controls
 which warnings you see.
 
@@ -464,8 +465,9 @@ version**. The emulated console may have changed in between, so if the game
 goes wrong, reset it and go on from the game's own save. If the versions
 store the console differently, the state is refused and the running game
 stays as it is. No version promises to load older states, so save in the
-game too before you update. Up to and including Preview 17, the core loads only states of the
-same version.
+game too before you update. Up to and including Preview 17, the core loads
+only states from the same core sources and features, as programs loaded
+without a cartridge image still do.
 
 [Save protection](#protect-saves-from-state-loads), cheats and Paks are
 checked as for any other state. The frontend must report an ordinary load
@@ -479,7 +481,7 @@ can start it and then go a different way.
 
 If you force netplay on, use the same core on every side. When the host
 loads a state from another version, RetroArch passes that state on and
-the others refuse it.
+the others refuse it and go out of sync.
 
 ### Controller Pak checks
 
