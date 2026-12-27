@@ -1661,6 +1661,8 @@ pub struct Player {
     pub(crate) display: DisplaySettings,
     pub(crate) volume: Volume,
     pub(crate) launch_settings: LaunchSettings,
+    /// Buttons of the controllers that the player set up.
+    pub(crate) layouts: pinch64_sdl::layouts::Layouts,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1728,6 +1730,7 @@ impl Player {
             display: DisplaySettings::default(),
             volume: Volume::default(),
             launch_settings: Default::default(),
+            layouts: Default::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -2515,7 +2518,7 @@ impl Player {
         if prepare_input {
             output.renderer_refusal = None;
             if self.sdl.is_none() {
-                self.sdl = DesktopIo::new()
+                self.sdl = DesktopIo::with_layouts(&self.layouts)
                     .inspect_err(|error| report_error!("desktop input/audio: {error}"))
                     .ok();
             }
@@ -2643,7 +2646,7 @@ impl Player {
     /// because it can hold up the event thread.
     pub fn open_gamepads(&mut self) {
         if self.sdl.is_none() {
-            self.sdl = DesktopIo::new()
+            self.sdl = DesktopIo::with_layouts(&self.layouts)
                 .inspect_err(|error| report_error!("desktop input: {error}"))
                 .ok();
         }
@@ -2856,6 +2859,9 @@ impl Player {
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::Launch { next, .. } => self.launch_settings = next,
+                        Change::Layouts { next, .. } => {
+                            controller_setup::replace(&mut self.layouts, self.sdl.as_ref(), next);
+                        }
                         Change::GameStart { next, .. } => output.game_start = Some(next),
                         Change::RepairStart { .. } => {
                             output.game_start = Some(GameStart::default());
@@ -3217,6 +3223,7 @@ const KEY_ORDER: [Scancode; 18] = [
 /// The key after those, which holds the stick keys to half their tilt.
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
+mod controller_setup;
 mod readback;
 mod reserve;
 mod rewind;
@@ -3224,6 +3231,7 @@ mod room;
 mod stick_center;
 mod tempo;
 
+pub use controller_setup::SetupStep;
 pub use rewind::{RewindStop, Rewinding};
 pub use room::{
     Knock as RoomKnock, RoomCopy, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat,
@@ -3238,6 +3246,7 @@ struct DesktopIo {
     /// Connected controllers whose buttons SDL doesn't know, with their
     /// names. They can't be used as gamepads.
     unknown: Vec<(JoystickId, String)>,
+    setup: Option<controller_setup::Setup>,
     events: EventPump,
     quit_requested: bool,
     menu_buttons_held: [u16; gamepad::PORTS],
@@ -3423,6 +3432,11 @@ fn guest_button(button: Button) -> Option<u16> {
 }
 
 impl DesktopIo {
+    /// Also use the controllers that the player set up.
+    fn with_layouts(layouts: &pinch64_sdl::layouts::Layouts) -> Result<Self, String> {
+        Self::new().inspect(|io| io.learn(layouts.iter()))
+    }
+
     fn new() -> Result<Self, String> {
         let sdl = sdl3::init().map_err(|error| error.to_string())?;
         let events = sdl.event_pump().map_err(|error| error.to_string())?;
@@ -3435,6 +3449,7 @@ impl DesktopIo {
             calibration: Default::default(),
             gamepads: gamepads.map(gamepad::Gamepads::new),
             unknown: Vec::new(),
+            setup: None,
             events,
             quit_requested: false,
             menu_buttons_held: [0; gamepad::PORTS],
@@ -3556,6 +3571,7 @@ impl DesktopIo {
                 audio.event(&event);
             }
             follow_unknown(&self.sdl, &mut self.unknown, &event);
+            controller_setup::follow(&mut self.setup, &event);
             if let Some(gamepads) = &mut self.gamepads {
                 match event {
                     Event::GamepadAdded { which, .. }
@@ -3778,6 +3794,9 @@ impl DesktopIo {
                 }
             }
         }
+        if let Some(setup) = &mut self.setup {
+            setup.settle();
+        }
         // The queue is drained, so the live state matches the last event.
         // This also follows a pad that was attached or swapped.
         let pads = self.gamepads.as_ref();
@@ -3893,7 +3912,11 @@ impl DesktopIo {
         rumble_tick: Option<(u64, [bool; gamepad::PORTS])>,
         in_session: bool,
     ) -> (Ports, Vec<MenuCommand>, bool) {
-        let commands = self.pump_events(menu, in_session);
+        let mut commands = self.pump_events(menu, in_session);
+        if self.sets_up_a_port() {
+            // Its buttons answer the setup.
+            commands.clear();
+        }
         self.update_rumble(rumble_tick);
         let Some(gamepads) = &self.gamepads else {
             return Default::default();
@@ -7256,6 +7279,289 @@ mod tests {
         io.pump(None, false, None, false);
     }
 
+    fn check_controller_setup(io: &mut DesktopIo) {
+        use pinch64_sdl::layouts::{Control, Heard};
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = || {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .name("Set up by hand")
+                        .joystick_type(JoystickType::Unknown)
+                        .with_buttons([Button::South, Button::East, Button::Back]),
+                )
+                .unwrap()
+        };
+        let pump = |io: &mut DesktopIo| io.pump(Some(ControllerMenu::Home), false, None, false);
+        let connection = attach();
+        let raw = joysticks.open(connection.id()).unwrap();
+        pump(io);
+        let id = io.unknown[0].0;
+        let begin = |io: &mut DesktopIo| {
+            io.setup = controller_setup::Setup::open(&io.sdl, id, Path::new(""));
+            assert!(io.setup.is_some());
+            pump(io);
+        };
+        // Both edges can wait in one drain.
+        let press = |io: &mut DesktopIo, button| {
+            for down in [true, false] {
+                raw.set_virtual_button(button, down).unwrap();
+                joysticks.update();
+            }
+            assert_eq!(pump(io).1, []);
+        };
+        // Give A and B, and skip the rest.
+        let give = |io: &mut DesktopIo, a, b| {
+            press(io, a);
+            press(io, a);
+            let setup = io.setup.as_ref().unwrap();
+            assert_eq!(setup.heard(), Heard::Used(Control::A));
+            press(io, b);
+            let setup = io.setup.as_mut().unwrap();
+            while setup.skip() {}
+            let layout = setup.finish().unwrap();
+            io.setup = None;
+            io.learn([layout].iter());
+            pump(io);
+        };
+        let held = |io: &mut DesktopIo, button| {
+            raw.set_virtual_button(button, true).unwrap();
+            let buttons = pump(io).0[0].unwrap().buttons;
+            raw.set_virtual_button(button, false).unwrap();
+            pump(io);
+            buttons
+        };
+        begin(io);
+        assert!(!io.sets_up_a_port());
+        give(io, 1, 0);
+        assert!(io.unknown.is_empty());
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(id), Some(0));
+        assert_eq!([held(io, 0), held(io, 1)], [0x4000, 0x8000]);
+
+        // A mistake is corrected in place. Its buttons don't move through
+        // Home meanwhile, which `press` checks.
+        begin(io);
+        assert!(io.sets_up_a_port());
+        give(io, 0, 1);
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(id), Some(0));
+        assert_eq!([held(io, 0), held(io, 1)], [0x8000, 0x4000]);
+
+        // An axis can tell where it rests only after the setup began. SDL's
+        // word for it counts, so the whole travel of this trigger is used.
+        let trigger = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Late to tell its rest")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_axes([sdl3::gamepad::Axis::LeftX]),
+            )
+            .unwrap();
+        pump(io);
+        io.setup = controller_setup::Setup::open(&io.sdl, trigger.id(), Path::new(""));
+        pump(io);
+        let pull = joysticks.open(trigger.id()).unwrap();
+        for value in [i16::MIN, i16::MAX, i16::MIN] {
+            pull.set_virtual_axis(0, value).unwrap();
+            joysticks.update();
+        }
+        pump(io);
+        let setup = io.setup.as_mut().unwrap();
+        assert_eq!(setup.control(), Some(Control::B));
+        while setup.skip() {}
+        let mapping = setup.finish().unwrap().mapping();
+        assert!(mapping.contains(",*,a:a0,"), "{mapping}");
+        io.setup = None;
+        drop(pull);
+        drop(trigger);
+        pump(io);
+
+        // SDL takes two axes to rest at the center, and doesn't correct an
+        // end that they report until their first motion.
+        let stick = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Only a stick")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South])
+                    .with_axes([sdl3::gamepad::Axis::LeftX, sdl3::gamepad::Axis::LeftY]),
+            )
+            .unwrap();
+        pump(io);
+        io.setup = controller_setup::Setup::open(&io.sdl, stick.id(), Path::new(""));
+        let raw_stick = joysticks.open(stick.id()).unwrap();
+        let both = |x, y| {
+            raw_stick.set_virtual_axis(0, x).unwrap();
+            raw_stick.set_virtual_axis(1, y).unwrap();
+            joysticks.update();
+        };
+        both(i16::MIN, i16::MIN);
+        pump(io);
+        both(-32000, -32000);
+        pump(io);
+        let control = |io: &DesktopIo| io.setup.as_ref().unwrap().control();
+        // The first button brings the real center with it.
+        raw_stick.set_virtual_button(0, true).unwrap();
+        both(128, 128);
+        raw_stick.set_virtual_button(0, false).unwrap();
+        joysticks.update();
+        pump(io);
+        assert_eq!(control(io), Some(Control::B));
+        while control(io) != Some(Control::StickRight) {
+            io.setup.as_mut().unwrap().skip();
+        }
+        both(i16::MAX, 128);
+        both(128, 128);
+        both(128, i16::MIN);
+        both(128, 128);
+        pump(io);
+        assert_eq!(control(io), Some(Control::Back));
+        let setup = io.setup.as_mut().unwrap();
+        while setup.skip() {}
+        let mapping = setup.finish().unwrap().mapping();
+        assert!(mapping.contains(",*,a:b0,leftx:a0,lefty:a1,"), "{mapping}");
+        io.setup = None;
+        drop(raw_stick);
+        drop(stick);
+        pump(io);
+
+        begin(io);
+        drop(raw);
+        drop(connection);
+        pump(io);
+        assert!(io.setup.is_none(), "the controller is gone");
+        // The same kind is known from now on.
+        let again = attach();
+        pump(io);
+        assert!(io.unknown.is_empty());
+        assert!(io.gamepads.as_ref().unwrap().pad(0).is_some());
+        drop(again);
+        pump(io);
+    }
+
+    /// The service writes the layout, uses it, and has it after a restart.
+    fn check_setup_is_kept(io: DesktopIo) -> DesktopIo {
+        use pinch64_sdl::layouts::Control;
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let profile =
+            std::env::temp_dir().join(format!("pinch64-controller-setup-{}", std::process::id()));
+        assert!(!profile.exists());
+        let joysticks = io.sdl.joystick().unwrap();
+        // Another name makes it another kind than the one above.
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Kept by the profile")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South, Button::East]),
+            )
+            .unwrap();
+        let raw = joysticks.open(connection.id()).unwrap();
+        let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(settings.layouts);
+        player.sdl = Some(io);
+        let service = |player: &mut Player| {
+            player
+                .sdl
+                .as_mut()
+                .unwrap()
+                .pump(Some(ControllerMenu::Home), false, None, false);
+        };
+        service(&mut player);
+        assert!(!player.set_up_controller(&profile, 1));
+        assert!(player.set_up_controller(&profile, 0));
+        // Nothing learned leaves nothing to save.
+        assert!(!player.setup_learned());
+        player.cancel_setup();
+        assert_eq!(player.controller_setup(), None);
+
+        assert!(player.set_up_controller(&profile, 0));
+        service(&mut player);
+        for down in [true, false] {
+            raw.set_virtual_button(1, down).unwrap();
+            joysticks.update();
+            service(&mut player);
+            let step = player.controller_setup().unwrap();
+            assert_eq!(step.name, "Kept by the profile");
+            assert_eq!(step.held, down);
+            let asked = if down { Control::A } else { Control::B };
+            assert_eq!(step.control, Some(asked));
+        }
+        while player.controller_setup().unwrap().control.is_some() {
+            player.skip_control();
+        }
+        assert!(player.setup_learned());
+        assert!(player.finish_setup());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while player.observe(false).edit_result.is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        service(&mut player);
+        assert!(player.was_set_up(0));
+        assert!(player.set_up_again(&profile, 0));
+        player.cancel_setup();
+        let io = player.sdl.take().unwrap();
+        player.finish().unwrap();
+
+        let (player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(settings.layouts);
+        let old = player.layouts.clone();
+        assert_eq!(old.iter().count(), 1);
+        player.finish().unwrap();
+
+        // A game that opens before Home looked for gamepads has it too. SDL
+        // knows the one above by now, so this takes another.
+        let other = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Only in the profile")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South, Button::East]),
+            )
+            .unwrap();
+        let mut capture = pinch64_sdl::layouts::Capture::new(Vec::new());
+        for down in [true, false] {
+            capture.hear(pinch64_sdl::layouts::Input::Button(0, down));
+        }
+        while capture.control().is_some() {
+            capture.skip();
+        }
+        let guid = joysticks.open(other.id()).unwrap().guid().raw().data;
+        old.with(capture.finish(guid).unwrap())
+            .save(&profile, &old)
+            .unwrap();
+        drop(io);
+        let (mut player, _) = Player::connect(&profile, || {}).unwrap();
+        let (send, requests) = std::sync::mpsc::channel();
+        let worker = player.requests.replace(send);
+        assert!(player.open(PathBuf::from("game.z64"), profile.clone(), false, false));
+        assert!(matches!(requests.try_recv(), Ok(Action::Open(_))));
+        let io = player.sdl.take().unwrap();
+        let port = |id| io.gamepads.as_ref().unwrap().port_of(id);
+        assert!(port(connection.id()).is_some());
+        assert!(
+            port(other.id()).is_some(),
+            "the launch didn't use the profile"
+        );
+        player.requests = worker;
+        drop(other);
+        drop(player);
+
+        std::fs::write(profile.join("controllers.bin"), b"damaged").unwrap();
+        let (player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(!settings.layouts);
+        player.finish().unwrap();
+        std::fs::remove_dir_all(profile).unwrap();
+        drop(raw);
+        drop(connection);
+        let mut io = io;
+        io.pump(Some(ControllerMenu::Home), false, None, false);
+        io
+    }
+
     fn check_menu_repeat(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -8124,6 +8430,8 @@ mod tests {
         check_home_activate(&mut io);
         check_menu_repeat(&mut io);
         check_unknown_controller(&mut io);
+        check_controller_setup(&mut io);
+        let mut io = check_setup_is_kept(io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);

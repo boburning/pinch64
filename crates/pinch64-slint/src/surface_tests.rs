@@ -418,8 +418,8 @@ fn home_gamepads(ui: &AppWindow) {
     draw([None; 4]);
     assert!(shown(none));
     assert!(!shown(tilt));
-    let adapter = "Plain adapter is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
-    let unnamed = "A controller is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    let adapter = "Plain adapter is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position first. Otherwise set it up here.";
+    let unnamed = "A controller is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position first. Otherwise set it up here.";
     assert!(!shown(adapter));
     ui.set_gamepads(GamepadView {
         unknown: ["Plain adapter".into(), "".into()].into(),
@@ -428,6 +428,43 @@ fn home_gamepads(ui: &AppWindow) {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
     assert!(shown(adapter) && shown(unnamed));
     assert!(!shown(none));
+    // Without a usable layout file, nothing offers a setup.
+    ui.set_gamepads(GamepadView {
+        layout_warning: true,
+        ..ui.get_gamepads()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert!(!shown(adapter));
+    assert!(shown(
+        "Controllers you set up can’t be used. Check controllers.bin in the profile folder."
+    ));
+    // A setup asks for one control at a time.
+    let asks = |control, held, used, not_stick| {
+        ui.set_gamepads(GamepadView {
+            page: GamepadPage::Setup,
+            setup_name: "Plain adapter".into(),
+            setup_control: control,
+            setup_held: held,
+            setup_used: used,
+            setup_not_stick: not_stick,
+            layout_warning: false,
+            ..before.clone()
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    };
+    asks(6, false, 0, false);
+    assert!(shown("Set up Plain adapter"));
+    assert!(shown("Press the button for C up."));
+    assert!(shown("That already gives A. Use another one or skip this."));
+    inside(ui, "Cancel");
+    asks(6, true, -1, false);
+    assert!(shown("Now let go."));
+    assert!(shown("7 of 17"));
+    asks(15, false, -1, true);
+    assert!(shown("Push the stick all the way up."));
+    assert!(shown("That isn’t a stick. Push the stick or skip this."));
+    asks(16, false, -1, false);
+    assert!(shown("Press a button that should open the pause menu."));
     draw([Some("Pad A"), None, Some(""), None]);
     assert!(shown("Controller 1 · Keyboard + Pad A"));
     assert!(shown("Controller 3 · Gamepad"));
@@ -1222,7 +1259,7 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         ..page.clone()
     });
     settle();
-    let unusable = "Plain adapter is connected, but Pinch64 doesn’t know its buttons and can’t use it. If it has a mode switch, try another position.";
+    let unusable = "Plain adapter is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position. You can also end the game and set it up with Gamepads… on Home.";
     assert!(
         ElementHandle::find_by_accessible_label(ui, unusable)
             .next()

@@ -399,6 +399,7 @@ impl Desktop {
             && settings.display
             && settings.volume
             && settings.launch
+            && settings.layouts
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
@@ -1630,7 +1631,9 @@ impl Desktop {
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             // A gamepad moves through Home only while the window has the focus.
-            if self.focused && self.player.has_gamepad() {
+            if self.focused
+                && (self.player.has_gamepad() || self.player.controller_setup().is_some())
+            {
                 16
             } else {
                 250

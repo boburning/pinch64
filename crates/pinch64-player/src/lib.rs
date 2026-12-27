@@ -48,6 +48,7 @@ pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::{KEY_COUNT, Layout as KeyLayout};
 pub use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
+pub use pinch64_sdl::layouts::{Control, Heard};
 pub use pinch64_sdl::library::{load_folder, save_folder};
 pub use pinch64_sdl::pad_bindings::ACTION_BUTTONS;
 pub use pinch64_sdl::recent::{self, AddOn, Played, Recent};
@@ -60,7 +61,7 @@ pub use player::{
     InputSampling, KEEPS_END_TICKS, MenuCommand, NativeActivity, Observation, PacingHealth,
     PakChoice, PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence,
     Problem, Recovery, Revision, RewindStop, Rewinding, RoomCopy, RoomInternet, RoomKnock,
-    RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView, Slow, SlowCause,
+    RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView, SetupStep, Slow, SlowCause,
     StateResult, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{

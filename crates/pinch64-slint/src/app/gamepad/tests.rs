@@ -238,6 +238,69 @@ fn an_unusable_controller_is_named_without_disturbing_other_pages() {
 }
 
 #[test]
+fn an_unusable_controller_can_be_set_up_on_home_only() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-set-up-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, mut settings) = Player::connect(&profile, || {}).unwrap();
+    let rows = |view: &GamepadView| {
+        view.commands
+            .iter()
+            .filter(|command| command.action == Action::SetUp)
+            .map(|command| command.index)
+            .collect::<Vec<_>>()
+    };
+    let mut view = player.observe(false);
+    view.unknown_controllers = ["Plain adapter".to_owned(), String::new()].into();
+    for (phase, usable, expected) in [
+        (Phase::Home, true, vec![0, 1]),
+        (Phase::Home, false, vec![]),
+        (Phase::Paused, true, vec![]),
+    ] {
+        view.phase = phase;
+        settings.layouts = usable;
+        let mut editor = Editor::new(&settings);
+        assert!(editor.open(&view));
+        let mut page = editor.observe(&mut player, &view, true).unwrap();
+        if rows(&page).is_empty() {
+            // The names can come with the first refresh.
+            page = editor.observe(&mut player, &view, true).unwrap_or(page);
+        }
+        assert_eq!(rows(&page), expected);
+        assert_eq!(page.layout_warning, !usable);
+        if !expected.is_empty() {
+            // The controller went before the choice.
+            let set_up = command(&page, Action::SetUp, 1);
+            editor.request(&mut player, &view, &profile, set_up);
+            let page = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!((page.page, page.status), (Page::Home, Status::SetupLost));
+
+            // The steps of one setup share a key, so the focus stays.
+            let now = Observed::read(&view).unwrap();
+            let mut keys = Vec::new();
+            for control in [Control::A, Control::B] {
+                editor.setup = Some(SetupStep {
+                    name: String::new(),
+                    control: Some(control),
+                    held: false,
+                    heard: Heard::Released,
+                });
+                editor.project(&player, now);
+                keys.push(editor.view.key.clone());
+            }
+            assert_ne!(keys[0], page.key);
+            assert_eq!(keys[0], keys[1]);
+
+            // It goes during the setup.
+            editor.view.page = Page::Setup;
+            let page = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!((page.page, page.status), (Page::Home, Status::SetupLost));
+        }
+    }
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
 fn paused_menu_uses_the_reviewed_port_and_rejects_stale_actions() {
     // Exercise navigation with a synthetic paused observation. The live
     // service stays at Home, so it must refuse any attempted profile write.

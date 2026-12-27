@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
-    Unusable, display, game_ports::GamePorts, keyboard, launch, pad_bindings, setup::Setup, speed,
-    stick_settings, toggles, volume::Volume,
+    Unusable, display, game_ports::GamePorts, keyboard, launch, layouts::Layouts, pad_bindings,
+    setup::Setup, speed, stick_settings, toggles, volume::Volume,
 };
 
 use crate::{Action, Player};
@@ -112,6 +112,10 @@ pub(crate) enum Change {
         reason: Unusable,
         digest: [u8; 32],
     },
+    Layouts {
+        old: Layouts,
+        next: Layouts,
+    },
     Launch {
         old: launch::Settings,
         next: launch::Settings,
@@ -160,6 +164,7 @@ impl SettingsWrite {
             Change::GameButtons { old, next, digest } => next.save(&self.profile, *digest, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
             Change::Toggles { old, next } => next.save(&self.profile, *old),
+            Change::Layouts { old, next } => next.save(&self.profile, old),
             Change::Launch { old, next } => next.save(&self.profile, *old),
             Change::GameStart { old, next, digest } => next.save(&self.profile, *digest, *old),
             Change::Speed { old, next } => next.save(&self.profile, *old),
@@ -199,6 +204,8 @@ pub struct SettingsStatus {
     pub display: bool,
     pub volume: bool,
     pub launch: bool,
+    /// Layouts of controllers that the player set up.
+    pub layouts: bool,
     pub hardware: bool,
 }
 
@@ -212,6 +219,7 @@ impl Player {
         let display = display::Settings::load(profile);
         let volume = Volume::load(profile);
         let launch = launch::Settings::load(profile);
+        let layouts = Layouts::load(profile);
         let status = SettingsStatus {
             keyboard: keys.is_ok(),
             pads: pads.is_ok(),
@@ -221,6 +229,7 @@ impl Player {
             display: display.is_ok(),
             volume: volume.is_ok(),
             launch: launch.is_ok(),
+            layouts: layouts.is_ok(),
             hardware: self.load_setup(profile),
         };
         self.key_bindings = keys.unwrap_or_default();
@@ -231,6 +240,7 @@ impl Player {
         self.display = display.unwrap_or_default();
         self.set_volume(volume.unwrap_or_default());
         self.launch_settings = launch.unwrap_or_default();
+        self.set_layouts(layouts.unwrap_or_default());
         status
     }
 
