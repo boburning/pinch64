@@ -3,6 +3,9 @@
 This preview runs local games offline. Compatibility, speed and sound vary
 by game and computer. You need your own game files. Pinch64 needs no BIOS.
 
+**Already used an older version?** Close it, back up your profile and read
+[Coming from an older version](#coming-from-an-older-version) first.
+
 ## Quick start
 
 1. **Get it ready.**
@@ -16,33 +19,40 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
    file, or a ZIP or 7z file that holds one. To see all your games in a list,
    choose **Games folder…**.
 3. **Play.** The arrow keys move the stick. X is A, C is B, Z is Z and Enter is
-   Start. A connected gamepad works too. **Controls…** on Home shows every key
-   and gamepad button.
+   Start. A connected gamepad works too. **Controls…** on Home shows your
+   keys and the usual gamepad buttons.
 4. **Pause** with Escape, or Back on the gamepad. The menu has **Resume**,
    **End game** and the settings.
 5. **Save inside the game**, as on the console. Pinch64 keeps that save for the
    next time you open the game.
 
 If something doesn't start, see [what you need](#what-you-need) and
-[If the player won't start](#if-the-player-wont-start). If you already use an
-older version, read [the next section](#try-it-beside-an-older-version) first.
+[If the player won't start](#if-the-player-wont-start).
 
-## Try it beside an older version
+## Coming from an older version
 
-Keep your old player. Close it and back up the whole profile, the folder with
-your saves and settings, before you try another version. Started as above,
-Pinch64 uses the profile in `%LOCALAPPDATA%\Pinch64` on Windows. On Linux it
-is in `$XDG_DATA_HOME/Pinch64` or, by default, `~/.local/share/Pinch64`. If
-you already have one of those folders, playing can update it.
+Your saves and settings are in a folder called the profile. Close the player
+and back up that whole folder before you start another version, and keep your
+old player.
 
-To leave it alone, start the new version with a **new** writable profile
-folder. Run the command for your download from its folder. You can append the
-path to a game in quotes to launch it directly.
+- **You started with `--profile`:** earlier guides used
+  `--profile "$HOME/Pinch64 test"` for the first run. Your saves are in that
+  folder, `Pinch64 test` in your home folder. Pass the same `--profile` to go
+  on with them. A double-click doesn't show them.
+- **You started without it:** the profile is `%LOCALAPPDATA%\Pinch64` on Windows
+  and `$XDG_DATA_HOME/Pinch64` on Linux, by default `~/.local/share/Pinch64`. A
+  double-click uses it again, and playing can update it.
+- **You use [portable mode](#keep-everything-in-one-folder):** follow the
+  update steps there.
+
+To try the new version without touching either, start it with a profile folder
+that doesn't exist yet. Run the command for your download from its folder. You
+can append the path to a game in quotes to launch it directly.
 
 **Windows PowerShell**
 
 ```powershell
-.\pinch64.exe --profile "$HOME\Pinch64 test"
+.\pinch64.exe --profile "$HOME\Pinch64 trial"
 ```
 
 **Linux AppImage**
@@ -54,27 +64,25 @@ tar archive with the same profile.
 ```sh
 appimage="./YOUR-DOWNLOADED-FILENAME.AppImage"
 chmod +x "$appimage" &&
-    "$appimage" --profile "$HOME/Pinch64 test"
+    "$appimage" --profile "$HOME/Pinch64 trial"
 ```
 
 **Linux tar archive**
 
 ```sh
-./bin/pinch64 --profile "$HOME/Pinch64 test"
+./bin/pinch64 --profile "$HOME/Pinch64 trial"
 ```
 
-Keep using the same profile path to see the same progress. A double-click
-starts with the usual profile instead.
+Keep using the same profile path to see the same progress.
 
 ## What you need
 
 You need a 64-bit (x64) computer and a graphics driver with Vulkan support.
 On Linux use a system with glibc 2.38 or newer, such as Ubuntu 24.04, Debian 13
-or Fedora 39.
-On an older one the player ends at once, and only a terminal shows a message
-about `GLIBC_2.38`. Use X11 or XWayland and a working desktop file portal for
-the game picker. A desktop system usually has the other libraries. On a small
-one, install these and your graphics card's Vulkan driver:
+or Fedora 39. On an older one the player ends at once, and only a terminal shows
+a message about `GLIBC_2.38`. Use X11 or XWayland and a working desktop file
+portal for the game picker. A desktop system usually has the other libraries.
+On a small one, install these and your graphics card's Vulkan driver:
 
 - Debian and Ubuntu: `libvulkan1 fontconfig fonts-dejavu-core libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0`
 - Fedora: `vulkan-loader fontconfig dejavu-sans-fonts libX11 libX11-xcb libXcursor libXi libxkbcommon-x11`
