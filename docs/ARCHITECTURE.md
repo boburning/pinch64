@@ -947,15 +947,35 @@ An untaken inner branch continues one word past the outer target. That
 is inferred: in both sources the lexical successor slides into the same
 markers. BC1T and BC1F share the conditional path without direct evidence.
 
+A likely inner branch in a taken transfer's slot follows the same rule
+when it is taken. Untaken, it annuls the outer target's first word and
+continues after it. The [newer BEQL probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/conditionals.rs)
+check both under J and a taken BEQL. The [jump matrix](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jump_delay_matrix.rs)
+there repeats the taken jump cases with distinguishable targets.
+
 The displaced word runs with the inner transfer as its pending branch.
-EPC and BD for an exception there are unmeasured, so a fetch or execution
-fault or a watch match stops with an unsupported exit before any effect,
-including its fetch fill, FCSR cause and fault latency, and an interrupt
-waits for the next instruction. Likely inner branches, a third
-transfer in a displaced slot, a J or JAL whose outer target lies in
-another 256 MiB region than the next PC, and jumps after an untaken outer
-stay unsupported. The pending record cannot tell an untaken outer from a
-taken one whose target is the next word.
+A synchronous exception there sets BD and saves the inner transfer's PC
+in EPC, so a handler that returns to EPC restarts the inner transfer
+without the outer one. [Four probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/delay_slot_exceptions.rs)
+measure this for SYSCALL and BREAK, with J and a taken BEQ outside and J
+and JAL inside. Address errors, TLB faults, Watch matches, traps and COP1
+exceptions use the same entry; that is inferred. An interrupt or a
+postponed Watch match on the displaced word is unmeasured and waits for
+the next instruction. A third transfer or an ERET in a displaced slot
+and a J or JAL whose outer target lies in another 256 MiB region than the
+next PC stay unsupported.
+
+After an untaken outer branch, the inner transfer owns the next word as
+its slot. J, JAL, JR and JALR there jump and link the word after that
+slot, in the [J and JAL](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/j_and_jal.rs)
+and [JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jr_and_jalr.rs).
+The pending record cannot tell an untaken outer from a taken one whose
+target is the next word, so a likely branch there acts as in a taken
+transfer's slot. That case is inferred.
+
+ERET in the slot of a J or a BEQ, taken or untaken, continues at EPC and
+clears EXL. The outer transfer has no further effect
+([probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/exception_instructions/mod.rs)).
 
 A non-likely relative branch can also execute in a full-profile delay slot
 when the prior branch's recorded successor is the sequential next PC.

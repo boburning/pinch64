@@ -463,7 +463,9 @@ fn nested_transfers_run_the_outer_target_as_the_inner_slot() {
 /// Pinned nemu64-test 9a8b9f7 `src/tests/jumps/conditionals.rs`: BEQ
 /// untaken, BGEZAL untaken (#391) and BGEZAL taken in the slot of J, and
 /// BGEZAL taken in the slot of a taken BEQ. The branch counts from the outer
-/// target and links it plus four, as in Accu64's row 2320.
+/// target and links it plus four, as in Accu64's row 2320. The BEQL rows are
+/// from 2084333: taken, it runs the first target word and jumps, and untaken
+/// it annuls that word.
 #[test]
 fn conditional_branches_in_a_jump_slot_follow_the_nemu_probes() {
     let target = ENTRY.0 + 32;
@@ -473,6 +475,11 @@ fn conditional_branches_in_a_jump_slot_follow_the_nemu_probes() {
         (j, 0x0491_0008, 0x3ff),           // bgezal a0, 2f with a0 negative
         (j, 0x0411_0008, 0x301),           // bgezal zero, 2f
         (0x1060_0006, 0x0411_0008, 0x301), // BGEZAL: Within delay slot of BEQ
+        (j, 0x5060_0008, 0x301),           // beql v1, zero, 2f
+        (j, 0x5080_0008, 0x3fe),           // beql a0, zero, 2f with a0 nonzero
+        (0x5084_0006, 0x1000_0008, 0x301), // BEQ in the slot of beql a0, a0
+        (0x5084_0006, 0x5000_0008, 0x301), // beql zero, zero there
+        (0x5084_0006, 0x5080_0008, 0x3fe), // beql a0, zero there
     ] {
         let mut words = vec![
             0x3c04_ffff, // lui a0, $ffff
@@ -506,32 +513,107 @@ fn conditional_branches_in_a_jump_slot_follow_the_nemu_probes() {
     }
 }
 
+/// nemu64-test 2084333 `src/tests/jumps/delay_slot_exceptions.rs`: the outer
+/// transfer at A, the inner jump at A+4 and the trap at A+32. BD is set,
+/// EPC is A+4 and an inner JAL has linked the trap plus four.
 #[test]
-fn an_exception_in_a_displaced_slot_stops_before_effects() {
-    // j 1f; j 2f; ...; 1: break. EPC and BD there are unmeasured.
-    let words = [
-        0x0800_0000 | ((ENTRY.0 as u32 + 16) & 0x0fff_ffff) >> 2,
-        0x0800_0000 | ((ENTRY.0 as u32 + 24) & 0x0fff_ffff) >> 2,
-        0,
-        0,
-        0x0000_000d, // break at the outer target
-        0,
-        0,
-    ];
-    let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
-    assert_eq!(machine.run(request(2)).retired, 2);
-    assert_eq!(machine.observe_cpu().pc, VirtualAddress(ENTRY.0 + 16));
-    let digest = machine.state_digest();
-    let mut ir = Machine::new(VirtualAddress(0));
-    ir.restore(&machine.snapshot());
-    let expected = RunReport {
-        exit: ExecutionExit::UnsupportedInstruction { word: words[4] },
-        retired: 0,
-    };
-    assert_eq!(machine.run(request(1)), expected);
-    assert_eq!(ir.run_integer_ir(request(1)).run, expected);
-    assert_eq!(machine.state_digest(), digest);
-    assert_eq!(ir.state_digest(), digest);
+fn an_exception_in_a_displaced_slot_saves_the_inner_jump() {
+    let jump =
+        |opcode: u32, word: u32| opcode << 26 | (ENTRY.0 as u32 + 4 * word & 0x0fff_ffff) >> 2;
+    for (outer, inner, trap, cause, link) in [
+        (jump(2, 8), jump(2, 10), 0x03c4_8fcc, 0x8000_0020, 0), // j, j, syscall
+        (jump(2, 8), jump(2, 10), 0x000c_640d, 0x8000_0024, 0), // j, j, break
+        (0x1000_0007, jump(2, 10), 0x03c4_8fcc, 0x8000_0020, 0), // beq, j, syscall
+        (
+            jump(2, 8),
+            jump(3, 10),
+            0x03c4_8fcc,
+            0x8000_0020,
+            ENTRY.0 + 36,
+        ), // j, jal
+    ] {
+        let mut image = vec![0; 0x1030];
+        image[0x1000..0x1008].copy_from_slice(&encode(&[outer, inner]));
+        image[0x1020..0x1024].copy_from_slice(&u32::to_be_bytes(trap));
+        let handler = encode(&[
+            0x4004_6800, // mfc0 a0, Cause
+            0x4025_7000, // dmfc0 a1, EPC
+        ]);
+        image[0x180..0x188].copy_from_slice(&handler);
+        let mut reference =
+            Machine::load_kernel_test_program(PhysicalAddress(0), ENTRY, &image).unwrap();
+        assert_eq!(reference.run(request(2)).retired, 2);
+        assert_eq!(reference.observe_cpu().pc, VirtualAddress(ENTRY.0 + 32));
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let report = reference.run(request(1));
+        assert!(
+            matches!(
+                report.exit,
+                ExecutionExit::SoftwareExceptionDelivered { .. }
+            ),
+            "{report:?}"
+        );
+        assert_eq!(report.retired, 0);
+        assert_eq!(ir.run_integer_ir(request(1)).run, report);
+        assert_eq!(reference.run(request(2)), ir.run_integer_ir(request(2)).run);
+        let cpu = reference.observe_cpu();
+        assert_eq!(
+            cpu.register(4),
+            Some(i64::from(u32::cast_signed(cause)) as u64),
+            "{trap:08x}"
+        );
+        assert_eq!(cpu.register(5), Some(ENTRY.0 + 4), "{trap:08x}");
+        assert_eq!(cpu.register(31), Some(link));
+        assert_eq!(ir.state_digest(), reference.state_digest());
+    }
+}
+
+/// nemu64-test 2084333 `src/tests/exception_instructions/mod.rs`: ERET in
+/// the slot of an untaken BEQ, a taken BEQ and a J continues at EPC and
+/// clears EXL. Neither the target nor the next word runs.
+#[test]
+fn eret_in_a_delay_slot_returns_to_epc() {
+    let j = 0x0800_0000 | (ENTRY.0 as u32 + 32 & 0x0fff_ffff) >> 2;
+    for outer in [0x1500_0004, 0x1000_0004, j] {
+        // bne t0, zero with t0 zero, beq zero, zero or j, all to word 8.
+        let words = [
+            0x3c09_a000, // lui t1, $a000
+            0x3529_1028, // ori t1, t1, $1028: word 10
+            0x40a9_7000, // dmtc0 t1, EPC
+            outer,
+            0x4200_0018, // eret
+            0x3463_0004, // ori v1, v1, 4
+            0x3463_0004, // ori v1, v1, 4
+            0x3463_0004, // ori v1, v1, 4
+            0x3463_0002, // ori v1, v1, 2
+            0x3463_0002, // ori v1, v1, 2
+            0x3463_0001, // ori v1, v1, 1
+            0x4004_6000, // mfc0 a0, Status
+        ];
+        let mut exl = vec![
+            0x340a_0002, // ori t2, zero, 2
+            0x408a_6000, // mtc0 t2, Status: EXL
+        ];
+        exl.extend(words);
+        // Keep the marked addresses: run the two setup words from below.
+        let entry = VirtualAddress(ENTRY.0 - 8);
+        let load = PhysicalAddress(LOAD.0 - 8);
+        let mut reference = Machine::load_kernel_test_program(load, entry, &encode(&exl)).unwrap();
+        assert_eq!(reference.run(request(6)).retired, 6);
+        assert_eq!(reference.observe_cpu().pc, VirtualAddress(ENTRY.0 + 16));
+        assert!(reference.observe_cpu().delay_slot.is_some());
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let report = reference.run(request(3));
+        assert_eq!(report.retired, 3, "{outer:08x} {report:?}");
+        assert_eq!(ir.run_integer_ir(request(3)).run, report);
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        let cpu = reference.observe_cpu();
+        assert_eq!(cpu.register(3), Some(1), "{outer:08x}");
+        assert_eq!(cpu.register(4), Some(0), "{outer:08x}");
+        assert_eq!(cpu.delay_slot, None);
+    }
 }
 
 #[test]
@@ -559,27 +641,45 @@ fn portable_jump_link_in_a_live_slot_stops_before_effects() {
     }
 }
 
+/// nemu64-test 2084333: J, JAL, JR and JALR in the slot of an untaken BEQ
+/// run the next word as their slot and jump, and link the word after it.
+/// A J to the next word leaves the same pending successor.
 #[test]
-fn nested_jump_with_a_sequential_outer_successor_stops_before_effects() {
-    // A false BNE and a J explicitly targeting PC+8 have the same pending
-    // successor in this profile. Neither currently qualifies the inner jump.
-    let inner = 0x0c00_0408; // jal elsewhere
-    for outer in [0x1400_0003, 0x0800_0403] {
-        let words = [0x341f_7000, outer, inner];
-        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
-        assert_eq!(machine.run(request(2)).retired, 2);
-        let digest = machine.state_digest();
-        let result = machine.run_integer_ir(request(1));
-        assert_eq!(
-            result.run,
-            RunReport {
-                exit: ExecutionExit::UnsupportedInstruction { word: inner },
-                retired: 0,
-            }
-        );
-        assert_eq!(result.ir_retired, 0);
-        assert_eq!(machine.observe_cpu().register(31), Some(0x7000));
-        assert_eq!(machine.state_digest(), digest);
+fn a_jump_in_a_slot_with_a_sequential_successor_jumps() {
+    let target = ENTRY.0 + 32;
+    let field = (target as u32 & 0x0fff_ffff) >> 2;
+    for outer in [0x1400_0003, 0x0800_0404] {
+        // bne zero, zero or j to word 4
+        for (inner, link) in [
+            (0x0800_0000 | field, 0),            // j
+            (0x0c00_0000 | field, ENTRY.0 + 20), // jal
+            (0x0120_0008, 0),                    // jr t1
+            (0x0120_f809, ENTRY.0 + 20),         // jalr ra, t1
+        ] {
+            let words = [
+                0x3c09_a000, // lui t1, $a000
+                0x3529_1020, // ori t1, t1, $1020: word 8
+                outer,
+                inner,
+                0x3463_0001, // ori v1, v1, 1
+                0x3463_0002, // ori v1, v1, 2
+                0x3463_0002, // ori v1, v1, 2
+                0x3463_0002, // ori v1, v1, 2
+                0x3463_0004, // ori v1, v1, 4
+            ];
+            let image = encode(&words);
+            let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &image).unwrap();
+            assert_eq!(reference.run(request(3)).retired, 3);
+            let mut ir = Machine::new(VirtualAddress(0));
+            ir.restore(&reference.snapshot());
+            let report = reference.run(request(3));
+            assert_eq!(report.retired, 3, "{outer:08x} {inner:08x} {report:?}");
+            assert_eq!(ir.run_integer_ir(request(3)).run, report);
+            assert_eq!(ir.state_digest(), reference.state_digest());
+            let cpu = reference.observe_cpu();
+            assert_eq!(cpu.register(3), Some(5), "{outer:08x} {inner:08x}");
+            assert_eq!(cpu.register(31), Some(link), "{outer:08x} {inner:08x}");
+        }
     }
 }
 
@@ -1207,8 +1307,8 @@ fn nested_forms_without_evidence_stop_before_effects() {
     // lui t0, $8000; ori t0, $1018: the KSEG0 alias of ENTRY + 24.
     let setup = [0x3c08_8000, 0x3508_1018];
     for (words, before) in [
-        // A likely inner branch in a taken slot.
-        (vec![jump(t), 0x5000_0003, 0, 0, 0, 0, 0], 1),
+        // An ERET in a displaced slot.
+        (vec![jump(t), jump(u), 0, 0, 0x4200_0018, 0, 0], 2),
         // A third transfer in a displaced slot.
         (vec![jump(t), jump(u), 0, 0, jump(u), 0, 0], 2),
         // A J in the slot of a JR from KSEG1 to KSEG0.

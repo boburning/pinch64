@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Nested transfers on cached code: an interrupt that becomes ready on a
-//! displaced slot word, and stops there before the fetch fill shows.
+//! displaced slot word, and faults there.
 
 use super::*;
 
@@ -42,11 +42,12 @@ fn an_interrupt_waits_out_a_displaced_slot_in_every_engine() {
 }
 
 #[test]
-fn faults_in_a_displaced_slot_stop_before_effects() {
+fn faults_in_a_displaced_slot_save_the_inner_jump() {
     // j T; j U with T on a line that warm() leaves cold, or jr t1 to an
-    // unaligned T. Each fault stops with the snapshot unchanged: a break,
-    // an unaligned load, a TLB miss, a watched load, an unimplemented
-    // add.w, a CTC1 raising an enabled cause and an unaligned fetch.
+    // unaligned T. A break, an unaligned load, a TLB miss, a watched load,
+    // an unimplemented add.w, a CTC1 raising an enabled cause and an
+    // unaligned fetch. nemu64-test 2084333 measures BREAK and SYSCALL. The
+    // others share its exception entry.
     let (t, u) = (ENTRY.0 + 0x40, ENTRY.0 + 0x60);
     let watched = |m: &mut Machine| m.cop0.as_mut().unwrap().watch_lo = WORD.0 | 2;
     let cu1 = |m: &mut Machine| m.cop0.as_mut().unwrap().status |= 0x2000_0000;
@@ -56,39 +57,32 @@ fn faults_in_a_displaced_slot_stop_before_effects() {
     };
     let unaligned = |m: &mut Machine| m.cpu.gpr[9] = ENTRY.0 + 0x41;
     let none = |_: &mut Machine| {};
-    let cases: [(u32, u32, &Setup<'_>); 7] = [
-        (jump(t), BREAK, &none),
-        (jump(t), 0x8d09_0001, &none),    // lw t1, 1(t0)
-        (jump(t), 0x8c09_0000, &none),    // lw t1, 0(zero): TLB refill
-        (jump(t), 0x8d09_0000, &watched), // lw t1, 0(t0) on a watched word
-        (jump(t), 0x4680_0000, &cu1),     // add.w f0, f0, f0
-        (jump(t), 0x44c9_f800, &enabled), // ctc1 t1, FCSR
-        (0x0120_0008, 0, &unaligned),     // jr t1
+    let cases: [(u32, u32, &Setup<'_>, u32); 7] = [
+        (jump(t), BREAK, &none, 9),
+        (jump(t), 0x8d09_0001, &none, 4),     // lw t1, 1(t0)
+        (jump(t), 0x8c09_0000, &none, 2),     // lw t1, 0(zero): TLB refill
+        (jump(t), 0x8d09_0000, &watched, 23), // lw t1, 0(t0) on a watched word
+        (jump(t), 0x4680_0000, &cu1, 15),     // add.w f0, f0, f0
+        (jump(t), 0x44c9_f800, &enabled, 15), // ctc1 t1, FCSR
+        (0x0120_0008, 0, &unaligned, 4),      // jr t1
     ];
-    for (outer, word, setup) in cases {
+    for (outer, word, setup, code) in cases {
         let mut guest = warm(&[outer, jump(u), 0, 0]);
         let at = (t - ENTRY.0) as usize + 0x1000;
         guest.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
         setup(&mut guest);
         assert_eq!(guest.run(budget(2)).retired, 2);
         assert_eq!(guest.cpu.pc.0 & !1, t);
-        let before = guest.snapshot_bytes();
         let mut control = copy(&guest);
         let report = guest.run(budget(1));
         assert_eq!(report.retired, 0, "{outer:08x} {word:08x}");
-        assert!(
-            matches!(
-                report.exit,
-                ExecutionExit::UnsupportedInstruction { .. }
-                    | ExecutionExit::UnsupportedAddress { .. }
-            ),
-            "{outer:08x} {word:08x} {report:?}"
-        );
         assert_eq!(control.run_integer_ir(budget(1)).run, report);
-        assert!(guest.snapshot_bytes() == before, "{outer:08x} {word:08x}");
-        assert!(
-            control.snapshot_bytes() == before,
-            "{outer:08x} {word:08x} integer IR"
-        );
+        assert_eq!(guest.state_digest(), control.state_digest());
+        let cop0 = guest.cop0.as_ref().unwrap();
+        assert_eq!(cop0.epc, VirtualAddress(ENTRY.0 + 4), "{word:08x}");
+        assert_eq!(cop0.cause >> 31, 1, "{word:08x}");
+        assert_eq!(cop0.cause >> 2 & 31, code, "{word:08x} {report:?}");
+        assert_eq!(guest.cpu.delay_slot, None);
+        assert_ne!(guest.cpu.pc.0 & !1, t);
     }
 }
