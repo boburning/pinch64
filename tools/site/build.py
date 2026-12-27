@@ -1252,18 +1252,20 @@ def render_package_choices(packages):
         output.append('<div class="download-platforms"><section class="download-platform"><h5>Windows</h5>')
         if groups["windows"]:
             output.append(render_package_list(groups["windows"], primary=True))
+            output.append('<p class="download-hint">Extract the whole ZIP into a new folder, then double-click <code>pinch64.exe</code>.</p>')
         else:
             output.append('<p class="download-unavailable">No Windows player package is listed for this release.</p>')
         output.append('</section><section class="download-platform"><h5>Linux</h5>')
         if groups["appimage"]:
             output.append(render_package_list(groups["appimage"], primary=True))
-            output.append('<p class="download-hint">AppImage is the recommended download. It needs a system that allows FUSE mounts.</p>')
+            output.append('<p class="download-hint">Recommended. Allow the file to run as a program in its properties, then double-click it. '
+                          'It needs a system that allows FUSE mounts.</p>')
         elif groups["archive"]:
             output.append('<p class="download-unavailable">No Linux AppImage is listed for this release.</p>')
         else:
             output.append('<p class="download-unavailable">No Linux player package is listed for this release.</p>')
         if groups["archive"]:
-            output.append('<div class="download-fallback"><p>Linux archive: extract and run without FUSE.</p>')
+            output.append('<div class="download-fallback"><p>Without FUSE: extract the archive into a new folder and run <code>./bin/pinch64</code> there.</p>')
             output.append(render_package_list(groups["archive"]))
             output.append('</div>')
         output.append('</section></div>')
@@ -1303,7 +1305,10 @@ def render_downloads(releases):
         output.append(f'<p class="release-title">{link(selected["url"], "Release notes for " + selected["name"])}</p>')
         published = timestamp(selected["published_at"], "published_at").strftime("%Y-%m-%d")
         output.append(f'<p class="release-meta">{escape(selected["tag"])} · Published <time datetime="{escape(selected["published_at"])}">{published}</time></p>')
-        output.append('<p>Check the release notes for requirements, setup, limitations, source archives and checksums.</p>')
+        if any(package["kind"] in ("windows", "appimage", "archive") for package in selected["packages"]):
+            guide = f'{REPO}/blob/{selected["tag"]}/tools/package/PLAYER.md'
+            output.append(f'<p>New here, or updating? The {link(guide, "player guide for this version")} covers setup, keys and saves.</p>')
+        output.append('<p>Check the release notes for requirements, limitations, source archives and checksums.</p>')
         output.append(render_package_choices(selected["packages"]))
         output.append('</article>')
     if output:
