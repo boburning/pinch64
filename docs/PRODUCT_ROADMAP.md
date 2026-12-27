@@ -62,7 +62,7 @@ only when they can inform a specific decision.
 
 D29/D30 make emulation, program analysis, recompilation and native technology one
 long-term objective. [D33](DECISIONS.md#d33-delivery-boundaries) and the
-[December 23 scope](IMPLEMENTATION_PLAN.md#december-23-status) bound the authorized research. On December 26 the owner made native builds the [committed direction](DECISIONS.md#december-26-committed-direction); catalogue scope waits for phase A's second round.
+[December 23 scope](IMPLEMENTATION_PLAN.md#december-23-status) bound the authorized research. On December 26 the owner made native builds the [committed direction](DECISIONS.md#december-26-committed-direction); after phase A's second round the catalogue [starts small and hand-picked and may grow](DECISIONS.md#december-27-catalogue-scope).
 M6-01 [#3](https://github.com/boburning/pinch64/issues/3) and M6-02
 [#4](https://github.com/boburning/pinch64/issues/4) hold current claims, results
 and next checks. Ordinary Windows/Linux player delivery continues alongside it. Preserve
