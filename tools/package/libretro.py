@@ -456,10 +456,11 @@ player built from commit `{commit}` of {REPOSITORY}. It contains:
 - the files of that commit;
 - `{SUBMODULE}/`: the paraLLEl-RDP standalone export at commit
   `{module_commit}` of {EXPORT_REPOSITORY};
-- `{ZBUS_SOURCE}/`: the Linux player's patched zbus crate, including
-  `PINCH64.md` with the upstream revision and local changes;
 - `vendor/`: every crates.io package in `Cargo.lock`, with
   `.cargo/config.toml` selecting them.
+
+For commits with the Linux player's local zbus patch, see
+`{ZBUS_SOURCE}/PINCH64.md` for its upstream revision and local changes.
 
 Build the core without the network, using the Rust toolchain that
 `rust-toolchain.toml` names, a C and C++ compiler and Git, which the build
