@@ -1714,6 +1714,7 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
+    /// The RSP, and the VI at `time`.
     source: Source<'a>,
     /// Present while RDP output may be deferred.
     devices: Option<DeviceDma<'a>>,

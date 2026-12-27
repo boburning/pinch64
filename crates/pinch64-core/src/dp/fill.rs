@@ -371,8 +371,8 @@ mod tests {
         let added = |line: u64, count| {
             let time = |vi| {
                 let mut dp = start();
-                // 3,094 video clocks a line.
-                submit_beside(vi, &mut dp, 5_956 * line, &fills(count, 240, false));
+                // Lines take 3,094 video clocks, 5,958 ticks.
+                submit_beside(vi, &mut dp, 5_958 * line, &fills(count, 240, false));
                 dp.next_due().unwrap()
             };
             time(Some(&vi)) - time(None)

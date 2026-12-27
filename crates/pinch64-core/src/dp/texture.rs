@@ -6,6 +6,8 @@
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
+use std::cell::LazyCell;
+
 use super::{
     Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_commands, intake, raster,
     rcp_counter_clock,
@@ -200,7 +202,7 @@ impl Dpc {
             return Some(plan);
         }
         let scanout = vi.is_some_and(crate::vi::Vi::picture_line);
-        let scan = vi.and_then(crate::vi::Vi::scan);
+        let scan = LazyCell::new(|| vi.and_then(crate::vi::Vi::scan));
         let drawn = |ticks, start, image| {
             scan.as_ref()
                 .map_or(ticks, |scan| ticks + scan.draw_ticks(start, ticks, image))

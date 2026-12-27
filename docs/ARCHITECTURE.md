@@ -4597,32 +4597,40 @@ rectangles take longer while the VI reads a picture from RDRAM. The costs
 above are for the VI off. A draw that starts on a line of the picture takes
 these 64ths more:
 
-| VI_CTRL anti-aliasing mode | Share | Console, VI on over VI off |
-| --- | ---: | --- |
-| 0 or 1, up to 640 bytes shown per line | 8 | 1.10 to 1.135 for ten game lists ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)) |
-| 0 or 1, wider | 1 more per 40 bytes, 24 at most | 1.32 at 640x480 interlaced ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
-| 2, resampling only | 2 | 1.02 to 1.04 ([v45](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v45_ntsc_001.txt)) |
-| 3, replicated | 0 | 1.003 to 1.007 (v40) |
+| VI_CTRL anti-aliasing mode | 640 bytes shown per line | 1,280 bytes | Console, VI on over VI off |
+| --- | ---: | ---: | --- |
+| 0 or 1 | 8 | 24 | 1.10 to 1.14 at 640 ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)), 1.32 to 1.34 at 1,280 ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
+| 2, resampling only | 2 | 2 | 1.02 to 1.04 at 1,280 ([v45](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v45_ntsc_001.txt)) |
+| 3, replicated | 0 | 2 | 1.003 to 1.007 at 640 ([v40](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v40_ntsc_001.txt)), 1.034 to 1.038 at 1,280 (v15) |
 
+- Between the two widths the share grows evenly, which is assumed.
 - It takes 2 more when the picture starts in the megabyte that is drawn to.
   In v45 that costs 1 to 5%.
-- The console's ratios are for whole lists, which also run through the
-  vertical blanking. Traces of [task_timing v26](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v26_ntsc_001.txt)
-  show no loss there.
+- The v88 rows are parts of four lists of one game and lie mostly inside a
+  picture. The v15 lists also run through the vertical blanking, where
+  traces of [task_timing v26](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v26_ntsc_001.txt) show almost no loss.
 - [FEP1](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/graphics-scheduling.md#matched-rgba16-fill-pacing-across-scanout-modes),
   not used for the shares, has eight fills inside a picture. They take 17.1%
   longer than with the pixel type off, and 15.6% here.
-- The kind of draw matters on the console and not here. In v45, with 320
-  pixels per line and anti-aliasing, fills and opaque texture take 15% longer
-  and depth and blended draws 9 to 11%. Opaque two-cycle triangles without
-  depth lose 5% ([section on v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)).
+- The kind of draw matters on the console and not here. In v45, with mode 0
+  at 640 bytes, fills and opaque texture take 15% longer in a color image 320
+  pixels wide and 5% in one 640 wide. Depth and blended draws take 9 to 11%.
+  Opaque two-cycle triangles without depth lose 5% ([section on v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)).
   Draws that fail the depth test lose about a third of what passing ones do
   (`rdp_timing_005`, mode 2).
+- `rdp_timing_005` also has mode 2 at 640 bytes inside a picture. Most
+  passing draws take 5 to 7% longer there, against 3 or 6% here.
+- The other commands of a list lose time too: 12 to 14% in v88's rows
+  without draws. Only 16-bit uploads have such a cost here (above), so a
+  whole list still gains less than on a console. About 4% more is lost when
+  the picture lies in the depth buffer's megabyte, which is not included.
 - The registers and the current line at the DPC write give the pictures for
-  all the work it starts, also in later fields. A change of the VI registers
-  after the write, or a leap line of another length, does not move them.
-- A 32-bit picture counts by its bytes, which was not measured. Neither was
-  PAL: its console in v15 loses more, 1.18 against 1.12 in mode 0.
+  all the work it starts, also in later fields. A later change of the VI
+  registers, a leap line of another length, or work held by FREEZE does not
+  move them.
+- A 32-bit picture counts by its bytes, which was not measured. PAL takes the
+  same shares, but its console loses more: 1.18 against 1.12 in mode 0 at 640
+  bytes ([v15b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15b_pal_001.txt)) and about 1.14 in mode 2.
 
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the

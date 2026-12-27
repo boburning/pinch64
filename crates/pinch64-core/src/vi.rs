@@ -88,7 +88,7 @@ impl LineReads {
 /// When the VI reads its picture from RDRAM, and what that costs the RDP.
 /// Later fields are taken to keep the registers and nominal line length.
 pub(crate) struct Scan {
-    /// Tick at which a picture starts, one field ahead at most.
+    /// Tick at which a picture starts, about a field ahead at most.
     start: u64,
     /// Ticks from the first picture line to the last.
     picture: u64,
@@ -102,12 +102,12 @@ impl Scan {
     /// The extra time of a draw to `image` at `tick`, now or later, that
     /// takes `ticks` with the VI off.
     pub(crate) fn draw_ticks(&self, tick: u64, ticks: u64, image: u32) -> u64 {
-        let since = (tick + 2 * self.field - self.start) % self.field;
-        if self.share == 0 || since >= self.picture {
+        let since = (tick.wrapping_sub(self.start) as i64).rem_euclid(self.field as i64);
+        if since as u64 >= self.picture {
             return 0;
         }
         // Reading the megabyte that is drawn to costs more.
-        let same = image >> 20 & 0xf == self.origin >> 20;
+        let same = self.share != 0 && image >> 20 & 0xf == self.origin >> 20;
         (ticks * (self.share + 2 * u64::from(same)) + 32) / 64
     }
 }
@@ -201,20 +201,29 @@ impl Vi {
             let clocks = half_lines as u128 * u128::from((self.h_sync & 0xfff) + 1) / 2;
             m1::cpu_ticks_at(clocks, u128::from(self.clock_hz)) as u64
         };
+        let field = ticks(half_lines);
+        if field == 0 {
+            return None;
+        }
+        // The next edge wraps the field, also when V_SYNC was lowered.
         let next_line = i64::from(self.vcounter) * 2 + 2;
-        // N64Research ac4def44 v45, NTSC. Anti-aliasing reads the lines
-        // around each one too. Wider lines from v40, 640x480 interlaced.
+        let next_line = if next_line < half_lines { next_line } else { 0 };
+        // N64Research ac4def44, NTSC: v45 and task_timing v88 at 320 16-bit
+        // pixels, v15 and v45 at 640. The line between them is assumed.
+        // Anti-aliasing reads the lines around each one too.
         let bytes = (width * (self.x_scale & 0xfff) >> 10) << (self.control & 1) << 1;
+        let wide = (bytes.saturating_sub(640) / 40).min(16);
         let share = match self.control >> 8 & 3 {
-            0 | 1 => 8 + (bytes.saturating_sub(640) / 40).min(16),
+            0 | 1 => 8 + wide,
             2 => 2,
-            // Replicated pixels cost 0.3 to 0.7%.
-            _ => 0,
+            _ => wide / 8,
         };
         Some(Scan {
-            start: self.next_tick + ticks((start - next_line).rem_euclid(half_lines)),
+            start: self
+                .next_tick
+                .saturating_add(ticks((start - next_line).rem_euclid(half_lines))),
             picture: ticks(end - start),
-            field: ticks(half_lines),
+            field,
             share: share.into(),
             origin: self.origin,
         })
@@ -623,24 +632,33 @@ mod tests {
     #[test]
     fn drawing_slows_by_the_share_measured_for_each_mode() {
         // N64Research ac4def44, NTSC: drawing time with the VI on over the
-        // time with it off, for whole lists that also run through blanking.
-        for (control, width, interlaced, origin, console) in [
-            (0x1_3012, 320, false, 0x20_0000, 1.128), // v88, median of ten
-            (0x1_3052, 640, true, 0x20_0000, 1.324),  // v15
-            (0x3242, 640, true, 0x20_0000, 1.030),    // v29, v53
-            (0x3242, 640, true, 0x40_0000, 1.056),    // v45, same megabyte
-            (0x3302, 320, false, 0x40_0000, 1.005),   // v40
+        // time with it off.
+        for (control, width, origin, console, whole_field) in [
+            // v88: ten rows of four game lists, nearly all inside a picture.
+            (0x1_3012, 320, 0x20_0000, 1.128, false),
+            // v15: whole lists that also run through the blanking.
+            (0x1_3052, 640, 0x20_0000, 1.324, true),
+            // v45: means of eight kinds, in another and the same megabyte.
+            (0x3242, 640, 0x20_0000, 1.028, true),
+            (0x3242, 640, 0x40_0000, 1.056, true),
+            // v15 and v40.
+            (0x3302, 640, 0x20_0000, 1.036, true),
+            (0x3302, 320, 0x20_0000, 1.005, true),
         ] {
             let mut vi = Vi::showing(control, origin, 18, true);
             vi.write(12, width * 1024 / 640);
-            vi.write(6, 525 - u32::from(interlaced));
+            vi.write(6, 525 - u32::from(width == 640));
             let scan = vi.scan().unwrap();
-            let field = scan.field;
+            let ticks = if whole_field {
+                scan.field
+            } else {
+                scan.picture
+            };
             let extra: u64 = (0..1_000)
-                .map(|at| scan.draw_ticks(field * at / 1_000, 10_000, 0x40_0000))
+                .map(|at| scan.draw_ticks(scan.start + ticks * at / 1_000, 10_000, 0x40_0000))
                 .sum();
             let ratio = 1.0 + extra as f64 / 1e7;
-            assert!((ratio - console).abs() < 0.03, "{control:x}: {ratio}");
+            assert!((ratio - console).abs() < 0.02, "{control:x}: {ratio}");
         }
     }
 
@@ -669,6 +687,42 @@ mod tests {
             closed.write(register, value);
             assert!(closed.scan().is_none(), "register {register}");
         }
+    }
+
+    #[test]
+    fn any_register_values_leave_a_scan_usable() {
+        // A line is under way when the geometry shrinks or grows.
+        for (v_sync, h_sync) in [
+            (0, 0),
+            (0, 3092),
+            (525, 0),
+            (1, 1),
+            (40, 3093),
+            (1023, 4095),
+        ] {
+            for line in [0, 100, 262] {
+                let mut vi = Vi::showing(0x1_3016, 0, 0, true);
+                for _ in 0..line {
+                    vi.advance(vi.next_tick, false);
+                }
+                let now = vi.next_tick - 5_900;
+                vi.write(6, v_sync);
+                vi.write(7, h_sync);
+                for tick in [now, now + 5_900, now + 10_000_000] {
+                    if let Some(scan) = vi.scan() {
+                        assert!(scan.draw_ticks(tick, 64, 0) <= 10);
+                    }
+                }
+            }
+        }
+        // V_SYNC below the counter: the next line is line 0, in the picture.
+        let mut vi = Vi::showing(0x1_3016, 0, 0, true);
+        for _ in 0..100 {
+            vi.advance(vi.next_tick, false);
+        }
+        vi.write(6, 41);
+        let scan = vi.scan().unwrap();
+        assert_eq!(scan.start, vi.next_tick);
     }
 
     /// Advances line by line until CURRENT changes and returns that tick.
