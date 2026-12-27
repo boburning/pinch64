@@ -4649,7 +4649,7 @@ VI off, in RCP clocks for each transfer:
 | RSP DMA, 344 bytes | 49.3 | | 44.7 to 50.5, mean 47.2 |
 | RSP DMA, 512 bytes | 72.7 | 69.0 to 73.7 | |
 
-The costs were chosen from v42, with a straight line through its DMA lengths.
+The costs were chosen from v42, with a line chosen for its DMA lengths.
 That line gives 25.3, 49.3 and 144.0 for the lengths in
 [v57](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v57_ntsc_001.txt):
 26 to 34 on the console for 168 bytes, 45 to 53 for 344 and 145 to 155 for
@@ -4667,13 +4667,13 @@ costs give 0.043.
   move only at a DPC write, so nothing the CPU does without one changes what an
   RSP lead reads.
 - Work that FREEZE holds and idle time take no cost.
-- Not included: the kind of command in work (beside loads and state commands,
-  part 34 of the study has 0 to 2.6 for a data fill, 0.7 to 3.9 for an
-  instruction fill and 13.5 for a fill with a writeback), where in RDRAM the
-  transfer lies, the picture, which multiplies these costs by 1.07 to 1.57 in
-  v56, uncached CPU accesses (2.7 for a word store in v42), CACHE Fill I, Hit
-  Writeback I and Create Dirty Exclusive, PI, SI and AI DMA, and the time that
-  the CPU and the RSP lose to the RDP.
+- Not included: the kind of command in work, where in RDRAM the transfer lies,
+  the picture, which multiplies these costs by 1.07 to 1.57 in v56, uncached
+  CPU accesses (2.7 for a word store in v42), CACHE Fill I, Hit Writeback I and
+  Create Dirty Exclusive, PI, SI and AI DMA, and the time that the CPU and the
+  RSP lose to the RDP. Beside loads and state commands the study's patches 0059
+  and 0060 have 1.7 to 6.3 for a data fill, 1.7 to 7.1 for an instruction fill
+  and 6.9 to 7.5 for a fill with its writeback.
 - The research runtime `research/pinch64-hybrid` counts its own cache fills and
   does not charge them.
 

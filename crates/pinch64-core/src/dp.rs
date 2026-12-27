@@ -909,7 +909,10 @@ impl Dpc {
             time.ticks(),
             &plan,
             cursor.current,
-            shift(delay.intake(self.intake_free)),
+            (
+                shift(delay.intake(self.intake_free)),
+                self.last_arrival(delay),
+            ),
             added,
         ) else {
             return false;
@@ -1219,11 +1222,9 @@ impl Dpc {
         let mut saved = self.clone();
         let work = self.work_now(now.ticks());
         saved.retire_intakes(now.ticks());
-        if saved.syncs.is_empty() {
-            if self.work_through(work).is_none() {
-                saved.load_through = 0;
-                saved.clear_debt();
-            }
+        if saved.syncs.is_empty() && self.work_through(work).is_none() {
+            saved.load_through = 0;
+            saved.clear_debt();
         }
         saved.retire_cmd(work);
         saved

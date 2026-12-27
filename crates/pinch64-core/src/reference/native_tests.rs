@@ -4783,7 +4783,7 @@ fn fills_near_the_end_of_the_work_count_alike_in_every_engine() {
     for line in 0..3 {
         // ALU words, then a load that misses, across instruction lines.
         program.extend([0x25ce_ffff; 6]); // addiu t6, t6, -1
-        program.push(0x8daf_0000 | 16 * line); // lw t7, 16 * line(t5)
+        program.push(0x8daf_0000 | (16 * line)); // lw t7, 16 * line(t5)
         program.extend([0x25ce_ffff; 5]);
     }
     let words = program.len() as u64;
@@ -4842,7 +4842,8 @@ fn a_refused_store_takes_its_instruction_fill_back_from_the_rdp() {
     };
     let owed = |machine: &Machine| machine.dp.as_ref().unwrap().owed();
     let mut native = NativeCpu::default();
-    let mut runs: [Box<dyn FnMut(&mut Machine, u64) -> RunReport>; 3] = [
+    type Run<'a> = Box<dyn FnMut(&mut Machine, u64) -> RunReport + 'a>;
+    let mut runs: [Run<'_>; 3] = [
         Box::new(|machine, words| machine.run(budget(words))),
         Box::new(|machine, words| machine.run_integer_ir(budget(words)).run),
         Box::new(|machine, words| machine.run_native(budget(words), &mut native)),

@@ -10,7 +10,7 @@
 //!   DMA 9.4 and a 512-byte one 71.9.
 //! - `hw/v57_ntsc_001.txt`, four lists and three places in RDRAM: an RSP DMA
 //!   of 168 bytes 26 to 34, of 344 bytes 45 to 53 and of 1,024 bytes 145 to
-//!   155. A straight line through v42's lengths gives 25, 49 and 144.
+//!   155. The line chosen for v42's lengths gives 25, 49 and 144.
 //!
 //! Model: a transfer that is requested while command work is outstanding adds
 //! its cost to a debt. The debt moves the later edges when guest time reaches
@@ -20,11 +20,12 @@
 //! traffic cannot change what a local RSP lead reads
 //! ([`super::intake::CurrentView`]).
 //!
-//! Not modeled: the kind of command in work (part 34 of the study has 0 to
-//! 2.6 for a data fill beside loads and state commands), where in RDRAM the
-//! transfer lies, the VI, which multiplies these costs by 1.07 to 1.57 in
-//! v56, the writebacks of Create Dirty Exclusive and Hit Writeback I, Fill I,
-//! uncached CPU accesses, PI, SI and AI DMA, and the time the other side loses.
+//! Not modeled: the kind of command in work (beside loads and state commands
+//! patch 0060 of the study has 6.9 to 7.5 for a fill with its writeback),
+//! where in RDRAM the transfer lies, the VI, which multiplies these costs by
+//! 1.07 to 1.57 in v56, the writebacks of Create Dirty Exclusive and Hit
+//! Writeback I, Fill I, uncached CPU accesses, PI, SI and AI DMA, and the time
+//! the other side loses.
 
 use super::{Dpc, freeze::Hold};
 
@@ -127,7 +128,7 @@ impl Dpc {
             || self.work_through(now).is_none()
             || self
                 .last_edge()
-                .max(self.last_arrival())
+                .max(self.last_arrival(Delay::default()))
                 .checked_add(self.debt.intake.into())
                 .is_none()
         {
@@ -240,10 +241,10 @@ mod tests {
     #[test]
     fn costs_agree_with_a_second_console_run() {
         // N64Research ac4def44 hw/v56, VI off: means in RCP clocks over four
-        // of the lists that v42 and v57, the sources of the costs, use.
+        // of the lists in v42, the source of the costs.
         for (ticks, clocks) in [
             (DATA_FILL, 10.24),
-            (INSTRUCTION_FILL, 6.28),
+            (INSTRUCTION_FILL, 6.3),
             (DATA_FILL + WRITE_BACK, 13.47),
             (sp_dma(0x0a7), 27.92),
             (sp_dma(0x157), 47.20),
@@ -363,6 +364,43 @@ mod tests {
                 assert_eq!(seen(&dp, later), seen(&restored, later), "{at} {later}");
             }
             assert_eq!(finish(&mut dp), finish(&mut restored));
+        }
+    }
+
+    #[test]
+    fn a_new_transfer_shows_after_the_delayed_end_of_the_last() {
+        // The second fetch holds the tail of the list. It waits for the
+        // fill that ends the first and starts before that tail arrives.
+        const STATE: u64 = 0xfa00_0000_0000_0000;
+        let head = [&SCREEN[..3], &[STATE; 25], &[FILL], &[STATE; 3]].concat();
+        let list = [&head[..], &[STATE, SYNC_FULL]].concat();
+        let (start, end) = (8 * head.len() as u32, 8 * list.len() as u32);
+        let quiet = drawing(&head).work_end();
+        for at in (1..quiet + 200).step_by(97).chain(quiet - 200..quiet + 200) {
+            for fills in 0..3 {
+                let mut dp = drawing(&head);
+                write(&mut dp, 0, start, 0, &list);
+                for _ in 0..fills {
+                    dp.contend(at - 1, DATA_FILL);
+                }
+                let mut restored = dp.snapshot(GuestTime::from_ticks(at));
+                for dp in [&mut dp, &mut restored] {
+                    write(dp, 4, end, at, &list);
+                    assert!(dp.valid_completion(at), "tick {at} fills {fills}");
+                    let mut shown = dp.reported_current(at);
+                    for tick in at..dp.next_due().unwrap() {
+                        let current = dp.reported_current(tick);
+                        assert!((shown..=shown + 8).contains(&current), "{at} {tick}");
+                        shown = current;
+                        if shown == end {
+                            break;
+                        }
+                    }
+                    assert_eq!(shown, end);
+                }
+                assert_eq!(dp.next_due(), restored.next_due());
+                assert_eq!(seen(&dp, at + 90), seen(&restored, at + 90));
+            }
         }
     }
 

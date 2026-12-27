@@ -94,6 +94,21 @@ impl Intake {
         self.first + 8 * self.doublewords
     }
 
+    /// A fetch that has not begun, or a START that does not show yet, moves
+    /// with the commands it waits for.
+    fn delayed(self, delay: super::contention::Delay) -> Self {
+        let latency = if self.doublewords == 0 {
+            0
+        } else {
+            LATENCY_TICKS
+        };
+        let begins = self.tick.saturating_sub(latency);
+        Self {
+            tick: self.tick + (delay.intake(begins) - begins),
+            ..self
+        }
+    }
+
     /// CURRENT at `now`, which must not precede `tick`.
     fn current(self, now: u64) -> u32 {
         let arrived = (now - self.tick) / TICKS_PER_DOUBLEWORD + 1;
@@ -232,6 +247,8 @@ impl Dpc {
 
     /// Plan CURRENT and CMD_BUSY for a write's fetch at `now`. `cursor`
     /// is the address the fetch left, which CURRENT reports at the end.
+    /// `earlier` is `intake_free` and the last arrival of the intakes before
+    /// it, after whatever this write moves them by.
     /// [`Self::intake_room`] must have allowed the fetch.
     pub(super) fn plan_intake<'a>(
         &self,
@@ -239,21 +256,18 @@ impl Dpc {
         now: u64,
         work: &texture::Transfer,
         cursor: u32,
-        intake_free: u64,
+        earlier: (u64, u64),
         added: &'a mut Vec<Intake>,
     ) -> Option<Schedule<'a>> {
         added.clear();
+        let (intake_free, last_arrival) = earlier;
         // Held command work keeps its group, however late the write.
         let held = intake_free > self.work_now(now);
         let mut free = intake_free.max(now);
         let mut used = if held { self.intake_used } else { 0 };
         // Only advance past the last arrival when another address really
         // needs to be shown. The last tick itself is a valid arrival.
-        let mut last = self
-            .intakes
-            .back()
-            .map(|i| i.last_arrival())
-            .filter(|&tick| tick > now);
+        let mut last = Some(last_arrival).filter(|&tick| tick > now);
         let next = |last: Option<u64>| last.map_or(Some(0), |tick| tick.checked_add(1));
         let (mut first_arrival, mut framed_arrival) = (None, None);
         let mut rest = fetched;
@@ -401,15 +415,16 @@ impl Dpc {
             .count()
     }
 
-    pub(super) fn last_arrival(&self) -> u64 {
-        self.intakes.back().map_or(0, |last| last.last_arrival())
+    /// When the latest fetch or START shows in full after `delay`.
+    pub(super) fn last_arrival(&self, delay: super::contention::Delay) -> u64 {
+        self.intakes
+            .back()
+            .map_or(0, |last| last.delayed(delay).last_arrival())
     }
 
-    /// Fetches that have not begun move with the commands they wait for.
     pub(super) fn shift_intakes(&mut self, delay: super::contention::Delay) {
         for intake in &mut self.intakes {
-            let begins = intake.tick.saturating_sub(LATENCY_TICKS);
-            intake.tick += delay.intake(begins) - begins;
+            *intake = intake.delayed(delay);
         }
     }
 
