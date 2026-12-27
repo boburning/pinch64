@@ -46,6 +46,9 @@ pub const STATE_SLOTS: usize = 5;
 /// The games that keep where they ended.
 const ENDS: usize = 8;
 const END: &str = "-end.state";
+/// Beside an end, while a game that went on from it by itself has yet to show
+/// that this works.
+const TRYING: &str = "trying";
 
 const KIND: &[u8; 6] = b"P64QST";
 const TAG: &[u8; 7] = b"P64QST\x01";
@@ -437,6 +440,36 @@ impl StateFiles {
         Ok((saved_at(time), state, picture))
     }
 
+    /// The file that notes an attempt to go on by itself.
+    pub(crate) fn end_mark(&self) -> PathBuf {
+        self.end.with_extension(TRYING)
+    }
+
+    /// Whether there is a file with where the game ended last.
+    pub(crate) fn ended(&self) -> bool {
+        self.end.is_file()
+    }
+
+    /// Note that the game goes on from its end by itself. Refused if it did
+    /// that before and nothing said since that it worked.
+    pub(crate) fn try_end(&self) -> Result<(), StateResult> {
+        match fs::File::create_new(self.end_mark()) {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(StateResult::WentWrong)
+            }
+            Err(error) => {
+                report_error!("note that a game goes on: {error}");
+                Err(StateResult::Unnoted)
+            }
+        }
+    }
+
+    /// Going on from the end worked, or there is a new end.
+    pub(crate) fn end_works(&self) {
+        forget_try(&self.end);
+    }
+
     /// Replace where the game ended last, and forget the games that ended
     /// longest ago.
     pub(crate) fn keep_left_off(&self, state: &State, picture: Option<Arc<StatePicture>>) {
@@ -447,6 +480,7 @@ impl StateFiles {
                 &bytes,
                 picture.map(StatePicture::small).as_deref(),
             );
+            forget_try(&self.end);
             let folder = self.end.parent().expect("states have a folder");
             forget_ends(folder)
         });
@@ -592,8 +626,17 @@ fn forget_ends(folder: &Path) -> io::Result<()> {
         // A picture left alone would never be found again.
         state_picture::remove(path)?;
         fs::remove_file(path)?;
+        forget_try(path);
     }
     Ok(())
+}
+
+fn forget_try(end: &Path) {
+    if let Err(error) = fs::remove_file(end.with_extension(TRYING))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        report_error!("note that a game went on: {error}");
+    }
 }
 
 /// The folder that keeps the progress of this game, and its state from where

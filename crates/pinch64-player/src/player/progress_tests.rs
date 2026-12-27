@@ -97,6 +97,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         undo_load: UndoLoad::Nothing,
         seen: None,
         left_off,
+        settles_at: None,
         rewind: Default::default(),
         state_files,
         pacer: Pacer::new(60.0),
@@ -3807,6 +3808,216 @@ fn a_game_opened_from_home_waits_where_it_ended() {
         );
         player.finish().unwrap();
     }
+}
+
+#[test]
+fn a_game_goes_on_by_itself_unless_that_went_wrong_the_last_time() {
+    let scratch = Scratch::new("resume");
+    let profile = &scratch.0;
+    let trying = |active: &Active| active.state_files.end_mark().exists();
+    let open = |start: &Start| {
+        let mut game = opened(waiting_game(profile));
+        let went_on = game.go_on(start);
+        let result = went_on.as_ref().map(|went_on| went_on.result);
+        let mut output = Output::default();
+        let mut active = game.publish(&mut output);
+        active.begin(start, went_on, &mut output);
+        (active, result, output)
+    };
+    let resume = Start::Resume(None);
+
+    // It never ended, so it plays from its beginning.
+    let (mut active, result, output) = open(&resume);
+    assert_eq!((result, output.phase), (None, Phase::Playing));
+    assert!(!trying(&active));
+    let ticks = |active: &Active| active.session.machine().observe_cpu().time.ticks();
+    let beginning = ticks(&active);
+    step(&mut active);
+    active.keep_end();
+    let ended = ticks(&active);
+    drop(active);
+
+    // The mark is there until the game has gone on for a while.
+    let (mut active, result, output) = open(&resume);
+    assert_eq!(result, Some(StateResult::Loaded));
+    assert_eq!((output.phase, ticks(&active)), (Phase::Paused, ended));
+    active.settle(ended + SETTLED_TICKS - 1);
+    assert!(trying(&active));
+    active.settle(ended + SETTLED_TICKS);
+    assert!(!trying(&active));
+    drop(active);
+
+    // The process stops soon after. The game then waits at its beginning,
+    // each time, until the player's own Continue works.
+    drop(open(&resume));
+    for _ in 0..2 {
+        let (mut active, result, output) = open(&resume);
+        assert_eq!(result, Some(StateResult::WentWrong));
+        assert_eq!((output.phase, ticks(&active)), (Phase::Paused, beginning));
+        assert_eq!(output.state_result, StateResult::WentWrong);
+        assert!(output.left_off.is_some(), "it can still go on");
+        // Ending it from there says nothing about the point.
+        active.keep_left_off();
+        assert!(trying(&active));
+    }
+    let (mut active, ..) = open(&resume);
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert!(trying(&active));
+    // Whoever ends the game could still use it.
+    active.keep_left_off();
+    assert!(!trying(&active));
+    drop(active);
+
+    // A new point has not gone wrong.
+    drop(open(&resume));
+    let (active, ..) = open(&resume);
+    active.keep_end();
+    assert!(!trying(&active));
+    drop(active);
+    let (mut active, result, _) = open(&resume);
+    assert_eq!(result, Some(StateResult::Loaded));
+    active.keep_left_off();
+    drop(active);
+
+    // A choice on Home is no attempt of its own.
+    let digest = waiting_game(profile).session.cartridge_sha256();
+    let (active, result, _) = open(&Start::LeftOff(digest));
+    assert_eq!(result, Some(StateResult::Loaded));
+    assert!(!trying(&active));
+    drop(active);
+
+    // A point that can't be used says why, and stays.
+    let end = opened(waiting_game(profile))
+        .active
+        .state_files
+        .end_mark()
+        .with_extension("state");
+    fs::write(&end, b"damaged").unwrap();
+    let (active, result, output) = open(&resume);
+    assert_eq!(result, Some(StateResult::Unreadable));
+    assert_eq!((output.phase, ticks(&active)), (Phase::Paused, beginning));
+    assert!(!trying(&active));
+    assert_eq!(fs::read(&end).unwrap(), b"damaged");
+}
+
+#[test]
+fn only_a_point_that_was_tried_can_go_wrong() {
+    let scratch = Scratch::new("resume-tried");
+    let resume = Start::Resume(None);
+    let open = || {
+        let mut game = opened(waiting_game(&scratch.0));
+        let result = game.go_on(&resume).unwrap().result;
+        (game, result)
+    };
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_end();
+    let mark = active.state_files.end_mark();
+    drop(active);
+
+    // The player gave up before the game ran.
+    let (mut game, result) = open();
+    assert_eq!(result, StateResult::Loaded);
+    assert!(mark.exists());
+    game.cancel(&resume);
+    drop(game);
+    assert!(!mark.exists());
+
+    // The player went elsewhere in the game, which may be hours earlier.
+    let elsewhere: [fn(&mut Active); 2] = [
+        |active| active.restart(&Exchange::default()),
+        |active| assert_eq!(active.undo_load(), StateResult::Undone),
+    ];
+    for go in elsewhere {
+        let (mut game, result) = open();
+        assert_eq!(result, StateResult::Loaded);
+        go(&mut game.active);
+        assert!(!mark.exists());
+    }
+
+    // Giving up says nothing about an attempt before that.
+    drop(open());
+    let (mut game, result) = open();
+    assert_eq!(result, StateResult::WentWrong);
+    game.cancel(&resume);
+    drop(game);
+    assert!(mark.exists());
+
+    // A point that is older than the save says so instead.
+    let mut game = opened(waiting_game(&scratch.0));
+    let capacity = game.active.session.save().unwrap().len();
+    let save = vec![1; capacity].into_boxed_slice();
+    game.active.session.reset_with_save(save).unwrap();
+    let result = game.go_on(&resume).unwrap().result;
+    assert_eq!(result, StateResult::ProtectProgress);
+    drop(game);
+
+    // So does one that can't be read, which can't be tried again either.
+    let end = mark.with_extension("state");
+    let point = fs::read(&end).unwrap();
+    fs::write(&end, b"damaged").unwrap();
+    let (game, result) = open();
+    assert_eq!(result, StateResult::Unreadable);
+    assert!(game.active.continues_from().is_none());
+    assert!(mark.exists());
+    drop(game);
+    fs::write(&end, point).unwrap();
+    fs::remove_file(&mark).unwrap();
+
+    // Playing on is what shows that it worked.
+    let mut player = play(&scratch.0, |profile| {
+        let mut active = waiting_game(profile);
+        assert_eq!(active.resume(), StateResult::Loaded);
+        assert!(active.state_files.end_mark().exists());
+        active.settles_at = Some(0);
+        active
+    });
+    wait_for(&mut player, &|_| !mark.exists());
+    player.finish().unwrap();
+}
+
+/// Root writes in any folder, so this takes the folder away instead.
+#[test]
+fn a_game_does_not_go_on_by_itself_if_that_can_not_be_noted() {
+    let scratch = Scratch::new("resume-unnoted");
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_end();
+    drop(active);
+    let mut game = opened(waiting_game(&scratch.0));
+    let beginning = game.active.session.machine().state_digest();
+    let mark = game.active.state_files.end_mark();
+    fs::remove_dir_all(mark.parent().unwrap()).unwrap();
+    assert_eq!(game.active.resume(), StateResult::Unnoted);
+    assert_eq!(game.active.session.machine().state_digest(), beginning);
+    // The player can still ask for it.
+    assert_eq!(game.active.continue_game(), StateResult::Loaded);
+}
+
+#[test]
+fn a_game_that_stops_after_it_went_on_by_itself_does_not_do_so_again() {
+    let scratch = Scratch::new("resume-stopped");
+    let mut code = guest::vi_ntsc(0x2000);
+    // A misaligned store in its own handler never ends.
+    code.extend([
+        0x3c08_a000,
+        0x3c09_ac00,
+        0x3529_0001,
+        0xad09_0180,
+        0xac00_0001,
+    ]);
+    let rom = guest::rom(code);
+    let start = Start::Resume(None);
+    let boot = || opened(boot(&scratch.0, "stop.z64", rom.clone()));
+    boot().active.keep_end();
+    let mut game = boot();
+    assert_eq!(game.go_on(&start).unwrap().result, StateResult::Loaded);
+    let mut active = game.active;
+    active.session.run_field_with_ports([None; gamepad::PORTS]);
+    assert!(active.session.halted().is_some());
+    active.keep_left_off();
+    drop(active);
+    assert_eq!(boot().go_on(&start).unwrap().result, StateResult::WentWrong);
 }
 
 #[test]

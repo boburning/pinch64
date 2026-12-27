@@ -115,6 +115,7 @@ pub struct Desktop {
     keyboard: keyboard::Editor,
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
+    launch_readable: bool,
     /// Display settings could be read, so they can be edited.
     display_readable: bool,
     /// The pause menu row whose setting is being saved.
@@ -316,6 +317,7 @@ impl Desktop {
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
+            launch_readable: settings.launch,
             display_readable: settings.display,
             row_saving: None,
             quick: None,
@@ -353,6 +355,7 @@ impl Desktop {
             && settings.speed
             && settings.display
             && settings.volume
+            && settings.launch
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
@@ -452,7 +455,17 @@ impl Desktop {
             if let (Some(state), Some(ui), Ok(row)) =
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
             {
-                state.borrow_mut().open_recent(&ui, row);
+                state.borrow_mut().open_recent(&ui, row, GameOpen::Listed);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_start_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state
+                    .borrow_mut()
+                    .open_recent(&ui, row, GameOpen::Beginning);
             }
         });
         let (state, window) = weak();
@@ -672,7 +685,7 @@ impl Desktop {
         self.library.add_picture(game, source);
     }
 
-    fn open_recent(&mut self, ui: &AppWindow, row: usize) {
+    fn open_recent(&mut self, ui: &AppWindow, row: usize, source: GameOpen) {
         if !self.idle() {
             return;
         }
@@ -682,7 +695,7 @@ impl Desktop {
         // A missing game may be back. The worker finds out, as it does for a
         // picked file, and a failure looks for the file again.
         self.listed_open = true;
-        self.open(ui, game.path, game.add_on, GameOpen::Listed);
+        self.open(ui, game.path, game.add_on, source);
     }
 
     /// Go on from where this game ended last, without playing its beginning.
@@ -1038,6 +1051,11 @@ impl Desktop {
                     _ => speed.toggle_background(),
                 };
                 let accepted = self.player.change_speed(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
+            Intent::ResumeGames if self.launch_readable && self.row_saving.is_none() => {
+                let next = self.player.launch_settings().toggle_resume();
+                let accepted = self.player.change_launch(&self.profile, next);
                 self.save_row(intent, accepted)
             }
             Intent::PictureScope
@@ -1659,6 +1677,8 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|cheats| !cheats.list.cheats().is_empty()),
             speed_editable: self.speed_readable && self.row_saving.is_none(),
+            resumes: self.player.launch_settings().resume,
+            resumes_editable: self.launch_readable && self.row_saving.is_none(),
             picture_scope: match view.own_display {
                 Some(true) => PictureScope::ThisGame,
                 Some(false) => PictureScope::EveryGame,

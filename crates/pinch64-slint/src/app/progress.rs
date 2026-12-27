@@ -369,6 +369,7 @@ impl Progress {
             | Intent::Picture
             | Intent::Speed
             | Intent::Background
+            | Intent::ResumeGames
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
@@ -379,6 +380,7 @@ impl Progress {
             | Intent::Picture
             | Intent::Speed
             | Intent::Background
+            | Intent::ResumeGames
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -472,6 +474,8 @@ impl Progress {
                     StateResult::TakePakOut => PointStatus::TakePakOut,
                     StateResult::OtherVersion => PointStatus::OtherVersion,
                     StateResult::OtherMemory => PointStatus::OtherMemory,
+                    StateResult::WentWrong => PointStatus::WentWrong,
+                    StateResult::Unnoted => PointStatus::Unnoted,
                     StateResult::Unreadable => PointStatus::Unreadable,
                     StateResult::SaveUndone => PointStatus::SaveUndone,
                     StateResult::SaveRedone => PointStatus::SaveRedone,
@@ -627,6 +631,7 @@ mod tests {
             Intent::Picture,
             Intent::Speed,
             Intent::Background,
+            Intent::ResumeGames,
         ] {
             let progress = Progress {
                 focus: intent,

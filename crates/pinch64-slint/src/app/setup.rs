@@ -3,7 +3,7 @@
 //! Window defaults and the next launch of this exact game are separate
 //! editing contexts. The service owns saved settings and the active ports.
 mod cheats;
-mod folder;
+pub(super) mod folder;
 mod paks;
 
 use pinch64_player::{

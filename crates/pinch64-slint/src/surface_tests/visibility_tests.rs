@@ -2092,6 +2092,32 @@ fn repeated_setting_changes_stay_on_their_row() {
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         assert_eq!(row.unwrap().accessible_enabled(), Some(true), "{label}");
     }
+    // So does what a game does when it opens, if its file can be read.
+    show(Page::None, Intent::Speed);
+    keystroke(&ui, Key::Tab);
+    keystroke(&ui, Key::Tab);
+    for (resumes, resumes_editable, label) in [
+        (false, true, "When a game opens · Start from the beginning"),
+        (
+            true,
+            true,
+            "When a game opens · Continue where you left off",
+        ),
+        (false, false, "When a game opens · Start from the beginning"),
+    ] {
+        ui.set_screen(Screen {
+            resumes,
+            resumes_editable,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+        let row = row.unwrap();
+        assert_eq!(row.accessible_enabled(), Some(resumes_editable));
+        row.invoke_accessible_default_action();
+        let expected = [Intent::ResumeGames];
+        assert_eq!(requests.take(), expected[..usize::from(resumes_editable)]);
+    }
     show(Page::Picture, Intent::PictureScope);
     // Without a readable shared file a game can still get its own settings.
     ui.set_screen(Screen {

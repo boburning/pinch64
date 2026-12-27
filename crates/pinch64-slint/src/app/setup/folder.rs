@@ -75,7 +75,7 @@ fn run(program: &str, folder: &Path) -> io::Result<()> {
 }
 
 #[cfg(all(test, slint_inspection))]
-pub(super) mod tests {
+pub mod tests {
     use std::time::{Duration, Instant};
 
     use i_slint_backend_testing::ElementHandle;
