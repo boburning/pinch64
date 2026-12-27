@@ -630,6 +630,13 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
+**Settings…** on Home has the settings that apply to every game: the volume,
+what happens in another window, when a game opens and when Pinch64 starts, the
+picture, and speed and rewind. The pause menu has them too. A change is saved at
+once and the next game uses it. A game with its own [picture
+settings](#controls) keeps them. If a setting can't be saved, the page says so
+and nothing changes. **Back**, Escape or the gamepad's Back returns to Home.
+
 **Speed and rewind…** in the pause menu holds the choices for the controls
 below. **Back to pause menu**, Escape or the gamepad's Back leaves the page.
 
@@ -1305,11 +1312,11 @@ itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
 To have every game do this when it opens, set **When a game opens** in the pause
-menu to **Continue where you left off**. It is **Start from the beginning** by
-default. The choice is saved in the profile and applies to games opened from
-Home, the games folder, a file chooser, a dropped file or the command line, also
-with a patch or cheats. **Open paused…**, **Open buffered…** and games with
-another player always start as before.
+menu or in **Settings…** on Home to **Continue where you left off**. It is
+**Start from the beginning** by default. The choice is saved in the profile and
+applies to games opened from Home, the games folder, a file chooser, a dropped
+file or the command line, also with a patch or cheats. **Open paused…**, **Open
+buffered…** and games with another player always start as before.
 
 - A game that has no such point plays from its beginning.
 - If the point can't be used, such as when your save is newer, the game waits at
@@ -1337,9 +1344,9 @@ after **Open paused…** or **Open buffered…**, or when a launcher started Pin
 with `--exit-after-game`.
 
 To go on in your last game as soon as you start Pinch64, set **When Pinch64
-starts** in the pause menu to **Continue in your last game**. It is **Show Home**
-by default. Pinch64 then does what **Continue** beside the first recent game
-does, without your asking.
+starts** in the pause menu or in **Settings…** on Home to **Continue in your
+last game**. It is **Show Home** by default. Pinch64 then does what **Continue**
+beside the first recent game does, without your asking.
 
 - Home shows instead if that game has no such point, isn't where it was, or takes
   more than five seconds to find. A key or a click before then also stays on

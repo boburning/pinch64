@@ -1028,6 +1028,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Play with another player…",
         "Gamepads…",
         "Controls…",
+        "Settings…",
         "Diagnostics…",
     ] {
         draw(&ui);
@@ -2904,4 +2905,82 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     settle();
     assert!(!visible(opens) && !visible(offline));
     ui.hide().unwrap();
+}
+
+#[test]
+fn the_keyboard_reaches_every_setting_on_home() {
+    use crate::SettingsView;
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.on_move_focus({
+        let ui = ui.as_weak();
+        move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+    });
+    let home = Screen {
+        home: true,
+        speed_editable: true,
+        launch_editable: true,
+        display_editable: true,
+        volume: 100,
+        slow_speed: 50,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    ui.show().unwrap();
+    let find = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    for (width, height) in [(1060., 690.), (420., 400.)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_settings(SettingsView {
+            showing: true,
+            return_focus: false,
+        });
+        ui.set_screen(home.clone());
+        draw(&ui);
+        draw(&ui);
+        assert!(find("Open game").is_none());
+        requests.take();
+        // From the first row to Back, with the arrow key.
+        for intent in [
+            Intent::Volume,
+            Intent::Background,
+            Intent::ResumeGames,
+            Intent::ReopenLast,
+            Intent::PictureSize,
+            Intent::PictureCrop,
+            Intent::PictureScaling,
+            Intent::PictureLines,
+            Intent::PictureFlashing,
+            Intent::PictureResolution,
+            Intent::FastLimit,
+            Intent::SlowSpeed,
+            Intent::FastAudio,
+            Intent::Rewind,
+            Intent::Back,
+        ] {
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [intent]);
+            keystroke(&ui, Key::DownArrow);
+        }
+        keystroke(&ui, Key::Escape);
+        assert_eq!(requests.take(), [Intent::Back]);
+        // A result has its place above the list.
+        ui.set_screen(Screen {
+            status: "Couldn’t save the setting.".into(),
+            ..home.clone()
+        });
+        draw(&ui);
+        assert!(find("Couldn’t save the setting.").is_some());
+        // The row that opened the page has the focus again.
+        ui.set_settings(SettingsView {
+            showing: false,
+            return_focus: true,
+        });
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::Settings]);
+    }
 }

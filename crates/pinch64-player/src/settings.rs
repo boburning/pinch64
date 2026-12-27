@@ -390,7 +390,7 @@ impl Player {
     /// slow-motion step once saved. On acceptance, wait for
     /// Observation::edit_result before another edit.
     pub fn change_speed(&mut self, profile: &Path, next: speed::Settings) -> bool {
-        if !self.can_edit_bindings() {
+        if !self.can_edit_settings() {
             return false;
         }
         let old = self.speed();
@@ -407,7 +407,7 @@ impl Player {
     /// acceptance, wait for Observation::edit_result before another edit.
     pub fn change_launch(&mut self, profile: &Path, next: launch::Settings) -> bool {
         let old = self.launch_settings;
-        self.can_edit_bindings() && self.queue_settings(profile, Change::Launch { old, next })
+        self.can_edit_settings() && self.queue_settings(profile, Change::Launch { old, next })
     }
 
     /// The display settings in use, as in Observation::display.
@@ -470,7 +470,7 @@ impl Player {
     /// has its own settings, and not while those can't be used. On acceptance,
     /// wait for Observation::edit_result before another edit.
     pub fn change_display(&mut self, profile: &Path, next: display::Settings) -> bool {
-        if !self.can_edit_bindings() || self.game_display().0.problem.is_some() {
+        if !self.can_edit_settings() || self.game_display().0.problem.is_some() {
             return false;
         }
         if self.game_display().0.uses_own() {

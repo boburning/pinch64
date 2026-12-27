@@ -20,6 +20,8 @@ export component PictureRows inherits VerticalLayout {
     in property <Intent> preferred;
     // The game can be drawn at another resolution.
     in property <bool> resolution: true;
+    // An open game can have its own settings.
+    in property <bool> scoped: true;
     // The game's own settings can be repaired from here.
     in property <bool> repairs: true;
     in property <ActionViewport> viewport;
@@ -27,7 +29,7 @@ export component PictureRows inherits VerticalLayout {
     callback request(Intent);
     private property <bool> repairable: root.repairs
         && (root.screen.picture-scope == PictureScope.damaged || root.screen.picture-scope == PictureScope.newer);
-    private property <string> problem: root.screen.picture-scope == PictureScope.damaged
+    private property <string> problem: !root.scoped ? "" : root.screen.picture-scope == PictureScope.damaged
             ? (root.repairs ? @tr("This game’s own picture settings are damaged. It has the ones for every game, and nothing here changes until you repair them.")
                 : @tr("This game’s own picture settings are damaged. It has the ones for every game. To repair them, play this game by yourself."))
         : root.screen.picture-scope == PictureScope.newer
@@ -36,11 +38,11 @@ export component PictureRows inherits VerticalLayout {
         : root.screen.picture-scope == PictureScope.unreadable
             ? @tr("Pinch64 couldn’t open this game’s own picture settings, so it has the ones for every game and nothing here can change. Check the profile folder, then end the game and open it again.")
         : "";
-    private property <string> note: root.screen.picture-scope == PictureScope.own-kept
+    private property <string> note: root.scoped && root.screen.picture-scope == PictureScope.own-kept
         ? @tr("This game keeps its own picture settings. Choose Picture settings to use them again.") : root.problem;
     spacing: 8px;
 
-    MenuButton {
+    if root.scoped : MenuButton {
         caption: root.screen.picture-scope == PictureScope.this-game ? @tr("Picture settings · This game")
             : root.screen.picture-scope == PictureScope.every-game || root.screen.picture-scope == PictureScope.own-kept ? @tr("Picture settings · Every game")
             : root.repairable ? @tr("Picture settings · Repair this game’s…")

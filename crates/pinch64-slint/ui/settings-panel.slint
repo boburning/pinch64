@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ActionList } from "button.slint";
+import { MenuButton, PictureRows } from "picture-rows.slint";
+import { PlayRows, SpeedRows } from "setting-rows.slint";
+import { Intent, Screen, VolumeText } from "screen.slint";
+import { Theme } from "theme.slint";
+
+export struct SettingsView {
+    showing: bool,
+    // Home's row gets the focus back.
+    return-focus: bool,
+}
+
+component Line inherits Text {
+    horizontal-alignment: Theme.reading;
+    min-width: 0px;
+    wrap: word-wrap;
+    color: Theme.secondary;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+component Heading inherits Line {
+    color: Theme.text;
+    font-weight: 700;
+}
+
+// The settings for every game, on Home.
+export component SettingsPanel inherits Rectangle {
+    in property <Screen> screen;
+    // Some settings could not be read.
+    in property <string> warning;
+    in property <bool> enabled;
+    callback request(Intent);
+
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        Heading {
+            text: @tr("Settings");
+            font-size: 22px;
+        }
+        // Beside the row that was used, wherever the list is.
+        if root.screen.status != "" : Line {
+            text: root.screen.status;
+            color: Theme.error;
+        }
+        scroll := ActionList {
+            vertical-stretch: 1;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: scroll.visible-width;
+                padding: 4px;
+                padding-right: 18px;
+                spacing: 8px;
+                alignment: start;
+                if root.warning != "" : Line {
+                    text: root.warning;
+                    color: Theme.error;
+                }
+                Line {
+                    text: @tr("For every game. The pause menu has these settings too.");
+                }
+                MenuButton {
+                    caption: VolumeText.row(root.screen.volume, root.screen.muted);
+                    enabled: root.enabled;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    init => { self.focus(); }
+                    clicked => { root.request(Intent.volume); }
+                }
+                PlayRows {
+                    screen: root.screen;
+                    enabled: root.enabled;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+                Heading {
+                    text: @tr("Picture");
+                }
+                Line {
+                    text: @tr("A game with its own picture settings keeps them.");
+                }
+                PictureRows {
+                    screen: root.screen;
+                    enabled: root.enabled;
+                    // No game is open.
+                    scoped: false;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+                Heading {
+                    text: @tr("Speed and rewind");
+                }
+                SpeedRows {
+                    screen: root.screen;
+                    enabled: root.enabled;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: Theme.rtl ? LayoutAlignment.start : LayoutAlignment.end;
+            MenuButton {
+                width: 320px;
+                caption: @tr("Back");
+                enabled: root.enabled;
+                clicked => { root.request(Intent.back); }
+            }
+        }
+    }
+}
