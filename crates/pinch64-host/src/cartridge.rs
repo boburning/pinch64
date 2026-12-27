@@ -1100,6 +1100,8 @@ pub struct CartridgeSession {
     flat_request: u64,
     #[cfg(feature = "flat-runtime")]
     flat_waits_for_rsp: bool,
+    #[cfg(feature = "flat-runtime")]
+    flat_held: bool,
     /// Research only: no renderer, and RDP output changes nothing.
     #[cfg(feature = "flat-runtime")]
     blind: bool,
@@ -1250,6 +1252,8 @@ impl CartridgeSession {
             #[cfg(feature = "flat-runtime")]
             flat_waits_for_rsp: false,
             #[cfg(feature = "flat-runtime")]
+            flat_held: false,
+            #[cfg(feature = "flat-runtime")]
             blind: false,
             #[cfg(feature = "rdp")]
             pictures: true,
@@ -1335,10 +1339,11 @@ impl CartridgeSession {
         self.flat_request = instructions;
     }
 
-    /// Research only: see `Machine::hold_flat`. A machine that the session
-    /// starts later is not held.
+    /// Research only: see `Machine::hold_flat`. It also counts for an engine
+    /// that the session starts later.
     #[cfg(feature = "flat-runtime")]
     pub fn hold_flat(&mut self, held: bool) {
+        self.flat_held = held;
         self.machine.hold_flat(held);
     }
 
@@ -1970,6 +1975,7 @@ impl CartridgeSession {
         {
             // Also after a reset, which starts a new machine.
             self.machine.set_flat_engine(engine(), contract);
+            self.machine.hold_flat(self.flat_held);
             #[cfg(feature = "native-rsp")]
             if !self.flat_waits_for_rsp {
                 // Without the thread, blocks compile on demand.

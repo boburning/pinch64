@@ -27,7 +27,8 @@ const SPACING: u64 = 60;
 const KEPT: usize = 31;
 /// How far to go back, then further if the game stands still again.
 const BACK: [u64; 3] = [300, 900, 1740];
-/// A way back never loses more play than this, 35 seconds.
+/// A way back never loses more play than this, 35 seconds. A standstill is not
+/// play.
 const LONGEST: u64 = 35 * 60;
 /// A game that draws nothing for this long stands still.
 const STILL: u64 = 300;
@@ -36,7 +37,9 @@ const STILL: u64 = 300;
 /// count, and in how many of those a graphics task on the ordinary machine
 /// shows that the runtime is at fault.
 const LOOKS: [(u64, u64, u64); 2] = [(120, 90, 15), (STILL, 120, 20)];
-/// How long after a way back the game may go further back.
+/// How long after a way back the game may go further back. It does if it
+/// crashes, or if it stands still where the ordinary machine draws from further
+/// back. Otherwise the game pauses there by itself.
 const WATCH: u64 = 1200;
 /// The most that one field counts for a standstill, so that a single hold-up
 /// of the host is not taken for one.
@@ -213,7 +216,7 @@ impl Guard {
     /// Ask for a check of the stretch that has just ended, or look into a
     /// standstill.
     fn next_job(&mut self) {
-        if self.barred || self.waiting {
+        if self.waiting || self.barred && self.way.is_none() {
             return;
         }
         let drew = self.drew;
@@ -223,25 +226,33 @@ impl Guard {
         }
         let look = LOOKS.iter().rposition(|(fields, ..)| still >= *fields);
         if let Some(look) = look
-            && self.ran
+            && (self.ran || self.way.is_some())
             && self.looked.1 <= look
             && self.suspect.is_none()
         {
             self.looked.1 = look + 1;
             let until = drew + LOOKS[look].0;
             // Too little time for more than the first one before the last look.
-            let distances = &BACK[..if look == 0 { 1 } else { BACK.len() }];
+            let distances = if look == 0 { 1 } else { BACK.len() };
+            // After a way back only what is further back can tell more.
+            let (base, tried) = self
+                .way
+                .as_ref()
+                .map_or((drew, 0), |way| (way.base, way.tried + 1));
             let mut from = Vec::new();
-            for &back in distances {
-                if let Some(at) = self.before(drew, back)
+            for &back in BACK.iter().skip(tried).take(distances) {
+                if let Some(at) = self.before(base, back)
                     && let kept = &self.kept[at]
                     && let Some(ports) = self.input(kept.field, until - kept.field)
                 {
                     from.push((kept.clone(), ports));
                 }
             }
-            self.ask(Job::Retrace { drew, look, from });
-        } else if still < SPACING
+            if !from.is_empty() {
+                self.ask(Job::Retrace { drew, look, from });
+            }
+        } else if !self.barred
+            && still < SPACING
             && self.field % EVERY == CHECKED
             && let Some(kept) = self.kept.back()
             && kept.field == self.field - CHECKED
@@ -321,7 +332,7 @@ impl Active {
             });
         }
         // A standstill is looked into from as far back as the oldest state.
-        if guard.ports.len() as u64 == (KEPT as u64 + 1) * SPACING + STILL {
+        if guard.ports.len() as u64 == (KEPT as u64 + 1) * SPACING + STILL + WATCH {
             guard.ports.pop_front();
         }
         guard.ports.push_back(ports);
@@ -361,16 +372,7 @@ impl Active {
             }
             return CartridgeField::NoField;
         }
-        if let Some(way) = &guard.way {
-            if guard.field >= way.at + WATCH {
-                guard.way = None;
-            } else if still {
-                let (base, next) = (way.base, way.tried + 1);
-                guard.way = None;
-                self.go_back(base, next, None, exchange);
-                return CartridgeField::NoField;
-            }
-        }
+        guard.way.take_if(|way| guard.drew >= way.at + WATCH);
         if let Ok((play, found)) = guard.found.try_recv() {
             guard.waiting = false;
             let now = play == guard.play;
@@ -410,11 +412,12 @@ impl Active {
             && guard.drew == drew
         {
             eprintln!("guard: the runtime stopped the game at field {drew}");
+            let base = guard.way.as_ref().map_or(drew, |way| way.base);
             let tried = BACK
                 .iter()
-                .position(|&back| kept.field + back + SPACING > drew)
+                .position(|&back| kept.field + back + SPACING > base)
                 .unwrap_or(BACK.len() - 1);
-            if self.go_back(drew, tried, Some(kept), exchange) {
+            if self.go_back(base, tried, Some(kept), exchange) {
                 return CartridgeField::NoField;
             }
         }
@@ -440,6 +443,13 @@ impl Active {
         };
         guard.barred = true;
         let now = guard.field;
+        let played = if found.is_some() { guard.drew } else { now };
+        // What the game came back to does not draw either.
+        let until = if found.is_some() && guard.way.is_some() {
+            guard.drew
+        } else {
+            now
+        };
         let wanted = if let Some(found) = &found {
             // It may be too long ago to be among the kept ones still.
             let after = guard.kept.partition_point(|kept| kept.field <= found.field);
@@ -454,9 +464,12 @@ impl Active {
             eprintln!("guard: field {now}, no state to go back to");
             return false;
         };
-        let after: Vec<Kept> = guard.kept.range(wanted..).cloned().collect();
+        let after = guard.kept.range(wanted..);
+        let after: Vec<Kept> = after.filter(|kept| kept.field < until).cloned().collect();
         let chosen = found.into_iter().chain(after).find(|kept| {
-            !self.save_blocked && kept.field + LONGEST >= now && self.refusal(&kept.state).is_none()
+            !self.save_blocked
+                && kept.field + LONGEST >= played
+                && self.refusal(&kept.state).is_none()
         });
         let Some(kept) = chosen else {
             eprintln!("guard: field {now}, every state is from before a save");

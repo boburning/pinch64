@@ -3338,3 +3338,53 @@ fn a_crash_counts_against_the_runtime_only_if_it_ran_since_the_last_drawing() {
         assert_eq!(active.guard.as_ref().unwrap().seen(), (expected, ran));
     }
 }
+
+#[cfg(feature = "hybrid")]
+#[test]
+fn a_game_goes_further_back_only_where_the_ordinary_machine_draws_from_there() {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let scratch = Scratch::new("guard-further");
+    for damaged in [false, true] {
+        let mut active = boot_with(
+            &scratch.0,
+            "wait.z64",
+            guest::rom(code.clone()),
+            Fitted::default(),
+        );
+        let (guard, jobs, answer) = guard::Guard::new();
+        active.guard = Some(guard);
+        let exchange = Exchange::default();
+        exchange.observation().phase = Phase::Playing;
+        for _ in 0..1500 {
+            active.step(&exchange, &|| {}, true);
+        }
+        let audit = pinch64_core::flat::Audit {
+            differences: 1,
+            ..Default::default()
+        };
+        // Nothing that was asked before counts.
+        jobs.try_iter().for_each(drop);
+        answer
+            .send((0, guard::Found::Checked(1400, audit)))
+            .unwrap();
+        active.step(&exchange, &|| {}, true);
+        assert_eq!(active.guard.as_ref().unwrap().seen(), (1080, true));
+        // It never draws, and from 500 the ordinary machine does or doesn't.
+        let mut asks = 0;
+        for _ in 0..700 {
+            active.step(&exchange, &|| {}, true);
+            if let Ok((play, guard::Job::Retrace { drew, from, .. })) = jobs.try_recv() {
+                asks += 1;
+                assert_eq!((play, drew, from.len()), (1, 1080, 1));
+                let state = damaged.then(|| from[0].0.clone());
+                let found = guard::Found::Retraced(drew, state);
+                answer.send((play, found)).unwrap();
+            }
+        }
+        let (field, _) = active.guard.as_ref().unwrap().seen();
+        // Back at 300 fields without a drawing, to the state at 480.
+        assert_eq!(asks, if damaged { 1 } else { 2 });
+        assert_eq!(field, if damaged { 480 + 700 - 300 } else { 1780 });
+    }
+}
