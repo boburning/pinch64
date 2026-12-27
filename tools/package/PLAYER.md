@@ -303,29 +303,32 @@ don't run the file, and [report it privately](https://github.com/boburning/pinch
 These problems are known, so you don't need to report them:
 
 - **Steam Deck:** too slow for now. The three games tried there with an earlier
-  preview ran at about half speed, with broken sound.
+  version ran at about half speed, with broken sound.
 - **Super Mario 64:** the title screen with Mario's face runs about 5% slow
   even on the PC described below, and its sound can break off there.
 - **Mario Kart 64:** the sound breaks off a few times, for about 0.05 seconds
   each, while a course loads and before the race starts.
 - **Some games are less smooth in places than in Preview 17.** Examples are the
   file and name screens of Ocarina of Time, the entrance to the village in
-  Banjo-Tooie and the crowded start in F-Zero X. The game keeps its speed but
-  shows fewer new pictures. Pinch64 now bases its drawing time on published
-  measurements of a real N64, but none of them covers these scenes.
+  Banjo-Tooie and the crowded start in F-Zero X. They show fewer new pictures,
+  and some games may also run slower there. Pinch64's drawing time now follows
+  more of the published measurements of a real N64, but none of them covers
+  these scenes. If you notice it in another game, a report helps.
 - **Nintama Rantarou 64 Game Gallery:** the picture can freeze soon after you
   start a game in it, while the sound goes on.
 
 These things haven't been tested enough yet, so
-[reports help](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml):
+[reports help](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml).
+The end of this guide says what to include.
 
-- **Other computers.** Full speed is checked on one Windows PC, with a Ryzen 7
-  5700X and a Radeon RX 9070 XT. A slower processor may not keep up. Graphics
-  cards from other makers, and speed on a Linux desktop, aren't tested.
+- **Other computers.** Full speed is checked in a few games on one Windows PC,
+  with a Ryzen 7 5700X and a Radeon RX 9070 XT. A slower processor may not keep
+  up. Graphics cards from other makers, and speed on a Linux desktop, aren't
+  tested.
 - **Later parts of games.** Most games are only tried in their menus and early
   play.
 - **Real gamepads and vibration.** The tests use simulated gamepads.
-- **Play with another player.** The tests use one computer or a simulated
+- **Playing over a network.** The tests use one computer or a simulated
   network, not two real computers.
 
 ## If the player won't start
