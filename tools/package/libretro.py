@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_inputs import (
     Failure,
+    ZBUS_SOURCE,
     build_variables,
     collect,
     crates,
@@ -369,7 +370,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         "",
         f"- Pinch64: {REPOSITORY}, commit `{commit}`. The tree includes",
         "  `Cargo.lock`, the vendored Volk files, the committed shader bank and",
-        "  every patch applied to third-party code: the renderer build's in",
+        "  the core's third-party patches: the renderer build's in",
         "  `crates/pinch64-rdp/native`, and the shader bank's, including the",
         "  SPIRV-Tools optimizer patch it was generated with, in",
         "  `crates/pinch64-rdp/generated`.",
@@ -455,7 +456,9 @@ player built from commit `{commit}` of {REPOSITORY}. It contains:
 - the files of that commit;
 - `{SUBMODULE}/`: the paraLLEl-RDP standalone export at commit
   `{module_commit}` of {EXPORT_REPOSITORY};
-- `vendor/`: every Rust crate in `Cargo.lock`, from crates.io, with
+- `{ZBUS_SOURCE}/`: the Linux player's patched zbus crate, including
+  `PINCH64.md` with the upstream revision and local changes;
+- `vendor/`: every crates.io package in `Cargo.lock`, with
   `.cargo/config.toml` selecting them.
 
 Build the core without the network, using the Rust toolchain that
@@ -507,7 +510,7 @@ def git_tar(cwd, commit):
 
 
 def vendor(source, env, dest):
-    """`cargo vendor` of every locked crate, from the local registry cache."""
+    """`cargo vendor` of every locked registry crate from the local cache."""
     try:
         subprocess.run(
             ["cargo", "vendor", "--locked", "--offline", "--versioned-dirs", str(dest)],
