@@ -11,9 +11,9 @@ use slint::ComponentHandle;
 use super::launch::{file_name, game_name};
 use crate::{AppWindow, PlayerMessages};
 
-/// How long a look at the last game may take, such as on a slow drive. The
+/// How long a look at a game to open unasked may take, such as on a slow drive. The
 /// player may be about to do something else by then.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(super) const PATIENCE: Duration = Duration::from_secs(5);
 
 /// A game that played this long has shown that it works.
 const WORKS: Duration = Duration::from_secs(10);

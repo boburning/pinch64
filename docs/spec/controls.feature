@@ -69,6 +69,7 @@ Feature: Play and navigate with a keyboard or gamepads
         | left face button  | next state slot  |
         | top face button   | screenshot       |
         | right face button | GameShark button |
+        | D-pad up          | previous game    |
 
     @implemented
     Scenario: Back alone pauses

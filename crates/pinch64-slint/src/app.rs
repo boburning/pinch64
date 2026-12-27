@@ -157,6 +157,8 @@ pub struct Desktop {
     state_unkept: u32,
     /// The last [`Observation::unkept_ends`] that the player was asked about.
     unkept_ends: u32,
+    /// The switch to the previous game under way.
+    previous: Option<switch::Previous>,
     /// The hotkeys last given to the window.
     hotkeys: Option<[u8; pinch64_player::speed::HOTKEYS]>,
     setup: setup::Editor,
@@ -373,6 +375,7 @@ impl Desktop {
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
             unkept_ends: 0,
+            previous: None,
             hotkeys: None,
             setup: setup::Editor::new(settings.hardware, profile, launch.portable),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -864,6 +867,7 @@ impl Desktop {
         self.pointer_event(ui, event);
         if acts(event) {
             self.reopen.give_up();
+            self.previous = None;
         }
         if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
             self.ensure_timer(ui);
@@ -1249,6 +1253,7 @@ impl Desktop {
                 self.start_quick(ui, intent)
             }
             Intent::NextSlot => self.change_slot(ui, false),
+            Intent::PreviousGame => self.start_previous(ui),
             Intent::PreviousSlot => self.change_slot(ui, true),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Mute | Intent::Quieter | Intent::Louder | Intent::Volume => {
@@ -1579,6 +1584,7 @@ impl Desktop {
         self.reopen.observe(&self.view);
         if !self.view.menu_commands.is_empty() {
             self.reopen.give_up();
+            self.previous = None;
         }
         self.follow_going_on();
         self.advance_quick(ui);
@@ -1657,7 +1663,7 @@ impl Desktop {
         if self.keys.context(self.context()) || self.view.pending == Pending::Opening {
             self.publish_keys();
         }
-        self.follow_switch(ui);
+        self.follow_games(ui);
         if self.closing {
             self.close(ui);
         }

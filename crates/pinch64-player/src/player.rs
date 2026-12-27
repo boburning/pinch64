@@ -313,6 +313,8 @@ pub enum MenuCommand {
     /// Back with the state slot shortcut, by default the left face button
     /// (X on Xbox-style pads).
     NextSlot,
+    /// Back with the previous game shortcut, by default up on the D-pad.
+    PreviousGame,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3280,6 +3282,7 @@ impl Chords {
             Shortcut::QuickLoad => Some(MenuCommand::QuickLoad),
             Shortcut::Screenshot => Some(MenuCommand::Screenshot),
             Shortcut::NextSlot => Some(MenuCommand::NextSlot),
+            Shortcut::PreviousGame => Some(MenuCommand::PreviousGame),
         })
     }
 
@@ -6972,7 +6975,7 @@ mod tests {
         // Rebound shortcuts follow their sources: the top face button saves,
         // the right bumper takes a screenshot and the left bumper holds
         // fast-forward until released.
-        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6]);
+        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6, 4]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_button(Y, true).unwrap();
@@ -6997,7 +7000,7 @@ mod tests {
 
         // The GameShark button is held like a speed, here on the top face
         // button, and lets go with its own button or with Back.
-        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6, 4]);
         let gameshark = PadHolds {
             gameshark: true,
             ..PadHolds::default()
@@ -7018,7 +7021,7 @@ mod tests {
             assert_eq!(play(io), (0, vec![]));
         }
         // So is rewind, here on the same button.
-        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15, 4]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         for held in [true, false] {
@@ -7032,19 +7035,25 @@ mod tests {
         }
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![]));
-        // The state slot shortcut gives its command once for each press.
-        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15, 6]);
-        pad.set_virtual_button(BACK, true).unwrap();
-        play(io);
-        for _ in 0..2 {
-            pad.set_virtual_button(Y, true).unwrap();
-            assert_eq!(play_y(io), (0, vec![MenuCommand::NextSlot]));
-            assert_eq!(play_y(io), (0, vec![]));
-            pad.set_virtual_button(Y, false).unwrap();
-            assert_eq!(play_y(io), (0, vec![]));
+        // The state slot and previous game shortcuts give their command
+        // once for each press.
+        for (shortcuts, command) in [
+            ([16, 2, 9, 8, 14, 1, 15, 6, 4], MenuCommand::NextSlot),
+            ([16, 2, 9, 8, 14, 1, 4, 6, 15], MenuCommand::PreviousGame),
+        ] {
+            io.set_shortcuts(shortcuts);
+            pad.set_virtual_button(BACK, true).unwrap();
+            play(io);
+            for _ in 0..2 {
+                pad.set_virtual_button(Y, true).unwrap();
+                assert_eq!(play_y(io), (0, vec![command]));
+                assert_eq!(play_y(io), (0, vec![]));
+                pad.set_virtual_button(Y, false).unwrap();
+                assert_eq!(play_y(io), (0, vec![]));
+            }
+            pad.set_virtual_button(BACK, false).unwrap();
+            assert_eq!(play(io), (0, vec![]));
         }
-        pad.set_virtual_button(BACK, false).unwrap();
-        assert_eq!(play(io), (0, vec![]));
         io.set_shortcuts(Shortcut::DEFAULTS);
 
         // A shortcut's button stays out of the game when its gamepad moves
@@ -7307,7 +7316,7 @@ mod tests {
         // Rebound to commands and to the other trigger, triggers act once
         // per press: a held trigger that moves does not repeat, and one
         // held before Back, even if it moves, stays a game control.
-        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6]);
+        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6, 4]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();

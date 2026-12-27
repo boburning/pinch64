@@ -187,6 +187,10 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 }
                 continue;
             }
+            (Pending::None, Phase::Playing, MenuCommand::PreviousGame) => {
+                ui.invoke_request(crate::Intent::PreviousGame);
+                break;
+            }
             (Pending::Choosing, _, MenuCommand::Previous) => Key::UpArrow,
             (Pending::Choosing, _, MenuCommand::Next) => Key::DownArrow,
             (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::Activate)

@@ -872,6 +872,7 @@ impl Desktop {
             | Intent::QuickLoad
             | Intent::NextSlot
             | Intent::PreviousSlot
+            | Intent::PreviousGame
             | Intent::Advance => {
                 self.tell(ui.global::<RoomMessages>().get_not_together());
             }
@@ -2705,6 +2706,7 @@ mod tests {
             Intent::QuickLoad,
             Intent::NextSlot,
             Intent::PreviousSlot,
+            Intent::PreviousGame,
             Intent::Advance,
         ] {
             assert_eq!(ask(intent), (Some(true), false), "{intent:?}");

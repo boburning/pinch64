@@ -92,6 +92,10 @@ impl Checks {
         }
     }
 
+    fn looking(&self, file: &Path) -> bool {
+        self.waiting.iter().any(|(waiting, _)| waiting == file)
+    }
+
     fn look(&mut self, file: &Path) {
         if self.doubt(file) {
             return;
@@ -266,6 +270,20 @@ impl Recents {
         })
     }
 
+    /// Whether it isn't known yet which of them is the first that is there,
+    /// and whether it can go on. The games after it don't matter.
+    pub(super) fn looking_at_first_other(&self) -> bool {
+        let looking = |row: &usize| {
+            let mut files = files(&self.games()[*row]);
+            files.any(|file| self.checks.looking(file))
+        };
+        let first = self.first_other();
+        let mut until_first = self
+            .others()
+            .take_while(|row| first.is_none_or(|first| *row <= first));
+        self.going_on_look.is_some() || until_first.any(|row| looking(&row))
+    }
+
     pub(super) fn playing(&self) -> Option<&Played> {
         self.playing.as_ref()
     }
@@ -273,13 +291,9 @@ impl Recents {
     /// Whether it isn't known yet if the latest game is there and can go on.
     pub(super) fn looking_at_last(&self) -> bool {
         let last = self.games().first();
-        let looking = |file| {
-            self.checks
-                .waiting
-                .iter()
-                .any(|(waiting, _)| waiting == file)
-        };
-        last.is_some_and(|game| self.going_on_look.is_some() || files(game).any(looking))
+        last.is_some_and(|game| {
+            self.going_on_look.is_some() || files(game).any(|file| self.checks.looking(file))
+        })
     }
 
     /// The latest game, if it is there and offers to go on.
@@ -1038,6 +1052,24 @@ mod tests {
         assert_eq!(looks.load(Ordering::SeqCst), 3);
         assert_eq!(rows(&recents), [("gone.z64".into(), false)]);
         assert_eq!(recents.missing, [profile.join("gone.z64")]);
+    }
+
+    #[test]
+    fn a_dead_drive_holds_up_a_switch_only_to_its_own_game() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path();
+        let (mut recents, _release, _) = stuck(profile);
+        recents.going_on_look = None;
+        assert!(recents.looking_at_first_other());
+        // With the stuck game in play, only the missing one is left.
+        recents.playing = Some(recents.games()[0].clone());
+        assert!(!recents.looking_at_first_other());
+        recents.playing = None;
+        // A game before the stuck one is there.
+        Recent::add(profile, &at(&profile.join("here.z64"))).unwrap();
+        recents.recent = Recent::load(profile).unwrap();
+        assert_eq!(recents.first_other(), Some(0));
+        assert!(!recents.looking_at_first_other());
     }
 
     #[test]
