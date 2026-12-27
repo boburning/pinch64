@@ -519,7 +519,7 @@ fn conditional_branches_in_a_jump_slot_follow_the_nemu_probes() {
 #[test]
 fn an_exception_in_a_displaced_slot_saves_the_inner_jump() {
     let jump =
-        |opcode: u32, word: u32| opcode << 26 | (ENTRY.0 as u32 + 4 * word & 0x0fff_ffff) >> 2;
+        |opcode: u32, word: u32| opcode << 26 | ((ENTRY.0 as u32 + 4 * word) & 0x0fff_ffff) >> 2;
     for (outer, inner, trap, cause, link) in [
         (jump(2, 8), jump(2, 10), 0x03c4_8fcc, 0x8000_0020, 0), // j, j, syscall
         (jump(2, 8), jump(2, 10), 0x000c_640d, 0x8000_0024, 0), // j, j, break
@@ -574,7 +574,7 @@ fn an_exception_in_a_displaced_slot_saves_the_inner_jump() {
 /// clears EXL. Neither the target nor the next word runs.
 #[test]
 fn eret_in_a_delay_slot_returns_to_epc() {
-    let j = 0x0800_0000 | (ENTRY.0 as u32 + 32 & 0x0fff_ffff) >> 2;
+    let j = 0x0800_0000 | ((ENTRY.0 as u32 + 32) & 0x0fff_ffff) >> 2;
     for outer in [0x1500_0004, 0x1000_0004, j] {
         // bne t0, zero with t0 zero, beq zero, zero or j, all to word 8.
         let words = [
