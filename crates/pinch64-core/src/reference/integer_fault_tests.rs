@@ -278,6 +278,29 @@ fn cartridge_instruction_fetch_faults_leave_entry_untimed() {
 }
 
 #[test]
+fn cartridge_modification_and_invalid_faults_leave_entry_untimed() {
+    // No probe times these.
+    for (even, fault, code) in [
+        ((2 << 6) | 0x1a, TlbFault::Modification, 1), // valid, not writable
+        ((2 << 6) | 0x1c, TlbFault::Invalid, 3),
+    ] {
+        let mut machine = cartridge(&[0xac03_0000]); // sw v1, 0(zero)
+        let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+        for (register, value) in [(0, 0), (10, 0), (2, even), (3, 0x1e)] {
+            assert!(tlb.write_word(register, value));
+        }
+        assert!(tlb.execute(crate::tlb::TlbOperation::WriteIndexed));
+        let exit = ExecutionExit::TlbFaultDelivered {
+            address: ZERO,
+            access: Access::Store,
+            fault,
+        };
+        check_delivery(&mut machine, exit, code, GENERAL, ENTRY, false);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    }
+}
+
+#[test]
 fn cartridge_ctc1_fault_reports_the_resident_move_without_executing_it() {
     const CTC1: u32 = 0x44c2_f800; // ctc1 v0, FCSR
     const OVERFLOW: u32 = 0x4200; // cause and enable
