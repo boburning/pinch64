@@ -966,11 +966,30 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     assert_eq!(shown(&mut player), (None, shared));
     play(&mut player);
     assert_eq!(shown(&mut player), (Some(true), own));
-    assert_eq!(GameDisplay::load(profile, [8; 32]).own, None);
+    assert_eq!(GameDisplay::load(profile, [8; 32]).saved, None);
 
     let accepted = player.toggle_own_display(profile);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(false), shared));
+
+    // Its own wait, also through a change to the shared ones and a new start.
+    let other = shared.toggle_sharp();
+    let accepted = player.change_display(profile, other);
+    settle(&mut player, accepted);
+    *player.exchange.output.lock().unwrap() = Output::default();
+    assert!(!player.observe(false).own_display_kept);
+    play(&mut player);
+    assert!(player.observe(false).own_display_kept);
+    assert_eq!(shown(&mut player), (Some(false), other));
+    let accepted = player.toggle_own_display(profile);
+    settle(&mut player, accepted);
+    assert!(!player.observe(false).own_display_kept);
+    assert_eq!(shown(&mut player), (Some(true), own));
+    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), other);
+    let accepted = player.toggle_own_display(profile);
+    settle(&mut player, accepted);
+    let accepted = player.change_display(profile, shared);
+    settle(&mut player, accepted);
 
     // With an unusable file the game has the shared settings. A change was
     // meant for the game, so it must not reach every other one instead.

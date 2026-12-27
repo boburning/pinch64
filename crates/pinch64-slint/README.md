@@ -717,8 +717,9 @@ You can see the effect of all but **Game resolution** behind the menu.
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It
 starts from what you see, and the rows below it then change only that game. A
-changed or patched copy counts as another game. **Every game** discards the
-game's own choices and returns to the shared ones. If this game's own settings
+changed or patched copy counts as another game. **Every game** returns
+to the shared choices and keeps the game's own for later. A line below the row
+says so, and **This game** brings them back. If this game's own settings
 are damaged, or a newer version of Pinch64 saved them, the game has the shared
 ones and the row says **Repair this game's…**. The rows below then change
 nothing, so a change you meant for this game can't reach every other one.

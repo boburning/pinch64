@@ -1983,6 +1983,10 @@ fn repeated_setting_changes_stay_on_their_row() {
             ],
         ),
         (
+            (false, Lines::Off, false, 0, Size::Fit, Scope::OwnKept),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Every game"],
+        ),
+        (
             (false, Lines::Off, false, 0, Size::Fit, Scope::Damaged),
             ["Off", "Off", "Smooth", "Off", "Fit", "Repair this game’s…"],
         ),
@@ -2019,6 +2023,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             // The row explains itself to a screen reader too.
             let why = row.accessible_description().unwrap_or_default();
             let expected = match picture_scope {
+                Scope::OwnKept => "keeps its own",
                 Scope::Damaged => "are damaged",
                 Scope::Newer => "A newer version",
                 Scope::Unreadable => "couldn’t open",

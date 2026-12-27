@@ -431,7 +431,11 @@ fn each_player_draws_the_game_with_its_own_settings() {
     let digest = CartridgeImage::from_bytes(bytes).unwrap().sha256();
     let shared = DisplaySettings::default();
     let own = shared.next_crop();
-    DisplaySettings::save_game(Some(own), &folder, digest, None).unwrap();
+    let record = pinch64_sdl::display::GameSettings {
+        in_use: true,
+        settings: own,
+    };
+    DisplaySettings::save_game(record, &folder, digest, None).unwrap();
 
     let (mut host, invite) = host(&game, ONE_EACH, 2);
     let mut guest = open(&copy, RoomPlan::Join(invite));
@@ -488,7 +492,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     assert!(
         DisplaySettings::load_game(&folder, digest)
             .unwrap()
-            .is_some()
+            .is_some_and(|game| game.in_use)
     );
 }
 

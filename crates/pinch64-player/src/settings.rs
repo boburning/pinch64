@@ -86,8 +86,8 @@ pub(crate) enum Change {
         next: display::Settings,
     },
     GameDisplay {
-        old: Option<display::Settings>,
-        next: Option<display::Settings>,
+        old: Option<display::GameSettings>,
+        next: display::GameSettings,
         digest: [u8; 32],
     },
     /// Return the game to the shared settings, and keep its unusable file.
@@ -415,13 +415,20 @@ impl Player {
         self.game_display().0.in_use(self.display)
     }
 
-    /// Give the paused game its own display settings, starting from those in
-    /// use, or return it to the shared ones. On acceptance, wait for
-    /// Observation::edit_result before another edit.
+    /// Give the paused game its own display settings, or return it to the
+    /// shared ones. Its own start from those in use, and wait while it uses
+    /// the shared ones. On acceptance, wait for Observation::edit_result
+    /// before another edit.
     pub fn toggle_own_display(&mut self, profile: &Path) -> bool {
-        let next = match self.game_display().0.own {
-            None => Some(self.display),
-            Some(_) => None,
+        let next = match self.game_display().0.saved {
+            Some(game) => display::GameSettings {
+                in_use: !game.in_use,
+                ..game
+            },
+            None => display::GameSettings {
+                in_use: true,
+                settings: self.display,
+            },
         };
         self.change_game_display(profile, next)
     }
@@ -450,12 +457,12 @@ impl Player {
             })
     }
 
-    fn change_game_display(&mut self, profile: &Path, next: Option<display::Settings>) -> bool {
+    fn change_game_display(&mut self, profile: &Path, next: display::GameSettings) -> bool {
         if !self.can_edit_bindings() {
             return false;
         }
         let (game, digest) = self.game_display();
-        let old = game.own;
+        let old = game.saved;
         game.readable && self.queue_settings(profile, Change::GameDisplay { old, next, digest })
     }
 
@@ -466,8 +473,12 @@ impl Player {
         if !self.can_edit_bindings() || self.game_display().0.problem.is_some() {
             return false;
         }
-        if self.game_display().0.own.is_some() {
-            return self.change_game_display(profile, Some(next));
+        if self.game_display().0.uses_own() {
+            let next = display::GameSettings {
+                in_use: true,
+                settings: next,
+            };
+            return self.change_game_display(profile, next);
         }
         let old = self.display;
         self.queue_settings(profile, Change::Display { old, next })

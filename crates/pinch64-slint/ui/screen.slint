@@ -9,8 +9,9 @@ export enum Intent { open-game, cancel-open, pause, resume, review-card, end-gam
 // Whether play goes back while that is held, and why it goes no further.
 export enum Rewinding { no, back, off, oldest, progress, failed }
 // Which games the picture settings in the menu are for.
+// With own-kept they are for every game, and the open game keeps its own.
 // The last three are why the game's own settings can't be used.
-export enum PictureScope { every-game, this-game, damaged, newer, unreadable }
+export enum PictureScope { every-game, own-kept, this-game, damaged, newer, unreadable }
 export enum TelevisionLines { off, light, strong }
 // How finely the open game is drawn. A choice made since it opened waits for
 // the next start, and double resolution can fail to start.

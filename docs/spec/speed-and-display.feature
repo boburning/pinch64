@@ -172,13 +172,14 @@ Feature: Change speed, picture and capture without changing the game
       When I choose "Stretch"
       Then only this game is stretched
       And choosing "Every game" returns it to the shared choices
+      And choosing "This game" again brings "Stretch" back
 
     @implemented @edge
     Scenario: This game's picture settings can't be read
       Given the "display-….bin" file of this game is damaged
       When I open "Picture…" in the pause menu
-      Then "Picture settings" says that it couldn't read this game's settings
-      And the rows below it change every game
+      Then "Picture settings" says that this game's settings are damaged and offers to repair them
+      And the rows below it change nothing until then
 
     @implemented
     Scenario: Draw a game at double resolution

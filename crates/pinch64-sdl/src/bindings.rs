@@ -276,7 +276,7 @@ impl Drop for TestProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::Settings;
+    use crate::display::{GameSettings, Settings};
 
     #[test]
     fn an_unusable_file_is_set_aside_without_replacing_an_earlier_one() {
@@ -287,8 +287,11 @@ mod tests {
         let repair = |reason| Settings::set_aside_game(profile, digest, reason);
         assert!(repair(Unusable::Damaged).is_err());
 
-        let own = Settings::default().next_crop();
-        Settings::save_game(Some(own), profile, digest, None).unwrap();
+        let own = GameSettings {
+            in_use: true,
+            settings: Settings::default().next_crop(),
+        };
+        Settings::save_game(own, profile, digest, None).unwrap();
         let good = fs::read(&path).unwrap();
         assert!(repair(Unusable::Damaged).is_err());
         assert_eq!(fs::read(&path).unwrap(), good);
