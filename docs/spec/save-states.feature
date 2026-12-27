@@ -147,8 +147,9 @@ Feature: Save and load the exact point of a game
       Given the profile's "states" folder can't be written
       And the open game has played for more than a minute
       When I choose another game in "Switch games…"
-      Then Home says that it couldn't keep where the game ended
-      And the other game doesn't open
+      Then the open game stays open and asks whether to end without keeping your place
+      And "Cancel" returns to the pause menu
+      And "End game anyway" opens the other game
 
   Rule: Continue where you left off
 
@@ -180,8 +181,16 @@ Feature: Save and load the exact point of a game
     @implemented @edge
     Scenario: The point can't be kept
       Given the profile's "states" folder can't be written
-      When I end this game after ten minutes of play
-      Then Home says that it couldn't keep where the game ended
+      When I choose "End game" after ten minutes of play
+      Then the game stays open and asks whether to end without keeping your place
+      And "Cancel" returns to the pause menu
+      And "End game anyway" ends it, and the earlier point is kept
+
+    @implemented @edge
+    Scenario: The point can't be kept as the window closes
+      Given the profile's "states" folder can't be written
+      When I close the window after ten minutes of play
+      Then Pinch64 closes and the earlier point is kept
 
   Rule: Quick keys don't act at the wrong time
 

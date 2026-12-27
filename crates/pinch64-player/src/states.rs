@@ -480,7 +480,7 @@ impl StateFiles {
     }
 
     /// Replace where the game ended last. False if that could not be
-    /// written, and then the earlier one stays.
+    /// written. The earlier one stays then, unless only the last step failed.
     pub(crate) fn keep_left_off(&self, state: &State, picture: Option<Arc<StatePicture>>) -> bool {
         let bytes = state.encode();
         if let Err(error) = store(&self.end, &bytes) {

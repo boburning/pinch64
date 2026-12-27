@@ -1365,9 +1365,10 @@ top says whether you can continue it later. You can't in the first minute of
 play, during a save or with a Game Boy cartridge in a Transfer Pak. If its
 progress can't be written, or you cancel a question about the end, you stay in
 the game. If something else needs your attention, such as a save state that
-couldn't be written, Home says so instead of opening the other game. The row isn't there without another recent game, with another player,
-after **Open paused…** or **Open buffered…**, or when a launcher started Pinch64
-with `--exit-after-game`.
+couldn't be written, Home says so instead of opening the other game. The row
+isn't there without another recent game, with another player, after **Open
+paused…** or **Open buffered…**, or when a launcher started Pinch64 with
+`--exit-after-game`.
 
 To go on in your last game as soon as you start Pinch64, set **When Pinch64
 starts** in the pause menu or in **Settings…** on Home to **Continue in your

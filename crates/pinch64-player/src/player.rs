@@ -4616,9 +4616,12 @@ impl Active {
     /// write failed, which can work later.
     fn keep_left_off(&mut self) -> bool {
         let time = self.session.machine().observe_cpu().time;
-        // The player could end it, so it didn't go wrong.
-        self.settled();
-        time.ticks() < KEEPS_END_TICKS || self.keep_end()
+        let kept = time.ticks() < KEEPS_END_TICKS || self.keep_end();
+        if kept {
+            // The player could end it, so it didn't go wrong.
+            self.settled();
+        }
+        kept
     }
 
     /// The point is only a convenience, so anything in the way leaves the
@@ -5712,10 +5715,15 @@ fn run(
                         return true;
                     }
                     match action {
-                        Action::End { lose_place } => unkept = !lose_place,
+                        Action::End { lose_place: false } => {
+                            unkept = true;
+                            return false;
+                        }
+                        Action::End { lose_place: true } => {}
                         _ => active.state_files.lost_end(),
                     }
-                    !unkept
+                    active.settled();
+                    true
                 });
                 if finished {
                     let state_unkept = Active::end(active.take());
@@ -5764,7 +5772,9 @@ fn run(
                 "Game progress may be incomplete after shutdown.",
             ));
         }
-        active.keep_left_off();
+        if !active.keep_left_off() {
+            active.settled();
+        }
     }
     Ok(())
 }
