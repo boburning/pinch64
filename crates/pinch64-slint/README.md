@@ -635,8 +635,8 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
-**Settings…** on Home has the settings that apply to every game: the volume, the
-size of Pinch64's own text, what happens in another window, when a game opens and when Pinch64 starts, the
+**Settings…** on Home has the settings that apply to every game: the volume,
+the size of Pinch64's own text, what happens in another window, when a game opens and when Pinch64 starts, the
 picture, and speed and rewind. The pause menu has them too. A change is saved at
 once and the next game uses it. A game with its own [picture
 settings](#controls), or its own choice for **When this game opens**, keeps
@@ -644,11 +644,10 @@ them. If a setting can't be saved, the page says so and nothing changes, except
 that a new volume lasts until you close Pinch64. **Back**, Escape or the
 gamepad's Back returns to Home. A dropped file opens only on Home itself.
 
-**Text size** makes the text of Pinch64's own pages, menus and notices up to twice as
-large, in steps, and after 200% goes back to 100%. The game's picture and the text in
-the game stay as they are. It is there in **Settings…** and in the pause menu. On
-Windows, 100% is the size chosen under **Accessibility › Text size** in the Windows
-settings.
+**Text size** makes the text of Pinch64's own pages, menus and notices up to
+twice as large as the desktop's, in steps, and after 200% goes back to 100%. The
+game's picture and the text in the game stay as they are. It is in **Settings…**
+and in the pause menu, but not in the menu of a game with other players.
 
 **Speed and rewind…** in the pause menu holds the choices for the controls
 below, and **Starting and pausing…** the ones for another window, opening a game

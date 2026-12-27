@@ -3231,6 +3231,8 @@ fn a_text_size_change_leaves_its_row_in_view() {
             home,
             paused: !home,
             can_resume: !home,
+            // Text above the rows, which grows more than they do.
+            no_audio: !home,
             volume: 100,
             text_size: 100,
             text_size_editable: true,
@@ -3261,15 +3263,13 @@ fn a_text_size_change_leaves_its_row_in_view() {
         } else {
             "SessionPanel::scroll"
         };
-        let mut last = 0.;
-        // Windows asks for up to 2.25 times the normal size.
         for (desktop, chosen) in [
-            (1., 100),
-            (1., 125),
-            (1., 150),
-            (1., 175),
-            (1., 200),
-            (2.25, 200),
+            (12., 125),
+            (12., 150),
+            (12., 175),
+            (12., 200),
+            (28., 200),
+            (12., 100),
         ] {
             // The row waits while the choice is saved.
             screen.text_size_editable = false;
@@ -3277,14 +3277,17 @@ fn a_text_size_change_leaves_its_row_in_view() {
             draw(&ui);
             screen.text_size_editable = true;
             screen.text_size = chosen;
-            ui.set_desktop_text(desktop);
+            ui.on_desktop_text(move || desktop);
             ui.set_screen(screen.clone());
             draw(&ui);
             draw(&ui);
             let size = ui.get_text_size();
-            assert_eq!(size, 12. * desktop * chosen as f32 / 100.);
-            assert!(size > last);
-            last = size;
+            let expected = if chosen == 100 {
+                0.
+            } else {
+                desktop * chosen as f32 / 100.
+            };
+            assert_eq!(size, expected);
             let row = button(&ui, &format!("Text size · {chosen}%"));
             let list = ElementHandle::find_by_element_id(&ui, panel)
                 .next()

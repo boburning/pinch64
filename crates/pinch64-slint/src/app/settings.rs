@@ -101,7 +101,8 @@ fn the_settings_for_every_game_change_on_home() {
     ui.invoke_request(Intent::Setup);
     ui.invoke_request(Intent::PictureScope);
     assert!(!app.borrow().setup.showing() && ui.get_settings().showing);
-    let normal = ui.get_text_size();
+    // The desktop's own size until the player chooses another.
+    assert_eq!(ui.get_text_size(), 0.);
     for (before, after) in [
         (
             "In another window · Pause",
@@ -130,7 +131,7 @@ fn the_settings_for_every_game_change_on_home() {
         let mut row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, after);
         assert!(row.next().is_some(), "{after}");
     }
-    assert_eq!(ui.get_text_size(), normal * 1.25);
+    assert_eq!(ui.get_text_size(), 15.);
     // The rows out of sight, which the page's own test presses.
     let speed = app.borrow().player.speed();
     for intent in [
@@ -179,7 +180,7 @@ fn the_settings_for_every_game_change_on_home() {
     // The next start has them all.
     let (ui, app) = connect(&profile, false, None);
     app.borrow_mut().observe(&ui, false);
-    assert_eq!(ui.get_text_size(), normal * 1.25);
+    assert_eq!(ui.get_text_size(), 15.);
     {
         let player = &app.borrow().player;
         assert_eq!(player.volume(), volume);

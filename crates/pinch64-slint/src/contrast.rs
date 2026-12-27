@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reflect the desktop's preferred contrast in the player, and on Windows
-//! its text size. On X11 a desktop's text size is already part of the
-//! window's scale. Keep the platform listeners with the window, outside the
-//! emulated session.
+//! Reflect the desktop's preferred contrast in the player. Keep the
+//! platform listeners with the window, outside the emulated session.
 
 #[cfg(target_os = "linux")]
 mod portal;

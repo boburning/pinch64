@@ -265,12 +265,16 @@ export struct OpenWithView {
     folder: string,
 }
 
+// Never shown. A window that sets its own text size can't see the desktop's.
+export component DesktopText inherits Window {
+    out property <length> size: 1rem;
+}
+
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
-    // 12px is Slint's own default. The text only ever gets larger.
-    default-font-size: 12px * max(1, root.desktop-text) * max(1, root.screen.text-size / 100);
-    // How much larger than normal the desktop asks for text, up to 2.25.
-    in property <float> desktop-text: 1;
+    // At 0 Slint uses the desktop's own size.
+    default-font-size: root.screen.text-size > 100 ? root.desktop-text() * root.screen.text-size / 100 : 0px;
+    pure callback desktop-text() -> length;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
     // screenshot, fullscreen, the GameShark button, which the app reads

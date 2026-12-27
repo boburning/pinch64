@@ -305,6 +305,8 @@ impl Desktop {
             }
             DEVICES.with(|_| ());
         }
+        let desktop = crate::DesktopText::new().map_err(std::io::Error::other)?;
+        ui.on_desktop_text(move || desktop.get_size());
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }

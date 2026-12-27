@@ -565,7 +565,7 @@ export component GamepadPanel inherits Rectangle {
                         Explanation {
                             text: root.setup-prompt();
                             color: Theme.text;
-                            font-size: 18px;
+                            font-size: clamp(1.2rem, 18px, 30px);
                             accessible-live-region: AccessibleLiveness.assertive;
                         }
                         // One line for both, so Skip stays under the pointer.
