@@ -119,6 +119,8 @@ pub struct Desktop {
     closing: bool,
     ending: bool,
     message: SharedString,
+    /// Flips for each setting that could not be saved.
+    message_odd: bool,
     progress: Progress,
     recovery: Option<recovery::Import>,
     gamepads: gamepad::Editor,
@@ -357,6 +359,7 @@ impl Desktop {
             closing: false,
             ending: false,
             message: SharedString::default(),
+            message_odd: false,
             progress: Progress::default(),
             recovery: None,
             gamepads: gamepad::Editor::new(&settings),
@@ -1559,6 +1562,7 @@ impl Desktop {
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
+                    self.message_odd = !self.message_odd;
                     self.message = if row == Intent::PictureScope && next.display_problem.is_some()
                     {
                         messages.get_display_not_repaired()
@@ -1573,6 +1577,7 @@ impl Desktop {
                     };
                 }
                 Some(pinch64_player::EditResult::Unsynced) => {
+                    self.message_odd = !self.message_odd;
                     self.message = if picture {
                         messages.get_display_unsynced()
                     } else {
@@ -1910,6 +1915,7 @@ impl Desktop {
                 .and_then(|fast| fast.speed)
                 .map_or_else(SharedString::default, |speed| format!("{speed:.1}").into()),
             status,
+            status_odd: self.message_odd,
             launch_failed: self.exit_after.gamepad_leaves(
                 view.phase == Phase::Home && view.pending == Pending::None,
                 // The file picker leaves the Home card in view.

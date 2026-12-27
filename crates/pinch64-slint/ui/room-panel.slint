@@ -859,6 +859,8 @@ export component RoomMenu inherits Frame {
     in property <bool> stopped;
     // Why it stopped, or what else needs attention.
     in property <string> status;
+    // Flips when a setting could not be saved, maybe once more.
+    in property <bool> status-odd;
     // What just happened, for a moment.
     in property <string> notice;
     // How to get a lost gamepad back.
@@ -949,10 +951,20 @@ export component RoomMenu inherits Frame {
         if (self.failure != "") { scroll.content-y = 0px; }
         if (root.known != root.news) { root.known = ""; }
     }
+    // The same failure can come back before this saw it gone.
+    private property <bool> told-odd;
+    changed status-odd => {
+        if (root.told-odd != root.status-odd) {
+            root.known = "";
+            root.told = "";
+            root.held = "";
+        }
+    }
     Timer {
         interval: 200ms;
         running: root.news != root.known;
         triggered => {
+            root.told-odd = root.status-odd;
             root.known = root.news;
             root.told = root.news;
         }
