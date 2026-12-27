@@ -1392,8 +1392,9 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         0x4200_0018, // eret
         0x0000_000d, // must never fall through
     ];
-    let mut words = vec![
-        0x0000_000d, // trap before the ELF entry
+    let mut words = vec![0x0000_000d]; // trap before the ELF entry
+    words.extend([0; 16]); // put the release on the RSP phase checked below
+    words.extend([
         0x3c0e_a000, // t6 = uncached handler source
         0x35ce_0000 | HANDLER_SOURCE as u32,
         0x3c0a_a000, // t2 = uncached general vector
@@ -1430,7 +1431,7 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         0x408b_6000,
         0x340b_010d, // CLR_HALT | CLR_BROKE | CLR_INTR | SET_INTR_BREAK
         0xad0b_0010, // release SP
-    ];
+    ]);
     let wait = VirtualAddress(SEGMENT + 4 * words.len() as u64);
     words.extend([0x26b5_0001; WAIT_WORDS]); // addiu s5, s5, 1
     words.push(0x4017_6000); // mfc0 s7, Status after ERET

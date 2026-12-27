@@ -849,6 +849,17 @@ impl Machine {
                 } else {
                     4
                 };
+                let miss = u64::from(cpu_stall::DATA_LINE_ABSENT);
+                let hit = u64::from(cpu_stall::DATA_LINE_PRESENT);
+                let cost = match (timed, *discard_hits) {
+                    (false, _) => 0,
+                    (true, false) => miss,
+                    (true, true) => hit,
+                };
+                let Some(limit) = with_stalls(cost) else {
+                    engine.stats.observation_boundary += 1;
+                    return None;
+                };
                 let Some(limit) = self.cache_walk_limit(start, limit, stride, *discard_hits) else {
                     engine.stats.data_guard += 1;
                     return None;
@@ -857,6 +868,9 @@ impl Machine {
                     region
                         .code
                         .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit);
+                if timed {
+                    stalls = miss * u64::from(progress.iterations);
+                }
                 // Hit Invalidate D only clears validity. No instruction
                 // in this walk can observe any intermediate cache state.
                 // Commit only iterations that ran, including fallthrough.
@@ -866,6 +880,9 @@ impl Machine {
                         let physical = address.direct_physical(true).expect("guarded KSEG0 page");
                         if let Some(line) = cache.hit_mut(address, physical) {
                             line.invalidate();
+                            if timed {
+                                stalls += hit - miss;
+                            }
                         }
                     }
                 }
@@ -991,8 +1008,8 @@ impl Machine {
         Some((count, observed_edge))
     }
 
-    // Keep any hit that can write back, publish or stall on the
-    // ordinary instruction path. The word walk also stops on any hit.
+    // Keep any hit that can write back or publish on the ordinary
+    // instruction path. The word walk also stops on any hit.
     fn cache_walk_limit(
         &mut self,
         start: u64,

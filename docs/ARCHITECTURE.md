@@ -2661,16 +2661,21 @@ and generalization across register modes are inferred. Other transfer
 widths, operations and uncached producers retain their prior timing.
 This does not resolve cold triple spacing or scanout contention.
 
-On cartridge, integer overflow, taken trap instructions, misaligned loads
-and load TLB misses deliver synchronously without retiring. The first
+On cartridge, integer overflow, taken trap instructions, and data
+transfers with an address error or a TLB miss deliver synchronously
+without retiring. The first
 handler instruction waits five clocks. The pinned [JustFire cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L928-L1307)
 report six, including one clock from the harness as detailed below.
-The aligned loads at virtual address zero exercise translation with an
-empty TLB here. Count alone cannot distinguish a miss from an invalid
-entry on hardware. Apply the miss timing across addresses, including
-linked, merge and COP1 loads. This does not time invalid entries,
-protection faults, CACHE, stores, fetch or watchpoints. Warm probes
-do not establish a separate cold-fetch cost on faults.
+Later cases [measure the same six](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/mod.rs#L2323-L2457)
+for stores and for aligned addresses outside the 32-bit or 64-bit
+segments.
+The older loads at virtual address zero run with whatever the TLB holds, so
+Count alone cannot distinguish a miss from an invalid entry there. The later
+cases clear the TLB first. Apply the miss timing across addresses, including
+linked, merge and COP1 transfers. Store misses other than SW, SC and SCD
+faults, and address errors outside kernel mode are inferred. This does not
+time invalid entries, protection faults, CACHE, fetch or watchpoints. Warm
+probes do not establish a separate cold-fetch cost on faults.
 
 SYSCALL, BREAK and reserved primary opcodes 0x1c–0x1f wait four clocks.
 This extends the [0x1c measurement](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1309-L1317)
@@ -2765,11 +2770,15 @@ retires owes stall ticks for its accesses:
 | Data-cache store miss in installed RDRAM without a dirty victim | 37–38 on the known row, 45 otherwise |
 | Data-cache store miss with a dirty victim in ordinary RDRAM | 45 within one bank, 43 across banks, plus any wait for prior service |
 | Fallback data-cache fill | 44, plus 44 for a dirty victim |
-| Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
-| D-cache Hit Writeback Invalidate (CACHE 0x15) | 6 on a hit, plus 4 if dirty |
-| D-cache Index Load Tag (CACHE 0x05) | 5 |
-| I-cache Index Invalidate (CACHE 0x00) | 5 |
-| D-cache Index Writeback Invalidate (CACHE 0x01) | 6, plus 4 for a valid dirty line |
+| D-cache Hit Writeback (CACHE 0x19) | 4 on a miss or a clean hit, 10 on a dirty hit |
+| D-cache Hit Writeback Invalidate (CACHE 0x15) | 4 on a miss, 6 on a clean hit, 10 on a dirty hit |
+| D-cache Hit Invalidate (CACHE 0x11) | 4 on a miss, 6 on a hit |
+| D-cache Index Writeback Invalidate (CACHE 0x01) | 4 for an invalid line, 6 for a clean one, 10 for a dirty one |
+| D-cache Create Dirty Exclusive (CACHE 0x0d) | 4 on a dirty hit, 6 otherwise, plus 4 for a dirty victim |
+| D-cache Index Load Tag and Index Store Tag (CACHE 0x05 and 0x09) | 5 |
+| I-cache Index Load Tag and Index Store Tag (CACHE 0x04 and 0x08) | 6 |
+| I-cache Index Invalidate and Hit Writeback (CACHE 0x00 and 0x18) | 5 |
+| I-cache Hit Invalidate (CACHE 0x10) | 5 on a miss, 7 on a hit |
 
 The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
 measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
@@ -3105,8 +3114,9 @@ CACHE operations, DMA, scanout or refresh against that reservation.
 For Index Writeback Invalidate D, [Accu64 #32](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L694-L726)
 measured 2,561–2,562 Count on 512 clean lines. The [timed loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_program.S#L108-L117)
 has three opening clocks and four instructions per line. At two clocks
-per Count this leaves six stalls per index. Apply the same base to an
-invalid index and supported uncached aliases by inference. The
+per Count this leaves six stalls per index. Apply the same base to
+supported uncached aliases by inference. An invalid index takes four, from
+the base timings below. The
 [spaced sweep](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L644-L675)
 adds 31–33 Count for 16 dirty lines 32 indices apart. Charge four more
 clocks per dirty victim, consistent with the [short controls](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L156-L168).
@@ -3141,8 +3151,37 @@ six Count in either opening phase. Each dirty line added two more
 Count in either position. At two clocks per Count, each hit therefore
 uses the same six extra clocks as the indexed operation and four more
 if dirty. Replacing the following NOP with SYNC left the contrast
-unchanged. A tag miss still owes no stall by assumption. These controls
-do not measure misses, dense bursts or Hit Writeback without invalidation.
+unchanged.
+
+nemu64-test measures the [base of every CACHE operation](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/cache_instruction_timing.rs#L92-L120)
+except Fill, on a warm loop with nothing to write back. Including the issue
+clock, the data cache takes five for a hit operation that misses and for
+Index Writeback Invalidate of an invalid line, six for either tag operation
+and seven for Create Dirty Exclusive on a clean line it already holds. The
+instruction cache takes six for Index Invalidate and for a hit operation
+that misses, and seven for either tag operation.
+
+Accu64 measures three groups with exact clocks:
+
+- [HWI1](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cpu.md#hwi1-hit-writeback-invalidate-d)
+  runs both hit writebacks over up to 25 lines. Each lookup adds four clocks
+  to a NOP and each dirty line six more. Hit Writeback Invalidate adds two
+  more on a clean line. Four adjacent dirty lines issue as fast as four
+  spaced ones.
+- [HCM1](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cpu.md#hcm1-hit-d-cache-writeback-and-i-cache-invalidate)
+  finds two more clocks for Hit Invalidate I on a line that is there.
+- [Rows 1668 and 1669](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cache-operation-costs.md)
+  take five clocks for Create Dirty Exclusive on a dirty line and seven on
+  an invalid one. They also confirm the tag loads and Hit Writeback I.
+
+The rest is inferred. An uncached operand address takes the same time as a
+cached one. Hit Invalidate D takes seven clocks on a hit, as the other
+invalidates of a clean line. Create Dirty Exclusive on another line takes
+the same as a writeback invalidate, dirty victim included. Hit Writeback I
+takes its miss time on a hit and charges nothing for its transfer. Dirty hit
+writebacks share the service of the indexed operation above, which agrees
+with HWI1 and slows only longer or denser trains than it measured. The longer
+uncached read that HWI1 finds after four adjacent dirty lines isn't modeled.
 
 The comparison isolates the CACHE cost. Using the earlier operand for
 OR and the retained Count for SUBU distinguishes the four and three
@@ -3341,10 +3380,8 @@ fallback write-back costs follow ares, which charges a write-back apart from
 the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/dcache.cpp#L6-L17)),
 at CEN64's fill magnitude. The same ares
 [CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
-calls that timed write-back on dirty hits for both explicit operations.
-Keep that estimate for Hit Writeback D only. Hit Invalidate D discards
-the line without writing it back and owes no modeled stall.
-Create Dirty Exclusive remains untimed.
+calls that timed write-back on dirty hits for both explicit operations,
+where the console takes far less.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill (superseded here) and 40 for a data fill.
@@ -3363,8 +3400,7 @@ until service ends. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects incurs no memory stall. An instruction-cache line
 filled for an instruction that then takes an exception stays filled, uncharged.
-CACHE operations outside the table add no stall of their own. A failed
-SC that makes no access charges nothing. Run budgets and reports count
+A failed SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 While the CPU owes [stall ticks](../crates/pinch64-core/src/reference.rs)

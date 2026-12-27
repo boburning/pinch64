@@ -4285,14 +4285,8 @@ fn a_game_does_not_go_on_by_itself_if_that_can_not_be_noted() {
 fn a_game_that_stops_after_it_went_on_by_itself_does_not_do_so_again() {
     let scratch = Scratch::new("resume-stopped");
     let mut code = guest::vi_ntsc(0x2000);
-    // A misaligned store in its own handler never ends.
-    code.extend([
-        0x3c08_a000,
-        0x3c09_ac00,
-        0x3529_0001,
-        0xad09_0180,
-        0xac00_0001,
-    ]);
+    // A reserved instruction in its own handler never ends.
+    code.extend([0x3c08_a000, 0x3409_0005, 0xad09_0180, 0x0000_0005]);
     let rom = guest::rom(code);
     let start = Start::Resume(None);
     let boot = || opened(boot(&scratch.0, "stop.z64", rom.clone()));
@@ -4323,13 +4317,12 @@ fn a_stopped_game_or_an_unfinished_save_keeps_the_earlier_point() {
 
     let scratch = Scratch::new("left-off-stopped");
     let mut code = guest::vi_ntsc(0x2000);
-    // A misaligned store in its own handler never ends.
+    // A reserved instruction in its own handler never ends.
     code.extend([
         0x3c08_a000, // lui t0, RDRAM
-        0x3c09_ac00, // lui t1, sw zero, 1(zero)
-        0x3529_0001, // ori t1, t1, 1
+        0x3409_0005, // ori t1, zero, a reserved word
         0xad09_0180, // sw t1, 0x180(t0), the exception handler
-        0xac00_0001, // sw zero, 1(zero)
+        0x0000_0005, // the reserved word
     ]);
     let mut active = boot(&scratch.0, "stop.z64", guest::rom(code));
     active.keep_end();

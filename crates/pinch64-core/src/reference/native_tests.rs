@@ -1146,7 +1146,7 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.pc, LOOP_PC);
     assert_eq!(cpu.delay_slot, None);
-    assert_eq!(cpu.time.ticks(), start + 20);
+    assert_eq!(cpu.time.ticks(), start + 20 + 5 * 4); // four clocks per miss
     assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2430));
     assert_eq!(cpu.register(9), Some(0xffff_ffff_8000_2448));
     assert_eq!(machine.cpu_stall.unwrap().pending, 0);
@@ -1167,7 +1167,7 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
     assert_eq!(reference.run(budget(1)), hit);
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
-    assert_eq!(cpu.time.ticks(), start + 21);
+    assert_eq!(cpu.time.ticks(), start + 41);
     assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2430));
     assert_eq!(machine.cpu_stall.unwrap().pending, stall);
     assert_eq!(machine.observe_bytes(HIT, 16), Some(published.as_slice()));
@@ -1181,8 +1181,8 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
 
-    if stall != 0 {
-        let at = GuestTime::from_ticks(start + 21 + 7);
+    {
+        let at = GuestTime::from_ticks(start + 41 + 4);
         let pause = RunRequest {
             event_at: Some(at),
             ..budget(1)
@@ -1193,7 +1193,7 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
         };
         assert_eq!(machine.run_native(pause, &mut native), event);
         assert_eq!(reference.run(pause), event);
-        assert_eq!(machine.cpu_stall.unwrap().pending, 3);
+        assert_eq!(machine.cpu_stall.unwrap().pending, stall - 4);
         assert_eq!(machine.state_digest(), reference.state_digest());
         machine = copy(&machine);
     }
@@ -1209,7 +1209,7 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
     assert_eq!(machine.run_native(finish, &mut native), completed);
     assert_eq!(reference.run(finish), completed);
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.ticks(), start + 44 + u64::from(stall));
+    assert_eq!(cpu.time.ticks(), start + 44 + 10 * 4 + u64::from(stall));
     assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2448));
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(machine.cpu_stall.unwrap().pending, 0);
@@ -1225,7 +1225,7 @@ fn native_cache_miss_prefix_leaves_dirty_writeback_to_reference() {
 
 #[test]
 fn native_cache_miss_prefix_leaves_dirty_discard_to_reference() {
-    check_native_cache_dirty_boundary(0xbd11_0000, &CACHE_PROBE_ORIGINAL, 0);
+    check_native_cache_dirty_boundary(0xbd11_0000, &CACHE_PROBE_ORIGINAL, 6);
 }
 
 #[test]
@@ -1239,9 +1239,10 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
     };
 
     for (operation, published, stall) in [
-        (0xbcd1_0000, 0x1032_5476, 0),  // HitInvalidateD
+        (0xbcd1_0000, 0x1032_5476, 6),  // HitInvalidateD
         (0xbcd5_0000, 0x89ab_cdef, 10), // HitWritebackInvalidateD
     ] {
+        let discard_walk = operation == 0xbcd1_0000;
         let mut machine = boot_payload_at(
             &[
                 0x3c02_8000, // lui v0, 0x8000
@@ -1270,6 +1271,30 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         let mut native = NativeCpu::default();
         let start = machine.cpu.time.ticks();
 
+        // An event inside the walk stops it before the first iteration that
+        // cannot finish at least a clock before it, its CACHE stall included.
+        let clocks = 4 + if discard_walk { 6 } else { 4 };
+        for ticks in 1..=2 * clocks + 1 {
+            let request = RunRequest {
+                event_at: Some(GuestTime::from_ticks(start + ticks)),
+                ..budget(100)
+            };
+            let mut walked = copy(&machine);
+            walked.device_deadlines = walked.next_device_deadlines();
+            let mut expected = copy(&reference);
+            let retired = 4 * ((ticks - 1) / clocks);
+            assert_eq!(
+                walked.try_native_loop(&request, 0, edge, &mut native),
+                (retired > 0).then_some(retired),
+                "{operation:#x}, event after {ticks}"
+            );
+            if retired > 0 {
+                assert_eq!(expected.run(budget(retired)).retired, retired);
+            }
+            assert_eq!(walked.state_digest(), expected.state_digest());
+        }
+        let mut native = NativeCpu::default();
+
         // The first three generated iterations cover 0x2fd0 through 0x2ff0.
         assert_eq!(
             machine.try_native_loop(&budget(100), 0, edge, &mut native),
@@ -1278,7 +1303,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         assert_eq!(reference.run(budget(12)).retired, 12);
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.pc, LOOP_PC);
-        assert_eq!(cpu.time.ticks(), start + 12);
+        assert_eq!(cpu.time.ticks(), start + 12 + 3 * 4);
         assert_eq!(cpu.delay_slot, None);
         assert_eq!(cpu.register(2), Some(cached_address(0x3000).0));
         assert_eq!(cpu.register(6), cpu.register(2));
@@ -1297,7 +1322,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         // Permit only the two misses before the dirty hit for the
         // discard walk. Writeback must stop there even with room left.
         assert_eq!(machine.run(budget(4)), reference.run(budget(4)));
-        let limit = if stall == 0 { 8 } else { 100 };
+        let limit = if discard_walk { 8 } else { 100 };
         assert_eq!(
             machine.try_native_loop(&budget(limit), 0, edge, &mut native),
             Some(8)
@@ -1307,7 +1332,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         assert_eq!((stats.entries, stats.iterations, stats.retired), (2, 5, 20));
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.pc, LOOP_PC);
-        assert_eq!(cpu.time.ticks(), start + 24);
+        assert_eq!(cpu.time.ticks(), start + 24 + 6 * 4);
         assert_eq!(cpu.delay_slot, None);
         assert_eq!(cpu.register(2), Some(cached_address(HIT.0).0));
         assert_eq!(cpu.register(6), cpu.register(2));
@@ -1315,7 +1340,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         check_dirty_cache_bytes(&mut machine, HIT.0, &[0x89, 0xab, 0xcd, 0xef]);
         assert_eq!(machine.state_digest(), reference.state_digest());
 
-        if stall == 0 {
+        if discard_walk {
             // With budget left, fall through on the first dirty hit
             // or after both dirty lines and a final miss.
             for (end, retired) in [(0x3040, 4), (0x3060, 12)] {
@@ -1348,7 +1373,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         );
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.pc, edge.branch_pc);
-        assert_eq!(cpu.time.ticks(), start + 26);
+        assert_eq!(cpu.time.ticks(), start + 26 + 6 * 4);
         assert_eq!(cpu.register(2), Some(cached_address(0x3040).0));
         assert_eq!(cpu.register(6), Some(cached_address(HIT.0).0));
         assert_eq!(machine.cpu_stall.unwrap().pending, stall);
@@ -1381,7 +1406,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.pc, END);
         assert_eq!(cpu.delay_slot, None);
-        assert_eq!(cpu.time.ticks(), start + 28 + u64::from(stall));
+        assert_eq!(cpu.time.ticks(), start + 28 + 6 * 4 + u64::from(stall));
         assert_eq!(cpu.register(6), Some(cached_address(0x3040).0));
         assert_eq!(machine.state_digest(), reference.state_digest());
     }

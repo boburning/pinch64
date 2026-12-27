@@ -494,9 +494,10 @@ fn cache_accepts_only_the_reference_operations() {
             // integer_ir::supported_cache_op. A cold line contributes no
             // dirty writeback. Even operations with no line change retire.
             let stalls = match op {
-                0 | 5 => 5,
-                1 => 6,
-                4 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19 => 0,
+                1 | 0x11 | 0x15 | 0x19 => 4,
+                0 | 5 | 9 | 0x10 | 0x18 => 5,
+                4 | 8 | 0x0d => 6,
+                0x14 => 0,
                 _ => {
                     assert_eq!(b.pc, START + 4, "CACHE {op:#x}");
                     blocked(result, Exit::Step);
@@ -511,6 +512,52 @@ fn cache_accepts_only_the_reference_operations() {
             );
             assert_eq!((result.stalls, result.left), (stalls, -44 - stalls as i64));
             assert_eq!(b.pc, START + 8);
+        }
+    });
+}
+
+#[test]
+fn data_cache_operations_take_the_time_of_the_line_they_find() {
+    const CHANGED: u32 = 1 << 30;
+    // Line held at the operand's index, then the clocks and the line left by
+    // each operation on physical line 1. Create Dirty Exclusive records a
+    // changed line, where the core leaves a new line clean until a store.
+    let cases = [
+        (0, [(1, 4, 0), (0x0d, 6, 1 | CHANGED), (0x11, 4, 0)]),
+        (1, [(1, 6, 0), (0x0d, 6, 1 | CHANGED), (0x11, 6, 0)]),
+        (0x201, [(1, 6, 0), (0x0d, 6, 1 | CHANGED), (0x11, 4, 0x201)]),
+        (
+            1 | CHANGED,
+            [(1, 17, 0), (0x0d, 4, 1 | CHANGED), (0x11, 6, 0)],
+        ),
+        (
+            0x201 | CHANGED,
+            [
+                (1, 17, 0),
+                (0x0d, 10, 1 | CHANGED),
+                (0x11, 4, 0x201 | CHANGED),
+            ],
+        ),
+        (1, [(0x15, 6, 0), (0x19, 4, 1), (5, 5, 1)]),
+        (
+            1 | CHANGED,
+            [(0x15, 10, 0), (0x19, 17, 1), (5, 5, 1 | CHANGED)],
+        ),
+    ];
+    machine(&mut direct, &|_, _| true, |cpu, b| {
+        b.gpr[1] = START;
+        b.single = true;
+        for (held, operations) in cases {
+            for (op, stalls, left) in operations {
+                let cache = 0xbc20_0000 | op << 16; // CACHE op, 0(r1)
+                word(b, 4, cache);
+                b.pc = START + 4;
+                b.data[0] = held;
+                let result = cpu.run(b);
+                let found = (result.retired, result.stalls, b.data[0]);
+                assert_eq!(found, (1, stalls, left), "{op:#x} on {held:#x}");
+                assert!(crate::region::most(cache) >= stalls as usize);
+            }
         }
     });
 }
