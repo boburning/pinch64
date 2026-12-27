@@ -26,8 +26,9 @@
 //! ([`fill`]), other draws ([`raster`]) and texture and palette uploads take
 //! additional time. SyncFull raises MI.DP after its own time and a fixed
 //! drain (see [`texture`]). PIPE_BUSY and START_GCLK span from the
-//! start of a transfer, even an empty one, until SyncFull completes. TMEM_BUSY and DPC_TMEM follow a window around each
-//! modeled upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow
+//! start of a transfer, even an empty one, until SyncFull completes.
+//! TMEM_BUSY and DPC_TMEM follow a window around each modeled 16-bit
+//! upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow
 //! the command intake (see [`intake`]), and CMD_BUSY each write's commands
 //! from their first arrival until the last has issued (see [`command`]).
 //!

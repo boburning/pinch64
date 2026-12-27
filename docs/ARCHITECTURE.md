@@ -4229,9 +4229,8 @@ during unqualified fetch progress remain outside this model. See [RDP interface 
 **Texture uploads and completion.** On an 8-, 16- or 32-bit Set Texture Image,
 LoadBlock and LoadTile add guest CPU clocks after their own command time, and
 so does LoadTLUT on a 16-bit one. The CPU samples before retirement, the RSP at
-its shared tick. LoadBlock has one row
-of integral S coordinates. LoadTile uses the integral parts of the S and T
-endpoints. Each span is inclusive. Skip the timing estimate for reversed
+its shared tick. LoadBlock has one row of integral S coordinates. LoadTile uses
+the integral parts of the S and T endpoints. Each span is inclusive. Skip the timing estimate for reversed
 extents, transfers larger than TMEM after row padding and 4-bit images.
 Command framing, renderer work and memory effects still apply.
 
@@ -4271,23 +4270,31 @@ MI.DP over a matched no-load list.
   traffic and format-specific anomalies remain unqualified.
 - The same runs show that only bytes and rows count, not the texel size.
   RGBA32 and CI8 tiles (cases 398–401) fit the formula within 2%. With 512
-  loads each, [v34b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34b_ntsc_001.txt)
+  loads each, [v34b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34b_ntsc_001.txt),
+  [v34c](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34c_ntsc_001.txt)
   and [v34d](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34d_ntsc_001.txt)
   time 2 KiB as I8, CI8 and RGBA16 tiles, and as CI8, RGBA32 and RGBA16
   blocks, within 0.1% of each other. A load declared 4-bit stopped the
   console there, though Accu64 #1410 completes 4×4 ones, so it takes only
   its issue time.
+- While the picture is scanned out, cases 398–400 take 7–11 ticks more per
+  load and case 401 (512 doublewords) 43. The model adds nothing to 8- and
+  32-bit loads. The same table shows less for repeated 16-bit loads than the
+  scanout cost below: 11 and 50 ticks per LoadBlock of 256 and 512
+  doublewords, 23 and 50 per LoadTile, where the model adds 175 and 399.
 
 A LoadTLUT of `n` entries in one row takes `77 + 13*n/8` ticks, rounded up.
 Cases 402 and 403 (16 and 256 entries) and v34d give the slope. [Accu64 #1119
 and #1120](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/rdp-texture.md#forward-and-reversed-s-multi-row-loadtlut)
 raise raw MI.DP 158–184 Count after END for a list with one 33-entry load,
 which leaves 51–103 ticks for the fixed part. Its midpoint also reproduces the
-whole lists of cases 402 and 403. In v34d each load, with a LoadSync before it
-and a PipeSync after it, takes about 44 ticks more than the model. Visible
-scanout does not lengthen these loads. Several rows stop the console and
-reversed S loads nothing (#1119, #1120); both keep their issue time, as do
-images of other sizes and more than 256 entries.
+whole lists of cases 402 and 403, so it may hold part of the unmodeled
+LoadSync time. In v34d each load, with a LoadSync before it and a PipeSync
+after it, takes about 44 ticks more than the model. Visible scanout does not
+lengthen cases 402 and 403. A load of 45 rows stopped the console, and with S
+reversed it loaded nothing but took roughly 600 ticks (#1119, #1120). Both
+kinds keep their issue time, as do images of other sizes and more than 256
+entries.
 
 The command time and drain come from [Accu64
 8dd51ed](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
@@ -4304,7 +4311,7 @@ brackets allow 3.71–4.08 ticks per command, so four is the only whole value.
 Pinch64 uses a 58-Count drain. In LBI1 the no-upload LBC1 and LBL1 masks
 refill past 240 bytes at 58–98 Count, as 30 commands at four ticks would;
 LBC1's upload-minus-mask brackets check the upload estimate only. While
-the VI scans a picture line at the write, a texture upload takes 7/8 tick
+the VI scans a picture line at the write, a 16-bit upload takes 7/8 tick
 more for each doubleword past the first 56. Accu64's visible-minus-closed
 DPC_TMEM contrasts for lone loads bound this: LBL1 +190–202 RCP clocks for
 3,200 bytes and +106–118 for 2,048, inside LBC1's +178–206 and +92–138,
@@ -4319,13 +4326,13 @@ MTE1's lists of 16 2 KiB loads where the model adds 1,867; no per-upload cost
 fits both. MTV2 adds 546–1,316 more when the scan plane shares the
 texture's 1 MiB group, which the model ignores. Each upload takes the line
 state at the write and is not split when it starts later or crosses into
-or out of the picture. Other VI widths and formats, interlace, PAL, LoadTile
-and most IA16 loads take the same cost without evidence. Not modeled: the
+or out of the picture. Other VI widths and formats, interlace, PAL and most
+IA16 loads take the same cost without evidence. Not modeled: the
 further delay SFR1 shows after LoadSync; TMS1's 512-byte arm,
 6–28 Count later than the model; and the much larger shortfall
 of #1408's lists of 16 LoadSyncs.
 
-TMEM_BUSY is set from 150 ticks after a modeled upload's service
+TMEM_BUSY is set from 150 ticks after a modeled 16-bit upload's service
 begins until 89 ticks after it ends. TMS1 (LoadSync, LoadBlock, FullSync)
 raises it 77–109 Count after END and clears it 95–133 Count (128 bytes)
 and 208–241 Count (512 bytes) after END; a NoOp leaves it clear and
@@ -4345,8 +4352,10 @@ for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls
 at +1,041. Accu64 #1405's lone 512-byte load reads the bit clear
 (`0A0`) before the +96 arm's append. Pinch64 sets it at +122.5 Count.
-The exact read time is unqualified. The model also omits other
-upload types.
+The exact read time is unqualified. Loads from 8- and 32-bit images and
+palettes set no TMEM_BUSY. In N64Research's cases 390–403 the console counts
+16 RCP clocks for 16 palette entries, 268 for 256, and only 128 for a CI8 32×32
+tile that takes about 900.
 
 **FREEZE hold.** Accu64 TFR1 (VI stopped, SP halted, a primed 512-byte
 RGBA16 LoadBlock or a NoOp between LoadSync and FullSync, FREEZE at +48
