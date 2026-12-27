@@ -10,7 +10,7 @@ use x11rb::connection::RequestConnection;
 use x11rb::protocol::dpms::{self, ConnectionExt as _, DPMSMode};
 use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, ScreenSaver};
-use x11rb::rust_connection::RustConnection;
+use x11rb::xcb_ffi::XCBConnection;
 use zbus::{Connection, Proxy, connection::Builder};
 
 /// Ask the desktop through its session bus. Without a desktop, a plain X
@@ -18,7 +18,7 @@ use zbus::{Connection, Proxy, connection::Builder};
 /// request when the player's connection to them closes.
 pub struct Request {
     end: Rc<End>,
-    _server: Option<RustConnection>,
+    _server: Option<XCBConnection>,
 }
 
 impl Request {
@@ -111,14 +111,14 @@ async fn hold(bus: &Connection, end: &End) -> zbus::Result<()> {
 }
 
 /// Under Wayland the X server only shows other programs' windows.
-fn server() -> Option<RustConnection> {
+fn server() -> Option<XCBConnection> {
     if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
         .iter()
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
     {
         return None;
     }
-    Some(x11rb::connect(None).ok()?.0)
+    Some(crate::x11::connect().ok()?.0)
 }
 
 /// End the X server's own screen saver and turn the screen back on.
@@ -140,7 +140,7 @@ fn light() -> Option<()> {
     Some(())
 }
 
-fn suspend() -> Option<RustConnection> {
+fn suspend() -> Option<XCBConnection> {
     let server = server()?;
     server
         .screensaver_query_version(1, 1)
@@ -162,6 +162,32 @@ mod tests {
     use zbus::{Guid, interface};
 
     use super::*;
+
+    // Force a blank on a private server only. No sleep or desktop service.
+    #[test]
+    #[ignore = "set PINCH64_TEST_XVFB=1 on a private Xvfb display without Wayland"]
+    fn wakes_the_x_screen_and_can_hold_it_during_play() -> Result<(), Box<dyn std::error::Error>> {
+        use x11rb::{connection::Connection, protocol::screensaver::State};
+
+        assert_eq!(
+            std::env::var("PINCH64_TEST_XVFB").as_deref(),
+            Ok("1"),
+            "only blank a private Xvfb display"
+        );
+        let (observer, screen) = crate::x11::connect()?;
+        let root = observer.setup().roots[screen].root;
+        observer.force_screen_saver(ScreenSaver::ACTIVE)?.check()?;
+        let state = || observer.screensaver_query_info(root)?.reply();
+        assert_eq!(state()?.state, u8::from(State::ON));
+        light().expect("wake the X screen");
+        assert_eq!(state()?.state, u8::from(State::OFF));
+        let hold = suspend().expect("suspend the X screen saver");
+        assert_ne!(
+            observer.setup().resource_id_base,
+            hold.setup().resource_id_base
+        );
+        Ok(())
+    }
 
     const COOKIE: u32 = 0x1234_5678;
 

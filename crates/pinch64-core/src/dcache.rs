@@ -37,6 +37,19 @@ impl DataLine {
             return Some(false);
         }
         let backing = backing_address(index, self.tag);
+        if let Some(mi) = ram.repeat.as_mut().filter(|mi| mi.repeating()) {
+            // The last doubleword is the one that repeats.
+            let pattern = self.data[8..].try_into().expect("half of a line");
+            return mi
+                .write_repeat(
+                    backing,
+                    pattern,
+                    ram.data,
+                    ram.hidden.as_deref_mut(),
+                    layout,
+                )
+                .then_some(false);
+        }
         if let Some(range) = layout.range(backing, LINE_BYTES) {
             ram.data[range.clone()].copy_from_slice(&self.data);
             crate::hidden_rdram::transfer(ram.hidden.as_deref_mut(), ram.data, range);
@@ -293,45 +306,55 @@ impl DataCache {
         })
     }
 
+    /// Return stall clocks and whether a write went unanswered. The clocks
+    /// for another line's victim are inferred.
     pub(crate) fn create_dirty_exclusive(
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
         ram: &mut Rdram<'_>,
         layout: RdramMap,
-    ) -> Option<bool> {
+    ) -> Option<(u32, bool)> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
-        let mut unanswered = false;
-        if !line.matches(physical) {
-            unanswered = line.write_back(index, ram, layout)?;
-            line.valid = true;
-            line.dirty = false;
-            line.tag = physical.0 >> 12;
+        if line.matches(physical) {
+            let stall = if line.dirty {
+                crate::cpu_stall::DATA_LINE_KEPT_DIRTY
+            } else {
+                crate::cpu_stall::DATA_LINE_PRESENT
+            };
+            return Some((stall, false));
         }
-        Some(unanswered)
+        let stall = crate::cpu_stall::data_write_back_invalidate(line.valid && line.dirty);
+        let unanswered = line.write_back(index, ram, layout)?;
+        line.valid = true;
+        line.dirty = false;
+        line.tag = physical.0 >> 12;
+        Some((stall, unanswered))
     }
 
+    /// Return stall clocks and whether a write went unanswered.
     pub(crate) fn index_write_back_invalidate(
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
         ram: &mut Rdram<'_>,
         layout: RdramMap,
-    ) -> Option<bool> {
+    ) -> Option<(u32, bool)> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
-        let mut unanswered = false;
-        if line.valid {
-            unanswered = line.write_back(index, ram, layout)?;
-            line.invalidate();
-            line.tag = physical.0 >> 12;
+        if !line.valid {
+            return Some((crate::cpu_stall::DATA_LINE_ABSENT, false));
         }
-        Some(unanswered)
+        let stall = crate::cpu_stall::data_write_back_invalidate(line.dirty);
+        let unanswered = line.write_back(index, ram, layout)?;
+        line.invalidate();
+        line.tag = physical.0 >> 12;
+        Some((stall, unanswered))
     }
 
     /// Return stall clocks and whether a write went unanswered. A miss
-    /// leaves the line alone and owes no stall in the current model.
+    /// leaves the line alone.
     pub(crate) fn hit_operation(
         &mut self,
         address: VirtualAddress,
@@ -344,15 +367,15 @@ impl DataCache {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if !line.matches(physical) {
-            return Some((0, false));
+            return Some((crate::cpu_stall::DATA_LINE_ABSENT, false));
         }
         let unanswered = write_back && line.write_back(index, ram, layout)?;
         let stall = if write_back && invalidate {
             crate::cpu_stall::data_write_back_invalidate(line.dirty)
-        } else if write_back && line.dirty {
-            crate::cpu_stall::DATA_LINE_WRITE_BACK
+        } else if write_back {
+            crate::cpu_stall::data_write_back(line.dirty)
         } else {
-            0
+            crate::cpu_stall::DATA_LINE_PRESENT
         };
         if invalidate {
             line.invalidate();
@@ -401,6 +424,7 @@ mod tests {
         let mut ram = Rdram {
             data: &mut data,
             hidden: None,
+            repeat: None,
         };
         let layout = RdramMap::Chips {
             selected: [Some(1), Some(0), None, None],
@@ -440,6 +464,7 @@ mod tests {
         let mut ram = Rdram {
             data: &mut data,
             hidden: None,
+            repeat: None,
         };
         let result = cache
             .line(
@@ -465,7 +490,7 @@ mod tests {
         assert_eq!(cache.read_indexed_tag(address), 0xc0);
         assert_eq!(
             cache.index_write_back_invalidate(address, physical, &mut ram, layout(true)),
-            Some(true)
+            Some((10, true))
         );
         assert_eq!(cache.read_indexed_tag(address), 0);
         assert_eq!(data, [0; LINE_BYTES]);

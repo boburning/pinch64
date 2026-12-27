@@ -109,6 +109,30 @@ fn identical_names_never_choose_a_device_or_consume_a_reservation() {
 }
 
 #[test]
+fn home_offers_to_move_a_connected_gamepad() {
+    let devices = std::array::from_fn(|i| GamepadDevice {
+        connected: i == 1,
+        empty: i == 3,
+        ..GamepadDevice::default()
+    });
+    assert_eq!(
+        home_rows(&devices, None),
+        [(Action::Edit, 0), (Action::Edit, 1), (Action::Select, 1)]
+    );
+    // Game setup empties controller 4.
+    assert_eq!(
+        home_rows(&devices, Some(1)),
+        [
+            (Action::Edit, 0),
+            (Action::Move, 0),
+            (Action::Edit, 1),
+            (Action::Deselect, 1),
+            (Action::Move, 2),
+        ]
+    );
+}
+
+#[test]
 fn stick_cycles_preserve_the_other_limit_and_report_only_confirmed_saves() {
     let mut pair = [12, 127];
     for expected in [[24, 127], [0, 127], [12, 127]] {
@@ -147,7 +171,7 @@ fn command(ui: &GamepadView, action: Action, index: i32) -> GamepadCommand {
 }
 
 #[test]
-fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
+fn home_edits_the_live_disconnect_preference_and_rejects_replay() {
     let profile = std::env::temp_dir().join(format!("pinch64-pad-home-{}", std::process::id()));
     assert!(!profile.exists());
     let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
@@ -157,8 +181,21 @@ fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
     assert!(editor.open(&view));
     let ui = editor.observe(&mut player, &view, true).unwrap();
     assert_eq!(ui.page, Page::Home);
-    assert_eq!(ui.commands.row_count(), 1);
+    assert_eq!(ui.commands.row_count(), 2);
     assert!(!ui.pause_on_disconnect);
+    assert_eq!(ui.devices.row_count(), PORTS);
+    // A tilted stick shows its controller. A hotplug forgets it, because the
+    // port can have another gamepad now, and redraws the page.
+    view.moving_gamepad_sticks = 0b0010;
+    let tilted = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((tilted.moved_count, &*tilted.moved_ports), (1, "2"));
+    view.moving_gamepad_sticks = 0;
+    view.gamepad_revision += 1;
+    let ui = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((ui.page, ui.moved_count), (Page::Home, 0));
+    assert_ne!(ui.key, tilted.key);
+    view = player.observe(false);
+    let ui = editor.observe(&mut player, &view, true).unwrap();
     let toggle = command(&ui, Action::TogglePause, 0);
     editor.request(&mut player, &view, &profile, toggle.clone());
     view = player.observe(false);
@@ -179,6 +216,223 @@ fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
         editor.observe(&mut player, &view, true).unwrap().status,
         Status::Unavailable
     );
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
+fn an_unusable_controller_is_named_without_disturbing_other_pages() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-unknown-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let names = |view: &GamepadView| view.unknown.iter().collect::<Vec<_>>();
+    for phase in [Phase::Home, Phase::Paused] {
+        let mut editor = Editor::new(&settings);
+        let mut view = player.observe(false);
+        view.phase = phase;
+        assert!(editor.open(&view));
+        let first = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(names(&first), Vec::<SharedString>::new());
+        view.unknown_controllers = ["Plain adapter".to_owned(), String::new()].into();
+        let named = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(names(&named), ["Plain adapter", ""]);
+        assert_eq!((named.page, named.status), (first.page, Status::Idle));
+        assert!(editor.observe(&mut player, &view, true).is_none());
+        if phase == Phase::Paused {
+            // Controls stay open as they are, and the list is right on return.
+            let edit = command(&named, Action::Edit, 2);
+            editor.request(&mut player, &view, &profile, edit);
+            let controls = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!(controls.page, Page::Controls);
+            view.unknown_controllers = Default::default();
+            assert!(editor.observe(&mut player, &view, true).is_none());
+            let back = GamepadCommand {
+                action: Action::Back,
+                index: 0,
+                key: controls.key.clone(),
+            };
+            editor.request(&mut player, &view, &profile, back);
+            let seats = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!(seats.page, Page::Assignments);
+            assert_eq!(names(&seats), Vec::<SharedString>::new());
+        }
+    }
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+/// Another save that nobody collects, so the service refuses the next one.
+fn occupy(player: &mut Player, profile: &Path) {
+    assert!(player.change_speed(profile, player.speed()));
+}
+
+#[test]
+fn home_edits_the_buttons_for_every_game() {
+    let profile =
+        std::env::temp_dir().join(format!("pinch64-pad-home-edit-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    let mut editor = Editor::new(&settings);
+    let mut view = player.observe(false);
+    assert!(editor.open(&view));
+    let home = editor.observe(&mut player, &view, true).unwrap();
+    assert!(home.home);
+    // Without a gamepad, only controller 1 has something to edit.
+    let edits = home
+        .commands
+        .iter()
+        .filter(|cmd| cmd.action == Action::Edit);
+    assert_eq!(edits.map(|cmd| cmd.index).collect::<Vec<_>>(), [0]);
+    let edit = command(&home, Action::Edit, 0);
+    editor.request(&mut player, &view, &profile, edit);
+    let first = editor.observe(&mut player, &view, true).unwrap();
+    let focused = first.commands.row_data(first.focus_row as usize).unwrap();
+    assert_eq!(
+        (first.page, focused.action),
+        (Page::Controls, Action::DeadZone)
+    );
+    editor.port = 1;
+    editor.view.page = Page::Controls;
+    editor.dirty = true;
+    let controls = editor.observe(&mut player, &view, true).unwrap();
+    let offers = |page: &GamepadView, action| page.commands.iter().any(|cmd| cmd.action == action);
+    for action in [
+        Action::Choose,
+        Action::DeadZone,
+        Action::OpenToggles,
+        Action::AskReset,
+    ] {
+        assert!(offers(&controls, action));
+    }
+    // Choices for one game, or that end with it, need a game.
+    for action in [
+        Action::ButtonScope,
+        Action::CaptureCenter,
+        Action::BeginTravel,
+    ] {
+        assert!(!offers(&controls, action));
+    }
+    let choose = command(&controls, Action::Choose, 0);
+    editor.request(&mut player, &view, &profile, choose);
+    let sources = editor.observe(&mut player, &view, true).unwrap();
+    let bind = command(&sources, Action::Bind, 1);
+    editor.request(&mut player, &view, &profile, bind);
+    assert_eq!(editor.view.status, Status::Saving);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while view.edit_result.is_none() {
+        assert!(std::time::Instant::now() < end);
+        view = player.observe(false);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let bound = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((bound.page, bound.status), (Page::Controls, Status::Bound));
+    assert_eq!(player.pad_source(1, 0), Some(1));
+
+    // Unplugging a gamepad leads back to Home's list.
+    view.edit_result = None;
+    view.gamepad_revision += 1;
+    let list = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((list.page, list.status), (Page::Home, Status::Changed));
+    // So does one that goes while another is chosen, and a move's result
+    // doesn't outlast the next change.
+    for (selected, before, after) in [
+        (Some(0), Status::Idle, Status::Changed),
+        (None, Status::Moved, Status::Idle),
+        (None, Status::SetUp, Status::SetUp),
+    ] {
+        editor.selected = selected;
+        editor.view.status = before;
+        view.gamepad_revision += 1;
+        let list = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!((list.status, list.selected), (after, -1));
+    }
+    // A save that ends after that says nothing, but a setup's result shows.
+    for (saved, status) in [
+        (Status::Bound, Status::Changed),
+        (Status::SetUp, Status::SetUp),
+    ] {
+        editor.view.status = Status::Changed;
+        editor.saving = Some(saved);
+        view.edit_result = Some(EditResult::Saved);
+        let list = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(
+            (list.page, list.status, list.showing),
+            (Page::Home, status, true)
+        );
+    }
+    view.edit_result = None;
+    editor.view.page = Page::Controls;
+    editor.back(&mut player);
+    assert_eq!(editor.view.page, Page::Home);
+    player.finish().unwrap();
+    let (player, _) = Player::connect(&profile, || {}).unwrap();
+    assert_eq!(player.pad_source(1, 0), Some(1), "kept for the next start");
+    player.finish().unwrap();
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn an_unusable_controller_can_be_set_up_on_home_only() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-set-up-{}", std::process::id()));
+    assert!(!profile.exists());
+    let (mut player, mut settings) = Player::connect(&profile, || {}).unwrap();
+    let rows = |view: &GamepadView| {
+        view.commands
+            .iter()
+            .filter(|command| command.action == Action::SetUp)
+            .map(|command| command.index)
+            .collect::<Vec<_>>()
+    };
+    let mut view = player.observe(false);
+    view.unknown_controllers = ["Plain adapter".to_owned(), String::new()].into();
+    for (phase, usable, expected) in [
+        (Phase::Home, true, vec![0, 1]),
+        (Phase::Home, false, vec![]),
+        (Phase::Paused, true, vec![]),
+    ] {
+        view.phase = phase;
+        settings.layouts = usable;
+        let mut editor = Editor::new(&settings);
+        assert!(editor.open(&view));
+        let mut page = editor.observe(&mut player, &view, true).unwrap();
+        if rows(&page).is_empty() {
+            // The names can come with the first refresh.
+            page = editor.observe(&mut player, &view, true).unwrap_or(page);
+        }
+        assert_eq!(rows(&page), expected);
+        assert_eq!(page.layout_warning, !usable);
+        if !expected.is_empty() {
+            // The controller went before the choice. A setup can last, so it
+            // also ends the choice of a gamepad to move.
+            editor.selected = Some(0);
+            let set_up = command(&page, Action::SetUp, 1);
+            editor.request(&mut player, &view, &profile, set_up);
+            let page = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!((page.page, page.status), (Page::Home, Status::SetupLost));
+            assert_eq!(page.selected, -1);
+
+            // The steps of one setup share a key, so the focus stays.
+            let now = Observed::read(&view).unwrap();
+            let mut keys = Vec::new();
+            for control in [Control::A, Control::B] {
+                editor.setup = Some(SetupStep {
+                    name: String::new(),
+                    control: Some(control),
+                    held: false,
+                    heard: Heard::Released,
+                });
+                editor.project(&player, now);
+                keys.push(editor.view.key.clone());
+            }
+            assert_ne!(keys[0], page.key);
+            assert_eq!(keys[0], keys[1]);
+
+            // It goes during the setup.
+            editor.view.page = Page::Setup;
+            let page = editor.observe(&mut player, &view, true).unwrap();
+            assert_eq!((page.page, page.status), (Page::Home, Status::SetupLost));
+        }
+    }
     player.finish().unwrap();
     assert!(!profile.exists());
 }
@@ -260,6 +514,7 @@ fn paused_menu_uses_the_reviewed_port_and_rejects_stale_actions() {
             ..bind.clone()
         }
     ));
+    occupy(&mut player, &profile);
     editor.request(&mut player, &view, &profile, bind);
     let refused = editor.observe(&mut player, &view, true).unwrap();
     assert_eq!(refused.status, Status::Unavailable);
@@ -289,7 +544,7 @@ fn paused_menu_uses_the_reviewed_port_and_rejects_stale_actions() {
     view.phase = Phase::Playing;
     assert!(!editor.open(&view));
     player.finish().unwrap();
-    assert!(!profile.exists());
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]
@@ -363,10 +618,10 @@ fn controller_1_lists_its_back_shortcuts() {
         &view,
         command(&seats, Action::Edit, 0),
     );
-    // The eight shortcuts follow the game controls, with their sources.
-    assert_eq!(controls.sources.row_count(), 22);
+    // The nine shortcuts follow the game controls, with their sources.
+    assert_eq!(controls.sources.row_count(), 23);
     assert_eq!(
-        (14..22)
+        (14..23)
             .map(|row| controls.sources.row_data(row).unwrap())
             .collect::<Vec<_>>(),
         Shortcut::DEFAULTS.map(i32::from)
@@ -395,18 +650,17 @@ fn controller_1_lists_its_back_shortcuts() {
     assert_eq!(source.used_by.row_data(16), Some(14));
     assert_eq!(source.used_by.row_data(15), Some(18));
     assert_eq!(source.used_by.row_data(0), Some(-1));
-    // The live service is at Home, so the change is refused and nothing
-    // changes.
-    let refused = press(
+    // The service saves the change.
+    let saving = press(
         &mut editor,
         &mut player,
         &view,
         command(&source, Action::Bind, 15),
     );
-    assert_eq!(refused.status, Status::Unavailable);
-    assert_eq!(player.speed().shortcuts, Shortcut::DEFAULTS);
+    assert_eq!(saving.status, Status::Saving);
     // A completed save returns to the shortcut's row. It says nothing about
-    // gamepads.bin, so its warning stays.
+    // gamepads.bin, so its warning stays. The test's own view follows it,
+    // because the live one is at Home.
     editor.dirty = true;
     editor.submitted(true, Status::ShortcutSaved);
     view.revision.request += 1;
@@ -458,7 +712,8 @@ fn controller_1_lists_its_back_shortcuts() {
     assert!(controls.speed_warning);
     assert_eq!(controls.sources.row_count(), 14);
     player.finish().unwrap();
-    assert!(!profile.exists());
+    assert!(profile.join("speed.bin").exists());
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]
@@ -479,7 +734,8 @@ fn a_game_can_have_its_own_buttons() {
         command(&seats, Action::Edit, 2),
     );
     let controls = editor.observe(&mut player, &view, true).unwrap();
-    assert!(!controls.own_buttons && !controls.own_buttons_unreadable);
+    assert!(!controls.own_buttons);
+    assert_eq!(controls.buttons_problem, ButtonsProblem::None);
     // The row stands before the first button.
     let rows = controls.commands.iter().collect::<Vec<_>>();
     let scope = rows
@@ -508,10 +764,15 @@ fn a_game_can_have_its_own_buttons() {
         editor.submitted(true, saved);
         view.revision.request += 1;
         view.own_buttons = Some(own);
+        view.own_buttons_kept = !own;
         view.edit_result = Some(EditResult::Saved);
         let done = editor.observe(&mut player, &view, true).unwrap();
         assert_eq!((done.page, done.status), (page, saved));
         assert_eq!(done.own_buttons, own);
+        // The row after the scope deletes its own, in use or kept.
+        let rows = done.commands.iter().map(|cmd| cmd.action);
+        let mut rows = rows.skip_while(|&action| action != Action::ButtonScope);
+        assert_eq!(rows.nth(1), Some(Action::AskDelete));
         assert!(done.pad_warning, "{saved:?}");
         let row = done.commands.row_data(done.focus_row as usize).unwrap();
         let expected = if saved == Status::Bound {
@@ -522,17 +783,133 @@ fn a_game_can_have_its_own_buttons() {
         assert_eq!(row.action, expected);
     }
 
-    // With its file unreadable the game can't have its own.
+    // While its own can't be used, no button changes, not even for every
+    // game. The rest of the page still works.
     view.edit_result = None;
     view.own_buttons = None;
-    let without = editor.observe(&mut player, &view, true).unwrap();
-    assert!(without.own_buttons_unreadable && !without.own_buttons);
-    assert!(
-        without
-            .commands
-            .iter()
-            .all(|cmd| cmd.action != Action::ButtonScope)
+    view.own_buttons_kept = false;
+    for (problem, shown, repairs) in [
+        (Unusable::Unread, ButtonsProblem::Unreadable, false),
+        (Unusable::Newer, ButtonsProblem::Newer, true),
+        (Unusable::Damaged, ButtonsProblem::Damaged, true),
+    ] {
+        view.buttons_problem = Some(problem);
+        let without = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(
+            (without.own_buttons, without.buttons_problem),
+            (false, shown)
+        );
+        let offered = |action| without.commands.iter().any(|cmd| cmd.action == action);
+        for gone in [
+            Action::ButtonScope,
+            Action::Choose,
+            Action::AskReset,
+            Action::AskDelete,
+        ] {
+            assert!(!offered(gone), "{gone:?}");
+        }
+        assert!(offered(Action::DeadZone) && offered(Action::OpenToggles));
+        assert_eq!(offered(Action::AskRepair), repairs);
+    }
+
+    // The question starts on Cancel, which returns to the row.
+    let mut press = |editor: &mut Editor, view: &Observation, action, index| {
+        let shown = editor.view.clone();
+        editor.request(&mut player, view, &profile, command(&shown, action, index));
+        editor.observe(&mut player, view, true).unwrap()
+    };
+    let asked = press(&mut editor, &view, Action::AskRepair, 2);
+    assert_eq!((asked.page, asked.focus_row), (Page::Repair, -1));
+    let back = GamepadCommand {
+        action: Action::Back,
+        index: 0,
+        key: asked.key.clone(),
+    };
+    editor.request(&mut player, &view, &profile, back);
+    let canceled = editor.observe(&mut player, &view, true).unwrap();
+    let row = canceled
+        .commands
+        .row_data(canceled.focus_row as usize)
+        .unwrap();
+    assert_eq!(
+        (canceled.page, row.action),
+        (Page::Controls, Action::AskRepair)
     );
+
+    // A failed one stays with the question. A repaired game has its row for
+    // the scope again, even if storage couldn't confirm the change.
+    for (result, status) in [
+        (EditResult::Failed, Status::NotRepaired),
+        (EditResult::Unsynced, Status::Unconfirmed),
+        (EditResult::Saved, Status::Repaired),
+    ] {
+        view.edit_result = None;
+        view.own_buttons = None;
+        view.buttons_problem = Some(Unusable::Damaged);
+        editor.view.page = Page::Repair;
+        editor.dirty = true;
+        editor.observe(&mut player, &view, true).unwrap();
+        editor.submitted(true, Status::Repaired);
+        view.revision.request += 1;
+        view.edit_result = Some(result);
+        let failed = result == EditResult::Failed;
+        if !failed {
+            view.own_buttons = Some(false);
+            view.buttons_problem = None;
+        }
+        let done = editor.observe(&mut player, &view, true).unwrap();
+        let page = if failed { Page::Repair } else { Page::Controls };
+        assert_eq!((done.page, done.status), (page, status));
+        if !failed {
+            let row = done.commands.row_data(done.focus_row as usize).unwrap();
+            assert_eq!(row.action, Action::ButtonScope);
+        }
+        assert!(done.pad_warning, "{result:?}");
+    }
+
+    // The deletion asks the same way. Its row goes once there is nothing to
+    // delete.
+    for (result, status) in [
+        (EditResult::Failed, Status::Unchanged),
+        (EditResult::Unsynced, Status::Unconfirmed),
+        (EditResult::Saved, Status::DeletedOwn),
+    ] {
+        view.edit_result = None;
+        view.own_buttons = Some(false);
+        view.own_buttons_kept = true;
+        editor.view.page = Page::Controls;
+        editor.dirty = true;
+        editor.observe(&mut player, &view, true).unwrap();
+        let mut press = |editor: &mut Editor, action, index| {
+            let shown = editor.view.clone();
+            let cmd = GamepadCommand {
+                action,
+                index,
+                key: shown.key.clone(),
+            };
+            editor.request(&mut player, &view, &profile, cmd);
+            editor.observe(&mut player, &view, true).unwrap()
+        };
+        let asked = press(&mut editor, Action::AskDelete, 2);
+        assert_eq!((asked.page, asked.focus_row), (Page::DeleteOwn, -1));
+        let canceled = press(&mut editor, Action::Back, 0);
+        let row = canceled.commands.row_data(canceled.focus_row as usize);
+        assert_eq!(row.unwrap().action, Action::AskDelete);
+        press(&mut editor, Action::AskDelete, 2);
+        editor.submitted(true, Status::DeletedOwn);
+        view.revision.request += 1;
+        view.edit_result = Some(result);
+        view.own_buttons_kept = result == EditResult::Failed;
+        let done = editor.observe(&mut player, &view, true).unwrap();
+        if view.own_buttons_kept {
+            assert_eq!((done.page, done.status), (Page::DeleteOwn, status));
+            continue;
+        }
+        assert_eq!((done.page, done.status), (Page::Controls, status));
+        let row = done.commands.row_data(done.focus_row as usize).unwrap();
+        assert_eq!(row.action, Action::ButtonScope);
+        assert!(done.commands.iter().all(|c| c.action != Action::AskDelete));
+    }
     player.finish().unwrap();
     assert!(!profile.exists());
 }
@@ -591,8 +968,8 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
     assert_eq!(page.press_modes.iter().collect::<Vec<_>>(), modes);
     let focused = page.commands.row_data(page.focus_row as usize).unwrap();
     assert_eq!((focused.action, focused.index), (Action::Toggle, 0));
-    // The live service is at Home, so the change is refused and focus
-    // stays on the row.
+    // The busy service refuses the change, and focus stays on the row.
+    occupy(&mut player, &profile);
     let refused = press(
         &mut editor,
         &mut player,
@@ -667,6 +1044,49 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
     );
     player.finish().unwrap();
     std::fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn a_move_stays_on_screen_while_its_order_is_saved() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-moved-{}", std::process::id()));
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    for (result, expected) in [
+        (EditResult::Saved, Status::Swapped),
+        (EditResult::Unsynced, Status::Unconfirmed),
+        (EditResult::Failed, Status::OrderUnsaved),
+    ] {
+        let mut view = player.observe(false);
+        let mut editor = Editor::new(&settings);
+        editor.view.pad_warning = true;
+        editor.view.order_warning = true;
+        assert!(editor.open(&view));
+        editor.observe(&mut player, &view, true).unwrap();
+        // What an accepted swap leaves behind.
+        editor.view.status = Status::Swapped;
+        editor.saving = Some(Status::Swapped);
+        editor.dirty = true;
+        view.gamepad_revision += 1;
+        view.revision.request += 1;
+        view.pending = Pending::SavingSettings;
+        let page = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(page.status, Status::Swapped);
+        view.pending = Pending::None;
+        view.edit_result = Some(result);
+        let page = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!((page.page, page.status), (Page::Home, expected));
+        assert!(page.pad_warning, "that is about another file");
+        assert_eq!(page.order_warning, result == EditResult::Failed);
+        view.edit_result = None;
+        view.gamepad_revision += 1;
+        let page = editor.observe(&mut player, &view, true).unwrap();
+        let after = if result == EditResult::Saved {
+            Status::Idle
+        } else {
+            expected
+        };
+        assert_eq!(page.status, after);
+    }
+    player.finish().unwrap();
 }
 
 #[test]

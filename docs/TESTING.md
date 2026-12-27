@@ -4576,7 +4576,7 @@ target/release/pinch64 cartridge run \
 - the Vulkan device and both RDRAM modes named in the rendered logs
 - every nemu64-test entry equal to `baseline.json`, with no skips
 - nonzero `native_retired` in the native CPU walk
-- the RSP block run exits 0, its output says `Failed 0 of 4637 tests`, and its
+- the RSP block run exits 0, its output says `Failed 0 of 4742 tests`, and its
   `rsp_blocks` has nonzero `compiled` and `segment_calls`
 
 Anything missing leaves its row open.
@@ -4984,6 +4984,12 @@ both hold off a restart. Check a change just before the quiet period
 ends, immediate restart with the finished note, and a deletion left
 alone for the whole period. The [Free64Doom route](HARDWARE_RESEARCH.md#free64doom-v023)
 also exercises the actual guest write sequence.
+
+For room history, save once, then pause during several parts of the next
+save. Reopen the room and compare both the last confirmed bytes in the file
+and the earlier recovery copy. Check 599 and 600 unchanged requests, late
+confirmation across a restart, a change that reverts before publication
+and a failed write. Pauses themselves must add no requests.
 
 The [Slint player's room tests](../crates/pinch64-slint/src/app/room.rs)
 drive the panel and the menu over a room with observations made for the
@@ -5482,8 +5488,8 @@ the toolkit migration decision is already approved.
 
 Keep most policy/state verification in Rust and UI checks focused on actual
 interaction risk. Most Slint semantic tests use fixed metrics without rendering.
-The contrast test takes headless software snapshots, checks the focus ring
-and samples text and background pixels without storing images.
+The contrast tests take headless software snapshots, check focus and
+press feedback and sample text and background pixels.
 The pseudolocale test renders the default and compact layouts in software.
 It checks action bounds and reading order, long labels, doubled text size,
 ZIP picker layout, untranslated data and both forms of the controller
@@ -5508,6 +5514,24 @@ release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
 ### Inspect the Slint player
+
+For before and after views of Home and first folder setup, use the existing
+software tests with a fresh private directory on each revision that supports
+capture. By default the tests write no images. On Linux, run from the root
+with a disposable Cargo target.
+
+```sh
+shots=$(mktemp -d) &&
+SLINT_EMIT_DEBUG_INFO=1 PINCH64_UI_CAPTURE_DIR="$shots" \
+  cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --exact \
+  contrast_tests::secondary_actions_show_hover_focus_and_held_input \
+  surface_tests::visibility_tests::home_pairs_fit_in_reading_order_and_the_first_folder_fits_large_text
+```
+
+Check that both tests ran. Inspect the seven PNGs in `$shots` for hierarchy,
+wrapping, focus and held feedback. Match the host, fonts, viewport and theme
+when comparing renders. Use the assertions for regressions and inspect the
+affected journey in the native player for real input and presentation.
 
 Use the [player build prerequisites](../tools/package/README.md#build-the-desktop-player)
 and run from the repository root. These are separate development builds.
@@ -5933,7 +5957,9 @@ three dump orders. Verify normalized bytes, SHA-256, effective hardware, and
 existing cartridge and Pak progress. Compare the selected images in ambiguous
 archives, including duplicate names, unrelated files and invalid ROM candidates.
 Eligibility uses the same cartridge layout and supported IPL3 authentication
-as ordinary boot. An eligible image still needs normal gameplay qualification.
+as ordinary boot. Only where that finds no game does the player look again, within
+the same time budget, for images with
+[changed boot code](ARCHITECTURE.md#changed-boot-code). An eligible image still needs normal gameplay qualification.
 Check original archives and save bytes after corruption, truncation, unsupported
 formats, cancellation and attempted Open during play. Verify retry and an intact
 active session wherever the adapter allows opening a new source during play.
@@ -5959,7 +5985,8 @@ apertures of candidate output, while the selected decode retains a single image
 in memory. The archive envelope adds 8 MiB to two apertures for headers and
 incompressible input. Metadata iteration limits the archive to 4,096 members
 and retains only bounded display labels and candidate digests. The selected
-member is rechecked against the discovery digest. Verify source reads, expansion
+member is rechecked against the discovery digest. The second look for changed boot
+code has its own read and expansion limits. Verify source reads, expansion
 and a cooperative 15-second time budget at the production boundary. The timeout
 and cancellation checks run between I/O and decode chunks and after canonical
 normalization. Record cancellation latency separately from OS stalls and renderer
@@ -5983,6 +6010,23 @@ whole block must end exactly where the header says. Fixtures come from 7-Zip
 itself, and damaged headers are resealed so that their checksums are right. Repeat comparable cold launch and cancellation
 measurements. Android document providers and real libretro frontends qualify delivery
 and progress ownership in their existing M4-05/M4-06 scopes.
+
+## X11 connections
+
+Use a private Xvfb server for the two ignored Slint tests. One owns the drop
+selection and the other blanks and wakes the screen. Set `PINCH64_TEST_XVFB=1`
+only for the test process on that private display. On Ubuntu 24.04 run the
+[Linux player checks](../.github/workflows/player.yml) with `-nolisten unix`
+to leave only the abstract socket. Repeat without that option to allow a
+filesystem socket. Keep TCP disabled and unset `WAYLAND_DISPLAY` and
+`WAYLAND_SOCKET` for both. When changing runner images, check which sockets
+the system libxcb supports.
+
+In the running player, check the [drop replies](#compressed-cartridge-qualification)
+on each display that opens Home. With the X saver set to a short timeout,
+verify that it activates at idle, stays off during play and activates again on
+pause. A window and guest pixels alone cannot prove either extra connection
+works. Xvfb cannot establish physical monitor wake or controller behavior.
 
 ## Product boundary qualification
 

@@ -125,6 +125,22 @@ pub fn pif_exchange(frame: u32, reply: u32) -> Vec<u32> {
     code
 }
 
+/// Stop as a retail IPL3 does when a game does not match the checksum in its
+/// header: at a `bal` to itself in the boot code's place in RDRAM.
+pub fn refusal() -> Vec<u32> {
+    vec![
+        0x3c08_a000, // lui t0, KSEG1
+        0x3c09_0411, // lui t1, bal .
+        0x3529_ffff,
+        0xad09_01c8, // sw t1, 0x1c8(t0)
+        0xad00_01cc, // sw zero, 0x1cc(t0), its delay slot
+        0x3c08_8000, // lui t0, KSEG0
+        0x3508_01c8, // ori t0, t0, 0x1c8
+        0x0100_0008, // jr t0
+        0,
+    ]
+}
+
 /// A cartridge image: libdragon's compatibility IPL3, then `code` loaded at
 /// RDRAM 0x400, with a 32 KiB SRAM header.
 pub fn rom(code: Vec<u32>) -> Vec<u8> {

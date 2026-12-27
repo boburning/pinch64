@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, EditResult, Observation, PORTS, PakChoice, Pending, Phase, Revision,
-    StateResult, UndoLoad,
+    StateResult, UndoLoad, UndoSave, Unusable,
 };
 
 use super::copies;
@@ -16,7 +16,35 @@ pub(super) enum Page {
     Progress,
     Picture,
     Speed,
+    /// What another window, an opened game and the start of Pinch64 do.
+    Starting,
+    /// The other recent games.
+    Switch,
     SaveDetails,
+}
+
+impl Page {
+    /// Whether only its own rows and Back act there, during a pause.
+    fn has_choices(self) -> bool {
+        matches!(
+            self,
+            Self::Picture | Self::Speed | Self::Starting | Self::Switch
+        )
+    }
+}
+
+/// Where [`Page::Starting`] opens: the first of its rows that can change. The
+/// shared choices are in two files, and the open game has its own.
+pub(super) fn first_start_row(speed: bool, launch: bool, own: bool) -> Intent {
+    if speed {
+        Intent::Background
+    } else if launch {
+        Intent::ResumeGames
+    } else if own {
+        Intent::GameStart
+    } else {
+        Intent::Back
+    }
 }
 
 /// Local navigation never owns the guest, its save state or the outcome
@@ -87,6 +115,27 @@ impl Review {
     }
 }
 
+/// The question before the game's own display settings are repaired. A room's
+/// menu asks none.
+fn repair_question(view: &Observation) -> Option<Question> {
+    if view.phase != Phase::Paused || view.room.is_some() {
+        return None;
+    }
+    match view.display_problem? {
+        Unusable::Damaged => Some(Question::PictureDamaged),
+        Unusable::Newer => Some(Question::PictureNewer),
+        Unusable::Unread => None,
+    }
+}
+
+/// Whether the paused game has display settings of its own to delete, in use
+/// or kept. A room's menu asks no questions.
+fn can_delete_picture(view: &Observation) -> bool {
+    view.phase == Phase::Paused
+        && view.room.is_none()
+        && (view.own_display == Some(true) || view.own_display_kept)
+}
+
 fn available(question: Question, view: &Observation) -> bool {
     view.pending == Pending::None
         && match question {
@@ -95,6 +144,13 @@ fn available(question: Question, view: &Observation) -> bool {
             Question::CopyEnd => copies::can_end(view) && view.save_programming,
             Question::Replace => view.phase == Phase::Paused && view.has_state,
             Question::Restart => view.phase == Phase::Paused && !view.save_blocked,
+            Question::PictureDamaged | Question::PictureNewer => {
+                repair_question(view) == Some(question)
+            }
+            Question::PictureDelete => can_delete_picture(view),
+            Question::EndUnkept | Question::CloseUnkept => {
+                view.phase == Phase::Paused && view.unkept_ends > 0 && !view.save_blocked
+            }
             Question::End => {
                 matches!(view.phase, Phase::Paused | Phase::Interrupted) && view.save_programming
             }
@@ -133,16 +189,33 @@ impl Progress {
             return false;
         }
         let (page, first) = match row {
-            Intent::Picture if view.own_display.is_some() => (Page::Picture, Intent::PictureScope),
-            Intent::Picture if display_readable => (Page::Picture, Intent::PictureSize),
+            Intent::Picture if view.own_display.is_some() || repair_question(view).is_some() => {
+                (Page::Picture, Intent::PictureScope)
+            }
+            Intent::Picture if display_readable && view.display_problem.is_none() => {
+                (Page::Picture, Intent::PictureSize)
+            }
             Intent::Picture => (Page::Picture, Intent::Back),
             Intent::Speed if speed_readable => (Page::Speed, Intent::FastLimit),
             Intent::Speed => (Page::Speed, Intent::Back),
             _ => return false,
         };
+        self.open_page(page, first);
+        true
+    }
+
+    pub fn open_page(&mut self, page: Page, first: Intent) {
         self.page = page;
         self.select(first);
-        true
+    }
+
+    /// The game stays open after all. [`Self::end`] has chosen the row for a
+    /// save problem.
+    pub fn leave_switch(&mut self, view: &Observation) {
+        self.page = Page::Menu;
+        if !view.save_blocked {
+            self.focus = Intent::SwitchGames;
+        }
     }
 
     /// Whether this page can take the intent. The rows of a page with
@@ -155,12 +228,16 @@ impl Progress {
             | Intent::PictureScaling
             | Intent::PictureLines
             | Intent::PictureFlashing
-            | Intent::PictureResolution => Page::Picture,
+            | Intent::PictureResolution
+            | Intent::PictureDelete => Page::Picture,
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed
             }
+            Intent::Background | Intent::ResumeGames | Intent::GameStart | Intent::ReopenLast => {
+                Page::Starting
+            }
             Intent::Back => return true,
-            _ => return !matches!(self.page, Page::Picture | Page::Speed),
+            _ => return !self.page.has_choices(),
         };
         self.page == page
     }
@@ -183,9 +260,7 @@ impl Progress {
         if view.save_programming {
             return self.ask(Question::End, view);
         }
-        let accepted = submit(Action::Return {
-            discard_programming: false,
-        });
+        let accepted = submit(Action::End { lose_place: false });
         // Keep Retry selected if saving fails again. A fast refusal
         // can finish between observations of the worker. A first failure
         // selects its details, whichever row an earlier action kept.
@@ -201,7 +276,7 @@ impl Progress {
 
     /// Something else needs the menu that a page with settings covers.
     pub fn leave_settings(&mut self) {
-        if matches!(self.page, Page::Picture | Page::Speed) {
+        if self.page.has_choices() {
             self.page = Page::Menu;
             self.focus = Intent::Resume;
         }
@@ -218,6 +293,43 @@ impl Progress {
 
     pub fn ask(&mut self, question: Question, view: &Observation) -> bool {
         self.review(question, view, None)
+    }
+
+    /// Ask before the game's own display settings are repaired.
+    pub fn ask_repair(&mut self, view: &Observation) -> bool {
+        repair_question(view).is_some_and(|question| self.ask(question, view))
+    }
+
+    /// Whether the player has just confirmed this question about the game's own
+    /// display settings. The row that is there in any case gets the focus.
+    fn confirmed(
+        &mut self,
+        view: &Observation,
+        question: Question,
+        key: u64,
+        now: Instant,
+    ) -> bool {
+        let confirmed = self.review.as_ref().is_some_and(|review| {
+            review.question == question
+                && key == self.serial
+                && review.applies(view)
+                && review.ready(now)
+        });
+        if confirmed {
+            self.back();
+            self.focus = Intent::PictureScope;
+        }
+        confirmed
+    }
+
+    /// Whether the player has just confirmed the repair.
+    pub fn repair(&mut self, view: &Observation, key: u64, now: Instant) -> bool {
+        repair_question(view).is_some_and(|question| self.confirmed(view, question, key, now))
+    }
+
+    /// Whether the player has just confirmed the deletion.
+    pub fn delete_picture(&mut self, view: &Observation, key: u64, now: Instant) -> bool {
+        self.confirmed(view, Question::PictureDelete, key, now)
     }
 
     pub fn ask_copy_end(&mut self, folder: std::path::PathBuf, view: &Observation) -> bool {
@@ -258,10 +370,13 @@ impl Progress {
         if let Some(review) = self.review.take() {
             self.focus = match review.question {
                 Question::Card => Intent::Resume,
-                Question::End => Intent::EndGame,
+                Question::End | Question::EndUnkept => Intent::EndGame,
+                Question::CloseUnkept => Intent::Resume,
                 Question::CopyEnd => Intent::CopyEnd,
                 Question::Replace => Intent::Capture,
                 Question::Restart => Intent::Restart,
+                Question::PictureDamaged | Question::PictureNewer => Intent::PictureScope,
+                Question::PictureDelete => Intent::PictureDelete,
                 Question::None => unreachable!(),
             };
         } else if self.page != Page::Menu {
@@ -269,6 +384,8 @@ impl Progress {
                 Page::SaveDetails => Intent::SaveDetails,
                 Page::Picture => Intent::Picture,
                 Page::Speed => Intent::Speed,
+                Page::Starting => Intent::Starting,
+                Page::Switch => Intent::SwitchGames,
                 Page::Menu | Page::Progress => Intent::Progress,
             };
             self.page = Page::Menu;
@@ -276,6 +393,12 @@ impl Progress {
             return false;
         }
         true
+    }
+
+    pub fn asks(&self, question: Question) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|review| review.question == question)
     }
 
     pub fn review_action(&mut self, view: &Observation, key: u64, now: Instant) -> Option<Action> {
@@ -287,6 +410,7 @@ impl Progress {
             Question::End => Action::Return {
                 discard_programming: true,
             },
+            Question::EndUnkept | Question::CloseUnkept => Action::End { lose_place: true },
             Question::CopyEnd => Action::CopySaves {
                 parent: review.destination.take()?,
                 end_after_copy: true,
@@ -295,7 +419,11 @@ impl Progress {
             Question::Replace => Action::CaptureState,
             Question::Restart => Action::Restart,
             Question::Card => Action::Resume,
-            Question::None => return None,
+            // See `Self::confirmed`.
+            Question::PictureDamaged
+            | Question::PictureNewer
+            | Question::PictureDelete
+            | Question::None => return None,
         };
         self.back();
         Some(action)
@@ -308,9 +436,7 @@ impl Progress {
             self.page = Page::Menu;
             self.focus = Intent::Resume;
             self.review = None;
-        } else if view.phase == Phase::Interrupted
-            && matches!(self.page, Page::Picture | Page::Speed)
-        {
+        } else if view.phase == Phase::Interrupted && self.page.has_choices() {
             // The first page says why the game stopped.
             self.leave_settings();
         } else if self.review.as_ref().is_some_and(|r| !r.applies(view)) {
@@ -323,14 +449,15 @@ impl Progress {
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
             Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
-            // A hotkey keeps focus on its row, and so does a setting on the
-            // first page, even beside a save problem the player already
-            // passed. Only a stopped game, which removes Resume, moves it.
+            // A hotkey keeps focus on its row, and so does the row of a page,
+            // even beside a save problem the player already passed. Only a
+            // stopped game, which removes Resume, moves it.
             Intent::QuickSave
             | Intent::QuickLoad
             | Intent::Picture
             | Intent::Speed
-            | Intent::Background
+            | Intent::Starting
+            | Intent::SwitchGames
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
@@ -340,7 +467,8 @@ impl Progress {
             | Intent::QuickLoad
             | Intent::Picture
             | Intent::Speed
-            | Intent::Background
+            | Intent::Starting
+            | Intent::SwitchGames
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -357,6 +485,11 @@ impl Progress {
                         view.state_result,
                         StateResult::RestartPakBusy | StateResult::Restarted
                     ) =>
+            {
+                Intent::Back
+            }
+            Intent::UndoSave
+                if view.phase != Phase::Paused || view.undo_save == UndoSave::Nothing =>
             {
                 Intent::Back
             }
@@ -381,6 +514,8 @@ impl Progress {
             settings: match self.page {
                 Page::Picture => SettingsPage::Picture,
                 Page::Speed => SettingsPage::Speed,
+                Page::Starting => SettingsPage::Starting,
+                Page::Switch => SettingsPage::Switch,
                 _ => SettingsPage::None,
             },
             details: Default::default(),
@@ -390,6 +525,8 @@ impl Progress {
             left_off: view.left_off.as_deref().unwrap_or_default().into(),
             undo: view.undo_load != UndoLoad::Nothing,
             redo: view.undo_load == UndoLoad::Redo,
+            undo_save: view.undo_save != UndoSave::Nothing,
+            redo_save: view.undo_save == UndoSave::Redo,
             unkept: view.slot_unkept,
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
@@ -427,7 +564,15 @@ impl Progress {
                     StateResult::TakePakOut => PointStatus::TakePakOut,
                     StateResult::OtherVersion => PointStatus::OtherVersion,
                     StateResult::OtherMemory => PointStatus::OtherMemory,
+                    StateResult::WentWrong => PointStatus::WentWrong,
+                    StateResult::Unnoted => PointStatus::Unnoted,
                     StateResult::Unreadable => PointStatus::Unreadable,
+                    StateResult::SaveUndone => PointStatus::SaveUndone,
+                    StateResult::SaveRedone => PointStatus::SaveRedone,
+                    StateResult::SlotChanged => PointStatus::SlotChanged,
+                    StateResult::EarlierUnreadable => PointStatus::EarlierUnreadable,
+                    StateResult::SlotFailed => PointStatus::SlotFailed,
+                    StateResult::OtherGame => PointStatus::OtherGame,
                     StateResult::Restarted => PointStatus::Restarted,
                     StateResult::RestartPakBusy => PointStatus::RestartPakBusy,
                     StateResult::RestartFailed if view.phase == Phase::Interrupted => {
@@ -504,9 +649,7 @@ mod tests {
             assert_eq!(seen.take(), [Intent::EndGame]);
             assert!(progress.end(&view, |action| matches!(
                 action,
-                Action::Return {
-                    discard_programming: false
-                }
+                Action::End { lose_place: false }
             )));
             if busy {
                 view.pending = Pending::Returning;
@@ -575,7 +718,7 @@ mod tests {
             Intent::QuickLoad,
             Intent::Picture,
             Intent::Speed,
-            Intent::Background,
+            Intent::Starting,
         ] {
             let progress = Progress {
                 focus: intent,
@@ -664,7 +807,7 @@ mod tests {
 
     #[test]
     fn a_page_of_settings_opens_on_the_first_usable_row() {
-        use Intent::{Back, FastLimit, Picture, PictureScope, PictureSize, Speed};
+        use Intent::{Back, FastLimit, Picture, PictureScope, Speed};
         for (row, own, display, speed, page, first) in [
             (
                 Picture,
@@ -682,13 +825,16 @@ mod tests {
                 Page::Picture,
                 PictureScope,
             ),
-            (Picture, None, true, true, Page::Picture, PictureSize),
+            (Picture, None, true, true, Page::Picture, Back),
             (Picture, None, false, true, Page::Picture, Back),
             (Speed, None, false, true, Page::Speed, FastLimit),
             (Speed, Some(false), true, false, Page::Speed, Back),
         ] {
             let mut view = paused();
             view.own_display = own;
+            if own.is_none() {
+                view.display_problem = Some(Unusable::Unread);
+            }
             let mut progress = Progress::default();
             assert!(progress.open_settings(&view, display, speed, row));
             assert_eq!((progress.page, progress.focus), (page, first), "{row:?}");
@@ -699,6 +845,48 @@ mod tests {
             assert!(!progress.open_settings(&view, display, speed, row));
             assert_eq!(progress.page, Page::Menu);
         }
+    }
+
+    #[test]
+    fn the_page_about_starting_opens_on_the_first_usable_row() {
+        for (speed, launch, own, first) in [
+            (true, true, true, Intent::Background),
+            (false, true, true, Intent::ResumeGames),
+            (false, false, true, Intent::GameStart),
+            (false, false, false, Intent::Back),
+        ] {
+            assert_eq!(first_start_row(speed, launch, own), first);
+        }
+    }
+
+    #[test]
+    fn a_game_that_could_not_end_for_another_one_shows_why() {
+        let mut view = paused();
+        view.save_programming = false;
+        let mut progress = Progress::default();
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        assert!(!progress.offers_setting(Intent::EndGame));
+        assert!(progress.end(&view, |_| true));
+        view.save_blocked = true;
+        progress.leave_switch(&view);
+        assert_eq!(progress.page, Page::Menu);
+        assert_eq!(progress.focus, Intent::Resume);
+        // A second refusal stays on Retry.
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        assert!(progress.end(&view, |_| true));
+        progress.leave_switch(&view);
+        assert_eq!(progress.focus, Intent::EndGame);
+        // Without a save problem the player cancelled.
+        view.save_blocked = false;
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        progress.leave_switch(&view);
+        assert_eq!(progress.focus, Intent::SwitchGames);
+
+        // A game that stops has no such page.
+        progress.open_page(Page::Switch, Intent::SwitchGames);
+        view.phase = Phase::Interrupted;
+        progress.reconcile(&view, false);
+        assert_eq!(progress.page, Page::Menu);
     }
 
     #[test]
@@ -720,6 +908,13 @@ mod tests {
                 Intent::Rewind,
                 Intent::PictureCrop,
                 Intent::Speed,
+            ),
+            (
+                Page::Starting,
+                SettingsPage::Starting,
+                Intent::GameStart,
+                Intent::Rewind,
+                Intent::Starting,
             ),
         ] {
             let mut progress = Progress {
@@ -1111,5 +1306,119 @@ mod tests {
         assert!(available(Question::End, &view));
         view.save_programming = false;
         assert!(!available(Question::End, &view));
+    }
+
+    #[test]
+    fn a_repair_asks_first_and_only_for_what_it_told_the_player() {
+        let mut view = paused();
+        assert_eq!(repair_question(&view), None);
+        for (problem, question) in [
+            (Unusable::Damaged, Question::PictureDamaged),
+            (Unusable::Newer, Question::PictureNewer),
+        ] {
+            view.display_problem = Some(problem);
+            let mut progress = Progress::default();
+            assert!(progress.open_settings(&view, true, true, Intent::Picture));
+            assert_eq!(progress.focus, Intent::PictureScope);
+            assert_eq!(repair_question(&view), Some(question));
+
+            let now = Instant::now();
+            let after = now + Duration::from_millis(760);
+            // Cancel changes nothing and returns to the row.
+            let mut progress = reviewing(&view, question, now);
+            progress.page = Page::Picture;
+            let key = progress.serial;
+            assert_eq!(progress.project(&view).question, question);
+            assert!(progress.back());
+            assert_eq!(
+                (progress.page, progress.focus),
+                (Page::Picture, Intent::PictureScope)
+            );
+            assert!(!progress.repair(&view, key, after));
+
+            let mut progress = reviewing(&view, question, now);
+            assert!(progress.review_action(&view, key, after).is_none());
+            assert!(!progress.repair(&view, key, now), "too soon");
+            assert!(!progress.repair(&view, key - 1, after), "an older press");
+            view.display_problem = None;
+            assert!(!progress.repair(&view, key, after));
+            view.display_problem = Some(problem);
+            assert!(progress.repair(&view, key, after));
+            assert!(!progress.repair(&view, key, after), "only once");
+            assert_eq!(progress.focus, Intent::PictureScope);
+        }
+        view.display_problem = Some(Unusable::Unread);
+        assert_eq!(repair_question(&view), None);
+        view.display_problem = Some(Unusable::Damaged);
+        view.phase = Phase::Interrupted;
+        assert_eq!(repair_question(&view), None);
+    }
+
+    #[test]
+    fn ending_without_the_point_to_continue_from_asks_first() {
+        let now = Instant::now();
+        let after = now + Duration::from_millis(760);
+        for (question, stays) in [
+            (Question::EndUnkept, Intent::EndGame),
+            (Question::CloseUnkept, Intent::Resume),
+        ] {
+            let mut view = paused();
+            view.save_programming = false;
+            assert!(!Progress::default().ask(question, &view), "nothing failed");
+            view.unkept_ends = 1;
+            let mut progress = reviewing(&view, question, now);
+            let key = progress.serial;
+            assert_eq!(progress.project(&view).question, question);
+            assert!(progress.review_action(&view, key, now).is_none(), "early");
+            assert!(matches!(
+                progress.review_action(&view, key, after),
+                Some(Action::End { lose_place: true })
+            ));
+            // Cancel stays in the game.
+            let mut progress = reviewing(&view, question, now);
+            let key = progress.serial;
+            assert!(progress.back());
+            assert_eq!(progress.focus, stays);
+            assert!(progress.review_action(&view, key, after).is_none());
+            // A save problem comes first.
+            view.save_blocked = true;
+            assert!(!available(question, &view));
+        }
+    }
+
+    #[test]
+    fn deleting_picture_settings_asks_first() {
+        let now = Instant::now();
+        let after = now + Duration::from_millis(760);
+        let question = Question::PictureDelete;
+        let mut view = paused();
+        assert!(!Progress::default().ask(question, &view), "none to delete");
+        for (own, kept) in [(Some(true), false), (Some(false), true)] {
+            view.own_display = own;
+            view.own_display_kept = kept;
+            // Cancel changes nothing and returns to the row.
+            let mut progress = reviewing(&view, question, now);
+            progress.page = Page::Picture;
+            let key = progress.serial;
+            assert_eq!(progress.project(&view).question, question);
+            assert!(progress.back());
+            assert_eq!(
+                (progress.page, progress.focus),
+                (Page::Picture, Intent::PictureDelete)
+            );
+            assert!(!progress.delete_picture(&view, key, after));
+
+            let mut progress = reviewing(&view, question, now);
+            assert!(progress.review_action(&view, key, after).is_none());
+            assert!(!progress.repair(&view, key, after));
+            assert!(!progress.delete_picture(&view, key, now), "too soon");
+            assert!(!progress.delete_picture(&view, key - 1, after));
+            assert!(progress.delete_picture(&view, key, after));
+            assert!(!progress.delete_picture(&view, key, after), "only once");
+            // Its own row goes away.
+            assert_eq!(progress.focus, Intent::PictureScope);
+        }
+        view.phase = Phase::Interrupted;
+        assert!(!available(question, &view));
     }
 }

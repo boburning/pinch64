@@ -197,6 +197,14 @@ version, selected features and file hashes. See `THIRD_PARTY.md`, the
 `licenses/` tree and `SBOM.cdx.json` for the components in the combined
 GPL-3.0-only player. Original Pinch64 source remains GPL-3.0-or-later.
 [Supplemental texts](licenses/NOTICES.txt) document their upstream inputs.
+
+The Linux player links the [patched zbus source](../../third_party/zbus-5.19.0/PINCH64.md)
+from the Pinch64 commit. Its SBOM identifies the patch and hashes that directory,
+including the provenance record and MIT license. As in the source receipt, sort
+the files by their slash-separated paths relative to that directory. For each
+file, feed the UTF-8 path, one zero byte and the raw SHA-256 of the file into
+the SHA-256 of the tree. Registry crates keep their `Cargo.lock` archive hashes.
+
 Keep earlier releases' Qt and ICU sources available under the tags and
 links in those releases. Use their own guides for library replacement.
 
@@ -406,8 +414,9 @@ as having no source changes.
 For a short player-facing summary, include a plain-text line such as
 `Release-note: Find the player and Linux fallback more easily.` in the normal
 reviewed PR description and retain it in the squash message. The publisher uses
-only lines from commits in this release's interval. Without such lines it lists
-the actual merged commit subjects, with a full comparison link. This optional
+only lines from commits in this release's interval, and all of them. A line can
+wrap; it ends at the next blank line, so keep one after it. Without such lines
+it lists the last merged commit subjects, with a full comparison link. This optional
 handoff requires no new owner approval during an authorized nightly run. Describe
 observed effects; do not turn package checks into gameplay or performance claims.
 
@@ -439,7 +448,8 @@ This organization does not attach website approval labels or qualify an announce
    the build's absolute paths, so `--remap-path-prefix` and
    `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory
    to `/target` and Cargo home to `/cargo`. `SOURCE_DATE_EPOCH` is the commit
-   time and `LC_ALL` is `C`. The script drops environment variables that would
+   time, `LC_ALL` is `C` and `PINCH64_COMMIT` is the commit, whose first 12
+   digits the core adds to the version it reports. The script drops environment variables that would
    change the build: `RUSTC`, `RUSTFLAGS`, compiler wrappers,
    `RUSTUP_TOOLCHAIN`, `RUSTC_BOOTSTRAP`, `CARGO_UNSTABLE_*`,
    `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_INCREMENTAL`,
@@ -524,20 +534,19 @@ This organization does not attach website approval labels or qualify an announce
    corresponding source of the core. Its entries are sorted, dated at the
    commit time and owned by root, and the gzip header carries the same time.
    It contains:
-   - every file of the commit, as `git archive` exports it;
+   - every file of the commit as exported by `git archive`, including the
+     patched zbus source under `third_party/`;
    - the paraLLEl-RDP export at the pinned commit;
    - `vendor/`, the output of `cargo vendor --locked --versioned-dirs`, which
-     holds every crate in `Cargo.lock` for every target, not only those the
-     core links;
+     holds every registry crate in `Cargo.lock` for every target;
    - `.cargo/config.toml`, which builds from `vendor/` instead of crates.io;
    - `SOURCE.md`, which names the commits and gives the offline build command.
 
    The script refuses any path that would appear twice, such as a commit
    that already has either of the last two files, and any symlink or special
-   file. `cargo vendor` runs offline, so the Cargo registry must hold every
-   locked crate for every target, as after `cargo fetch --locked`. The archive
-   reflects the host that writes it: on Windows, Git's line-ending settings
-   and the missing executable bits change some entries.
+   file. `cargo vendor` runs offline. Run `cargo fetch --locked` first to
+   cache the locked registry crates for every target. On Windows, Git's
+   line-ending settings and missing executable bits change some entries.
 7. With `--verify`, repeats the build under other checkout and target
    directory names and fails unless the second archive and the second symbols
    archive are byte-identical. On failure it prints where their entries

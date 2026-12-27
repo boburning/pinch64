@@ -496,13 +496,9 @@ impl Cop0 {
             crate::Access::Store => 5,
         };
         // Accu64 JSI1 observes a new VPN2 even on a nested 32-bit AdES.
-        // Keep the old tag for a failed sign-extension check in 32-bit mode.
-        if self.extended_addressing(self.operating_mode()) || address.is_sign_extended_32() {
-            self.tlb.record_fault_address(address);
-        }
+        self.record_address_fault(address);
         self.set_coprocessor_error(0);
         self.enter_general_exception(cpu, code);
-        self.record_address_fault(address);
     }
 
     fn exception_vector(&self, offset: u64) -> VirtualAddress {
@@ -540,15 +536,32 @@ impl Cop0 {
             (_, Access::Store) => 3,
             (_, Access::Load | Access::Fetch) => 2,
         };
+        self.record_address_fault(address);
         self.set_coprocessor_error(0);
         self.enter_general_exception(cpu, code);
-        self.record_address_fault(address);
-        self.tlb.record_fault_address(address);
         vector
     }
 
+    /// BadVAddr, and the address that Context, XContext and EntryHi describe.
+    fn fault_addresses(&self, address: VirtualAddress) -> (VirtualAddress, VirtualAddress) {
+        let word = address.0 as u32;
+        if self.address_mode() == (OperatingMode::User, false) && word >> 31 == 0 {
+            // A narrow user access drops the upper half, except that
+            // BadVAddr keeps bits 61:40.
+            (
+                VirtualAddress(address.0 & 0x3fff_ff00_ffff_ffff),
+                VirtualAddress(u64::from(word)),
+            )
+        } else {
+            (address, address)
+        }
+    }
+
+    /// Call before exception entry, which changes the operating mode.
     fn record_address_fault(&mut self, address: VirtualAddress) {
-        self.bad_vaddr = address;
+        let (bad_vaddr, address) = self.fault_addresses(address);
+        self.bad_vaddr = bad_vaddr;
+        self.tlb.record_fault_address(address);
         self.context = (self.context & Self::CONTEXT_PTE_BASE) | ((address.0 & 0xffff_e000) >> 9);
         let region = (address.0 >> 62) << 31;
         let bad_vpn2 = (address.0 & 0xff_ffff_e000) >> 9;
@@ -567,7 +580,8 @@ impl Cop0 {
     /// Where the CPU stood when the exception that `vector` began was
     /// taken: the PC that EPC saved, or the delay slot after a saved branch.
     /// The cache-error vectors save ErrorEPC, which has no branch-delay
-    /// indication, so Cause.BD does not apply to it.
+    /// indication, so Cause.BD does not apply to it. The caller must handle a
+    /// slot displaced to an outer transfer's target.
     pub(crate) fn exception_pc(&self, vector: u32) -> u64 {
         if matches!(vector, 0xa000_0100 | 0xbfc0_0300) {
             return self.error_epc.0;

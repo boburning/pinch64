@@ -59,9 +59,9 @@ pub struct MemoryRange {
 /// Digest work that a player does not do. A research build leaves it out of
 /// the CPU time it reports for a field.
 fn outside_measurement<T>(work: impl FnOnce() -> T) -> T {
-    #[cfg(feature = "hybrid")]
-    return pinch64_hybrid::unmeasured(work);
-    #[cfg(not(feature = "hybrid"))]
+    #[cfg(feature = "flat")]
+    return pinch64_flat::unmeasured(work);
+    #[cfg(not(feature = "flat"))]
     work()
 }
 
@@ -916,16 +916,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
-    #[cfg(feature = "hybrid")]
-    if let Some(requested) = pinch64_hybrid::Options::from_environment() {
+    #[cfg(feature = "flat")]
+    if let Some(requested) = pinch64_flat::Options::from_environment() {
         session.set_flat_engine(
             || {
-                let options = pinch64_hybrid::Options::from_environment().expect("still set");
-                Box::new(pinch64_hybrid::Hybrid::new(options))
+                let options = pinch64_flat::Options::from_environment().expect("still set");
+                Box::new(pinch64_flat::Hybrid::new(options))
             },
             requested.contract,
         );
-        session.set_flat_request(pinch64_hybrid::request_size());
+        session.set_flat_request(pinch64_flat::request_size());
         session.set_flat_waits_for_rsp(std::env::var_os("PINCH64_HYBRID_RSP_WAITS").is_some());
     }
     // A movie's presses replace the options, which clap refuses with it.
@@ -1230,22 +1230,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let boot_sha256 = lower_hex(&session.cartridge_sha256());
     // A run from --state goes on at the request its state was taken before.
     // Earlier requests are neither run nor reported.
-    #[cfg(feature = "hybrid")]
-    let mut mover = pinch64_hybrid::auto::Mover::from_environment();
+    #[cfg(feature = "flat")]
+    let mut mover = pinch64_flat::auto::Mover::from_environment();
     // Whether the ordinary machine was to run the last field, and whether the
     // machines changed places for it.
-    #[cfg(feature = "hybrid")]
+    #[cfg(feature = "flat")]
     let (mut held_last, mut switched) = (None, false);
-    #[cfg(feature = "hybrid")]
+    #[cfg(feature = "flat")]
     let mut saved = [0; 2];
     for index in first_request..requests {
-        #[cfg(feature = "hybrid")]
+        #[cfg(feature = "flat")]
         if std::env::var_os("PINCH64_FIELD_CPU").is_some() {
             use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
             let hash = |bytes: Option<&[u8]>| {
                 BuildHasherDefault::<DefaultHasher>::default().hash_one(bytes)
             };
-            let now = pinch64_hybrid::unmeasured(|| {
+            let now = pinch64_flat::unmeasured(|| {
                 [
                     hash(session.save()),
                     hash(session.controller_pak().map(|pak| &pak[..])),
@@ -1256,7 +1256,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 saved = now;
             }
         }
-        #[cfg(feature = "hybrid")]
+        #[cfg(feature = "flat")]
         if let Some(mover) = &mut mover {
             let held = mover.next_field();
             session.hold_flat(held);
@@ -1270,19 +1270,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             switched = held_last.is_some_and(|was| was != held);
-            if switched && pinch64_hybrid::moves_by_itself() {
+            if switched && pinch64_flat::moves_by_itself() {
                 eprintln!("auto {index} ordinary {held}");
             }
             held_last = Some(held);
         }
-        #[cfg(feature = "hybrid")]
-        if pinch64_hybrid::reload_before(index.into()) {
+        #[cfg(feature = "flat")]
+        if pinch64_flat::reload_before(index.into()) {
             let snapshot = session.snapshot().ok_or("no snapshot here")?;
             session
                 .restore_owned(snapshot)
                 .map_err(|error| error.to_string())?;
         }
-        #[cfg(feature = "hybrid")]
+        #[cfg(feature = "flat")]
         {
             let read = || {
                 [8, 4].into_iter().find_map(|mebibytes| {
@@ -1292,12 +1292,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         .map(<[u8]>::to_vec)
                 })
             };
-            if let Some(path) = pinch64_hybrid::wide::dump_path(index.into())
+            if let Some(path) = pinch64_flat::wide::dump_path(index.into())
                 && let Some(ram) = read()
             {
                 std::fs::write(&path, ram).map_err(|error| format!("{path}: {error}"))?;
             }
-            pinch64_hybrid::wide::look(index.into(), read);
+            pinch64_flat::wide::look(index.into(), read);
         }
         // The kiosk resets the console between requests, as the game asked
         // during the previous one. Its replacement starts a new timeline.
@@ -1462,7 +1462,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             (Some(length), CartridgeField::Field) => Some(ViMemory::observe(&session, length)),
             _ => None,
         };
-        #[cfg(feature = "hybrid")]
+        #[cfg(feature = "flat")]
         {
             #[cfg(feature = "native-rsp")]
             let compiled = {
@@ -1471,7 +1471,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             };
             #[cfg(not(feature = "native-rsp"))]
             let compiled = [0; 2];
-            pinch64_hybrid::report_field_cpu(session.machine().video_registers(), compiled);
+            pinch64_flat::report_field_cpu(session.machine().video_registers(), compiled);
         }
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
@@ -1481,9 +1481,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     height: image.height,
                     rgb_sha256: outside_measurement(|| sha256_hex(&image.rgb)),
                 });
-                #[cfg(feature = "hybrid")]
+                #[cfg(feature = "flat")]
                 if let Some(image) = &image
-                    && let Some(path) = pinch64_hybrid::shot_path(index as u64)
+                    && let Some(path) = pinch64_flat::shot_path(index as u64)
                 {
                     let mut bytes =
                         format!("P6 {} {} 255\n", image.width, image.height).into_bytes();
@@ -2044,12 +2044,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         serde_json::json!({"spans": spans.len(), "written": written})
     });
-    #[cfg(feature = "hybrid")]
+    #[cfg(feature = "flat")]
     {
         if let Some(stats) = session.flat_stats() {
             eprintln!("hybrid machine: {stats:?}");
         }
-        pinch64_hybrid::report_thread_cpu();
+        pinch64_flat::report_thread_cpu();
     }
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.

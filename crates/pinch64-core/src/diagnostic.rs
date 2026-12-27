@@ -184,6 +184,16 @@ impl Snapshot {
         }
     }
 
+    /// Which build wrote bytes that start like these, if this one can read
+    /// their layout. The first [`Snapshot::HEAD_BYTES`] are enough. Neither
+    /// the machine they are for nor their integrity is checked.
+    pub fn build(head: &[u8]) -> Result<SnapshotBuild, SnapshotError> {
+        crate::snapshot::build(head)
+    }
+
+    /// The bytes that [`Snapshot::build`] looks at.
+    pub const HEAD_BYTES: usize = crate::snapshot::BUILD_BYTES;
+
     /// Like [`Snapshot::from_bytes`], but also accept bytes from another
     /// build of the core whose snapshots have the same layout, and say which
     /// it was.

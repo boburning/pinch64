@@ -431,7 +431,11 @@ fn each_player_draws_the_game_with_its_own_settings() {
     let digest = CartridgeImage::from_bytes(bytes).unwrap().sha256();
     let shared = DisplaySettings::default();
     let own = shared.next_crop();
-    DisplaySettings::save_game(Some(own), &folder, digest, None).unwrap();
+    let record = pinch64_sdl::display::GameSettings {
+        in_use: true,
+        settings: own,
+    };
+    DisplaySettings::save_game(record, &folder, digest, None).unwrap();
 
     let (mut host, invite) = host(&game, ONE_EACH, 2);
     let mut guest = open(&copy, RoomPlan::Join(invite));
@@ -460,6 +464,21 @@ fn each_player_draws_the_game_with_its_own_settings() {
     for player in [&mut host, &mut guest] {
         until(player, playing);
     }
+    // So is the size of this player's text.
+    let larger = guest.text_size().next();
+    assert!(!guest.change_text_size(&folder, larger));
+    assert!(host.request(Action::Pause));
+    until(&mut host, paused);
+    until(&mut guest, paused);
+    assert!(guest.change_text_size(&folder, larger));
+    let view = until(&mut guest, saved);
+    assert_eq!(view.edit_result, Some(EditResult::Saved));
+    assert_eq!(guest.text_size(), larger);
+    assert_ne!(host.text_size(), larger);
+    assert!(host.request(Action::Resume));
+    for player in [&mut host, &mut guest] {
+        until(player, playing);
+    }
     let view = host.observe(false);
     assert_eq!((view.display, view.own_display), (shared, Some(false)));
 
@@ -479,7 +498,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     host.exchange.tamper.store(true, Ordering::Relaxed);
     until(&mut guest, |view| view.phase == Phase::Interrupted);
     late(&mut guest, Phase::Interrupted);
-    // Only what draws the picture.
+    // Only what this player's window shows.
     guest.exchange.observation().phase = Phase::Paused;
     let speed = guest.speed().toggle_background();
     assert!(!guest.change_speed(&folder, speed));
@@ -488,7 +507,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     assert!(
         DisplaySettings::load_game(&folder, digest)
             .unwrap()
-            .is_some()
+            .is_some_and(|game| game.in_use && game.settings == next)
     );
 }
 
@@ -538,6 +557,7 @@ fn nothing_but_the_controllers_moves_a_room() {
             Action::CaptureState,
             Action::LoadState,
             Action::UndoLoad,
+            Action::UndoSave,
             Action::Continue,
             Action::Advance,
             Action::ChangePak(0, PakChoice::Rumble, 0),
@@ -927,7 +947,9 @@ fn both_players_patch_the_game_they_play() {
     let join = RoomPlan::Join(invite);
     assert!(enter_patched(&mut guest, &game, Some(&patch), join));
     for player in [&mut host, &mut guest] {
-        until(player, |view| view.phase == Phase::Playing);
+        let view = until(player, |view| view.phase == Phase::Playing);
+        // Smaller than any cartridge, but the patch checked it.
+        assert!(!view.may_be_cut_off);
     }
     hold(&mut host, A, 20);
     hold(&mut guest, START, 20);
@@ -2195,6 +2217,8 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
     for player in [&mut host, &mut guest] {
         let view = until(player, |view| view.phase == Phase::Interrupted);
         assert_eq!(view.problem, Problem::GameStopped);
+        // The test's image is smaller than any cartridge.
+        assert!(view.may_be_cut_off);
         assert!(!player.request(Action::Restart));
     }
     assert_eq!(trace(&host), trace(&guest));
@@ -2209,6 +2233,21 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
         (view.phase, view.problem),
         (Phase::Interrupted, Problem::GameStopped)
     );
+    end(&mut host);
+    end(&mut guest);
+}
+
+#[test]
+fn a_game_that_its_boot_code_refuses_says_so_to_both() {
+    let table = Table::new();
+    let game = table.folder.path().join("changed.z64");
+    std::fs::write(&game, guest::rom(guest::refusal())).unwrap();
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.picture == Picture::Refused);
+        assert_eq!(view.phase, Phase::Playing);
+    }
     end(&mut host);
     end(&mut guest);
 }

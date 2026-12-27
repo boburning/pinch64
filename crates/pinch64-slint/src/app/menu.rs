@@ -111,6 +111,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                         | SetupPage::Connection
                         | SetupPage::Accessory
                         | SetupPage::Cards
+                        | SetupPage::Repair
                 )
         };
         let key = match (pending, phase, command) {
@@ -185,6 +186,10 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                     ui.window().dispatch_event(event);
                 }
                 continue;
+            }
+            (Pending::None, Phase::Playing, MenuCommand::PreviousGame) => {
+                ui.invoke_request(crate::Intent::PreviousGame);
+                break;
             }
             (Pending::Choosing, _, MenuCommand::Previous) => Key::UpArrow,
             (Pending::Choosing, _, MenuCommand::Next) => Key::DownArrow,

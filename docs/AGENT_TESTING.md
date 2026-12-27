@@ -13,6 +13,29 @@ and hand an intentionally failing run to another agent with a working
 reproduction command. Extend the production session and existing diagnostics
 to achieve that result. Keep host automation outside the deterministic machine.
 
+## Choose an existing interface
+
+Start with the interface that exercises the claim. These routes already have
+their own commands, result contracts and qualification limits; an agent does
+not need a dedicated emulator MCP server to use them.
+
+| Task | Entry point | Evidence boundary |
+| --- | --- | --- |
+| Identify a raw cartridge without starting it | [Cartridge inspection](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection) | Normalized identity and default hardware choices; no saves or player settings are opened. |
+| Run a public case or reproduce its first failed comparison | [Case runner](../cases/README.md#command) | Versioned JSON, explicit outcomes and bounded trace windows. One invocation can run several manifests. A failed final comparison is not necessarily the first divergent instruction. |
+| Script gameplay or compare a replay | [Headless runs](TESTING.md#headless-cartridge-field-runs), [routes](TESTING.md#routes), [TAS replay](../tools/bench/README.md#test-gameplay-with-a-tas-recording) | Guest input and output on the declared engine; no inference of physical input, audible delivery or full-game compatibility. |
+| Control a live SDL diagnostic session | [Agent control](../crates/pinch64-desktop/README.md#agent-control), [Python caller](../tools/desktop-control/pinch64_control.py) | Session capabilities, observations and retry-aware operations belong to this adapter. This does not exercise Slint controls. |
+| Inspect and activate Slint controls | [Development MCP](TESTING.md#inspect-the-slint-player), [frontend qualification](TESTING.md#frontend-integration-qualification) | Reuses Slint's opt-in development server and real callbacks. Headless semantic checks, screenshots and native input/presentation remain distinct evidence. |
+| Inspect reference CPU execution | [Reference diagnostics and GDB remote](REFERENCE_DIAGNOSTICS.md#gdb-remote) | Supported reference CPU operations; consult the guide for unavailable engines, registers and memory ranges. |
+| Inspect native preparation or compare program evidence | [Source-analysis workflow](TESTING.md#decompilation-assisted-diagnostics), [map coverage](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map) | Existing producers and bounded artifact analysis; retain provenance, uncertainty and private-input restrictions. [D33](DECISIONS.md#d33-delivery-boundaries) owns native-mode authorization. |
+| Select verification, wait for CI or recover work | [Task index](README.md#start-resume-or-deliver-work), [CI wait](DEVELOPMENT.md#wait-for-ci) | Repository workflows and GitHub remain authoritative for delivery. These operations do not need another emulator control transport. |
+
+Use the owning guide for output filters and supported capabilities. Keep large
+traces and captures in local artifacts and retrieve the relevant observations.
+Capability descriptions do not establish that a requested backend executed or
+that a required comparison passed. Any future MCP adapter remains subject to
+the shared-control and qualification requirements below.
+
 ## Baseline and ownership
 
 The source audit at [`5d7e5a4`](https://github.com/boburning/pinch64/tree/5d7e5a44a1a17c3d30ece0efdeb911b92d6b4ee7)

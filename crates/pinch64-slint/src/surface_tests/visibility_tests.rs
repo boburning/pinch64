@@ -133,6 +133,163 @@ fn a_step_without_a_field_is_visible_even_when_the_count_stays_zero() {
 }
 
 #[test]
+fn fullscreen_frame_advance_and_volume_feedback_remain_readable_together() {
+    let ui = compact();
+    let mut picture = slint::SharedPixelBuffer::new(320, 240);
+    picture
+        .make_mut_slice()
+        .fill(slint::Rgba8Pixel::new(28, 120, 210, 255));
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+    ui.show().unwrap();
+    let volume = "Volume 90%";
+    let status = "Frame advance: 3 fields. F9 steps, Esc pauses.";
+    let no_field = "Frame advance: 3 fields. Last step reached no field. F9 steps, Esc pauses.";
+    let named =
+        |label: &str| ElementHandle::find_by_accessible_label(&ui, label).collect::<Vec<_>>();
+    let playing = Screen {
+        playing: true,
+        full: true,
+        picture_size: crate::PictureSize::Stretch,
+        ..Default::default()
+    };
+    for (width, height, size) in [
+        (420., 400., 14.),
+        (420., 400., 35.),
+        (420., 400., 56.),
+        (640., 480., 56.),
+    ] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_text_size(size);
+        for high_contrast in [false, true] {
+            ui.global::<Theme>().set_high_contrast(high_contrast);
+            let render = |screen| {
+                ui.set_screen(screen);
+                draw(&ui);
+                ui.window().take_snapshot().unwrap()
+            };
+            let ordinary = render(playing.clone());
+            let alone = render(Screen {
+                notice: volume.into(),
+                ..playing.clone()
+            });
+            assert_eq!(named(volume).len(), 1);
+            let original_top = named(volume).first().unwrap().absolute_position().y;
+            assert_ne!(alone.as_slice(), ordinary.as_slice());
+            assert!(named(status).is_empty());
+            for (blank, label) in [(false, status), (true, no_field)] {
+                let held = Screen {
+                    holding: true,
+                    held_fields: 3,
+                    held_blank: blank,
+                    ..playing.clone()
+                };
+                let hold_only = render(held.clone());
+                let both = render(Screen {
+                    notice: volume.into(),
+                    ..held.clone()
+                });
+                let rect = |name: &str| {
+                    let items = named(name);
+                    assert_eq!(items.len(), 1);
+                    let item = &items[0];
+                    let p = item.absolute_position();
+                    let s = item.size();
+                    assert!(p.x >= 0. && p.y >= 0.);
+                    assert!(s.width > 0. && s.height > 0.);
+                    assert!(p.x + s.width <= width && p.y + s.height <= height);
+                    [p.x, p.y, p.x + s.width, p.y + s.height]
+                };
+                let hold = rect(label);
+                let feedback = rect(volume);
+                assert!(hold[3] <= feedback[1], "{size}px: {label} covers volume");
+                // The renderer must actually draw readable light text and
+                // a dark backing in each separately visible text region.
+                for [left, top, right, bottom] in [hold, feedback] {
+                    let mut light = 0;
+                    let mut dark = 0;
+                    for y in top.ceil() as usize..bottom.floor() as usize {
+                        for x in left.ceil() as usize..right.floor() as usize {
+                            let at = y * both.width() as usize + x;
+                            let pixel = both.as_slice()[at];
+                            light += usize::from(pixel.r.min(pixel.g).min(pixel.b) > 170);
+                            dark += usize::from(pixel.r.max(pixel.g).max(pixel.b) < 85);
+                            if top == hold[1] {
+                                assert_eq!(pixel, hold_only.as_slice()[at]);
+                            }
+                        }
+                    }
+                    assert!(
+                        light > 25 && dark > 25,
+                        "{size}px: {light} light, {dark} dark"
+                    );
+                }
+                let badges = ["AppWindow::hold-badge", "AppWindow::feedback-badge"].map(|id| {
+                    let item = ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+                    let p = item.absolute_position();
+                    let s = item.size();
+                    [p.x, p.y, p.x + s.width, p.y + s.height]
+                });
+                for (index, pixel) in both.as_slice().iter().enumerate() {
+                    let x = (index % both.width() as usize) as f32;
+                    let y = (index / both.width() as usize) as f32;
+                    if !badges.iter().any(|[l, t, r, b]| {
+                        x >= l.floor() && x < r.ceil() && y >= t.floor() && y < b.ceil()
+                    }) {
+                        assert_eq!(*pixel, ordinary.as_slice()[index]);
+                    }
+                }
+                // Notice expiry only removes feedback; the held frame and
+                // its status do not move. A subsequent notice can reappear.
+                let expired = render(held);
+                assert_eq!(expired.as_slice(), hold_only.as_slice());
+                assert!(named(volume).is_empty());
+                assert!(!named(label).is_empty());
+            }
+            // A further F9 result arrives while the same volume notice
+            // is still projected, including a step with no new field.
+            let stepping = Screen {
+                holding: true,
+                held_fields: 3,
+                notice: volume.into(),
+                ..playing.clone()
+            };
+            render(stepping.clone());
+            render(Screen {
+                held_blank: true,
+                ..stepping
+            });
+            assert!(named(status).is_empty());
+            assert_eq!(named(no_field).len(), 1);
+            assert_eq!(named(volume).len(), 1);
+            assert_eq!(render(playing.clone()).as_slice(), ordinary.as_slice());
+            render(Screen {
+                notice: volume.into(),
+                ..playing.clone()
+            });
+            assert_eq!(
+                named(volume).first().unwrap().absolute_position().y,
+                original_top
+            );
+        }
+    }
+    ui.global::<Theme>().set_high_contrast(false);
+    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.set_text_size(28.);
+    ui.set_screen(Screen {
+        full: false,
+        holding: true,
+        held_fields: 3,
+        held_blank: true,
+        notice: volume.into(),
+        ..playing
+    });
+    draw(&ui);
+    assert_eq!(named(no_field).len(), 1);
+    assert_eq!(named(volume).len(), 1);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_disconnected_gamepad_leaves_room_for_a_save_conflict_while_stepping() {
     let ui = compact();
     ui.show().unwrap();
@@ -174,19 +331,30 @@ fn a_disconnected_gamepad_leaves_room_for_a_save_conflict_while_stepping() {
 }
 
 #[test]
-fn a_save_warning_does_not_cover_the_missing_picture_message() {
+fn a_warning_does_not_cover_the_missing_picture_message() {
     let ui = compact();
     ui.show().unwrap();
-    for (size, stacked) in [(26., false), (14., true), (28., false), (35., true)] {
+    let sizes = [(26., false), (14., true), (28., false), (35., true)];
+    for (silent, (size, stacked)) in [false, true]
+        .into_iter()
+        .flat_map(|silent| sizes.map(|size| (silent, size)))
+    {
+        let alert = if silent {
+            "No sound. Check your system’s playback device."
+        } else {
+            "Progress changed outside Pinch64. Pause for recovery steps."
+        };
         ui.set_text_size(size);
-        let render = |no_picture| {
+        let render = |no_picture, refused| {
             ui.set_screen(Screen {
                 playing: true,
                 holding: true,
                 held_blank: true,
                 no_picture,
-                save_blocked: true,
-                conflict: true,
+                refused,
+                save_blocked: !silent,
+                conflict: !silent,
+                no_audio: silent,
                 pad_missing: stacked,
                 primary_missing: stacked,
                 memory_conflict: stacked,
@@ -196,31 +364,40 @@ fn a_save_warning_does_not_cover_the_missing_picture_message() {
             draw(&ui);
             ui.window().take_snapshot().unwrap()
         };
-        let plain = render(false);
-        let waiting = render(true);
-        let warning = ElementHandle::find_by_accessible_label(
-            &ui,
-            "Progress changed outside Pinch64. Pause for recovery steps.",
-        )
-        .next()
-        .unwrap();
-        // Only the waiting message changed. Look for bright text above
-        // the warning background and no trace of text behind it.
-        let top = (warning.absolute_position().y - 8.).round() as usize;
-        let split = top * waiting.width() as usize;
-        let (picture, banner) = waiting.as_slice().split_at(split);
-        let (before, original) = plain.as_slice().split_at(split);
-        assert!(
-            picture
-                .iter()
-                .zip(before)
-                .any(|(a, b)| a.r.abs_diff(b.r) > 90),
-            "{size}px: waiting message is missing"
-        );
-        assert!(
-            banner == original,
-            "{size}px: waiting message behind warning"
-        );
+        let plain = render(false, false);
+        for refused in [false, true] {
+            let waiting = render(true, refused);
+            let sentence = if refused {
+                "This game can’t start. Its file may be damaged or changed. Try another copy of it."
+            } else {
+                "Waiting for a picture from the game."
+            };
+            let shown = ElementHandle::find_by_accessible_label(&ui, sentence).collect::<Vec<_>>();
+            // The refusal is final, so a screen reader hears it too.
+            let polite = Some(i_slint_backend_testing::AccessibleLiveness::Polite);
+            let spoken = shown.iter().any(|e| e.accessible_live_region() == polite);
+            assert_eq!((shown.is_empty(), spoken), (false, refused));
+            let warning = ElementHandle::find_by_accessible_label(&ui, alert)
+                .next()
+                .unwrap();
+            // Only the waiting message changed. Look for bright text above
+            // the warning background and no trace of text behind it.
+            let top = (warning.absolute_position().y - 8.).round() as usize;
+            let split = top * waiting.width() as usize;
+            let (picture, banner) = waiting.as_slice().split_at(split);
+            let (before, original) = plain.as_slice().split_at(split);
+            assert!(
+                picture
+                    .iter()
+                    .zip(before)
+                    .any(|(a, b)| a.r.abs_diff(b.r) > 90),
+                "{size}px, silent {silent}: waiting message is missing"
+            );
+            assert!(
+                banner == original,
+                "{size}px, silent {silent}: waiting message behind warning"
+            );
+        }
     }
     ui.hide().unwrap();
 }
@@ -387,9 +564,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The thirteenth step wraps to Resume. Give the two groups the same time
+    // The fourteenth step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 12, 13), (Next, 13, 12), (Previous, 1, 13)] {
+    for (command, first, second) in [(Next, 13, 14), (Next, 14, 13), (Previous, 1, 14)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -779,6 +956,104 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
 }
 
 #[test]
+fn the_controls_guide_opens_on_the_game_keys() {
+    // The player's own bindings, not the defaults.
+    const KEYS: [(&str, &str); 19] = [
+        ("Stick left", "1"),
+        ("Stick right", "2"),
+        ("Stick down", "3"),
+        ("Stick up", "4"),
+        ("D-pad up", "5"),
+        ("D-pad down", "6"),
+        ("D-pad left", "7"),
+        ("D-pad right", "8"),
+        ("A", "Q"),
+        ("B", "W"),
+        ("L", "E"),
+        ("R", "R"),
+        ("Z", "T"),
+        ("C up", "Y"),
+        ("C down", "U"),
+        ("C left", "I"),
+        ("C right", "O"),
+        ("Start", "P"),
+        ("Half tilt", "9"),
+    ];
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        controls: true,
+        readable: true,
+        key: "1".into(),
+        keys: ModelRc::new(VecModel::from(
+            KEYS.iter()
+                .map(|&(_, key)| key)
+                .chain([
+                    "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6", "`",
+                ])
+                .map(slint::SharedString::from)
+                .collect::<Vec<_>>(),
+        )),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let row = |name: &str, key: &str| {
+        ElementHandle::find_by_accessible_label(&ui, &format!("{name} · {key}"))
+            .next()
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let list = || {
+        ElementHandle::find_by_element_id(&ui, "ControlsPanel::scroll")
+            .next()
+            .unwrap()
+    };
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… on Home or in the pause menu.",
+        )
+        .next()
+        .is_some()
+    );
+    // Every key is whole on the page before any scrolling.
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        draw(&ui);
+        for (name, key) in KEYS {
+            let (line, list) = (row(name, key), list());
+            let top = line.absolute_position().y;
+            assert!(top >= list.absolute_position().y, "{name}");
+            assert!(
+                top + line.size().height <= list.absolute_position().y + list.size().height,
+                "{name}"
+            );
+        }
+        let (a, b) = (
+            row("A", "Q").absolute_position(),
+            row("B", "W").absolute_position(),
+        );
+        assert_eq!(a.y, b.y);
+        assert_eq!(b.x < a.x, rtl);
+    }
+    // Large text in a narrow window gives each key the whole width.
+    ui.window().set_size(LogicalSize::new(420., 900.));
+    ui.set_text_size(35.);
+    draw(&ui);
+    let (a, b) = (row("A", "Q"), row("B", "W"));
+    assert_eq!(a.absolute_position().x, b.absolute_position().x);
+    assert!(a.absolute_position().y + a.size().height <= b.absolute_position().y);
+    assert!(a.size().width > list().size().width / 2.);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_embedded_mascot_can_be_filtered_at_display_size() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -910,12 +1185,103 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Play with another player…",
         "Gamepads…",
         "Controls…",
+        "Settings…",
         "Diagnostics…",
     ] {
         draw(&ui);
         check(name);
         keystroke(&ui, Key::Tab);
     }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn home_pairs_fit_in_reading_order_and_the_first_folder_fits_large_text() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    app::brand::connect(&ui, None);
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Nowhere,
+        ..Default::default()
+    });
+    ui.set_text_size(12.);
+    ui.window().set_size(LogicalSize::new(800., 600.));
+    ui.show().unwrap();
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        draw(&ui);
+        let mut bottom = 0.;
+        for (first, second) in [
+            ("Open game", "Game setup…"),
+            ("Games folder…", "Play with another player…"),
+            ("Gamepads…", "Controls…"),
+            ("Settings…", "Diagnostics…"),
+            ("Open N64 files with Pinch64", "Check for updates"),
+        ] {
+            inside(&ui, first);
+            inside(&ui, second);
+            let (a, b) = (button(&ui, first), button(&ui, second));
+            let (left, right) = if rtl { (&b, &a) } else { (&a, &b) };
+            assert!(
+                left.absolute_position().x + left.size().width < right.absolute_position().x,
+                "{first}"
+            );
+            assert!(
+                a.absolute_position().y > bottom && b.absolute_position().y > bottom,
+                "{first}"
+            );
+            bottom = (a.absolute_position().y + a.size().height)
+                .max(b.absolute_position().y + b.size().height);
+        }
+    }
+    ui.global::<Theme>().set_rtl(false);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(24.);
+    draw(&ui);
+    capture(&ui, "home-compact");
+    let open = button(&ui, "Open game");
+    assert!(
+        open.absolute_position().y + open.size().height
+            < button(&ui, "Game setup…").absolute_position().y
+    );
+
+    ui.set_library(LibraryView {
+        showing: true,
+        status: LibraryStatus::Ready,
+        ..Default::default()
+    });
+    draw(&ui);
+    capture(&ui, "folder-compact");
+    for name in ["Choose folder…", "Done"] {
+        inside(&ui, name);
+    }
+    let heading = ElementHandle::find_by_accessible_label(&ui, "Games folder")
+        .next()
+        .unwrap();
+    assert!(heading.absolute_position().y >= 0.);
+    assert!(
+        heading.absolute_position().y + heading.size().height
+            < button(&ui, "Choose folder…").absolute_position().y
+    );
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let seen = actions.clone();
+    ui.on_library_action(move |action, _, _| seen.borrow_mut().push(action));
+    for command in [
+        MenuCommand::Activate,
+        MenuCommand::Next,
+        MenuCommand::Activate,
+    ] {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    }
+    assert_eq!(
+        actions.take(),
+        [LibraryAction::ChooseFolder, LibraryAction::Back]
+    );
     ui.hide().unwrap();
 }
 
@@ -1745,6 +2111,178 @@ fn the_picture_says_how_far_back_rewind_is() {
 }
 
 #[test]
+fn moving_down_to_a_reset_shows_what_it_does() {
+    testing_backend();
+    for game_start in [GameStart::Damaged, GameStart::Newer] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            launch_editable: true,
+            game_start,
+            game_start_editable: true,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings: crate::SettingsPage::Starting,
+            focus: Intent::ResumeGames,
+            ready: true,
+            ..Default::default()
+        });
+        let asked = Rc::new(RefCell::new(None));
+        let seen = asked.clone();
+        ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        // From the shared choice, one row on.
+        let presses = |intent: Intent| {
+            keystroke(&ui, Key::Space);
+            asked.take() == Some(intent)
+        };
+        assert!(presses(Intent::ResumeGames));
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+        draw(&ui);
+        let note = ElementHandle::find_by_element_type_name(&ui, "Text")
+            .find(|note| {
+                note.accessible_label()
+                    .is_some_and(|text| text.contains("it opens like every game"))
+            })
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let y = note.absolute_position().y - list.absolute_position().y;
+        assert!(y >= -1. && y + note.size().height <= list.size().height + 1.);
+        assert!(presses(Intent::GameStart));
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn moving_down_to_softer_flashing_shows_its_limits() {
+    testing_backend();
+    for (width, height) in [(420., 400.), (640., 480.)] {
+        for soften_flashing in [false, true] {
+            let ui = AppWindow::new().unwrap();
+            ui.window().set_size(LogicalSize::new(width, height));
+            ui.set_screen(Screen {
+                paused: true,
+                can_resume: true,
+                display_editable: true,
+                soften_flashing,
+                picture_scope: crate::PictureScope::EveryGame,
+                ..Default::default()
+            });
+            ui.set_progress(ProgressView {
+                settings: crate::SettingsPage::Picture,
+                focus: Intent::PictureSize,
+                ready: true,
+                ..Default::default()
+            });
+            let asked = Rc::new(RefCell::new(None));
+            let seen = asked.clone();
+            ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+            ui.show().unwrap();
+            draw(&ui);
+            // From Picture size, move past Crop, Scaling and Television lines.
+            for _ in 0..4 {
+                keystroke(&ui, Key::Tab);
+                draw(&ui);
+                draw(&ui);
+            }
+            let label = if soften_flashing {
+                "Soften flashing · On"
+            } else {
+                "Soften flashing · Off"
+            };
+            let row = button(&ui, label);
+            let why = row.accessible_description().unwrap();
+            let note = ElementHandle::find_by_accessible_label(&ui, &why)
+                .next()
+                .unwrap();
+            let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                .next()
+                .unwrap();
+            for element in [note, row] {
+                let y = element.absolute_position().y - list.absolute_position().y;
+                assert!(y >= -1. && y + element.size().height <= list.size().height + 1.);
+            }
+            keystroke(&ui, Key::Space);
+            assert_eq!(asked.take(), Some(Intent::PictureFlashing));
+            ui.hide().unwrap();
+        }
+    }
+}
+
+#[test]
+fn larger_text_can_read_the_flashing_warning_and_act() {
+    testing_backend();
+    for text_size in [35., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.set_text_size(text_size);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            display_editable: true,
+            picture_scope: crate::PictureScope::EveryGame,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings: crate::SettingsPage::Picture,
+            focus: Intent::PictureSize,
+            ready: true,
+            ..Default::default()
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        for _ in 0..4 {
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+            draw(&ui);
+        }
+        let row = button(&ui, "Soften flashing · Off");
+        let why = row.accessible_description().unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        // At very large text sizes the note can be taller than the list.
+        // Its first and last lines must each be reachable without changing
+        // the setting. The wheel keeps the actual button's keyboard focus.
+        let height = list.size().height;
+        assert!(height > 0.);
+        let (mut start, mut end) = (false, false);
+        for _ in 0..80 {
+            // Slint's search excludes completely clipped elements.
+            if let Some(note) = ElementHandle::find_by_accessible_label(&ui, &why).next() {
+                let y = note.absolute_position().y - list.absolute_position().y;
+                start |= y >= -1. && y < height;
+                end |= y + note.size().height > 0. && y + note.size().height <= height + 1.;
+            }
+            if start && end {
+                break;
+            }
+            wheel(&ui, &list, false, height / 3.);
+        }
+        assert!(start && end, "warning cannot be scrolled at {text_size}px");
+        assert!(asked.borrow().is_empty());
+        keystroke(&ui, Key::Space);
+        draw(&ui);
+        // A first press on a scrolled-off button only brings it into view.
+        if asked.borrow().is_empty() {
+            keystroke(&ui, Key::Space);
+        }
+        assert_eq!(asked.take(), [Intent::PictureFlashing]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -1754,6 +2292,9 @@ fn repeated_setting_changes_stay_on_their_row() {
         can_resume: true,
         speed_editable: true,
         display_editable: true,
+        launch_editable: true,
+        game_start_editable: true,
+        picture_scope: crate::PictureScope::ThisGame,
         ..Default::default()
     };
     ui.set_screen(paused.clone());
@@ -1793,12 +2334,22 @@ fn repeated_setting_changes_stay_on_their_row() {
             Page::Picture,
             &[
                 Intent::PictureScope,
+                Intent::PictureDelete,
                 Intent::PictureSize,
                 Intent::PictureCrop,
                 Intent::PictureScaling,
                 Intent::PictureLines,
                 Intent::PictureFlashing,
                 Intent::PictureResolution,
+            ],
+        ),
+        (
+            Page::Starting,
+            &[
+                Intent::Background,
+                Intent::ResumeGames,
+                Intent::GameStart,
+                Intent::ReopenLast,
             ],
         ),
     ] {
@@ -1825,15 +2376,19 @@ fn repeated_setting_changes_stay_on_their_row() {
         // the page.
         keystroke(&ui, Key::Space);
         assert_eq!(requests.take(), [Intent::Back]);
-        let opener = if page == Page::Speed {
-            Intent::Speed
-        } else {
-            Intent::Picture
+        let opener = match page {
+            Page::Speed => Intent::Speed,
+            Page::Starting => Intent::Starting,
+            _ => Intent::Picture,
         };
         show(Page::None, opener);
         keystroke(&ui, Key::Space);
         assert_eq!(requests.take(), [opener]);
     }
+    let paused = Screen {
+        picture_scope: crate::PictureScope::EveryGame,
+        ..paused
+    };
     show(Page::Picture, Intent::PictureScope);
     // The rows say each choice.
     use crate::{PictureScope as Scope, PictureSize as Size, TelevisionLines as Lines};
@@ -1861,8 +2416,20 @@ fn repeated_setting_changes_stay_on_their_row() {
                 "Smooth",
                 "Off",
                 "Stretch",
-                "Couldn’t read this game’s",
+                "Couldn’t use this game’s",
             ],
+        ),
+        (
+            (false, Lines::Off, false, 0, Size::Fit, Scope::OwnKept),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Every game"],
+        ),
+        (
+            (false, Lines::Off, false, 0, Size::Fit, Scope::Damaged),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Repair this game’s…"],
+        ),
+        (
+            (false, Lines::Off, false, 0, Size::Fit, Scope::Newer),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Repair this game’s…"],
         ),
     ];
     for ((soften_flashing, lines, sharp, crop, picture_size, picture_scope), values) in choices {
@@ -1876,6 +2443,9 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
         let rows = [
             "Soften flashing",
             "Television lines",
@@ -1886,10 +2456,80 @@ fn repeated_setting_changes_stay_on_their_row() {
         ];
         for (row, value) in rows.into_iter().zip(values) {
             let label = format!("{row} · {value}");
-            let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            // Accessibility queries omit scrolled-off rows. The longer
+            // warning can put the last picture choices below the viewport.
+            let direction = if row == "Soften flashing" {
+                -100_000.
+            } else {
+                100_000.
+            };
+            wheel(&ui, &list, false, direction);
+            let mut row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            if row.is_none() {
+                wheel(&ui, &list, false, -direction);
+                row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            }
             let row = row.unwrap_or_else(|| panic!("no {label}"));
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
+            // The row explains itself to a screen reader too.
+            let why = row.accessible_description().unwrap_or_default();
+            let expected = match picture_scope {
+                Scope::OwnKept => "below are for every game. This game’s own are kept",
+                Scope::Damaged => "are damaged",
+                Scope::Newer => "A newer version",
+                Scope::Unreadable => "couldn’t open",
+                _ => "",
+            };
+            if label.starts_with("Soften flashing") {
+                assert_eq!(
+                    why,
+                    "The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you."
+                );
+                assert!(
+                    ElementHandle::find_by_accessible_label(&ui, &why)
+                        .next()
+                        .is_some()
+                );
+            }
+            if label.starts_with("Picture settings") {
+                assert!(why.contains(expected) && why.is_empty() == expected.is_empty());
+                if !why.is_empty() {
+                    let text = ElementHandle::find_by_accessible_label(&ui, &why).next();
+                    assert!(text.is_some(), "{why}");
+                }
+            }
+        }
+    }
+    // Only a game with its own has something to delete. A canceled question
+    // returns the focus to the row.
+    for (picture_scope, offered) in [
+        (Scope::ThisGame, true),
+        (Scope::EveryGame, false),
+        (Scope::OwnKept, true),
+        (Scope::Damaged, false),
+        (Scope::Unreadable, false),
+    ] {
+        ui.set_screen(Screen {
+            picture_scope,
+            ..paused.clone()
+        });
+        show(Page::None, Intent::Picture);
+        show(Page::Picture, Intent::PictureDelete);
+        let row = ElementHandle::find_by_accessible_label(
+            &ui,
+            "Delete this game’s own picture settings…",
+        )
+        .next();
+        assert_eq!(row.is_some(), offered);
+        if let Some(row) = row {
+            let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                .next()
+                .unwrap();
+            let y = row.absolute_position().y - list.absolute_position().y;
+            assert!(y >= -1. && y + row.size().height <= list.size().height + 1.);
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [Intent::PictureDelete]);
         }
     }
     use crate::GameResolution as Resolution;
@@ -1924,21 +2564,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             "{label}"
         );
     }
-    // On the first page a setting keeps its row too.
-    show(Page::None, Intent::Speed);
-    keystroke(&ui, Key::Tab);
-    for _ in 0..2 {
-        keystroke(&ui, Key::Space);
-        assert_eq!(requests.take(), [Intent::Background]);
-        ui.set_screen(Screen {
-            waiting: true,
-            speed_editable: false,
-            ..paused.clone()
-        });
-        show(Page::None, Intent::Background);
-        ui.set_screen(paused.clone());
-        draw(&ui);
-    }
+    show(Page::Starting, Intent::Background);
     for (background, label) in [
         (false, "In another window · Pause"),
         (true, "In another window · Keep playing"),
@@ -1950,6 +2576,107 @@ fn repeated_setting_changes_stay_on_their_row() {
         draw(&ui);
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         assert_eq!(row.unwrap().accessible_enabled(), Some(true), "{label}");
+    }
+    // What a game does when it opens can change if its file can be read.
+    for (resumes, reopens, launch_editable, intent, label) in [
+        (
+            false,
+            true,
+            true,
+            Intent::ResumeGames,
+            "When a game opens · Start from the beginning",
+        ),
+        (
+            true,
+            false,
+            true,
+            Intent::ResumeGames,
+            "When a game opens · Continue where you left off",
+        ),
+        (
+            false,
+            false,
+            false,
+            Intent::ResumeGames,
+            "When a game opens · Start from the beginning",
+        ),
+        (
+            true,
+            false,
+            true,
+            Intent::ReopenLast,
+            "When Pinch64 starts · Show Home",
+        ),
+        (
+            false,
+            true,
+            true,
+            Intent::ReopenLast,
+            "When Pinch64 starts · Continue in your last game",
+        ),
+        (
+            false,
+            false,
+            false,
+            Intent::ReopenLast,
+            "When Pinch64 starts · Show Home",
+        ),
+    ] {
+        ui.set_screen(Screen {
+            resumes,
+            reopens,
+            launch_editable,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+        let row = row.unwrap();
+        assert_eq!(row.accessible_enabled(), Some(launch_editable));
+        row.invoke_accessible_default_action();
+        assert_eq!(requests.take(), [intent][..usize::from(launch_editable)]);
+    }
+    // The open game has its own choice, or a way back to the shared one.
+    for (game_start, editable, label) in [
+        (GameStart::LikeOthers, true, "Like every game"),
+        (GameStart::LeftOff, true, "Continue where you left off"),
+        (GameStart::Beginning, true, "Start from the beginning"),
+        (GameStart::Damaged, true, "Reset its damaged setting"),
+        (
+            GameStart::Newer,
+            true,
+            "Reset the setting of a newer version",
+        ),
+        (GameStart::Unreadable, false, "Couldn’t use its setting"),
+    ] {
+        ui.set_screen(Screen {
+            game_start,
+            game_start_editable: editable,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("When this game opens · {label}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap();
+        assert_eq!(row.accessible_enabled(), Some(editable));
+        let told = row.accessible_description().unwrap_or_default();
+        // What is wrong also stands on the page.
+        let cause = match game_start {
+            GameStart::Damaged => "is damaged",
+            GameStart::Newer => "A newer version",
+            GameStart::Unreadable => "couldn’t open",
+            _ => "",
+        };
+        assert!(told.contains(cause), "{told}");
+        assert_eq!(told.is_empty(), cause.is_empty());
+        if !told.is_empty() {
+            let mut note = ElementHandle::find_by_accessible_label(&ui, &told);
+            assert!(note.next().is_some(), "{told}");
+        }
+        row.invoke_accessible_default_action();
+        assert_eq!(
+            requests.take(),
+            [Intent::GameStart][..usize::from(editable)]
+        );
     }
     show(Page::Picture, Intent::PictureScope);
     // Without a readable shared file a game can still get its own settings.
@@ -2037,6 +2764,139 @@ fn repeated_setting_changes_stay_on_their_row() {
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::Resume]);
     ui.hide().unwrap();
+}
+
+#[test]
+fn the_other_games_say_how_they_would_open() {
+    use crate::{RecentGame, RecentPicture, SettingsPage, SwitchGame};
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    let game = |row, label: &str, found, continues| SwitchGame {
+        row,
+        first: row == 1,
+        game: RecentGame {
+            label: label.into(),
+            found,
+            continues,
+            ..Default::default()
+        },
+    };
+    ui.set_switch_games(ModelRc::new(VecModel::from(vec![
+        game(1, "Alpha.z64", true, true),
+        game(2, "Beta.z64", true, false),
+        game(4, "Gone.z64", false, false),
+    ])));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let seen = chosen.clone();
+    ui.on_switch_game(move |row| seen.borrow_mut().push(row));
+    let looked = Rc::new(RefCell::new(Vec::new()));
+    let seen = looked.clone();
+    ui.on_look_at_recent(move |row| seen.borrow_mut().push(row));
+    let find = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    let show = |settings, can_switch, keeps_place| {
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            can_switch,
+            keeps_place,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings,
+            focus: Intent::SwitchGames,
+            ready: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        draw(&ui);
+    };
+    ui.show().unwrap();
+    for (width, height) in [(1060., 690.), (420., 400.)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        show(SettingsPage::None, false, false);
+        assert!(find("Switch games…").is_none());
+        show(SettingsPage::None, true, false);
+        assert!(find("Switch games…").is_some());
+
+        show(SettingsPage::Switch, true, true);
+        // The first one has the focus.
+        looked.take();
+        keystroke(&ui, Key::Space);
+        keystroke(&ui, Key::Tab);
+        assert_eq!(looked.take(), [2]);
+        keystroke(&ui, Key::Space);
+        assert_eq!(chosen.take(), [1, 2]);
+        for (label, usable) in [
+            ("Alpha.z64 · Continue", true),
+            ("Beta.z64 · From its beginning", true),
+            ("Gone.z64 (not found)", false),
+        ] {
+            let row = find(label).unwrap_or_else(|| panic!("no {label}"));
+            assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
+        }
+        show(SettingsPage::None, true, true);
+    }
+    // A look for the files changes a row, and the focus stays on the other.
+    show(SettingsPage::Switch, true, true);
+    keystroke(&ui, Key::Tab);
+    let rows = ui.get_switch_games();
+    for found in [false, true] {
+        let mut first = rows.row_data(0).unwrap();
+        (first.game.found, first.first) = (found, found);
+        rows.set_row_data(0, first);
+        draw(&ui);
+    }
+    chosen.take();
+    keystroke(&ui, Key::Space);
+    assert_eq!(chosen.take(), [2]);
+    show(SettingsPage::None, true, true);
+    // A game that isn't there doesn't take the focus.
+    for (row, first) in [(0, false), (1, true)] {
+        let mut other = rows.row_data(row).unwrap();
+        (other.game.found, other.first) = (first, first);
+        rows.set_row_data(row, other);
+    }
+    show(SettingsPage::Switch, true, true);
+    keystroke(&ui, Key::Space);
+    assert_eq!(chosen.take(), [2]);
+    show(SettingsPage::None, true, true);
+    // Back takes the focus from a game that goes missing, each time.
+    let backs = Rc::new(RefCell::new(0));
+    let seen = backs.clone();
+    ui.on_request(move |intent| *seen.borrow_mut() += i32::from(intent == Intent::Back));
+    for times in 1..=2 {
+        let mut other = rows.row_data(1).unwrap();
+        (other.game.found, other.first) = (true, true);
+        rows.set_row_data(1, other.clone());
+        show(SettingsPage::Switch, true, true);
+        (other.game.found, other.first) = (false, false);
+        rows.set_row_data(1, other);
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        assert!(chosen.take().is_empty());
+        assert_eq!(*backs.borrow(), times);
+        show(SettingsPage::None, true, true);
+    }
+    // The page says what becomes of the open game, and whose picture it is.
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_recent_picture(RecentPicture {
+        game: "Alpha.z64".into(),
+        picture: slint::Image::from_rgba8(slint::SharedPixelBuffer::new(4, 3)),
+        left_off: true,
+        ..Default::default()
+    });
+    for (keeps, text) in [
+        (true, "This game ends first. You can continue it later."),
+        (
+            false,
+            "This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.",
+        ),
+    ] {
+        show(SettingsPage::Switch, true, keeps);
+        assert!(find(text).is_some(), "{keeps}");
+        assert!(find("Picture of Alpha.z64").is_some());
+    }
 }
 
 #[test]
@@ -2563,5 +3423,330 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     ui.set_screen(home(true));
     settle();
     assert!(!visible(opens) && !visible(offline));
+    ui.hide().unwrap();
+}
+
+#[test]
+fn the_keyboard_reaches_every_setting_on_home() {
+    use crate::SettingsView;
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.on_move_focus({
+        let ui = ui.as_weak();
+        move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+    });
+    let home = Screen {
+        home: true,
+        speed_editable: true,
+        launch_editable: true,
+        display_editable: true,
+        // A choice for one game has no row here, and its problem no note.
+        game_start: GameStart::Damaged,
+        game_start_editable: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        slow_speed: 50,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    ui.show().unwrap();
+    let find = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    for (width, height) in [(1060., 690.), (420., 400.)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_settings(SettingsView {
+            showing: true,
+            return_focus: false,
+        });
+        ui.set_screen(home.clone());
+        draw(&ui);
+        draw(&ui);
+        assert!(find("Open game").is_none());
+        let own = ElementHandle::find_by_element_type_name(&ui, "Text").find(|text| {
+            let label = text.accessible_label();
+            label.is_some_and(|label| label.contains("it opens like every game"))
+        });
+        assert!(own.is_none());
+        requests.take();
+        // From the first row to Back, with the arrow key.
+        for intent in [
+            Intent::Volume,
+            Intent::TextSize,
+            Intent::Background,
+            Intent::ResumeGames,
+            Intent::ReopenLast,
+            Intent::PictureSize,
+            Intent::PictureCrop,
+            Intent::PictureScaling,
+            Intent::PictureLines,
+            Intent::PictureFlashing,
+            Intent::PictureResolution,
+            Intent::FastLimit,
+            Intent::SlowSpeed,
+            Intent::FastAudio,
+            Intent::Rewind,
+            Intent::Back,
+        ] {
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [intent]);
+            keystroke(&ui, Key::DownArrow);
+        }
+        keystroke(&ui, Key::Escape);
+        assert_eq!(requests.take(), [Intent::Back]);
+        // A result has its place above the list.
+        ui.set_screen(Screen {
+            status: "Couldn’t save the setting.".into(),
+            ..home.clone()
+        });
+        draw(&ui);
+        assert!(find("Couldn’t save the setting.").is_some());
+        // The row that opened the page has the focus again.
+        ui.set_settings(SettingsView {
+            showing: false,
+            return_focus: true,
+        });
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::Settings]);
+    }
+}
+
+#[test]
+fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
+    use crate::SettingsView;
+    let ui = compact();
+    ui.on_move_focus({
+        let ui = ui.as_weak();
+        move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let home = Screen {
+        home: true,
+        speed_editable: true,
+        launch_editable: true,
+        display_editable: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        slow_speed: 50,
+        ..Default::default()
+    };
+    let messages = ui.global::<crate::PlayerMessages>();
+    let volume = messages.get_volume_not_saved();
+    let picture = messages.get_display_not_saved();
+    ui.show().unwrap();
+    for (text, width, height) in [
+        (0., 1060., 690.),
+        (0., 420., 400.),
+        (28., 420., 400.),
+        (56., 420., 400.),
+    ] {
+        ui.set_text_size(text);
+        ui.window().set_size(LogicalSize::new(width, height));
+        for steps in [0, 6, 7, 8, 14] {
+            ui.set_screen(home.clone());
+            ui.set_settings(SettingsView::default());
+            draw(&ui);
+            ui.set_settings(SettingsView {
+                showing: true,
+                return_focus: false,
+            });
+            draw(&ui);
+            draw(&ui);
+            for _ in 0..steps {
+                keystroke(&ui, Key::DownArrow);
+                draw(&ui);
+            }
+            let case = format!("{text}px in {width}x{height}, row {steps}");
+            // A second problem can follow without a pause between them.
+            for problem in [&volume, &picture] {
+                ui.set_screen(Screen {
+                    status: problem.clone(),
+                    ..home.clone()
+                });
+                draw(&ui);
+                draw(&ui);
+                let back = button(&ui, "Back");
+                assert!(
+                    back.absolute_position().y + back.size().height <= height - 12.,
+                    "Back is cut off with {case}"
+                );
+                let message = ElementHandle::find_by_accessible_label(&ui, problem)
+                    .next()
+                    .unwrap_or_else(|| panic!("no message with {case}"));
+                let title = ElementHandle::find_by_accessible_label(&ui, "Settings")
+                    .next()
+                    .unwrap();
+                let top = message.absolute_position().y;
+                assert!(
+                    top >= title.absolute_position().y + title.size().height
+                        && top + 20. < back.absolute_position().y,
+                    "the message is out of view with {case}"
+                );
+                // A row in view acts at once. In large text the message takes
+                // the list, and the first press shows the row again.
+                requests.take();
+                keystroke(&ui, Key::Space);
+                if requests.borrow().is_empty() {
+                    assert_ne!(text, 0., "{case}");
+                    draw(&ui);
+                    keystroke(&ui, Key::Space);
+                }
+                assert_eq!(requests.borrow().len(), 1, "{case}");
+            }
+            // Without the message, the row that was used is still in view.
+            ui.set_screen(home.clone());
+            draw(&ui);
+            draw(&ui);
+            requests.take();
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.borrow().len(), 1, "after a problem, {case}");
+        }
+    }
+}
+
+#[test]
+fn a_text_size_change_leaves_its_row_in_view() {
+    use crate::SettingsView;
+    testing_backend();
+    for home in [true, false] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.on_move_focus({
+            let ui = ui.as_weak();
+            move |forward| crate::app::menu::move_focus(&ui.unwrap(), forward)
+        });
+        let mut screen = Screen {
+            home,
+            paused: !home,
+            can_resume: !home,
+            // Text above the rows, which grows more than they do.
+            no_audio: !home,
+            volume: 100,
+            text_size: 100,
+            text_size_editable: true,
+            ..Default::default()
+        };
+        ui.set_screen(screen.clone());
+        ui.show().unwrap();
+        if home {
+            ui.set_settings(SettingsView {
+                showing: true,
+                return_focus: false,
+            });
+        } else {
+            ui.set_progress(ProgressView {
+                focus: Intent::TextSize,
+                ready: true,
+                ..Default::default()
+            });
+        }
+        draw(&ui);
+        draw(&ui);
+        if home {
+            keystroke(&ui, Key::DownArrow);
+            draw(&ui);
+        }
+        let panel = if home {
+            "SettingsPanel::scroll"
+        } else {
+            "SessionPanel::scroll"
+        };
+        for (desktop, chosen) in [
+            (12., 125),
+            (12., 150),
+            (12., 175),
+            (12., 200),
+            (28., 200),
+            (12., 100),
+        ] {
+            // The row waits while the choice is saved.
+            screen.text_size_editable = false;
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            screen.text_size_editable = true;
+            screen.text_size = chosen;
+            ui.on_desktop_text(move || desktop);
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            draw(&ui);
+            let size = ui.get_text_size();
+            let expected = if chosen == 100 {
+                0.
+            } else {
+                desktop * chosen as f32 / 100.
+            };
+            assert_eq!(size, expected);
+            let row = button(&ui, &format!("Text size · {chosen}%"));
+            let list = ElementHandle::find_by_element_id(&ui, panel)
+                .next()
+                .unwrap();
+            let y = row.absolute_position().y - list.absolute_position().y;
+            // A row that wraps can be taller than what is left for the list.
+            assert!(
+                (-1. ..=8.).contains(&y) && row.size().height > list.size().height - 8.
+                    || y >= -1. && y + row.size().height <= list.size().height + 1.,
+                "home {home}, {size}px: {y} and {} in {}",
+                row.size().height,
+                list.size().height
+            );
+            let asked = Rc::new(RefCell::new(None));
+            let seen = asked.clone();
+            ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+            keystroke(&ui, Key::Space);
+            assert_eq!(
+                asked.take(),
+                Some(Intent::TextSize),
+                "home {home}, {size}px"
+            );
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn home_keeps_its_buttons_apart_with_large_text() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    for (width, text) in [
+        (700., 0.),
+        (700., 24.),
+        (420., 24.),
+        (700., 56.),
+        (420., 56.),
+    ] {
+        ui.window().set_size(LogicalSize::new(width, 2400.));
+        ui.set_text_size(text);
+        draw(&ui);
+        draw(&ui);
+        let place = |label: &str| {
+            let row = button(&ui, label);
+            let top = row.absolute_position().y;
+            (top, top + row.size().height)
+        };
+        let (open, setup) = (place("Open game"), place("Game setup…"));
+        let last = if width < 510. {
+            assert!(
+                setup.0 >= open.1 + 8.,
+                "{width}, {text}px: {open:?}, {setup:?}"
+            );
+            setup.1
+        } else {
+            open.1.max(setup.1)
+        };
+        let below = place("Games folder…");
+        assert!(below.0 >= last + 8., "{width}, {text}px: {last}, {below:?}");
+    }
     ui.hide().unwrap();
 }

@@ -8,6 +8,7 @@ use std::{
     path::{Component, PathBuf, Prefix},
 };
 
+use fragile::Sticky;
 use windows::Win32::{
     Foundation::{E_POINTER, HWND, LPARAM, LRESULT, POINTL, WPARAM},
     System::{
@@ -34,11 +35,7 @@ use super::{Offer, Target};
 
 pub(super) fn install(hwnd: NonZeroIsize, target: Target) -> Result<()> {
     let window = HWND(hwnd.get() as _);
-    let handler: IDropTarget = Files {
-        target,
-        offer: RefCell::default(),
-    }
-    .into();
+    let handler: IDropTarget = Files::new(target).into();
     // Winit initialized OLE and registered a per-path handler on this HWND.
     // Replace it on the window thread. Winit revokes the registration on
     // WM_DESTROY, releasing the reference retained by RegisterDragDrop.
@@ -73,24 +70,47 @@ unsafe extern "system" fn ole_only(
     unsafe { DefSubclassProc(window, message, w, l) }
 }
 
-// Callbacks use the window's single-threaded apartment. Do not marshal the
-// weak Slint and desktop references as an agile object.
+// OLE calls back in the window's single-threaded apartment. Even a non-agile
+// COM object must tolerate a final release on another thread. Keep access
+// to the weak Slint and desktop references, including their drop, local.
 #[implement(IDropTarget, Agile = false)]
 struct Files {
+    window: Sticky<Window>,
+}
+
+struct Window {
     target: Target,
     offer: RefCell<Option<(Offer, PathBuf)>>,
 }
 
-fn respond(effect: *mut DROPEFFECT, accept: impl FnOnce() -> bool) -> Result<()> {
-    // OLE supplies the source's permitted effects on every call, including
-    // Drop. A proposed Move (Shift) can never become the returned effect.
-    let effect = unsafe { effect.as_mut() }.ok_or(E_POINTER)?;
-    let copy = effect.contains(DROPEFFECT_COPY);
-    *effect = DROPEFFECT_NONE;
-    if copy && accept() {
-        *effect = DROPEFFECT_COPY;
+impl Files {
+    fn new(target: Target) -> Self {
+        Self {
+            window: Sticky::new(Window {
+                target,
+                offer: RefCell::default(),
+            }),
+        }
     }
-    Ok(())
+
+    fn take_offer(&self) -> Option<(Offer, PathBuf)> {
+        self.window
+            .try_with(|window| window.offer.take())
+            .ok()
+            .flatten()
+    }
+
+    fn respond(&self, effect: *mut DROPEFFECT, accept: impl FnOnce(&Window) -> bool) -> Result<()> {
+        // OLE supplies the source's permitted effects on every call, including
+        // Drop. A proposed Move (Shift) can never become the returned effect.
+        let effect = unsafe { effect.as_mut() }.ok_or(E_POINTER)?;
+        let copy = effect.contains(DROPEFFECT_COPY);
+        *effect = DROPEFFECT_NONE;
+        if copy && self.window.try_with(accept).unwrap_or(false) {
+            *effect = DROPEFFECT_COPY;
+        }
+        Ok(())
+    }
 }
 
 impl IDropTarget_Impl for Files_Impl {
@@ -101,9 +121,9 @@ impl IDropTarget_Impl for Files_Impl {
         _: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        self.offer.take();
-        respond(effect, || {
-            let Some(offer) = self.target.begin() else {
+        self.take_offer();
+        self.respond(effect, |window| {
+            let Some(offer) = window.target.begin() else {
                 return false;
             };
             let Some(path) = single_file(data) else {
@@ -112,14 +132,15 @@ impl IDropTarget_Impl for Files_Impl {
             if !offer.current() {
                 return false;
             }
-            self.offer.replace(Some((offer, path)));
+            window.offer.replace(Some((offer, path)));
             true
         })
     }
 
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        respond(effect, || {
-            self.offer
+        self.respond(effect, |window| {
+            window
+                .offer
                 .borrow()
                 .as_ref()
                 .is_some_and(|(offer, _)| offer.current())
@@ -127,7 +148,7 @@ impl IDropTarget_Impl for Files_Impl {
     }
 
     fn DragLeave(&self) -> Result<()> {
-        self.offer.take();
+        self.take_offer();
         Ok(())
     }
 
@@ -138,8 +159,8 @@ impl IDropTarget_Impl for Files_Impl {
         _: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let offered = self.offer.take();
-        respond(effect, || {
+        let offered = self.take_offer();
+        self.respond(effect, |_| {
             let Some((offer, path)) = offered else {
                 return false;
             };
@@ -195,28 +216,35 @@ mod tests {
     use super::*;
     use windows::Win32::System::Ole::DROPEFFECT_MOVE;
 
+    fn target() -> Target {
+        Target {
+            state: Default::default(),
+            window: Default::default(),
+        }
+    }
+
     #[test]
     fn replacing_the_target_keeps_legacy_file_drops_off_across_style_changes() -> Result<()> {
         use windows::Win32::{
+            Foundation::E_NOINTERFACE,
+            System::Com::IAgileObject,
             System::Ole::{OleInitialize, OleUninitialize},
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, GetWindowLongW, SetWindowLongW, WS_EX_APPWINDOW,
             },
         };
-        use windows_core::w;
+        use windows_core::{Interface, w};
 
-        let target = Target {
-            state: Default::default(),
-            window: Default::default(),
-        };
-        let original: IDropTarget = Files {
-            target: target.clone(),
-            offer: RefCell::default(),
-        }
-        .into();
+        let target = target();
+        let original: IDropTarget = Files::new(target.clone()).into();
         // A private hidden window with the two registrations Winit supplies.
         unsafe {
             OleInitialize(None)?;
+            // Send + Sync on the implementation must not opt into agile COM calls.
+            assert_eq!(
+                original.cast::<IAgileObject>().unwrap_err().code(),
+                E_NOINTERFACE
+            );
             let window = CreateWindowExW(
                 WS_EX_ACCEPTFILES,
                 w!("STATIC"),
@@ -249,13 +277,36 @@ mod tests {
 
     #[test]
     fn move_only_never_opens_and_copy_is_the_only_success_reply() {
+        let files = Files::new(target());
         let mut allowed = DROPEFFECT_MOVE;
-        respond(&mut allowed, || panic!("move-only drop reached Open")).unwrap();
+        files
+            .respond(&mut allowed, |_| panic!("move-only drop reached Open"))
+            .unwrap();
         assert_eq!(allowed, DROPEFFECT_NONE);
         allowed = DROPEFFECT_MOVE | DROPEFFECT_COPY;
-        respond(&mut allowed, || true).unwrap();
+        files.respond(&mut allowed, |_| true).unwrap();
         assert_eq!(allowed, DROPEFFECT_COPY);
-        respond(&mut allowed, || false).unwrap();
+        files.respond(&mut allowed, |_| false).unwrap();
         assert_eq!(allowed, DROPEFFECT_NONE);
+    }
+
+    #[test]
+    fn only_the_window_thread_can_accept_a_drop() {
+        // Exercise the Rust implementation without taking a COM pointer
+        // outside its apartment.
+        let files = Files::new(target());
+        let mut allowed = DROPEFFECT_COPY;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                files
+                    .respond(&mut allowed, |_| panic!("accessed another thread's window"))
+                    .unwrap();
+            });
+        });
+        assert_eq!(allowed, DROPEFFECT_NONE);
+        allowed = DROPEFFECT_COPY;
+        files.respond(&mut allowed, |_| true).unwrap();
+        assert_eq!(allowed, DROPEFFECT_COPY);
+        std::thread::spawn(move || drop(files)).join().unwrap();
     }
 }

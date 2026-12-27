@@ -413,6 +413,73 @@ fn session_ticks(session: &CartridgeSession) -> u64 {
 }
 
 #[test]
+fn only_a_size_that_no_cartridge_has_may_be_cut_off() {
+    let game = Guest::default().idle().image();
+    for (size, cut_off) in [
+        (4 << 20, false),
+        (12 << 20, false),
+        ((4 << 20) - 4, true),
+        ((2 << 20) + (64 << 10), true),
+    ] {
+        let mut bytes = game.clone();
+        bytes.resize(size, 0xff);
+        let image = pinch64_core::CartridgeImage::from_bytes(bytes).unwrap();
+        // Either size boots and plays.
+        let mut session =
+            CartridgeSession::boot_image(image, None, LaunchHardware::default(), None).unwrap();
+        session.run_field(ControllerState::default());
+        assert!(session.halted().is_none());
+        assert_eq!(session.may_be_cut_off(), cut_off, "{size}");
+    }
+}
+
+#[test]
+fn only_a_session_to_play_starts_changed_boot_code_and_resets_it() {
+    let good = Guest::default().write_sram().idle().image();
+    let mut hack = good.clone();
+    // After the end of the IPL3's code.
+    hack[0xf80] ^= 1;
+    let image = |bytes: &[u8]| pinch64_core::CartridgeImage::from_bytes(bytes.to_vec()).unwrap();
+    let hardware = LaunchHardware::default();
+    assert!(matches!(
+        CartridgeSession::boot_image(image(&hack), None, hardware, None),
+        Err(CartridgeLoadError::Boot(
+            Ipl3BootError::ChecksumMismatch { .. }
+        ))
+    ));
+
+    let play = |bytes: &[u8]| {
+        CartridgeSession::boot_image_to_play(image(bytes), None, hardware, None).unwrap()
+    };
+    let mut session = play(&hack);
+    assert!(session.has_changed_boot_code());
+    assert_eq!(session.cartridge_sha256(), image(&hack).sha256());
+    let run = |session: &mut CartridgeSession| {
+        for _ in 0..4 {
+            session.run_field(ControllerState::default());
+        }
+        assert!(session.halted().is_none());
+        session.save().unwrap().to_vec()
+    };
+    let saved = run(&mut session);
+    let blank = play(&hack).save().unwrap().to_vec();
+    assert_ne!(saved, blank);
+    session.reset();
+    assert_eq!(session.save().unwrap(), saved);
+    session.reset_with_save(blank.into()).unwrap();
+    assert_eq!(run(&mut session), saved);
+
+    // An IPL3 that a CIC accepts starts the same either way.
+    let known = play(&good);
+    assert!(!known.has_changed_boot_code());
+    let strict = CartridgeSession::boot_image(image(&good), None, hardware, None).unwrap();
+    assert_eq!(
+        known.machine().state_digest(),
+        strict.machine().state_digest()
+    );
+}
+
+#[test]
 fn boot_rejects_images_and_saves_the_core_rejects() {
     let image = Guest::default().idle().image();
     assert!(matches!(
@@ -958,14 +1025,17 @@ fn a_repeated_cop1_fault_advances_to_the_next_field_without_retiring() {
 }
 
 #[test]
-fn a_repeated_syscall_advances_fields_without_retiring() {
-    let session = Guest::default()
-        .video()
-        .handler(&[SYSCALL])
-        .tap(|code| code.push(SYSCALL))
-        .idle()
-        .boot();
-    check_repeated_fields(session);
+fn a_repeated_syscall_or_store_fault_advances_fields_without_retiring() {
+    const STORE: u32 = 0xac00_0001; // sw zero, 1(zero), misaligned
+    for fault in [SYSCALL, STORE] {
+        let session = Guest::default()
+            .video()
+            .handler(&[fault])
+            .tap(|code| code.push(fault))
+            .idle()
+            .boot();
+        check_repeated_fields(session);
+    }
 }
 
 fn check_repeated_fields(mut session: CartridgeSession) {
@@ -983,18 +1053,19 @@ fn check_repeated_fields(mut session: CartridgeSession) {
 
 #[test]
 fn an_exception_that_never_advances_time_or_retires_halts_the_session() {
-    // A misaligned store in its own handler re-enters at unchanged guest time.
-    const STORE: u32 = 0xac00_0001; // sw zero, 1(zero)
+    // No probe times this reserved function, so a handler that starts with
+    // it re-enters at unchanged guest time.
+    const RESERVED: u32 = 5;
     let mut session = Guest::default()
         .video()
-        .handler(&[STORE])
-        .tap(|code| code.push(STORE))
+        .handler(&[RESERVED])
+        .tap(|code| code.push(RESERVED))
         .idle()
         .boot();
-    let stalled = CartridgeField::Halted(Halt::Stalled(ExecutionExit::AddressErrorDelivered {
-        address: VirtualAddress(1),
-        access: Access::Store,
-    }));
+    let stalled =
+        CartridgeField::Halted(Halt::Stalled(ExecutionExit::ReservedInstructionDelivered {
+            word: RESERVED,
+        }));
     assert_eq!(session.run_field(ControllerState::default()), stalled);
     let at = session_ticks(&session);
     assert_eq!(session.run_field(ControllerState::default()), stalled);

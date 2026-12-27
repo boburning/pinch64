@@ -11,7 +11,7 @@ Feature: Find games again on Home
     @implemented
     Scenario: A started game joins the list
       Given Home is open
-      When a game's session starts
+      When a game shows its first picture, runs for ten seconds without one or pauses sooner
       Then it is the first entry of "Recent games"
       And the list keeps at most eight games, newest first
 
@@ -77,6 +77,19 @@ Feature: Find games again on Home
       Then its ".z64", ".n64", ".v64", ".zip" and ".7z" games are listed by content
       And copies of the same game are one entry
       And the files stay as they are
+
+    @implemented
+    Scenario: Drop the first games folder on Home
+      Given no games folder is set
+      When I drop a folder on Home
+      Then it becomes the games folder and its games are listed
+
+    @implemented @edge
+    Scenario: Drop another folder on Home
+      Given a games folder is set
+      When I drop another folder on Home
+      Then the games folder stays the same
+      And Home says how to choose the other one
 
     @implemented @nfr @edge
     Scenario Outline: Bound the search

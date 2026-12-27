@@ -42,8 +42,8 @@ Recheck content before publication. The [recovery code](src/progress.rs)
 also has to handle a change outside the application during review.
 
 A positional launch can start preparing a cartridge before the window
-requests its first redraw. In that case `open_during_startup` keeps the
-operation in `Opening` after preparation. The adapter calls `window_ready`
+requests its first redraw. In that case `open_as_chosen` with `startup` keeps
+the operation in `Opening` after preparation. The adapter calls `window_ready`
 on the first redraw request. Cancellation and shutdown also release the
 wait. If no redraw arrives, the worker times out this wait after three
 seconds. The prepared session can hold its save locks while waiting.
@@ -170,11 +170,12 @@ pause that is already over plays on, and `RoomView::pauses` counts it. A
 lost gamepad pauses as in any game.
 Gamepads move and reconnect while a room is paused as in any
 paused game. Each player's window draws with its own profile's settings, a
-game's own included, but always at the original resolution. `change_display` and
-`toggle_own_display` work while the room is paused, for this player alone. Like
-in any game they leave `SavingSettings` pending until `edit_result` is observed,
-and they are still saved if the game goes on, waits or stops meanwhile. Every
-other change of the settings is refused.
+game's own included, but always at the original resolution. The changes of
+these settings (`change_display` and the `*_own_display` calls) and of the text
+size work while the room is paused, for this player alone. Like in any game they
+leave `SavingSettings` pending until `edit_result` is observed, and they are
+still saved if the game goes on, waits or stops meanwhile. Every other change of
+the settings is refused.
 
 `Restart` works in play and while paused, and also acts for both: it goes on
 from a pause, and after the same request a moment later both machines start
@@ -226,14 +227,21 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `cheats/<digest>/` | The `saves/`, `paks/` and `gameboy/` files of that game when played with cheats, laid out as in the profile. Each starts as a copy of the profile's own file, which play with cheats never writes. Deleting the folder makes the next such start copy again. |
 | `together/<digest>.sav` and `together/<digest>-cheats.sav` | Cartridge progress of the last game with another player that this profile hosted, without and with cheats. The second starts as a copy of the first. A file of the wrong length, or lost with its backups still there, is moved with them into `<file>.damaged-<n>/` before new progress takes its place. |
 | `together/<digest>-pak.mpk` and `together/<digest>-cheats-pak.mpk` | The same for the Controller Pak in controller 1, which a room has if the game has no save on its cartridge or is known to need one. For the latter games, a Pak that they left half-written counts as damaged too. |
-| `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
+| `setup.bin` | Profile defaults. |
+| `ports-<digest>.bin` | A game's saved connections and Paks, which can name a numbered card. If the file is damaged or from a newer version, no launch mounts a card that it could have changed, unless that port has a choice for this window. `repair_game_ports` returns the game to the profile's choices and keeps the file as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
-| `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
+| `controllers.bin` | The button layouts of controllers that the player set up because SDL has none, up to 32, by the kind of controller. |
+| `gamepad-order.bin` | Which kinds of gamepads come first when they are connected together, up to 32. |
+| `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. `delete_own_buttons` deletes it. `repair_own_buttons` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
+| `launch.bin` | Whether a game that opens goes on from where it ended last, and whether the last one opens when the player starts. |
+| `launch-<digest>.bin` | Where one game starts when it opens: like every other, where it ended last or from its beginning. `change_game_start` goes to the next choice, or returns the game to the shared one if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
+| `reopen.lock` | Held by the window that may open the last game by itself. It has a byte in it until that has worked (`ReopenMark`). |
+| `text.bin` | How large the player's own text is, in percent of its normal size. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
-| `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
+| `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `delete_own_display` deletes it. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
 | `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
@@ -375,8 +383,23 @@ folder that holds its progress: the profile, or `cheats/<SHA-256>` for a game
 with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
 written on a thread of its own, the newest one of a slot last, and ending the
 session waits for it. A failed write sets `state_unkept` and blocks nothing.
-The files take no lock: with the same game in two windows, the last capture of
-a slot stays. `Player::next_state_slot` or `previous_state_slot` changes the slot during play or in a
+With the same game in two windows, the last capture of a slot stays.
+
+A capture gives the slot's file the name `…-replaced.state`, with its
+picture, unless both are the same point or the slot's is damaged. The new file
+is complete by then, so a full disk or a refused rename changes neither. An empty slot
+still offers an earlier state. Captures that come faster than they
+can be written leave out all but the last two of a slot.
+`Action::UndoSave` exchanges the two files of the current slot with renames
+alone, while a lock on the folder keeps out other windows. It refuses a
+damaged earlier state, and a slot that isn't as this window last saw it
+(`StateResult::SlotChanged`). If the process ends during either, the next open or
+use of the slot finds the file that waited as `…-replaced.state.aside` and gives it
+its name, and the pictures follow their states by digest. `Observation::undo_save` says what it would do. The
+modification times stay with the states and tell the newer one. The guest and its
+progress don't change, and loading is a separate action with all its checks.
+
+`Player::next_state_slot` or `previous_state_slot` changes the slot during play or in a
 paused game, but not while a request is pending, and a session starts at the
 slot whose file is newest. A file is read at the first load from its slot in a
 session that has not captured one there. A core built from other
@@ -390,9 +413,37 @@ window shows; right after a load, a new state takes the picture of the state
 loaded. The state's digest follows the image in the file, so a picture beside
 any other state is not shown. It is read when the game opens and with its
 state. A failed picture never fails the state. The point where a game ended
-last has one too, taken with `Action::Return` and removed with its state.
+last has one too, taken with `Action::Return` or `Action::End` and removed with
+its state.
 `left_off_picture` reads it while no game is open, by the digest of the game
 after any patch, and from the game's cheats folder if it was played with cheats.
+
+`Action::End` ends a game only once that point is written, if the game leaves
+one. After a failed write the game stays open, paused, and `unkept_ends` counts it.
+`lose_place` then ends it anyway. After `Action::Return`, Home reports a point
+that couldn't be written.
+
+`can_go_on` says, by the same digest, whether to offer that point while no game
+is open. It reads only the head of the state and compares file times, so it
+finds a state of another layout and newer progress, but not damage or other
+Paks. A state with a Game Boy cartridge or a buffered EEPROM is never offered.
+`Player::open_left_off` checks everything: it opens the game, compares its
+digest with the one offered, and restores the point before the first request
+runs. The session starts paused either way. `state_result` says `Loaded`, or why
+the game is at its beginning instead, and then nothing in the profile changed.
+
+`Player::open_as_chosen` does this for a game whose digest isn't known yet, if
+the game's own `GameStart` (`launch-<digest>.bin`) asks for it, or else
+`LaunchSettings::resume` (`launch.bin`) does. Otherwise, and without a file for
+the point it plays from its beginning. Before it restores the point, it creates
+an empty file with the same name that ends in `-end.trying`. If it can't, it
+leaves the game at its beginning with `StateResult::Unnoted`. The file goes away
+once the game went on for ten seconds of its own time, restarted, went to
+another state, ended without having stopped or has a new point, and also if the
+player cancelled the launch. If it is there the next time, the session starts
+paused at its beginning with `StateResult::WentWrong`, so a game that brings the
+player down does so only once. It also stays if the graphics card was lost
+during the restore. `Action::Continue` tries again and clears it the same way.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
@@ -415,13 +466,14 @@ An existing empty or damaged card still requires recovery.
   A retained generation is `pinch64-<sha256>.raw` named for its bytes.
   During play this keeps the two most recent distinct outgoing versions,
   the version at open or insertion and the last whole save that went out.
-  These can overlap. A game can write one save in many parts, each in the
-  file at once, and can reject the file if play ends between them. A save
-  counts as whole when the game leaves it alone for 600 requests, about ten
-  seconds. That is an estimate: Hexen paused for up to 211 inside one save
-  on a Controller Pak. The files of a room have no such estimate. A room
-  [waits before it writes](../../docs/MULTIPLAYER.md) instead. A
-  cartridge clock keeps only the two outgoing versions.
+  These can overlap. A game can write one save in many parts and reject
+  the file if play ends between them. A save counts as whole when the game
+  leaves it alone for 600 more requests, about ten seconds. That is an
+  estimate. Hexen paused for up to 211 inside one save on a Controller Pak.
+  A [room](../../docs/MULTIPLAYER.md) counts agreed requests, including
+  those while the host waits to write the file. The estimate applies to
+  versions the host wrote. A cartridge clock keeps only the two outgoing
+  versions.
   Restarting the game during such a save can leave part of it standing, so
   the whole save before it then stays too, until another such restart.
   The latest four generations from before open or insertion also stay
@@ -614,9 +666,10 @@ fullscreen, the GameShark button, the next state slot, mute, quieter and
 louder (F2, F1, F9, F10, F11, F7, F3, F4, F5 and F6 by default), then the
 first gamepad's Back shortcuts in `speed::Shortcut` order: fast-forward, slow
 motion, quick save, quick load, screenshot, the GameShark button, the next
-state slot and rewind (the right trigger, left trigger, right bumper, left bumper and the
-top, right and left face buttons and left on the D-pad by default), as `pad_bindings` sources. A
-shortcut is a button or trigger, not a right-stick direction, the eight
+state slot, rewind and the previous game (the right trigger, left trigger,
+right bumper, left bumper, the top, right and left face buttons and left and up
+on the D-pad by default), as `pad_bindings` sources. A
+shortcut is a button or trigger, not a right-stick direction, the nine
 differ, and `Settings::bind_shortcut` swaps them. A speed key is Tab,
 Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12, none of them
 can be a game control, and all thirteen keys differ. The rewind key takes the same keys as a speed key. `Settings::bind` swaps keys
@@ -625,13 +678,14 @@ Version 1 files, without sound or keys, and version 2 and 3 files, without
 hotkeys or shortcuts, still load with the defaults they lack. So do version 4
 files, without the GameShark button, version 5 files, without the next state
 slot, version 6 files, without the volume keys, version 7 files, without
-`background`, which lets a game go on while another window has the focus, and
-version 8 files, without rewind (off, Backquote). If a
+`background`, which lets a game go on while another window has the focus,
+version 8 files, without rewind (off, Backquote), and version 9 files, without
+the previous game. If a
 default of those is taken, that control gets the first key or gamepad source that is free
 instead, so no older control moves. A version 2 speed key saved as F1, F2 or
 F10, which became default hotkeys, loads as that control's default, or the
 other default if that one is taken, until the next speed save writes it. A
-version 9 file is unreadable to older builds, which then use their defaults
+version 10 file is unreadable to older builds, which then use their defaults
 and leave it in place. With a limit, each fast-forward step waits its guest
 period divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
@@ -741,8 +795,10 @@ hold. A run toward a Pak change refuses a hold.
 `first_picture` starts at `starting` on open, restart or a loaded
 timeline. Any VI field counts as `shown`, including a black field.
 Ten guest seconds without one produces `missing`. A stalled host cannot
-reach this limit early. Check the failure category if execution stopped.
-An observed field alone says nothing about when a monitor showed it.
+reach this limit early. `refused_by_boot_code` comes at once when the
+cartridge's boot code stopped at its checksum of the game. Check the
+failure category if execution stopped. An observed field alone says
+nothing about when a monitor showed it.
 
 `picture_quality.mode` is `fixed`. Scale 1 has reason
 `only_qualified_setting`, or `double_resolution_refused` when double

@@ -2,8 +2,9 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
+import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, SettingsPage, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -20,15 +21,20 @@ export component SessionPanel inherits FocusScope {
     in property <string> hardware-hint;
     in property <ProgressView> progress;
     in property <image> state-picture;
+    in property <RecentPicture> recent-picture;
+    in property <[SwitchGame]> switch-games;
+    callback switch-game(int);
+    pure callback game-name(string, string, string) -> string;
+    callback look-at-recent(int);
     // The height that this panel could have.
     in property <length> room;
     // The picture of the current slot's state, also while asking to replace
-    // it, stands beside the title. The panel grows by what it needs over the
-    // title's one line, so the list and its rows never give up room for it.
+    // it, or of the game to switch to stands beside the title. The panel grows
+    // by what it needs over the title's one line, so the list and its rows never give up room for it.
     // A window with little room to grow has a smaller one, or none. A narrow
     // one has none either, so the title keeps its line.
-    private property <bool> pictured: root.screen.paused && root.progress.showing
-        && (!root.asking || root.progress.question == Question.replace)
+    private property <bool> pictured: root.screen.paused
+        && (root.switch-page || (root.progress.showing && (!root.asking || root.progress.question == Question.replace)))
         && root.room >= 440px + 48px && root.width >= 440px;
     out property <length> picture-room: root.pictured ? min(root.room - 440px, 98px) : 0px;
     in property <bool> return-to-report;
@@ -52,6 +58,15 @@ export component SessionPanel inherits FocusScope {
     private property <bool> menu: !root.asking && !root.progress.showing && root.progress.settings == SettingsPage.none;
     private property <bool> picture-page: !root.asking && root.progress.settings == SettingsPage.picture;
     private property <bool> speed-page: !root.asking && root.progress.settings == SettingsPage.speed;
+    private property <bool> starting-page: !root.asking && root.progress.settings == SettingsPage.starting;
+    private property <bool> switch-page: !root.asking && root.progress.settings == SettingsPage.switch;
+    // The game that had the focus is gone.
+    private property <bool> focus-back;
+    private property <string> switch-note: root.screen.keeps-place
+        ? @tr("This game ends first. You can continue it later.")
+        : root.progress.programming ? @tr("This game ends first, and Pinch64 doesn’t keep this point of it.")
+        : @tr("This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.");
+    private property <image> shown-picture: root.switch-page ? root.recent-picture.picture : root.state-picture;
     private property <bool> alert: root.menu && root.screen.save-alert;
     private property <string> session-title: root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
     private property <bool> paused: screen.paused && root.idle;
@@ -84,6 +99,11 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
         : progress.status == PointStatus.loaded-other-version ? @tr("State loaded. Another version of Pinch64 saved it, so if the game goes wrong, undo the load.")
         : progress.status == PointStatus.undone ? @tr("Load undone. Resume from the pause menu.")
+        : progress.status == PointStatus.save-undone ? @tr("Slot {} has its earlier state again. Your game didn’t change.", progress.slot)
+        : progress.status == PointStatus.save-redone ? @tr("Slot {} has its newer state again.", progress.slot)
+        : progress.status == PointStatus.slot-changed ? @tr("Another window changed slot {}, so nothing was undone yet. Check the slot, then choose again.", progress.slot)
+        : progress.status == PointStatus.earlier-unreadable ? @tr("The earlier state of slot {} is damaged or can’t be read. The slot’s own state was kept.", progress.slot)
+        : progress.status == PointStatus.slot-failed ? @tr("Slot {} couldn’t be changed. Its state was kept.", progress.slot)
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
         : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new state to keep your current progress.")
@@ -93,6 +113,9 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.other-version ? @tr("Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.")
         : progress.status == PointStatus.other-memory ? @tr("This state needs the console memory and EEPROM choices it was saved with. End the game and check Game setup.")
         : progress.status == PointStatus.unreadable ? @tr("The state file is damaged or can’t be read. Your current game was kept.")
+        : progress.status == PointStatus.went-wrong ? @tr("The game stopped soon after it last continued where you left off. Resume to play from your save, or choose Continue where you left off to try again.")
+        : progress.status == PointStatus.unnoted ? @tr("Pinch64 couldn’t write to your profile folder, so the game didn’t go back by itself. Resume to play from your save, or choose Continue where you left off.")
+        : progress.status == PointStatus.other-game ? @tr("This file has another game now, so it can’t continue where you left off.")
         : progress.status == PointStatus.failed ? @tr("The state couldn’t load. Your current game and progress were kept.")
         : progress.status == PointStatus.recover ? @tr("Graphics stopped during loading. Recover the current game to keep playing.")
         : progress.status == PointStatus.recovered ? @tr("The current game recovered. You can resume or try loading again.")
@@ -112,7 +135,13 @@ export component SessionPanel inherits FocusScope {
         progress.question == Question.card ? @tr("{} Stay paused to copy saves from Game progress first.", card-notice)
         : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Game Boy saves are written to the profile first and excluded from the copy.")
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
-        : progress.question == Question.replace ? @tr("You’ll lose the state saved {} in slot {}. You can’t undo this.", progress.saved, progress.slot)
+        : progress.question == Question.end-unkept ? @tr("Pinch64 couldn’t write where you are in this game. If it ends now, you can’t continue from here later. To try again, cancel, check the free space and the profile folder, then try again. Saves from inside the game are already written.")
+        : progress.question == Question.close-unkept ? @tr("Pinch64 couldn’t write where you are in this game. If you close it now, you can’t continue from here later. To try again, cancel, check the free space and the profile folder, then close it again. Saves from inside the game are already written.")
+        : progress.question == Question.replace && progress.unkept ? @tr("You’ll lose the state saved {} in slot {}, because it couldn’t be written. You can’t undo this. Choose another state slot to keep it.", progress.saved, progress.slot)
+        : progress.question == Question.replace ? @tr("This replaces the state saved {} in slot {}. Undo save state can bring it back until you save there again.", progress.saved, progress.slot)
+        : progress.question == Question.picture-damaged ? @tr("The game will have the picture settings for every game, and you can give it its own again. The damaged file stays in the profile folder under another name. Saves and other games don’t change.")
+        : progress.question == Question.picture-newer ? @tr("A newer version of Pinch64 saved this game’s own picture settings. To keep using them, cancel and update Pinch64. Otherwise the game will have the settings for every game here and in the newer version. The file stays in the profile folder under another name. Saves and other games don’t change.")
+        : progress.question == Question.picture-delete ? @tr("The game will have the picture settings for every game. You can’t undo this. Saves and other games don’t change.")
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
         : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
 
@@ -142,17 +171,19 @@ export component SessionPanel inherits FocusScope {
         background: #000000;
         border-width: 1px;
         border-color: Theme.control-line;
-        if root.state-picture.width > 0 : Image {
+        if root.shown-picture.width > 0 : Image {
             x: 1px;
             y: 1px;
             width: parent.width - 2px;
             height: parent.height - 2px;
-            source: root.state-picture;
+            source: root.shown-picture;
             image-fit: fill;
             accessible-role: image;
-            accessible-label: @tr("Picture of the state in slot {}", root.progress.slot);
+            accessible-label: root.switch-page
+                ? @tr("Picture of {}", root.game-name(root.recent-picture.game, root.recent-picture.patch, root.recent-picture.cheats))
+                : @tr("Picture of the state in slot {}", root.progress.slot);
         }
-        if root.state-picture.width == 0 : Text {
+        if root.shown-picture.width == 0 : Text {
             width: parent.width - 8px;
             height: parent.height - 8px;
             horizontal-alignment: center;
@@ -160,7 +191,7 @@ export component SessionPanel inherits FocusScope {
             wrap: word-wrap;
             overflow: elide;
             font-size: min(1rem, 24px);
-            text: root.progress.has-state ? @tr("No picture") : @tr("Empty");
+            text: root.switch-page || root.progress.has-state ? @tr("No picture") : @tr("Empty");
             color: #ffffff;
         }
     }
@@ -178,16 +209,23 @@ export component SessionPanel inherits FocusScope {
                 text: root.progress.question == Question.card ? @tr("Controller Pak warning")
                     : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
                     : root.progress.question == Question.end ? @tr("End during a save?")
+                    : root.progress.question == Question.end-unkept ? @tr("End without keeping your place?")
+                    : root.progress.question == Question.close-unkept ? @tr("Close without keeping your place?")
                     : root.progress.question == Question.replace ? @tr("Replace state?")
                     : root.progress.question == Question.restart ? @tr("Restart game?")
+                    : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
+                        ? @tr("Repair this game’s picture settings?")
+                    : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings?")
                     : root.progress.showing ? @tr("Game progress")
                     : root.picture-page ? @tr("Picture")
                     : root.speed-page ? @tr("Speed and rewind")
+                    : root.starting-page ? @tr("Starting and pausing")
+                    : root.switch-page ? @tr("Switch games")
                     : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
                     : root.alert ? @tr("{} · Check clock", root.session-title)
                     : root.session-title;
                 color: Theme.text;
-                font-size: 22px;
+                font-size: clamp(1.2rem, 22px, 30px);
                 font-weight: 700;
                 wrap: word-wrap;
                 accessible-role: text;
@@ -250,7 +288,7 @@ export component SessionPanel inherits FocusScope {
                         : root.reconnect-hint;
                 }
                 if root.menu && root.screen.no-audio : Explanation {
-                    text: @tr("Audio unavailable");
+                    text: @tr("No sound. Check your system’s playback device. Sound starts by itself once one works.");
                 }
                 // Back returns to the top after Restart. Keep other results
                 // next to their controls when the list scrolls down.
@@ -350,6 +388,14 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.end-game); }
                 }
+                if root.menu && root.screen.can-switch : MenuButton {
+                    caption: @tr("Switch games…");
+                    enabled: root.idle;
+                    preferred: !root.returning && root.progress.focus == Intent.switch-games;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.switch-games); }
+                }
                 if root.menu : MenuButton {
                     caption: @tr("Game progress…");
                     enabled: root.idle;
@@ -401,11 +447,27 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.keyboard); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
+                    caption: @tr("Gamepads…");
+                    enabled: root.idle;
+                    preferred: root.return-to-gamepads;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.gamepads); }
+                }
+                if root.menu && root.screen.paused : MenuButton {
                     caption: VolumeText.row(root.screen.volume, root.screen.muted);
                     enabled: root.idle;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.volume); }
+                }
+                if root.menu && root.screen.paused : MenuButton {
+                    caption: TextSizeText.row(root.screen.text-size);
+                    enabled: root.idle && root.screen.text-size-editable;
+                    preferred: !root.returning && root.progress.focus == Intent.text-size;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.text-size); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Picture…");
@@ -424,20 +486,12 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.speed); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
-                    caption: root.screen.background ? @tr("In another window · Keep playing")
-                        : @tr("In another window · Pause");
-                    enabled: root.idle && root.screen.speed-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.background); }
-                }
-                if root.menu && root.screen.paused : MenuButton {
-                    caption: @tr("Gamepads…");
+                    caption: @tr("Starting and pausing…");
                     enabled: root.idle;
-                    preferred: root.return-to-gamepads;
+                    preferred: !root.returning && root.progress.focus == Intent.starting;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.gamepads); }
+                    clicked => { root.request(Intent.starting); }
                 }
                 if root.menu : MenuButton {
                     caption: @tr("Diagnostics…");
@@ -463,37 +517,46 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     request(intent) => { root.request(intent); }
                 }
-                if root.speed-page : MenuButton {
-                    caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")
-                        : @tr("Fast-forward limit · {}%", root.screen.fast-limit);
-                    enabled: root.idle && root.screen.speed-editable;
-                    preferred: root.progress.focus == Intent.fast-limit;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.fast-limit); }
+                if root.switch-page : Explanation {
+                    text: root.switch-note;
                 }
-                if root.speed-page : MenuButton {
-                    caption: @tr("Slow-motion speed · {}%", root.screen.slow-speed);
-                    enabled: root.idle && root.screen.speed-editable;
+                for other in root.switch-page ? root.switch-games : [] : WrappedButton {
+                    property <string> name: root.game-name(other.game.label, other.game.patch, other.game.cheats);
+                    caption: !other.game.found ? @tr("{} (not found)", self.name)
+                        : other.game.continues ? @tr("{} · Continue", self.name)
+                        : @tr("{} · From its beginning", self.name);
+                    enabled: root.idle && other.game.found;
+                    description: other.first ? root.switch-note + " " + other.game.folder : other.game.folder;
+                    // Only as the page opens. A later look for the files can
+                    // enable a row while the focus is on another one.
+                    init => {
+                        if (other.first && self.enabled && root.progress.focus == Intent.switch-games) {
+                            self.focus();
+                        }
+                    }
+                    property <bool> there: other.game.found;
+                    changed there => { if (!self.there && self.has-focus) { root.focus-back = true; } }
+                    changed hovered => { if (self.hovered) { root.look-at-recent(other.row); } }
+                    changed has-focus => { if (self.has-focus) { root.look-at-recent(other.row); } }
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.slow-speed); }
+                    clicked => { root.switch-game(other.row); }
                 }
-                if root.speed-page : MenuButton {
-                    caption: root.screen.fast-audio ? @tr("Fast-forward sound · On")
-                        : @tr("Fast-forward sound · Muted");
-                    enabled: root.idle && root.screen.speed-editable;
+                if root.speed-page : SpeedRows {
+                    screen: root.screen;
+                    enabled: root.idle;
+                    preferred: root.progress.focus;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.fast-audio); }
+                    request(intent) => { root.request(intent); }
                 }
-                if root.speed-page : MenuButton {
-                    caption: root.screen.rewind ? @tr("Rewind · Last 30 seconds")
-                        : @tr("Rewind · Off");
-                    enabled: root.idle && root.screen.speed-editable;
+                if root.starting-page : PlayRows {
+                    screen: root.screen;
+                    enabled: root.idle;
+                    preferred: root.progress.focus;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.rewind); }
+                    request(intent) => { root.request(intent); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
@@ -526,6 +589,14 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.undo-load); }
+                }
+                if !root.asking && root.progress.showing && root.progress.undo-save : MenuButton {
+                    caption: root.progress.redo-save ? @tr("Redo save state") : @tr("Undo save state");
+                    enabled: root.paused;
+                    preferred: root.progress.focus == Intent.undo-save;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.undo-save); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: @tr("Restart game…");
@@ -576,7 +647,12 @@ export component SessionPanel inherits FocusScope {
                 caption: @tr("Back to pause menu");
                 enabled: root.idle;
                 preferred: root.progress.focus == Intent.back;
-                init => { if (self.preferred) { scroll.content-y = 0px; } }
+                property <bool> wanted: root.focus-back;
+                changed wanted => { if (self.wanted) { root.focus-back = false; self.focus(); } }
+                init => {
+                    root.focus-back = false;
+                    if (self.preferred) { scroll.content-y = 0px; }
+                }
                 description: !root.progress.showing ? "" : root.feedback != "" ? root.feedback : root.point;
                 clicked => { root.request(Intent.back); }
             }
@@ -593,18 +669,21 @@ export component SessionPanel inherits FocusScope {
             clicked => { root.request(Intent.back); }
         }
         if root.asking : WrappedButton {
-            property <string> review-key;
-            init => { self.review-key = root.progress.key; }
             caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
                 : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
                 : root.progress.question == Question.end ? @tr("End session")
+                : root.progress.question == Question.end-unkept ? @tr("End game anyway")
+                : root.progress.question == Question.close-unkept ? @tr("Close anyway")
                 : root.progress.question == Question.replace ? @tr("Replace state")
+                : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
+                    ? @tr("Use the settings for every game")
+                : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings")
                 : @tr("Restart game");
             enabled: root.idle && root.progress.ready;
             description: root.warning;
             horizontal-stretch: 1;
             revision: root.progress.key;
-            clicked => { root.confirm(self.review-key); }
+            clicked => { root.confirm(root.progress.key); }
         }
     }
 }

@@ -518,13 +518,16 @@ def change_notes(changes):
         all_changes.append(f"- {markdown_text(row['message'].splitlines()[0])} ({link})")
         # A short plain-text Release-note line can be reviewed in the normal PR
         # description and retained in its squash commit; no nightly approval.
-        for line in row["message"].splitlines():
-            if line.startswith("Release-note: ") and line.removeprefix("Release-note: ").strip():
-                highlights.append(f"- {markdown_text(line.removeprefix('Release-note: ').strip())} ({link})")
-    selected = highlights if highlights else all_changes
-    summary = "\n".join(selected[-6:])
-    if len(selected) > 6:
-        summary += f"\n\n{len(selected) - 6} more entries are available in the full comparison."
+        # It can wrap: the note goes on until the next blank line or note.
+        for note in re.findall(r"^Release-note: (.*(?:\n(?!Release-note: )[^\n]*\S[^\n]*)*)",
+                               "\n".join(row["message"].splitlines()), re.M):
+            if note.strip():
+                highlights.append(f"- {markdown_text(' '.join(note.split()))} ({link})")
+    # Every reviewed line counts: one can warn about an upgrade.
+    selected = highlights if highlights else all_changes[-6:]
+    summary = "\n".join(selected)
+    if not highlights and len(all_changes) > 6:
+        summary += f"\n\n{len(all_changes) - 6} more entries are available in the full comparison."
     expanded = "\n".join(all_changes[-30:])
     if len(all_changes) > 30:
         expanded = f"Showing the last 30 of {len(all_changes)} commits; see the full comparison.\n\n" + expanded
@@ -555,11 +558,11 @@ Preview build from `main`, qualified by the automated [release checks]({REPOSITO
 | Windows (64-bit) | {get(f"Pinch64-{v}-Windows-x64.zip")} |
 | Linux (64-bit) | {get(IMAGE_NAME.format(v=v))} |
 
-- **Windows:** extract the whole ZIP into a new folder and run `pinch64.exe`.
-- **Linux AppImage:** run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage --profile "$HOME/Pinch64 test"`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
+- **Windows:** extract the whole ZIP into a new folder and double-click `pinch64.exe`.
+- **Linux AppImage:** allow it to run as a program in its file properties and double-click it, or run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
 - **Linux without FUSE:** download {get(f"Pinch64-{v}-Linux-x64.tar.gz")}, extract it and run `./bin/pinch64`. It contains the same player. The runtime source download is for rebuilding, not a FUSE installation package.
 
-You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. Use `--profile` with a new writable folder to try the preview separately, and keep using that path to see the same progress. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers host requirements, setup, controls, saves and display troubleshooting.
+You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. If you already use an older version, back up your profile first. Earlier Linux instructions and guides started with `--profile "$HOME/Pinch64 test"`: keep that option to go on with the saves in that folder. To try this version separately, use `--profile` with a new folder. The version-matched [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) has a quick start and covers host requirements, controls, saves and display troubleshooting. Windows may [warn you]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md#if-windows-warns-you) the first time you start a new preview.
 
 ### Using RetroArch or another libretro frontend?
 

@@ -1,41 +1,63 @@
 # Pinch64 player
 
 This preview runs local games offline. Compatibility, speed and sound vary
-by game and computer. Keep your old player. Close it and back up the whole
-profile before you try another version.
+by game and computer. You need your own game files. Pinch64 needs no BIOS.
 
-## Start with a separate profile
+**Already used an older version?** Close it, back up your profile and read
+[Coming from an older version](#coming-from-an-older-version) first.
 
-Compare the download's SHA-256 with `SHA256SUMS` from the release.
-On Windows choose **Extract All**. On Linux choose the AppImage if your
-system allows FUSE mounts, or extract the tar archive with `tar -xzf`.
-For either archive, extract everything into a new folder and keep the
-files together.
+## Quick start
 
-The AppImage needs host FUSE support and `fusermount3`. If those are unavailable,
-choose the Linux tar archive; it contains the same player. Source archives and
-debug symbols are separate downloads for developers and are not needed to play.
+1. **Get it ready.**
+   - **Windows:** choose **Extract All** on the downloaded ZIP, into a new folder.
+     Keep the extracted files together and double-click `pinch64.exe`.
+     Windows may [warn you about it](#if-windows-warns-you) first.
+   - **Linux AppImage:** allow the file to run as a program, usually in its
+     properties in the file manager, and double-click it.
+   - **Linux tar archive:** extract it into a new folder and run `./bin/pinch64`
+     in a terminal there.
+2. **Open a game.** Choose **Open game** and pick a `.z64`, `.n64` or `.v64`
+   file, or a ZIP or 7z file that holds one. To see all your games in a list,
+   choose **Games folder…**.
+3. **Play.** The arrow keys move the stick. X is A, C is B, Z is Z and Enter is
+   Start. A connected gamepad works too. **Controls…** on Home shows your
+   keys and the usual gamepad buttons. You can
+   [change both](#change-the-controls).
+4. **Pause** with Escape, or Back on the gamepad. The menu has **Resume**,
+   **End game** and the settings.
+5. **Save inside the game**, as on the console. Pinch64 keeps that save for the
+   next time you open the game.
 
-Use an x64 desktop and a graphics driver with Vulkan support. On Linux use a
-system with glibc 2.38 or newer, such as Ubuntu 24.04, Debian 13 or Fedora 39.
-On an older one the player ends at once, and only a terminal shows a message
-about `GLIBC_2.38`. Use X11 or XWayland and a working desktop file portal for
-the game picker. A desktop system usually has the other libraries. On a small
-one, install these and your graphics card's Vulkan driver:
+If something doesn't start, see [what you need](#what-you-need) and
+[If the player won't start](#if-the-player-wont-start).
 
-- Debian and Ubuntu: `libvulkan1 fontconfig fonts-dejavu-core libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0`
-- Fedora: `vulkan-loader fontconfig dejavu-sans-fonts libX11 libX11-xcb libXcursor libXi libxkbcommon-x11`
+## Coming from an older version
 
-Mesa's drivers for AMD, Intel and others are in `mesa-vulkan-drivers`.
+Save inside the game first: save states from Preview 16 and earlier don't load
+in the new version. [Keep progress safe](#keep-progress-safe) has the details.
 
-For the first run, choose a **new** writable profile folder. Run the
-command for your download from its folder. You can append the
-path to a game in quotes to launch it directly.
+Your saves and settings are in a folder called the profile. Close the player
+and back up that whole folder before you start another version, and keep your
+old player.
+
+- **You started with `--profile`:** earlier guides used
+  `--profile "$HOME/Pinch64 test"` for the first run. Your saves are in that
+  folder, `Pinch64 test` in your home folder. Pass the same `--profile` to go
+  on with them. A double-click doesn't show them.
+- **You started without it:** the profile is `%LOCALAPPDATA%\Pinch64` on Windows
+  and `$XDG_DATA_HOME/Pinch64` on Linux, by default `~/.local/share/Pinch64`. A
+  double-click uses it again, and playing can update it.
+- **You use [portable mode](#keep-everything-in-one-folder):** follow the
+  update steps there.
+
+To try the new version without touching any of these, start it with a profile
+folder that doesn't exist yet. It begins without your saves. Run the command for your download from its folder. You
+can append the path to a game in quotes to launch it directly.
 
 **Windows PowerShell**
 
 ```powershell
-.\pinch64.exe --profile "$HOME\Pinch64 test"
+.\pinch64.exe --profile "$HOME\Pinch64 trial"
 ```
 
 **Linux AppImage**
@@ -47,20 +69,38 @@ tar archive with the same profile.
 ```sh
 appimage="./YOUR-DOWNLOADED-FILENAME.AppImage"
 chmod +x "$appimage" &&
-    "$appimage" --profile "$HOME/Pinch64 test"
+    "$appimage" --profile "$HOME/Pinch64 trial"
 ```
 
 **Linux tar archive**
 
 ```sh
-./bin/pinch64 --profile "$HOME/Pinch64 test"
+./bin/pinch64 --profile "$HOME/Pinch64 trial"
 ```
 
-Keep using the same profile path to see the same progress. Without
-`--profile`, including when you double-click `pinch64.exe`, Pinch64 looks
-in `%LOCALAPPDATA%\Pinch64` on Windows. On Linux it looks in
-`$XDG_DATA_HOME/Pinch64` or, by default, `~/.local/share/Pinch64`. If you
-already use one of those folders, a normal launch can update it.
+Keep using the same profile path to see the same progress.
+
+## What you need
+
+You need a 64-bit (x64) computer and a graphics driver with Vulkan support.
+On Linux use a system with glibc 2.38 or newer, such as Ubuntu 24.04, Debian 13
+or Fedora 39. On an older one the player ends at once, and only a terminal shows
+a message about `GLIBC_2.38`. Use X11 or XWayland and a working desktop file
+portal for the game picker. A desktop system usually has the other libraries.
+On a small one, install these and your graphics card's Vulkan driver:
+
+- Debian and Ubuntu: `libvulkan1 fontconfig fonts-dejavu-core libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0`
+- Fedora: `vulkan-loader fontconfig dejavu-sans-fonts libX11 libX11-xcb libXcursor libXi libxkbcommon-x11`
+
+Mesa's drivers for AMD, Intel and others are in `mesa-vulkan-drivers`.
+
+To check a download, compare its SHA-256 with `SHA256SUMS` from the release.
+Source archives and debug symbols are separate downloads for developers and
+are not needed to play.
+
+The AppImage needs host FUSE support and `fusermount3`. If those are unavailable,
+choose the Linux tar archive; it contains the same player. Extract it with
+`tar -xzf` into a new folder and keep the files together.
 
 ## Keep everything in one folder
 
@@ -81,10 +121,13 @@ Close Pinch64 before you move the folder or copy it as a backup. Games, patches
 and cheat files inside it move along. Files outside it have to stay where they
 are. Deleting the folder deletes your saves too.
 
-On Windows we tested an ordinary copy and a portable copy open at the same
-time. Each kept its own saves. Pause before switching windows. In Preview 15
-the keyboard sometimes stopped controlling the game on return. If that
-happens during play, press Escape to pause, then Escape again to resume.
+On Windows with Preview 16, we ran an ordinary copy and a portable copy
+side by side. Each kept its own saves. When we closed either window, the
+keyboard worked in the other. A game we had paused stayed paused.
+
+If you use Preview 15, pause before switching windows. If the keyboard
+stops controlling the game when you return, press Escape to pause, then
+Escape again to resume.
 
 Moving was tested on one computer, including to another Windows drive.
 Moving between computers or between Windows and Linux is untested.
@@ -123,13 +166,48 @@ choice here takes you back to Game setup. To leave without playing, wait
 for **Paused** and choose **End game**. Pressing Escape at the pause
 menu can start play.
 
-Controller 1 starts with the keyboard. Use the arrows for the stick and
-X, C, Z and Enter for A, B, Z and Start. Press Escape to pause. Choose
-**Resume** to continue or **End game** to return Home.
-
 Save in the game, wait for writes to finish and close normally. Reopen
 the same game with the same profile. An archive entry and its equivalent raw
 image share cartridge saves.
+
+**Soften flashing** is off by default. On Home, choose **Settings…** and
+**Picture** before opening a game, or use the picture settings in the pause
+menu. A game with its own picture settings keeps its choices. This option
+reduces some fast, large flashes, but the first flashes, small flashes and
+alternating patterns can remain. This is not medical protection. Do not rely
+on this option if flashing can harm you.
+
+## Change the controls
+
+You can change the controls on Home, before you open a game. Changes to keys
+and buttons are saved at once.
+
+- **Keys:** choose **Controls…**, then **Change keys…**. Choose a control and
+  press the new key. **Left-hand keys** and **Right-hand keys** put the whole
+  game within reach of one hand.
+- **Gamepad buttons:** choose **Gamepads…**, then **Controller 1 controls**.
+  Choose an N64 button, then pick the gamepad button for it from the list.
+- **A stick that drifts:** on the same page, raise **Left stick dead zone**.
+- **A gamepad on the wrong controller:** in **Gamepads…** tilt its left stick to
+  see which one it is. Select it, for example with **Select gamepad 2**, and
+  choose where it goes. Pinch64 remembers which of two different gamepads comes
+  first.
+
+While a game is paused, **Keyboard…** and **Gamepads…** in the menu do the same.
+There you can also give one game its own gamepad buttons.
+
+If a gamepad does nothing, open **Gamepads…** on Home:
+
+- **It isn't listed:** Pinch64 hasn't found it. Connect it again, and check that
+  your computer sees it.
+- **The page says that Pinch64 doesn't know its buttons:** if the gamepad has a
+  mode switch or button, such as X and D, try the other position. Otherwise
+  choose **Set up** and its name. Each time, press the button that Pinch64 asks
+  for, or choose **Skip this one** if the gamepad has none. Pinch64 remembers
+  them for the next time you connect it.
+- **It is listed:** tilt its left stick to see which entry it is. A game for one
+  player uses controller 1. If yours is on another one, select it and move it to
+  controller 1, or swap it with the gamepad there.
 
 ## Keep progress safe
 
@@ -137,8 +215,12 @@ To try an upgrade with existing progress, close the player and work with
 a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
-Save in the game before you upgrade. If the new version refuses an old
-state or stops offering **Continue where you left off**, use the game's
+Save in the game before you upgrade. **Save states from Preview 16 and
+earlier cannot load in the new save-state format.** Keep the old version's
+executable and a full copy of its stopped profile if you rely on those states.
+Later versions can load states from other builds with the same layout, but
+there is no promise that every state will load. If the new version refuses an
+old state or stops offering **Continue where you left off**, use the game's
 own saves to pick up where you last saved.
 
 **Quick save** (F2 by default) replaces the selected state without asking,
@@ -182,12 +264,44 @@ To see whether a newer version is out, choose **Check for updates** on Home.
 Only then does Pinch64 ask GitHub. It can open the page of the newer release
 in your browser, and downloads or installs nothing itself.
 
+## If Windows warns you
+
+Windows may say **Windows protected your PC** when you first start a version.
+Pinch64 previews aren't signed, so Windows doesn't know who made them, and it
+warns about new downloads that few people have started yet. The warning by
+itself doesn't mean that something is wrong with the file, or that it is safe.
+Choose **Don't run** for now and check the download first.
+
+1. Make sure the ZIP came from the
+   [Pinch64 release page](https://github.com/boburning/pinch64/releases). If it
+   didn't, don't use it. Download the ZIP there.
+2. In File Explorer open the folder with the ZIP, click the address bar, type
+   `powershell` and press Enter. In the window that opens, run
+   `Get-FileHash .\Pinch64-[0-9]*-Windows-x64*.zip | Format-List`.
+3. Download `SHA256SUMS` from the same release and open it in Notepad. The
+   **Hash** must match the line for your ZIP. Capital letters make no
+   difference, and neither does a ` (1)` that your browser added to the name. If
+   it doesn't match, don't use that ZIP. Download it again. If it still doesn't
+   match, don't run it.
+4. If it matches, you have the file from the release page. Extract that ZIP into
+   a new folder. If you use portable mode, move your own files there now, as
+   described under [Keep everything in one folder](#keep-everything-in-one-folder).
+5. Start `pinch64.exe` in the new folder and choose **More info**, then
+   **Run anyway**. That allows this one file. A new version can warn again.
+
+The match doesn't prove that a program is safe. It shows that the file is the
+one Pinch64 published, so go on only if you trust the project.
+
+Leave Windows' protection on. If **More info** shows no **Run anyway**, or
+Windows says that Smart App Control or your organization blocked Pinch64, this
+preview can't run on that computer. If Windows names a virus or another threat,
+don't run the file, and [report it privately](https://github.com/boburning/pinch64/security/policy).
+
 ## If the player won't start
 
 - On Windows, extract the whole ZIP again if a runtime file such as
   `vcruntime140.dll` or `msvcp140.dll` is missing. Never download individual
-  DLLs. Previews are unsigned. If your system blocks one, leave the
-  protection in place.
+  DLLs.
 - Pinch64 says why it can't start, in a window on Windows and in a desktop
   notification on Linux. If a Linux desktop shows nothing, start the player in
   a terminal there. It is the only place that shows a missing Fontconfig or a
@@ -195,19 +309,23 @@ in your browser, and downloads or installs nothing itself.
 - If a library is missing, install it from the list above. If the picker is
   unavailable, check the session's desktop portal and its file chooser or pass
   a game on the command line.
+- If Pinch64 finds no working graphics driver, or says that a game runs slowly
+  because your graphics card isn't in use, install or update the card's driver
+  from its maker. On Linux install the Vulkan loader and driver from the
+  [list above](#what-you-need).
 
 For display trouble, close the player and try a software-rendered interface
 in a new terminal. The game renderer still needs Vulkan. On Linux run
-`SLINT_BACKEND=winit-software ./bin/pinch64 --profile "$HOME/Pinch64 test"`.
+`SLINT_BACKEND=winit-software ./bin/pinch64`.
 For the AppImage, replace `./bin/pinch64` with `./` followed by the
 downloaded filename. On Windows use a new PowerShell window and run
 
 ```powershell
 $env:SLINT_BACKEND = "winit-software"
-.\pinch64.exe --profile "$HOME\Pinch64 test"
+.\pinch64.exe
 ```
 
-In portable mode, leave out `--profile` and the path after it. Close the
+If you start Pinch64 with `--profile`, add it and its path here too. Close the
 terminal to return to normal startup.
 
 If you report a problem, include the action, symptom and any visible

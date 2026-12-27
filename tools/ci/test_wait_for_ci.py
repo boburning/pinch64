@@ -3,7 +3,9 @@
 
 import io
 import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -12,6 +14,7 @@ import wait_for_ci as ci
 
 HEAD, MERGE, TIP = "1" * 40, "2" * 40, "3" * 40
 PR = {"number": 5, "changed_files": 1, "state": "open", "merged": False, "mergeable": True,
+      "title": "Keep newer saves when restoring a slot", "body": "Refs #36", "draft": False,
       "head": {"sha": HEAD}, "base": {"ref": "main", "repo": {"full_name": ci.REPO}}}
 RUN = {"id": 71, "run_attempt": 2, "path": ".github/workflows/ci.yml",
        "event": "pull_request", "head_sha": HEAD, "status": "completed",
@@ -63,6 +66,56 @@ class Clock:
         self.now += seconds
 
 
+class SquashMessages(unittest.TestCase):
+    def test_descriptive_titles_need_no_type_scope_or_grammar_classifier(self):
+        titles = [
+            "Keep newer saves when restoring a slot",
+            "RDP: Check device requirements before creating the renderer",
+            "Measure native runtime dispatch overhead",
+            "Clarify the native runtime adoption criteria",
+            "Update Rust crate libc to v0.2.192",
+            "Update dependency androidx.activity:activity-ktx to v1.13.1",
+            "Update GitHub Actions minor and patch updates",
+            "Lock file maintenance",
+            "Fix unsafe archive extraction",
+            'Revert "Keep newer saves when restoring a slot"',
+            "Fix CPU, RSP and headless tracing across snapshot restoration",
+            "Handle Pokémon filenames containing spaces and punctuation",
+            "Preserve the user's existing controller assignments when restoring a session after disconnecting and reconnecting a device",
+        ]
+        for title in titles:
+            with self.subTest(title=title):
+                self.assertEqual(ci.squash_message(dict(PR, title=title)), {
+                    "sha": HEAD, "merge_method": "squash", "commit_title": f"{title} (#5)",
+                    "commit_message": "Refs #36",
+                })
+
+    def test_rejects_unusable_subjects_without_normalizing_them(self):
+        for title in (None, 42, "", " ", " Fix saves", "Fix saves ", "Fix\nsaves",
+                      "Fix\rsaves", "Fix\tsaves", "Fix\x00saves", "Fix\x1bsaves",
+                      "Fix\x7fsaves", "Fix\u0085saves", "Fix\u2028saves", "Fix\u2029saves"):
+            with self.subTest(title=title), self.assertRaisesRegex(RuntimeError, "PR title"):
+                ci.squash_message(dict(PR, title=title))
+
+    def test_retains_body_metadata_for_one_or_many_branch_commits(self):
+        body = ('Keep the newer save.\n\nRefs #36\n\n'
+                'Release-note: Restore a slot without losing newer progress.\n'
+                'Breaking change: Explain the affected format and recovery.\n\n'
+                'Co-authored-by: Example <example@example.org>\n')
+        for count in (1, 4):
+            with self.subTest(commits=count):
+                request = ci.squash_message(dict(PR, body=body, commits=count))
+                self.assertEqual(request["commit_message"], body)
+                self.assertEqual(json.loads(json.dumps(request)), request)
+        self.assertEqual(ci.squash_message(dict(PR, body=None))["commit_message"], "")
+
+    def test_draft_or_invalid_metadata_cannot_make_a_request(self):
+        for fields in ({"draft": True}, {"body": 4}, {"number": True}, {"number": 0},
+                       {"head": {"sha": "short"}}):
+            with self.subTest(fields=fields), self.assertRaises(RuntimeError):
+                ci.squash_message(dict(PR, **fields))
+
+
 class Delivery(unittest.TestCase):
     def setUp(self):
         # These transport cases exercise CI in isolation. Real trigger discovery
@@ -84,6 +137,51 @@ class Delivery(unittest.TestCase):
             self.assertIn("/runs/71/attempts/2", result)
             self.assertIn("https://github.com/boburning/pinch64/actions/runs/71/job/531", result)
             self.assertNotIn("Covers", result)
+
+    def test_optional_message_uses_final_metadata_without_an_extra_read(self):
+        edited = dict(PR, title="Keep newer saves after a metadata edit",
+                      body="Refs #36\n\nRelease-note: Keep newer progress.\n")
+        with tempfile.TemporaryDirectory() as directory:
+            message = Path(directory) / "merge.json"
+            # An extra final metadata read would exhaust this sequence and fail.
+            api = delivery_api([PR, runs(RUN), jobs(JOB), edited])
+            api.wakeups = lambda *_: (reason for reason in ["initial"])
+            result = ci.wait(api, 5, [HEAD], 120, message)
+            self.assertIn("Required passed", result)
+            self.assertIn("no merge performed", result)
+            self.assertEqual(json.loads(message.read_text()), ci.squash_message(edited))
+
+    def test_optional_message_is_not_written_on_failure_or_stale_head(self):
+        for final in (dict(PR, head={"sha": TIP}), dict(PR, title="Bad\ntitle"),
+                      dict(PR, draft=True)):
+            with self.subTest(final=final), tempfile.TemporaryDirectory() as directory:
+                message = Path(directory) / "merge.json"
+                api = delivery_api([PR, runs(RUN), jobs(JOB), final])
+                api.wakeups = lambda *_: (reason for reason in ["initial"])
+                with self.assertRaises(RuntimeError):
+                    ci.wait(api, 5, [HEAD], 120, message)
+                self.assertFalse(message.exists())
+        with tempfile.TemporaryDirectory() as directory:
+            message = Path(directory) / "merge.json"
+            api = delivery_api([PR, runs(dict(RUN, conclusion="failure"))])
+            api.wakeups = lambda *_: (reason for reason in ["initial"])
+            with self.assertRaises(RuntimeError):
+                ci.wait(api, 5, [HEAD], 120, message)
+            self.assertFalse(message.exists())
+
+    def test_existing_message_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            message = Path(directory) / "merge.json"
+            message.write_text("earlier request\n")
+            api = delivery_api([PR, runs(RUN), jobs(JOB), PR])
+            api.wakeups = lambda *_: (reason for reason in ["initial"])
+            with self.assertRaises(FileExistsError):
+                ci.wait(api, 5, [HEAD], 120, message)
+            self.assertEqual(message.read_text(), "earlier request\n")
+
+    def test_main_cannot_capture_a_pr_message(self):
+        with self.assertRaisesRegex(ValueError, "requires a PR"):
+            ci.wait(Mock(), None, [HEAD], 120, "unused.json")
 
     def test_other_suite_and_duplicate_wakes_do_not_decide_ci(self):
         player = dict(RUN, path=".github/workflows/player.yml", id=72)
@@ -604,6 +702,43 @@ class Transport(unittest.TestCase):
         self.assertIn("Interrupted", error.getvalue())
         self.assertIn("/pull/5", error.getvalue())
         self.assertIn(HEAD, error.getvalue())
+
+    def test_export_recovery_preserves_options_and_arbitrary_path_as_data(self):
+        for failure in (KeyboardInterrupt(), RuntimeError("CI failed"), OSError("write failed")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "a spaced 'quoted' message Pokémon.json"
+                argv = ["wait_for_ci.py", "--pr", "5", HEAD, "--public", "--timeout", "42",
+                        "--merge-message", str(path)]
+
+                def fail(*_):
+                    if isinstance(failure, OSError):
+                        path.write_text("partial output")
+                    raise failure
+
+                with patch.object(ci.sys, "argv", argv), patch.object(ci, "wait", side_effect=fail), \
+                        patch.object(ci.sys, "stderr", io.StringIO()) as error:
+                    self.assertEqual(ci.main(), 1)
+                prefix = "Resume after reconciling: argument vector (JSON): "
+                line = next(s for s in error.getvalue().splitlines() if s.startswith(prefix))
+                self.assertEqual(json.loads(line[len(prefix):]),
+                                 ["python3", "-I", "tools/ci/wait_for_ci.py", *argv[1:]])
+                self.assertIn("No message export is confirmed", error.getvalue())
+                self.assertIn("choose a new path", error.getvalue())
+                self.assertEqual(path.exists(), isinstance(failure, OSError))
+
+    def test_cli_refuses_existing_export_or_main_before_network_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "merge.json"
+            path.write_text("earlier request")
+            for scope in (["--pr", "5"], ["--main"]):
+                argv = ["wait_for_ci.py", *scope, HEAD, "--merge-message", str(path)]
+                with self.subTest(scope=scope), patch.object(ci.sys, "argv", argv), \
+                        patch.object(ci, "wait") as waiter, patch.object(ci.sys, "stderr", io.StringIO()), \
+                        self.assertRaises(SystemExit) as error:
+                    ci.main()
+                self.assertEqual(error.exception.code, 2)
+                waiter.assert_not_called()
+            self.assertEqual(path.read_text(), "earlier request")
 
     def test_disabled_preview_falls_back_and_uses_conditional_reads(self):
         api = ci.GitHub("gh")

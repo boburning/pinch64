@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::player::{PakChoice, PakResult, Problem, StateResult};
 
@@ -1343,20 +1343,22 @@ impl Progress {
         }
         let [accessory, extras @ ..] = accessories;
         let ordinary = cartridge.as_ref().and_then(|file| file.committed.clone());
-        let mut session = CartridgeSession::boot_image(image, ordinary, hardware, accessory)
-            .map_err(|error| {
-                report_error!("boot game: {error}");
-                if matches!(
-                    error,
-                    pinch64_host::CartridgeLoadError::Boot(
-                        pinch64_core::Ipl3BootError::SaveSizeMismatch { .. }
-                    )
-                ) {
-                    Problem::SaveSize
-                } else {
-                    Problem::Boot
-                }
-            })?;
+        let mut session = CartridgeSession::boot_image_to_play(
+            image, ordinary, hardware, accessory,
+        )
+        .map_err(|error| {
+            report_error!("boot game: {error}");
+            if matches!(
+                error,
+                pinch64_host::CartridgeLoadError::Boot(
+                    pinch64_core::Ipl3BootError::SaveSizeMismatch { .. }
+                )
+            ) {
+                Problem::SaveSize
+            } else {
+                Problem::Boot
+            }
+        })?;
         for (port, accessory) in (1..).zip(extras) {
             if accessory.is_some() && !session.set_extra_accessory(port, accessory) {
                 return Err(Problem::Boot);
@@ -2040,6 +2042,32 @@ impl SavePaths {
             .open(&self.lock)?;
         SaveLock::acquire(lock)
     }
+}
+
+/// Whether the cartridge save of this game, or one of the cards with these
+/// numbers, as [`Progress::cards`] has them, was written after `time`.
+pub(crate) fn written_since(
+    time: SystemTime,
+    profile: &Path,
+    game: [u8; 32],
+    cards: &[u8],
+) -> io::Result<bool> {
+    let save = || SavePaths::by_digest(profile, game);
+    let cards = cards.iter().filter(|&&card| card != 0).map(|&card| {
+        if usize::from(card) == GAME_CARD_INDEX + 1 {
+            SavePaths::card_for_save(profile, save())
+        } else {
+            SavePaths::numbered(profile, card.into())
+        }
+    });
+    for paths in std::iter::once(save()).chain(cards) {
+        match fs::metadata(&paths.data) {
+            Ok(file) if file.modified()? > time => return Ok(true),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 // The host writer syncs the file and its directory. Before first publication,

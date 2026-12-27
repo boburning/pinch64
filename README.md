@@ -18,7 +18,7 @@ remain active work.
 
 | What you want to do | Start here |
 | --- | --- |
-| Run a downloaded standalone player | Follow `PLAYER.md` in the extracted archive. The [player guide](tools/package/PLAYER.md) covers first launch, save backups and startup problems. |
+| Run a downloaded standalone player | Follow `PLAYER.md` in the extracted archive. The [player guide](tools/package/PLAYER.md) has a quick start and covers save backups and startup problems. |
 | Build and use the standalone player | [Desktop setup, controls and progress](crates/pinch64-slint/README.md) |
 | Work on the Slint frontend | [Player integration and acceptance](docs/SLINT_MIGRATION.md), tracked in [#370](https://github.com/boburning/pinch64/issues/370) |
 | Install or build the RetroArch core | [Libretro guide](crates/pinch64-libretro/README.md) |

@@ -355,6 +355,17 @@ class Changes(unittest.TestCase):
         self.assertNotIn("[guessing](https", summary)
         self.assertIn(f"/compare/{B}...{A}", summary)
 
+    def test_every_reviewed_line_is_shown_whole(self):
+        commits = [{"sha": f"{number:040x}", "message": f"Change\n\nRelease-note: Note {number}."}
+                   for number in range(1, 12)]
+        commits[0]["message"] = "Change\n\nRelease-note: Old states\ncannot load.\nRelease-note: Next.\n\nRefs #1"
+        summary, _ = release.change_notes({**CHANGES, "commits": commits})
+        self.assertIn("- Old states cannot load. (", summary)
+        self.assertIn("- Next. (", summary)
+        self.assertNotIn("Refs", summary)
+        self.assertEqual(sum(line.startswith("- ") for line in summary.splitlines()), 12)
+        self.assertNotIn("more entries", summary)
+
     def test_ordinary_commit_subjects_are_a_concrete_fallback(self):
         changes = {**CHANGES, "commits": [{"sha": A, "message": "Correct the AppImage filename example\n\nDetails."}]}
         summary, _ = release.change_notes(changes)
@@ -451,6 +462,7 @@ class Assemble(unittest.TestCase):
             "crates/pinch64-player/Cargo.toml": b"player",
             "crates/pinch64-slint/Cargo.toml": b"slint",
             "third_party/parallel-rdp-standalone/input": b"renderer",
+            "third_party/zbus-5.19.0/src/lib.rs": b"patched",
             "vendor/log-1/lib.rs": b"crate",
         }
         self.pack()
@@ -486,6 +498,9 @@ class Assemble(unittest.TestCase):
         text = (folder / "NOTES.md").read_text(encoding="utf-8")
         self.assertIn(f"/commit/{A}", text)
         self.assertIn(f"/blob/{A}/tools/package/PLAYER.md", text)
+        self.assertIn(f"/blob/{A}/tools/package/PLAYER.md#if-windows-warns-you", text)
+        self.assertIn("\n## If Windows warns you\n",
+                      (Path(__file__).parent / "PLAYER.md").read_text(encoding="utf-8"))
         self.assertIn("Get Pinch64", text)
         for name in PUBLIC:
             self.assertIn(f"[`{name}`](https://github.com/boburning/pinch64/releases/download/{TAG}/{name})", text)
@@ -594,6 +609,12 @@ class Assemble(unittest.TestCase):
                 with self.assertRaisesRegex(release.Failure, "offline rebuild"):
                     self.assemble()
                 self.entries[name] = saved
+
+    def test_player_receipts_bind_the_patched_crate_as_well_as_vendor(self):
+        self.entries["third_party/zbus-5.19.0/src/lib.rs"] = b"changed"
+        self.pack()
+        with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+            self.assemble()
 
     def test_duplicate_source_names_cannot_hide_a_replacement(self):
         root = f"pinch64-{A[:12]}"

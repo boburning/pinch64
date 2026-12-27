@@ -49,6 +49,31 @@ Feature: Open a game from a file or an archive
       Then the game opens
       And the file stays where it was
 
+    @implemented
+    Scenario Outline: Open a patch with its game
+      Given a BPS patch and the game it is for
+      When I <open it> on Home
+      Then Pinch64 asks for the game this patch is for
+      And the patched game starts once I choose it
+
+      Examples:
+        | open it                          |
+        | drop the patch                   |
+        | choose the patch in "Open game"  |
+
+    @implemented
+    Scenario: Open a cheat file with its game
+      Given a cheat file that names its cheats
+      When I drop it on Home or choose it in "Open game"
+      Then Pinch64 lists its cheats
+      And the game starts with those I turned on once I choose it
+
+    @implemented @edge
+    Scenario: Another kind of patch
+      When I open an IPS, UPS or xdelta patch
+      Then Home says that only BPS patches work
+      And no game starts
+
     @implemented @edge
     Scenario Outline: Refuse an unsuitable drop
       When I drop <drop>
@@ -190,6 +215,22 @@ Feature: Open a game from a file or an archive
       When I open a game that is set to use Card 1
       Then it does not start
       And Home says to end the other session or choose "No accessory"
+
+    @implemented @edge
+    Scenario: The game was damaged or edited
+      Given a game whose start doesn't match the checksum in its header
+      When I open it
+      Then its own boot code stops before the game's first instruction
+      And the player says that the file may be damaged or changed
+      And I can end the game and open another copy
+      And "Recent games" does not list it, unless it was paused before that
+
+    @implemented @edge
+    Scenario: Open a save instead of a game
+      Given a ".sav", ".eep", ".sra", ".fla", ".srm" or ".mpk" file from another emulator
+      When I drop it on Home or open it with Pinch64
+      Then nothing starts and nothing is imported
+      And Home says that it is a save and where to import it
 
   Rule: No console firmware is needed for a cartridge
 

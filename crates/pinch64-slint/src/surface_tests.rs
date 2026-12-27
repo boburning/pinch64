@@ -12,6 +12,28 @@ use super::*;
 use i_slint_backend_testing::ElementHandle;
 use slint::{LogicalSize, Model, ModelRc, StandardListViewItem, VecModel};
 
+// Optional, local inspection of the actual rendered fixtures. Keep ordinary
+// tests file-free and refuse to overwrite a previous comparison.
+pub(super) fn capture(ui: &AppWindow, name: &str) {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    let Some(folder) = std::env::var_os("PINCH64_UI_CAPTURE_DIR").filter(|dir| !dir.is_empty())
+    else {
+        return;
+    };
+    let path = std::path::PathBuf::from(folder).join(format!("{name}.png"));
+    let file = std::fs::File::create_new(&path)
+        .unwrap_or_else(|e| panic!("create {}: {e}", path.display()));
+    let image = ui.window().take_snapshot().unwrap();
+    PngEncoder::new(file)
+        .write_image(
+            image.as_bytes(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+}
+
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_enabled().is_some());
@@ -149,6 +171,27 @@ fn home_controls(ui: &AppWindow) {
     for action in [KeyboardAction::Choose, KeyboardAction::Reset] {
         ui.invoke_keyboard_action(action, 0, guide.key.clone());
     }
+    // The keys change on a page of their own, which leads back to the guide.
+    button(ui, "Change keys…").invoke_accessible_default_action();
+    let editor = ui.get_keyboard();
+    assert!(editor.showing && !editor.controls);
+    inside(ui, "Reset all keys");
+    ui.invoke_keyboard_action(KeyboardAction::Choose, 8, editor.key);
+    button(ui, "Cancel").invoke_accessible_default_action();
+    button(ui, "Done").invoke_accessible_default_action();
+    assert!(ui.get_showing_controls());
+    inside(ui, "Back");
+    // The button that led there has the focus again.
+    press(Key::Return);
+    release(Key::Return);
+    assert!(!ui.get_showing_controls() && ui.get_keyboard().showing);
+    inside(ui, "Done");
+    button(ui, "Done").invoke_accessible_default_action();
+    button(ui, "Back").invoke_accessible_default_action();
+    inside(ui, "Controls…");
+    button(ui, "Controls…").invoke_accessible_default_action();
+    inside(ui, "Back");
+    let guide = ui.get_keyboard();
     ui.invoke_request(Intent::OpenGame);
     ui.invoke_request(Intent::Keyboard);
     ui.invoke_report_action(ReportAction::Show, "".into());
@@ -392,6 +435,98 @@ fn tap_key(ui: &AppWindow, key: slint::platform::Key) {
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
 
+/// The gamepads that Home's page names, in any order of ports.
+fn home_gamepads(ui: &AppWindow) {
+    let before = ui.get_gamepads();
+    let none = "No gamepad found. Connect one and it appears here.";
+    let tilt = "Tilt a left stick to identify its gamepad.";
+    let shown = |label: &str| {
+        ElementHandle::find_by_accessible_label(ui, label)
+            .next()
+            .is_some()
+    };
+    let draw = |names: [Option<&str>; 4]| {
+        ui.set_gamepads(GamepadView {
+            devices: names
+                .map(|name| GamepadDevice {
+                    connected: name.is_some(),
+                    name: name.unwrap_or_default().into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..before.clone()
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    };
+    draw([None; 4]);
+    assert!(shown(none));
+    assert!(!shown(tilt));
+    let adapter = "Plain adapter is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position first. Otherwise set it up here.";
+    let unnamed = "A controller is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position first. Otherwise set it up here.";
+    assert!(!shown(adapter));
+    ui.set_gamepads(GamepadView {
+        unknown: ["Plain adapter".into(), "".into()].into(),
+        ..ui.get_gamepads()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert!(shown(adapter) && shown(unnamed));
+    assert!(!shown(none));
+    // Without a usable layout file, nothing offers a setup.
+    ui.set_gamepads(GamepadView {
+        layout_warning: true,
+        ..ui.get_gamepads()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert!(!shown(adapter));
+    assert!(shown(
+        "Controllers you set up can’t be used. Check controllers.bin in the profile folder."
+    ));
+    // A setup asks for one control at a time.
+    let asks = |control, held, used, not_stick| {
+        ui.set_gamepads(GamepadView {
+            page: GamepadPage::Setup,
+            setup_name: "Plain adapter".into(),
+            setup_control: control,
+            setup_held: held,
+            setup_used: used,
+            setup_not_stick: not_stick,
+            layout_warning: false,
+            ..before.clone()
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    };
+    asks(6, false, 0, false);
+    assert!(shown("Set up Plain adapter"));
+    assert!(shown("Press the button for C up."));
+    assert!(shown("That already gives A. Use another one or skip this."));
+    inside(ui, "Cancel");
+    asks(6, true, -1, false);
+    assert!(shown("Now let go."));
+    assert!(shown("7 of 17"));
+    asks(15, false, -1, true);
+    assert!(shown("Push the stick all the way up."));
+    assert!(shown("That isn’t a stick. Push the stick or skip this."));
+    asks(16, false, -1, false);
+    assert!(shown("Press a button that should open the pause menu."));
+    draw([Some("Pad A"), None, Some(""), None]);
+    assert!(shown("Controller 1 · Keyboard + Pad A"));
+    assert!(shown("Controller 3 · Gamepad"));
+    assert!(shown(tilt));
+    inside(ui, "Pause on disconnect · Off");
+    assert!(!shown(none));
+    assert!(!shown("Controller 2 · No gamepad"));
+    let moved = "Left stick moved on controller 3.";
+    assert!(!shown(moved));
+    ui.set_gamepads(GamepadView {
+        moved_count: 1,
+        moved_ports: "3".into(),
+        ..ui.get_gamepads()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert!(shown(moved));
+    ui.set_gamepads(before);
+}
+
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
     let tap = |key| tap_key(ui, key);
@@ -400,12 +535,15 @@ fn gamepad_controls(ui: &AppWindow) {
     assert_eq!(ui.get_gamepads().page, GamepadPage::Home);
     inside(ui, "Close");
     inside(ui, "Pause on disconnect · Off");
+    home_gamepads(ui);
     assert!(
         ElementHandle::find_by_accessible_label(ui, "Open game")
             .next()
             .is_none()
     );
-    let stale = ui.get_gamepads().commands.row_data(0).unwrap();
+    let stale = ui.get_gamepads().commands.row_data(1).unwrap();
+    assert_eq!(stale.action, GamepadAction::TogglePause);
+    tap(Key::Tab);
     tap(Key::Tab);
     let active = |state| window_activation(ui, state);
     let down = || {
@@ -1068,7 +1206,8 @@ fn report_preview(ui: &AppWindow) {
     use slint::platform::Key;
 
     // Closing Gamepads returned focus to its Home row. Tab past Controls
-    // and let Diagnostics scroll into view in the compact window.
+    // and Settings, and let Diagnostics scroll into view in the compact window.
+    tap_key(ui, Key::Tab);
     tap_key(ui, Key::Tab);
     tap_key(ui, Key::Tab);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
@@ -1157,6 +1296,21 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         ..Default::default()
     });
     inside(ui, "Close");
+    // A paused game's page names an unusable controller too.
+    let page = ui.get_gamepads();
+    ui.set_gamepads(GamepadView {
+        focus_row: -1,
+        unknown: ["Plain adapter".into()].into(),
+        ..page.clone()
+    });
+    settle();
+    let unusable = "Plain adapter is connected, but Pinch64 doesn’t know its buttons yet. If it has a mode switch, try another position. You can also end the game and set it up with Gamepads… on Home.";
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, unusable)
+            .next()
+            .is_some()
+    );
+    ui.set_gamepads(page);
     settle();
     route(vec![TogglePause]);
     assert!(!ui.get_gamepads().showing);
@@ -1256,12 +1410,51 @@ fn gamepad_shortcuts(ui: &AppWindow) {
             .next()
             .is_some()
     );
+    // Changing or resetting N64 buttons names the games and the controller. A
+    // game that keeps its own without using them follows the shared ones too.
+    for (own, page, told) in [
+        (
+            false,
+            GamepadPage::Source,
+            "N64 A on controller 3, in this game and every other one that isn’t using its own buttons.",
+        ),
+        (
+            true,
+            GamepadPage::Source,
+            "N64 A on controller 3, in this game only.",
+        ),
+        (
+            false,
+            GamepadPage::Reset,
+            "for controller 3 in this game and every other one that isn’t using its own buttons?",
+        ),
+        (true, GamepadPage::Reset, "for controller 3 in this game?"),
+    ] {
+        ui.set_gamepads(GamepadView {
+            page,
+            port: 2,
+            own_buttons: own,
+            commands: commands(GamepadAction::ConfirmReset, &[2]),
+            ..controls.clone()
+        });
+        let mut texts = ElementHandle::find_by_element_type_name(ui, "Text");
+        assert!(
+            texts.any(|text| text
+                .accessible_label()
+                .is_some_and(|text| text.contains(told))),
+            "{told}"
+        );
+    }
     // A game's own buttons make the warning about the shared ones moot.
     for own in [false, true] {
         ui.set_gamepads(GamepadView {
             pad_warning: true,
             own_buttons: own,
-            own_buttons_unreadable: !own,
+            buttons_problem: if own {
+                crate::ButtonsProblem::None
+            } else {
+                crate::ButtonsProblem::Unreadable
+            },
             commands: commands(GamepadAction::ButtonScope, &[0]),
             ..controls.clone()
         });
@@ -1280,7 +1473,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         );
         let warning = "Using default buttons. Check gamepads.bin in the profile folder.";
         assert_eq!(shown(warning), !own);
-        let unreadable = "Couldn’t read this game’s own buttons. Using the ones for every game. Check gamepads-….bin in the profile folder.";
+        let unreadable = "Pinch64 couldn’t open this game’s own buttons. Using the ones for every game, which can’t change here. Check the profile folder, then end the game and open it again.";
         assert_eq!(shown(unreadable), !own);
         // A room has no controls page, so its overview says it.
         for playing in [true, false] {
@@ -1293,7 +1486,10 @@ fn gamepad_shortcuts(ui: &AppWindow) {
                 page: GamepadPage::Assignments,
                 ..ui.get_gamepads()
             });
-            assert_eq!(shown(unreadable), playing && !own);
+            let together =
+                "Pinch64 couldn’t open this game’s own buttons. Using the ones for every game.";
+            assert!(!shown(unreadable));
+            assert_eq!(shown(together), playing && !own);
             ui.set_room(room);
         }
     }
@@ -1987,7 +2183,7 @@ fn card_confirmation() {
         }
         button(&ui, approve).invoke_accessible_default_action();
         page.ready = true;
-        ui.set_progress(page);
+        ui.set_progress(page.clone());
         app::menu::navigate(
             &ui,
             Phase::Paused,
@@ -1998,6 +2194,15 @@ fn card_confirmation() {
         assert!(approvals.borrow().is_empty());
         button(&ui, approve).invoke_accessible_default_action();
         assert_eq!(approvals.take(), [key]);
+        // Asked again before a frame was drawn, the same button remains.
+        let again = button(&ui, approve);
+        page.question = Question::None;
+        ui.set_progress(page.clone());
+        page.question = Question::Card;
+        page.key = "9007199254741000".into();
+        ui.set_progress(page.clone());
+        again.invoke_accessible_default_action();
+        assert_eq!(approvals.take(), [page.key.to_string()]);
     }
     ui.hide().unwrap();
 }
@@ -2688,6 +2893,18 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F3), []);
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    // The row is below the start of the list. The one after it brings it in.
+    ui.set_progress(ProgressView {
+        focus: Intent::Picture,
+        ..Default::default()
+    });
+    for waiting in [true, false] {
+        ui.set_screen(Screen {
+            waiting,
+            ..paused.clone()
+        });
+        settle();
+    }
     for (level, muted, caption) in [
         (100, false, "Volume · 100%"),
         (0, false, "Volume · 0%"),
@@ -2730,31 +2947,26 @@ fn quick_state_keys_and_notice() {
     ui.set_keyboard(guide.clone());
     settle();
     assert!(ui.get_showing_controls());
-    assert!(shown(
-        &ui,
-        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift."
-    ));
+    // The guide has these below the game keys, in this order.
     for line in [
         "F11 or Alt+Enter switches fullscreen.",
+        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift.",
+        "To quick save or load during frame advance or while running until a Pak change, pause first.",
+        "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes.",
         "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",
+        "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change.",
         "Hold Tab to fast-forward or F8 for slow motion. Press Shift with either key to toggle it.",
         "Hold ` to go back through the last 30 seconds. Turn on Rewind in the pause menu first. It uses up to about 400 MB of memory. It never goes back past a save the game has made.",
         "Hold F7 as the GameShark button. Only cheats made for that button use it.",
     ] {
+        for _ in 0..8 {
+            if shown(&ui, line) {
+                break;
+            }
+            tap(Key::DownArrow);
+        }
         assert!(shown(&ui, line), "{line}");
     }
-    assert!(shown(
-        &ui,
-        "To quick save or load during frame advance or while running until a Pak change, pause first."
-    ));
-    assert!(shown(
-        &ui,
-        "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change."
-    ));
-    assert!(shown(
-        &ui,
-        "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes."
-    ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
     assert_eq!(tap(Key::F10), []);
@@ -2882,6 +3094,7 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(problem(Problem::OptionalExpansionRenderer).contains("Standard (4 MB)"));
     assert!(!problem(Problem::Renderer).contains("4 MB"));
     assert!(problem(Problem::Renderer).contains("Vulkan"));
+    assert!(problem(Problem::NoGraphicsDriver).contains("Install or update the driver"));
     assert!(problem(Problem::CardConflict).contains("No accessory"));
     assert!(problem(Problem::MissingCardWithHistory).contains("backups"));
     for issue in [
@@ -2915,8 +3128,10 @@ fn desktop_controls_on_the_semantic_backend() {
     // Room for the Controls row without scrolling.
     ui.window().set_size(LogicalSize::new(420., 480.));
     home_controls(&ui);
-    ui.window().set_size(LogicalSize::new(420., 400.));
+    // Room for every row of Gamepads… too, also with Windows's font.
+    ui.window().set_size(LogicalSize::new(420., 560.));
     gamepad_controls(&ui);
+    ui.window().set_size(LogicalSize::new(420., 400.));
     report_preview(&ui);
     assert!(!profile.exists());
     setup_controls(&ui, &profile);
@@ -3206,14 +3421,67 @@ fn desktop_controls_on_the_semantic_backend() {
     let slot = button(&ui, "State slot 2 of 5 · Saved 2026-12-22 17:05");
     slot.invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::StateSlot);
-    progress.question = Question::Replace;
     progress.key = key.into();
+    for (question, warning) in [
+        (Question::PictureDamaged, "The damaged file stays"),
+        (Question::PictureNewer, "cancel and update Pinch64"),
+    ] {
+        progress.question = question;
+        ui.set_progress(progress.clone());
+        assert!(shown("Repair this game’s picture settings?"));
+        for label in ["Cancel", "Use the settings for every game"] {
+            inside(&ui, label);
+            let detail = button(&ui, label).accessible_description().unwrap();
+            assert!(detail.contains(warning), "{detail}");
+        }
+    }
+    progress.question = Question::PictureDelete;
+    ui.set_progress(progress.clone());
+    assert!(shown("Delete this game’s own picture settings?"));
+    for label in ["Cancel", "Delete this game’s own picture settings"] {
+        inside(&ui, label);
+        let detail = button(&ui, label).accessible_description().unwrap();
+        assert!(detail.contains("You can’t undo this."), "{detail}");
+    }
+    for (question, title, confirm) in [
+        (
+            Question::EndUnkept,
+            "End without keeping your place?",
+            "End game anyway",
+        ),
+        (
+            Question::CloseUnkept,
+            "Close without keeping your place?",
+            "Close anyway",
+        ),
+    ] {
+        progress.question = question;
+        ui.set_progress(progress.clone());
+        assert!(shown(title));
+        for label in ["Cancel", confirm] {
+            inside(&ui, label);
+            let detail = button(&ui, label).accessible_description().unwrap();
+            assert!(
+                detail.contains("you can’t continue from here later"),
+                "{detail}"
+            );
+        }
+    }
+    progress.question = Question::Replace;
     ui.set_progress(progress.clone());
     inside(&ui, "Cancel");
     inside(&ui, "Replace state");
     assert!(shown(
-        "You’ll lose the state saved 2026-12-22 17:05 in slot 2. You can’t undo this."
+        "This replaces the state saved 2026-12-22 17:05 in slot 2. Undo save state can bring it back until you save there again."
     ));
+    // Nothing can bring back one that only this session has.
+    progress.unkept = true;
+    ui.set_progress(progress.clone());
+    assert!(shown(
+        "You’ll lose the state saved 2026-12-22 17:05 in slot 2, because it couldn’t be written. You can’t undo this. Choose another state slot to keep it."
+    ));
+    progress.unkept = false;
+    ui.set_progress(progress.clone());
     assert_eq!(
         button(&ui, "Replace state").accessible_enabled(),
         Some(false)
@@ -3315,9 +3583,35 @@ fn desktop_controls_on_the_semantic_backend() {
     requested.set(Intent::Quit);
     button(&ui, "Redo load state").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::UndoLoad);
-    ui.set_progress(ProgressView {
+    // The same for a save in the slot.
+    assert!(!undo("Undo save state"));
+    let mut saving = ProgressView {
         undo: false,
+        undo_save: true,
+        slot: 2,
+        status: PointStatus::SlotChanged,
         ..undoing
+    };
+    ui.set_progress(saving.clone());
+    assert!(shown(
+        "Another window changed slot 2, so nothing was undone yet. Check the slot, then choose again."
+    ));
+    assert!(!undo("Redo save state"));
+    button(&ui, "Undo save state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoSave);
+    saving.redo_save = true;
+    saving.status = PointStatus::SaveUndone;
+    ui.set_progress(saving.clone());
+    assert!(shown(
+        "Slot 2 has its earlier state again. Your game didn’t change."
+    ));
+    requested.set(Intent::Quit);
+    button(&ui, "Redo save state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoSave);
+    ui.set_progress(ProgressView {
+        undo_save: false,
+        redo_save: false,
+        ..saving
     });
     let progress = ui.get_progress();
     ui.set_progress(ProgressView {
@@ -4339,6 +4633,74 @@ fn recent_games_on_home() {
         .set_row_data(0, game("Alpha.z64", "/games", false));
     settle();
     button(&ui, "Alpha.z64 (not found)");
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0)]);
+    // Continue stands beside the row of a game to go on in, and its keys
+    // are not those of the row, which starts the game as before.
+    let going = RecentGame {
+        continues: true,
+        ..game("Alpha.z64", "/games", true)
+    };
+    let seen = calls.clone();
+    ui.on_continue_recent(move |row| seen.borrow_mut().push(("continue", row)));
+    ui.get_recent_games().set_row_data(0, going);
+    settle();
+    let button_size = button(&ui, "Continue").size();
+    assert!(button_size.width > 50. && button_size.height < 50.);
+    inside(&ui, "Continue");
+    assert_eq!(
+        button(&ui, "Continue").accessible_description().unwrap(),
+        "Go on from where you left off in Alpha.z64"
+    );
+    button(&ui, "Continue").invoke_accessible_default_action();
+    tap(Key::Return);
+    tap(Key::Tab);
+    tap(Key::Return);
+    let pressed = [("continue", 0), ("open", 0), ("continue", 0)];
+    assert_eq!(calls.take(), pressed);
+    // Where names go on by themselves, it starts the game over instead.
+    let seen = calls.clone();
+    ui.on_start_recent(move |row| seen.borrow_mut().push(("start", row)));
+    let mut screen = ui.get_screen();
+    screen.resumes = true;
+    ui.set_screen(screen.clone());
+    settle();
+    assert_eq!(
+        button(&ui, "Start over").accessible_description().unwrap(),
+        "Start Alpha.z64 from its beginning, with your save"
+    );
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("start", 0)]);
+    // A game's own choice comes first, and one that can't be used is none.
+    let last = ui.get_recent_games().row_data(0).unwrap();
+    for (resumes, start, label) in [
+        (true, GameStart::Beginning, "Continue"),
+        (true, GameStart::Damaged, "Start over"),
+        (false, GameStart::Damaged, "Continue"),
+        (false, GameStart::LeftOff, "Start over"),
+        (false, GameStart::LikeOthers, "Continue"),
+    ] {
+        screen.resumes = resumes;
+        ui.set_screen(screen.clone());
+        let row = RecentGame {
+            start,
+            ..last.clone()
+        };
+        ui.get_recent_games().set_row_data(0, row);
+        settle();
+        button(&ui, label);
+        tap(Key::Return);
+        let call = if label == "Continue" {
+            "continue"
+        } else {
+            "start"
+        };
+        assert_eq!(calls.take(), [(call, 0)]);
+    }
+    // Its focus goes to the row when that is no longer possible.
+    ui.get_recent_games()
+        .set_row_data(0, game("Alpha.z64", "/games", false));
+    settle();
     tap(Key::Return);
     assert_eq!(calls.take(), [("open", 0)]);
     // Its Forget button leaves when the file is found, and focus stays.

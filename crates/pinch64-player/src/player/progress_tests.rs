@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
@@ -81,7 +82,9 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
     )
     .unwrap();
     let state_files = StateFiles::new(&progress, &session);
-    let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
+    let left_off = state_files
+        .left_off(&session, Mounted::new(&session, &progress))
+        .ok();
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
@@ -94,6 +97,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         undo_load: UndoLoad::Nothing,
         seen: None,
         left_off,
+        settles_at: None,
         rewind: Default::default(),
         state_files,
         pacer: Pacer::new(60.0),
@@ -557,6 +561,7 @@ fn settings_reserve_the_paused_session_through_the_ui_handoff() {
     })
     .unwrap();
     let swap = Some((0, 1));
+    player.exchange.observation().phase = Phase::Playing;
     assert!(!player.change_pad(profile, 1, swap));
     player.exchange.observation().phase = Phase::Paused;
     assert!(!player.change_stick(profile, 0, 100, 5));
@@ -609,7 +614,7 @@ fn settings_reserve_the_paused_session_through_the_ui_handoff() {
 }
 
 #[test]
-fn keyboard_changes_belong_to_an_idle_paused_session() {
+fn keyboard_changes_need_home_or_a_paused_game() {
     use crate::EditResult;
 
     let scratch = Scratch::new("keyboard");
@@ -622,10 +627,11 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
     let original = *player.keys();
     let edit = Some((8, b'9'));
     assert_ne!(original[8], b'9');
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_key(&scratch.0, edit));
     assert_eq!(*player.keys(), original);
     assert!(!map.exists());
-    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    player.exchange.output.lock().unwrap().phase = Phase::Home;
     assert!(player.change_key(&scratch.0, edit));
     wake.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(!player.change_key(&scratch.0, None));
@@ -637,7 +643,7 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
     for (phase, pending) in [
         (Phase::Paused, Pending::Resuming),
         (Phase::Playing, Pending::None),
-        (Phase::Home, Pending::None),
+        (Phase::Home, Pending::Opening),
     ] {
         {
             let mut output = player.exchange.output.lock().unwrap();
@@ -653,7 +659,7 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
 }
 
 #[test]
-fn one_handed_layouts_and_toggles_save_only_while_paused() {
+fn one_handed_layouts_and_toggles_never_save_during_play() {
     use crate::EditResult;
     use pinch64_sdl::keyboard::Layout;
 
@@ -668,6 +674,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     let original = *player.keys();
     assert_eq!(player.toggle_mask(0), Some(0));
     assert_eq!(player.toggle_mask(4), None);
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_toggles(&scratch.0, 1, 0x8000, 0));
     assert!(!player.choose_key_layout(&scratch.0, Layout::LeftHand));
     assert!(!toggles.exists());
@@ -743,7 +750,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
 }
 
 #[test]
-fn speed_settings_save_only_while_paused_and_apply_once_saved() {
+fn speed_settings_never_save_during_play_and_apply_once_saved() {
     use crate::EditResult;
 
     let scratch = Scratch::new("speed");
@@ -756,10 +763,12 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     let path = scratch.0.join("speed.bin");
     let defaults = SpeedSettings::default();
     let limited = defaults.next_fast_limit();
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_speed(&scratch.0, limited));
     assert!(!path.exists());
 
-    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    // Without a game, and then in a paused one.
+    player.exchange.output.lock().unwrap().phase = Phase::Home;
     assert!(player.change_speed(&scratch.0, limited));
     wake.recv_timeout(timeout).unwrap();
     // Applied only once the event thread takes the result.
@@ -768,7 +777,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x09\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x00\x00\x60"
+        b"P64SPD\x0A\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x04\x00\x00\x60"
             .to_vec()
     );
 
@@ -776,6 +785,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     // session keeps its settings.
     let external = b"P64SPD\x01\x00\x00\x19";
     fs::write(&path, external).unwrap();
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
     assert!(player.change_speed(&scratch.0, limited.next_slow_speed()));
     wake.recv_timeout(timeout).unwrap();
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
@@ -784,6 +794,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
 
     for (phase, pending) in [
         (Phase::Paused, Pending::Resuming),
+        (Phase::Home, Pending::Opening),
         (Phase::Playing, Pending::None),
     ] {
         {
@@ -827,7 +838,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],
-            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3],
+            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3, 4],
             rewind: true,
             rewind_key: crate::speed::key::TAB,
         }
@@ -865,7 +876,7 @@ fn the_saved_volume_reaches_the_sound_and_changes_during_play() {
 }
 
 #[test]
-fn display_settings_save_only_while_paused() {
+fn display_settings_never_save_during_play() {
     let scratch = Scratch::new("display");
     let (posted, wake) = mpsc::channel();
     let mut player = Player::new(move || {
@@ -875,9 +886,11 @@ fn display_settings_save_only_while_paused() {
     let path = scratch.0.join("display.bin");
     let defaults = crate::DisplaySettings::default();
     let next = defaults.next_size().toggle_sharp();
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
     assert!(!player.change_display(&scratch.0, next));
 
-    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    // Without a game, as in a paused one.
+    player.exchange.output.lock().unwrap().phase = Phase::Home;
     let save = |player: &mut Player, next| {
         assert!(player.change_display(&scratch.0, next));
         wake.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -919,7 +932,10 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
         let opened = Opened {
             active: flash_guest(profile, 0xff),
             game_ports: None,
+            game_ports_problem: None,
             game_display: GameDisplay::load(profile, digest),
+            game_start: None,
+            game_start_problem: None,
             double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
@@ -965,22 +981,212 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     assert_eq!(shown(&mut player), (None, shared));
     play(&mut player);
     assert_eq!(shown(&mut player), (Some(true), own));
-    assert_eq!(GameDisplay::load(profile, [8; 32]).own, None);
+    assert_eq!(GameDisplay::load(profile, [8; 32]).saved, None);
 
     let accepted = player.toggle_own_display(profile);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(false), shared));
 
-    // An unreadable file is kept, and the game uses the shared settings.
+    // Its own wait, also through a change to the shared ones and a new start.
+    let other = shared.toggle_sharp();
+    let accepted = player.change_display(profile, other);
+    settle(&mut player, accepted);
+    *player.exchange.output.lock().unwrap() = Output::default();
+    assert!(!player.observe(false).own_display_kept);
+    play(&mut player);
+    assert!(player.observe(false).own_display_kept);
+    assert_eq!(shown(&mut player), (Some(false), other));
+    let accepted = player.toggle_own_display(profile);
+    settle(&mut player, accepted);
+    assert!(!player.observe(false).own_display_kept);
+    assert_eq!(shown(&mut player), (Some(true), own));
+    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), other);
+
+    // Deleting them, in use or kept, leaves the shared ones and other games.
     let path = profile.join(format!("display-{}.bin", "07".repeat(32)));
+    let kept = crate::DisplaySettings::load_game(profile, digest).unwrap();
+    crate::DisplaySettings::save_game(kept.unwrap(), profile, [8; 32], None).unwrap();
+    for in_use in [true, false] {
+        if !in_use {
+            for _ in 0..2 {
+                let accepted = player.toggle_own_display(profile);
+                settle(&mut player, accepted);
+            }
+            // The new ones started from the shared ones.
+            assert!(player.observe(false).own_display_kept);
+        }
+        let accepted = player.delete_own_display(profile);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(false), other));
+        assert!(!player.observe(false).own_display_kept && !path.exists());
+        assert!(!player.delete_own_display(profile), "only once");
+    }
+    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), other);
+    assert_eq!(GameDisplay::load(profile, [8; 32]).saved, kept);
+    let accepted = player.toggle_own_display(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), other));
+    let accepted = player.delete_own_display(profile);
+    settle(&mut player, accepted);
+    let accepted = player.change_display(profile, shared);
+    settle(&mut player, accepted);
+
+    // With an unusable file the game has the shared settings. A change was
+    // meant for the game, so it must not reach every other one instead.
+    for (bytes, problem, kept) in [
+        (&b"damaged"[..], Unusable::Damaged, "unusable"),
+        (b"P64DSG\xff and more", Unusable::Newer, "unusable-2"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        play(&mut player);
+        assert_eq!(shown(&mut player), (None, shared));
+        assert_eq!(player.observe(false).display_problem, Some(problem));
+        assert!(!player.toggle_own_display(profile));
+        assert!(!player.change_display(profile, own));
+        assert!(!player.delete_own_display(profile));
+
+        // The repair keeps the file and lets the game have its own again.
+        assert!(!player.repair_own_buttons(profile), "nothing to repair");
+        let accepted = player.repair_own_display(profile);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(false), shared));
+        assert_eq!(player.observe(false).display_problem, None);
+        assert_eq!(crate::DisplaySettings::load(profile).unwrap(), shared);
+        assert_eq!(fs::read(path.with_extension(kept)).unwrap(), bytes);
+        assert!(!player.repair_own_display(profile), "only once");
+        play(&mut player);
+        assert_eq!(shown(&mut player), (Some(false), shared));
+        let accepted = player.toggle_own_display(profile);
+        settle(&mut player, accepted);
+        let accepted = player.change_display(profile, own);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(true), own));
+    }
+
+    // Another window repaired it first, and the game has settings again.
+    let good = fs::read(&path).unwrap();
     fs::write(&path, b"damaged").unwrap();
     play(&mut player);
-    assert_eq!(shown(&mut player), (None, shared));
-    assert!(!player.toggle_own_display(profile));
-    let accepted = player.change_display(profile, own);
-    settle(&mut player, accepted);
-    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), own);
-    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    fs::write(&path, &good).unwrap();
+    assert!(player.repair_own_display(profile));
+    wake.recv_timeout(Duration::from_secs(10)).unwrap();
+    let view = player.observe(false);
+    assert_eq!(view.edit_result, Some(EditResult::Failed));
+    assert_eq!(view.display_problem, Some(Unusable::Damaged));
+    assert_eq!(fs::read(&path).unwrap(), good);
+
+    // Nothing says what a file has that can't be read at all.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    play(&mut player);
+    assert_eq!(
+        player.observe(false).display_problem,
+        Some(Unusable::Unread)
+    );
+    assert!(!player.repair_own_display(profile));
+    assert!(!player.change_display(profile, own));
+    assert!(path.is_dir());
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_game_whose_saved_paks_are_unusable_can_follow_the_profile_again() {
+    let scratch = Scratch::new("repair-ports");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let (game_ports, game_ports_problem) = load_game_ports(profile, digest);
+        let opened = Opened {
+            active: flash_guest(profile, 0xff),
+            game_ports,
+            game_ports_problem,
+            game_display: GameDisplay::default(),
+            game_start: None,
+            game_start_problem: None,
+            double_refused: false,
+            game_buttons: GameButtons::default(),
+            cheats: None,
+        };
+        let mut output = player.exchange.output.lock().unwrap();
+        opened.publish(&mut output);
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        // The card in the game now, which a repair leaves alone.
+        output.cards[0] = 3;
+    };
+    let settle = |player: &mut Player, accepted: bool, expected| {
+        assert!(accepted);
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        let view = player.observe(false);
+        assert_eq!(view.edit_result, Some(expected));
+        view
+    };
+    assert!(!player.repair_game_ports(profile), "no game");
+    play(&mut player);
+    assert!(!player.repair_game_ports(profile), "nothing to repair");
+
+    let rumble = GameChoice::Pak(Some(PakPreference::Manual(PakChoice::Rumble)));
+    let path = profile.join(format!("ports-{}.bin", "07".repeat(32)));
+    // The newest record of this build, cut short, is damaged. It named card 3.
+    let mut cut = b"P64PRT\x04".to_vec();
+    cut.extend(digest);
+    cut.extend([3, 3, 3, 3, 8]);
+    for (bytes, problem, kept) in [
+        (cut, Unusable::Damaged, "unusable"),
+        (
+            b"P64PRT\x05 and more".to_vec(),
+            Unusable::Newer,
+            "unusable-2",
+        ),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        play(&mut player);
+        let view = player.observe(false);
+        assert_eq!(view.game_settings_problem, Some(problem));
+        assert!(view.game_settings.is_none() && view.next_ports.is_none());
+        assert!(!player.save_game_port(profile, 0, rumble));
+
+        let accepted = player.repair_game_ports(profile);
+        let view = settle(&mut player, accepted, EditResult::Saved);
+        assert_eq!(view.game_settings_problem, None);
+        assert_eq!(view.game_settings, Some(GamePorts::default().into()));
+        assert!(view.next_ports.is_some());
+        assert_eq!(view.cards[0], 3);
+        assert_eq!(fs::read(path.with_extension(kept)).unwrap(), bytes);
+        assert!(!path.exists());
+        assert!(!player.repair_game_ports(profile), "only once");
+
+        // Its own choices can be saved again, and the next launch has them.
+        let accepted = player.save_game_port(profile, 0, rumble);
+        settle(&mut player, accepted, EditResult::Saved);
+        play(&mut player);
+        assert_eq!(player.observe(false).game_settings.unwrap().paks[0], rumble);
+    }
+
+    // Another window repaired it first, and the game has choices again.
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, b"damaged").unwrap();
+    play(&mut player);
+    fs::write(&path, &good).unwrap();
+    let accepted = player.repair_game_ports(profile);
+    let view = settle(&mut player, accepted, EditResult::Failed);
+    assert_eq!(view.game_settings_problem, Some(Unusable::Damaged));
+    assert!(view.game_settings.is_none() && view.next_ports.is_none());
+    assert_eq!(fs::read(&path).unwrap(), good);
+
+    // Nothing says what a file has that can't be read at all.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    play(&mut player);
+    let view = player.observe(false);
+    assert_eq!(view.game_settings_problem, Some(Unusable::Unread));
+    assert!(!player.repair_game_ports(profile));
+    assert!(path.is_dir());
     player.finish().unwrap();
 }
 
@@ -998,7 +1204,10 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
         let opened = Opened {
             active: flash_guest(profile, 0xff),
             game_ports: None,
+            game_ports_problem: None,
             game_display: GameDisplay::default(),
+            game_start: None,
+            game_start_problem: None,
             double_refused: false,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
@@ -1020,9 +1229,11 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
     };
     assert_eq!(shown(&mut player), (None, [0, 0]));
     assert!(!player.toggle_own_buttons(profile), "no game");
-    play(&mut player);
+    // The shared ones can change before any game.
     let accepted = player.change_pad(profile, 0, Some((0, 14)));
     settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (None, [14, 0]));
+    play(&mut player);
     assert_eq!(shown(&mut player), (Some(false), [14, 0]));
     let shared = PadBindings::load(profile).unwrap();
 
@@ -1055,16 +1266,56 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), [0, 15]));
 
-    // An unreadable file is kept, and the game uses the shared buttons.
+    // Deleting them, in use or kept, leaves the shared ones on every port.
     let path = profile.join(format!("gamepads-{}.bin", "07".repeat(32)));
+    let shared = PadBindings::load(profile).unwrap();
+    for in_use in [true, false] {
+        if !in_use {
+            for own in [[16, 0]; 2] {
+                let accepted = player.toggle_own_buttons(profile);
+                settle(&mut player, accepted);
+                assert_eq!(shown(&mut player).1, own);
+            }
+        }
+        assert_eq!(player.observe(false).own_buttons_kept, !in_use);
+        let accepted = player.delete_own_buttons(profile);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(false), [16, 0]));
+        assert!(!player.observe(false).own_buttons_kept && !path.exists());
+        assert!(!player.delete_own_buttons(profile), "only once");
+    }
+    assert_eq!(PadBindings::load(profile).unwrap(), shared);
+
+    // With an unusable file the game has the shared buttons, and a change
+    // must not reach every other game instead.
     fs::write(&path, b"damaged").unwrap();
     play(&mut player);
     assert_eq!(shown(&mut player), (None, [16, 0]));
+    assert_eq!(
+        player.observe(false).buttons_problem,
+        Some(Unusable::Damaged)
+    );
     assert!(!player.toggle_own_buttons(profile));
+    assert!(!player.delete_own_buttons(profile));
+    assert!(!player.change_pad(profile, 3, Some((0, 14))));
+    assert!(!player.change_pad(profile, 3, None));
+    let shared = PadBindings::load(profile).unwrap();
+
+    let accepted = player.repair_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [16, 0]));
+    assert_eq!(player.observe(false).buttons_problem, None);
+    assert_eq!(PadBindings::load(profile).unwrap(), shared);
+    let kept = path.with_extension("unusable");
+    assert_eq!(fs::read(&kept).unwrap(), b"damaged");
+    // Editing goes on as before, with the shared ones and the game's own.
     let accepted = player.change_pad(profile, 3, Some((0, 14)));
     settle(&mut player, accepted);
-    assert_eq!(shown(&mut player), (None, [16, 14]));
-    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [16, 14]));
+    play(&mut player);
+    assert_eq!(shown(&mut player), (Some(true), [16, 14]));
     player.finish().unwrap();
 }
 
@@ -1089,7 +1340,11 @@ fn running_player(label: &str, code: Vec<u32>) -> (Scratch, Player) {
     let mut player = Player::spawn(move |exchange, requests| {
         let mut active = boot(&profile, "idle.z64", guest::rom(code));
         active.presence[0] = Presence::Connected;
-        exchange.output.lock().unwrap().state_unkept = active.state_files.failed();
+        {
+            let mut output = exchange.output.lock().unwrap();
+            output.state_unkept = active.state_files.failed();
+            output.states_kept = active.state_files.kept();
+        }
         held.recv_timeout(ADVANCE_TIMEOUT).unwrap();
         run(exchange, requests, &|| {}, Some(active))
     })
@@ -1825,8 +2080,11 @@ fn counting_game() -> Vec<u8> {
 }
 
 fn kept_state(profile: &Path) -> PathBuf {
-    let mut files = fs::read_dir(profile.join("states")).unwrap();
-    let file = files.next().unwrap().unwrap().path();
+    let files = fs::read_dir(profile.join("states")).unwrap();
+    let mut files = files
+        .map(|file| file.unwrap().path())
+        .filter(|file| !file.to_string_lossy().ends_with("-replaced.state"));
+    let file = files.next().unwrap();
     assert!(files.next().is_none(), "one state for each slot");
     file
 }
@@ -1841,7 +2099,7 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
         active.session.set_cheats(codes);
         step(&mut active);
         assert!(active.capture_state(0) == StateResult::Captured);
-        // Only the newest state is kept.
+        // The newest state is the slot's.
         step(&mut active);
         assert!(active.capture_state(0) == StateResult::Captured);
         let saved = active.session.machine().state_digest();
@@ -2450,11 +2708,15 @@ fn a_state_from_another_window_brings_its_picture() {
 }
 
 /// The SHA-256 that names the counting game's files.
-fn kept_digest() -> String {
-    let scratch = Scratch::new("kept-digest");
-    let active = boot(&scratch.0, "count.z64", counting_game());
-    let digest = active.session.cartridge_sha256();
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+fn kept_digest() -> &'static str {
+    // Once, for tests that run together.
+    static DIGEST: LazyLock<String> = LazyLock::new(|| {
+        let scratch = Scratch::new("kept-digest");
+        let active = boot(&scratch.0, "count.z64", counting_game());
+        let digest = active.session.cartridge_sha256();
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    });
+    &DIGEST
 }
 
 #[test]
@@ -2543,7 +2805,10 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     let opened = Opened {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
+        game_ports_problem: None,
         game_display: GameDisplay::default(),
+        game_start: None,
+        game_start_problem: None,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -2577,7 +2842,10 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     let opened = Opened {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
+        game_ports_problem: None,
         game_display: GameDisplay::default(),
+        game_start: None,
+        game_start_problem: None,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -2682,6 +2950,488 @@ fn a_paused_game_undoes_a_load_until_it_restarts() {
     assert_eq!(act(&mut player, Action::Restart), restarted);
     assert!(!player.request(Action::UndoLoad));
     player.finish().unwrap();
+}
+
+/// The first slot's file, and the state it replaced.
+fn first_slot(profile: &Path) -> [PathBuf; 2] {
+    let states = profile.join("states");
+    ["", "-replaced"].map(|kind| states.join(format!("{}{kind}.state", kept_digest())))
+}
+
+fn save_at_next_step(active: &mut Active, color: [u8; 4]) -> [u8; 32] {
+    step(active);
+    active.see(shown(color));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    active.session.machine().state_digest()
+}
+
+fn load_first(active: &mut Active) -> [u8; 32] {
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    active.session.machine().state_digest()
+}
+
+#[test]
+fn the_state_that_a_save_replaced_comes_back_with_its_picture() {
+    let scratch = Scratch::new("undo-save");
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    let open = || boot(&scratch.0, "count.z64", counting_game());
+    let undo = |active: &Active| active.state_files.kept().undo(0);
+    let color =
+        |active: &Active| active.state_files.pictures().get(0).unwrap().rgba()[..4].to_vec();
+
+    let mut active = open();
+    let first = save_at_next_step(&mut active, red);
+    active.state_files.finish();
+    assert_eq!(undo(&active), UndoSave::Nothing);
+    let second = save_at_next_step(&mut active, blue);
+    active.state_files.finish();
+    assert_eq!(undo(&active), UndoSave::Undo);
+    // File times can be coarser than these saves.
+    let now = SystemTime::now();
+    let [slot, replaced] = first_slot(&scratch.0);
+    let set = |path: &Path, time| {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    set(&replaced, now - std::time::Duration::from_secs(3600));
+    set(&slot, now);
+
+    // It outlasts the session, and the game stays where it is.
+    drop(active);
+    let mut active = open();
+    assert_eq!(
+        (undo(&active), color(&active)),
+        (UndoSave::Undo, blue.to_vec())
+    );
+    let here = active.session.machine().state_digest();
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(active.session.machine().state_digest(), here);
+    assert_eq!(
+        (undo(&active), color(&active)),
+        (UndoSave::Redo, red.to_vec())
+    );
+    let hour_ago = saved_at(now - std::time::Duration::from_secs(3600));
+    assert_eq!(active.state_files.saved(0), Some(hour_ago));
+    assert_eq!(load_first(&mut active), first);
+    assert_eq!(active.undo_save(0), StateResult::SaveRedone);
+    assert_eq!(
+        (undo(&active), color(&active)),
+        (UndoSave::Undo, blue.to_vec())
+    );
+    assert_eq!(load_first(&mut active), second);
+
+    // Pinch64 ended after a save moved the state, before its picture.
+    drop(active);
+    let [slot_picture, picture] = [&slot, &replaced].map(|path| path.with_extension("png"));
+    fs::remove_file(&slot).unwrap();
+    fs::rename(&picture, &slot_picture).unwrap();
+    let mut active = open();
+    assert!(active.state_files.pictures().get(0).is_none());
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(color(&active), red);
+    // Past the points saved above, which this session starts before.
+    step(&mut active);
+    step(&mut active);
+    save_at_next_step(&mut active, blue);
+
+    // A save after an undo replaces the state that came back.
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    save_at_next_step(&mut active, green);
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(
+        (load_first(&mut active), color(&active)),
+        (first, red.to_vec())
+    );
+    let files = fs::read_dir(scratch.0.join("states")).unwrap().count();
+    assert_eq!(files, 4, "two states and their pictures");
+}
+
+#[test]
+fn saving_faster_than_states_are_written_keeps_the_one_before_the_last() {
+    let scratch = Scratch::new("undo-fast-saves");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let mut digests = Vec::new();
+    let states: Vec<_> = (0..5)
+        .map(|_| {
+            digests.push(save_at_next_step(&mut active, [0; 4]));
+            active.states[0].clone().unwrap()
+        })
+        .collect();
+    active.state_files.finish();
+    for state in &states {
+        active.state_files.write(0, state.clone(), None);
+    }
+    // The same point again is no state to go back from.
+    for _ in 0..3 {
+        active.state_files.write(0, states[4].clone(), None);
+        active.state_files.finish();
+    }
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(load_first(&mut active), digests[3]);
+}
+
+#[test]
+fn undoing_a_save_never_takes_a_state_that_it_did_not_see() {
+    let scratch = Scratch::new("undo-other-window");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let states = [[1; 4], [2; 4], [3; 4]].map(|color| {
+        let digest = save_at_next_step(&mut active, color);
+        active.state_files.finish();
+        (digest, fs::read(first_slot(&scratch.0)[0].clone()).unwrap())
+    });
+    let [slot, replaced] = first_slot(&scratch.0);
+    // As another window leaves the files after it saved.
+    fs::write(&replaced, &states[2].1).unwrap();
+    fs::write(&slot, &states[0].1).unwrap();
+    assert_eq!(active.undo_save(0), StateResult::SlotChanged);
+    assert_eq!(fs::read(&slot).unwrap(), states[0].1);
+    assert_eq!(fs::read(&replaced).unwrap(), states[2].1);
+    // This window's own state still loads.
+    assert_eq!(load_first(&mut active), states[2].0);
+    // The player knows now, so asking again does it.
+    assert_ne!(active.undo_save(0), StateResult::SlotChanged);
+    assert_eq!(fs::read(&slot).unwrap(), states[2].1);
+    assert_eq!(fs::read(&replaced).unwrap(), states[0].1);
+}
+
+#[test]
+fn a_replaced_state_stays_when_it_cannot_come_back_or_load() {
+    let scratch = Scratch::new("undo-refused");
+    let open = || boot(&scratch.0, "count.z64", counting_game());
+    let mut active = open();
+    let first = save_at_next_step(&mut active, [1; 4]);
+    let second = save_at_next_step(&mut active, [2; 4]);
+    drop(active);
+    let [slot, replaced] = first_slot(&scratch.0);
+    let [newer, older] = [&slot, &replaced].map(|path| fs::read(path).unwrap());
+
+    // A damaged file changes nothing.
+    let mut damaged = older.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&replaced, &damaged).unwrap();
+    let mut active = open();
+    assert_eq!(active.undo_save(0), StateResult::EarlierUnreadable);
+    assert_eq!(fs::read(&slot).unwrap(), newer);
+    assert_eq!(fs::read(&replaced).unwrap(), damaged);
+    assert_eq!(load_first(&mut active), second);
+    drop(active);
+
+    // One of another version comes back, but only that version loads it.
+    let mut foreign = older.clone();
+    foreign[6] ^= 0x80;
+    fs::write(&replaced, &foreign).unwrap();
+    let mut active = open();
+    active.undo_save(0);
+    assert_eq!(active.load_state(0), StateResult::OtherVersion);
+    assert_eq!(fs::read(&slot).unwrap(), foreign);
+    active.undo_save(0);
+    assert_eq!(load_first(&mut active), second);
+    drop(active);
+
+    // Pinch64 ended after it moved the old state and before the new one had
+    // its name.
+    fs::write(&replaced, &older).unwrap();
+    fs::remove_file(&slot).unwrap();
+    let mut active = open();
+    assert_eq!(active.state_files.kept().undo(0), UndoSave::Undo);
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(load_first(&mut active), first);
+    assert_eq!(active.state_files.kept().undo(0), UndoSave::Nothing);
+    drop(active);
+
+    // It ended during an undo, before the newer one had its name.
+    fs::write(replaced.with_added_extension("aside"), &newer).unwrap();
+    let mut active = open();
+    assert_ne!(active.state_files.kept().undo(0), UndoSave::Nothing);
+    active.undo_save(0);
+    assert_eq!(load_first(&mut active), second);
+}
+
+#[test]
+fn a_save_that_cannot_keep_the_old_state_leaves_it_in_its_slot() {
+    let scratch = Scratch::new("undo-no-room");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    save_at_next_step(&mut active, [1; 4]);
+    active.state_files.finish();
+    let [slot, replaced] = first_slot(&scratch.0);
+    let first = fs::read(&slot).unwrap();
+    // Nothing can take the place of a folder.
+    fs::create_dir_all(replaced.join("in the way")).unwrap();
+    let second = save_at_next_step(&mut active, [2; 4]);
+    active.state_files.finish();
+    assert_ne!(active.state_files.failed()[0].load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read(&slot).unwrap(), first);
+    // The new one is only in memory, and undoing must not lose it.
+    assert_eq!(active.undo_save(0), StateResult::SlotFailed);
+    assert_eq!(load_first(&mut active), second);
+}
+
+#[test]
+fn a_paused_game_undoes_a_save_in_the_current_slot() {
+    let (_scratch, mut player) = advancing_player("undo-save-row", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    assert!(player.request(Action::CaptureState));
+    let first = wait_for(&mut player, &idle).revision.field;
+    wait_for(&mut player, &|view| view.revision.field > first);
+    assert!(player.request(Action::CaptureState));
+    wait_for(&mut player, &idle);
+    assert!(!player.request(Action::UndoSave), "not during play");
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| {
+        idle(view) && view.undo_save == UndoSave::Undo
+    });
+    assert!(player.request(Action::UndoSave));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(
+        (view.phase, view.state_result, view.has_state),
+        (Phase::Paused, StateResult::SaveUndone, true)
+    );
+    // The other slots have nothing to undo.
+    assert!(player.next_state_slot());
+    assert_eq!(player.observe(false).undo_save, UndoSave::Nothing);
+    assert!(!player.request(Action::UndoSave));
+    player.finish().unwrap();
+}
+
+/// The states and pictures of three points, by the color in the picture.
+struct Points([(PathBuf, Vec<u8>, Vec<u8>); 3]);
+
+const SHOWN: [[u8; 4]; 3] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+
+impl Points {
+    /// Leaves the first point replaced and the second in the slot.
+    fn save(profile: &Path) -> Self {
+        let mut active = boot(profile, "count.z64", counting_game());
+        let [slot, replaced] = first_slot(profile);
+        let mut points = SHOWN.map(|color| {
+            save_at_next_step(&mut active, color);
+            active.state_files.finish();
+            let files = [slot.clone(), slot.with_extension("png")];
+            let [state, picture] = files.map(|file| fs::read(file).unwrap());
+            (slot.clone(), state, picture)
+        });
+        points[0].0 = replaced;
+        for (path, state, picture) in &points[..2] {
+            fs::write(path, state).unwrap();
+            fs::write(path.with_extension("png"), picture).unwrap();
+        }
+        Self(points)
+    }
+
+    /// Which points the two files have, whole and with no other's picture.
+    fn kept(&self, files: &StateFiles, profile: &Path) -> [usize; 2] {
+        let [slot, replaced] = first_slot(profile);
+        let kept = [&slot, &replaced].map(|path| {
+            let state = fs::read(path).unwrap();
+            let point = self.0.iter().position(|(_, of, _)| *of == state);
+            let point = point.expect("a whole state");
+            if let Some(picture) = crate::state_picture::load(path).unwrap() {
+                assert_eq!(picture.rgba()[..4], SHOWN[point]);
+            }
+            point
+        });
+        if let Some(shown) = files.pictures().get(0) {
+            assert_eq!(shown.rgba()[..4], SHOWN[kept[0]]);
+        }
+        let left = fs::read_dir(profile.join("states")).unwrap();
+        let aside = left.filter(|file| {
+            let name = file.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".aside")
+        });
+        assert_eq!(aside.count(), 0);
+        kept
+    }
+
+    /// Both states come back and load, with the pictures of those before
+    /// the third.
+    fn check(&self, files: &mut StateFiles, profile: &Path) -> [usize; 2] {
+        let kept = self.kept(files, profile);
+        for expected in [[kept[1], kept[0]], kept] {
+            let undone = files.undo_save(0);
+            assert!(matches!(
+                undone,
+                StateResult::SaveUndone | StateResult::SaveRedone
+            ));
+            assert_eq!(self.kept(files, profile), expected);
+            if expected[0] < 2 {
+                assert!(files.pictures().get(0).is_some(), "{expected:?}");
+            }
+        }
+        kept
+    }
+}
+
+#[test]
+fn a_slot_is_whole_again_wherever_a_save_or_an_undo_ended() {
+    const NONE: Option<usize> = None;
+    let some = |point| Some(point);
+    let scratch = Scratch::new("undo-interrupted");
+    let points = Points::save(&scratch.0);
+    let [slot, replaced] = first_slot(&scratch.0);
+    let aside = |path: &Path| path.with_added_extension("aside");
+    let [picture, other] = [&slot, &replaced].map(|path| path.with_extension("png"));
+    let files = [
+        slot.clone(),
+        replaced.clone(),
+        aside(&replaced),
+        picture,
+        other.clone(),
+        aside(&other),
+    ];
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    step(&mut active);
+    step(&mut active);
+    save_at_next_step(&mut active, SHOWN[2]);
+    let third = active.states[0].take().unwrap();
+    drop(active);
+    let left = [
+        // The point in the slot, the one before it and the one on its way, then
+        // the same for their pictures. First a save of the third point.
+        ([NONE, some(0), some(1)], [some(1), some(0), NONE], [1, 0]),
+        (
+            [some(2), some(0), some(1)],
+            [some(1), some(0), NONE],
+            [2, 1],
+        ),
+        ([some(2), some(1), NONE], [some(1), some(0), NONE], [2, 1]),
+        ([some(2), some(1), NONE], [NONE, some(0), some(1)], [2, 1]),
+        ([some(2), some(1), NONE], [some(0), some(1), NONE], [2, 1]),
+        ([some(2), some(1), NONE], [some(2), some(1), NONE], [2, 1]),
+        // An undo.
+        ([some(0), NONE, some(1)], [some(1), some(0), NONE], [0, 1]),
+        ([some(0), some(1), NONE], [some(1), some(0), NONE], [0, 1]),
+        ([some(0), some(1), NONE], [NONE, some(0), some(1)], [0, 1]),
+        ([some(0), some(1), NONE], [some(0), NONE, some(1)], [0, 1]),
+    ];
+    let lay = |states: [Option<usize>; 3], pictures: [Option<usize>; 3]| {
+        for (at, (file, point)) in files
+            .iter()
+            .zip(states.into_iter().chain(pictures))
+            .enumerate()
+        {
+            let _ = fs::remove_file(file);
+            if let Some(point) = point {
+                let (_, state, picture) = &points.0[point];
+                fs::write(file, if at < 3 { state } else { picture }).unwrap();
+            }
+        }
+    };
+    for (states, pictures, expected) in left {
+        // The next session, and a window that was open already.
+        lay(states, pictures);
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        assert_eq!(points.check(&mut active.state_files, &scratch.0), expected);
+        lay([Some(1), Some(0), None], [Some(1), Some(0), None]);
+        let open = || StateFiles::new(&active.progress, &active.session);
+        let mut second = open();
+        lay(states, pictures);
+        if second.undo_save(0) == StateResult::SlotChanged {
+            assert_eq!(points.kept(&open(), &scratch.0), expected);
+        } else {
+            assert_eq!(points.kept(&second, &scratch.0), [expected[1], expected[0]]);
+        }
+        lay(states, pictures);
+        let mut second = open();
+        lay(states, pictures);
+        second.write(0, third.clone(), shown(SHOWN[2]));
+        second.finish();
+        assert_eq!(points.kept(&second, &scratch.0)[0], 2);
+    }
+}
+
+#[test]
+fn an_empty_slot_still_offers_its_earlier_state() {
+    let scratch = Scratch::new("undo-empty-slot");
+    let points = Points::save(&scratch.0);
+    fs::remove_file(&first_slot(&scratch.0)[0]).unwrap();
+    let mut player = Player::new(|| {}).unwrap();
+    let opened = opened(boot(&scratch.0, "count.z64", counting_game()));
+    let mut active = opened.publish(&mut player.exchange.output.lock().unwrap());
+    let view = player.observe(false);
+    assert_eq!((view.has_state, view.undo_save), (false, UndoSave::Undo));
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(player.observe(false).undo_save, UndoSave::Nothing);
+    let picture = player.observe(false).state_picture.unwrap();
+    assert_eq!(picture.rgba()[..4], SHOWN[0]);
+    assert_eq!(fs::read(&points.0[1].0).unwrap(), points.0[0].1);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    drop(active);
+    player.finish().unwrap();
+}
+
+/// Ends a real save and a real undo after each rename that they make.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs strace"]
+fn a_killed_save_or_undo_leaves_two_whole_states() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Command;
+    const CHILD: &str = "PINCH64_TEST_KILLED_SAVE";
+    if let Ok(does) = std::env::var(CHILD) {
+        let mut active = boot(Path::new("."), "count.z64", counting_game());
+        if does == "save" {
+            step(&mut active);
+            step(&mut active);
+            save_at_next_step(&mut active, SHOWN[2]);
+            active.state_files.finish();
+        } else {
+            assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+        }
+        std::process::exit(0);
+    }
+    let scratch = Scratch::new("undo-killed");
+    let points = Points::save(&scratch.0);
+    // Progress of other games, which is not the states' to touch.
+    for (folder, file) in [("saves", "game.sra"), ("paks", "card.mpk")] {
+        fs::create_dir_all(scratch.0.join(folder)).unwrap();
+        fs::write(scratch.0.join(folder).join(file), file).unwrap();
+    }
+    let others = || {
+        let mut files = kept_files(&scratch.0);
+        files.retain(|(path, _)| !path.starts_with(scratch.0.join("states")));
+        files
+    };
+    let progress = others();
+    for (does, outcomes) in [("save", [[1, 0], [2, 1]]), ("undo", [[1, 0], [0, 1]])] {
+        let mut kills = [0; 2];
+        for after in 1.. {
+            assert!(after < 30, "{does} never finished");
+            fs::remove_dir_all(scratch.0.join("states")).unwrap();
+            fs::create_dir(scratch.0.join("states")).unwrap();
+            for (path, state, picture) in &points.0[..2] {
+                fs::write(path, state).unwrap();
+                fs::write(path.with_extension("png"), picture).unwrap();
+            }
+            let renames = "rename,renameat,renameat2";
+            let ran = Command::new("strace")
+                .args(["-f", "-o", "/dev/null", "-e", &format!("trace={renames}")])
+                .args(["-e", &format!("inject={renames}:signal=KILL:when={after}")])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "--ignored",
+                    std::thread::current().name().unwrap(),
+                ])
+                .current_dir(&scratch.0)
+                .env(CHILD, does)
+                .output()
+                .unwrap();
+            let mut active = boot(&scratch.0, "count.z64", counting_game());
+            let kept = points.check(&mut active.state_files, &scratch.0);
+            drop(active);
+            assert_eq!(others(), progress);
+            if ran.status.success() {
+                assert_eq!(kept, outcomes[1]);
+                break;
+            }
+            assert_eq!(ran.status.signal(), Some(9), "{ran:?}");
+            let outcome = outcomes.iter().position(|&outcome| outcome == kept);
+            kills[outcome.expect("before or after")] += 1;
+        }
+        println!("{does}: killed before {}, after {}", kills[0], kills[1]);
+        assert!(kills[0] >= 1 && kills[1] >= 3, "{does}: {kills:?}");
+    }
 }
 
 /// A game that only waits, so a minute of it passes quickly.
@@ -2853,6 +3603,137 @@ fn a_game_with_newer_progress_starts_over() {
 }
 
 #[test]
+fn home_goes_on_before_the_game_runs() {
+    let scratch = Scratch::new("left-off-home");
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let offered = || crate::can_go_on(&scratch.0, &game, false);
+    assert!(!offered());
+    step(&mut active);
+    assert!(active.sync_save());
+    active.keep_end();
+    let ended = active.session.machine().state_digest();
+    drop(active);
+    assert!(offered());
+    assert!(!crate::can_go_on(&scratch.0, &[7; 32], false));
+    assert!(!crate::can_go_on(&scratch.0, &game, true));
+
+    let mut active = waiting_game(&scratch.0);
+    let opened = active.session.machine().state_digest();
+    // Another game took the place of the file that Home shows.
+    assert_eq!(active.go_on([7; 32]), StateResult::OtherGame);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    assert_eq!(active.go_on(game), StateResult::Loaded);
+    assert_eq!(active.session.machine().state_digest(), ended);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    drop(active);
+
+    // A point without its picture is one all the same, and a damaged one is
+    // found out when the game opens. Without a point there is none.
+    let file = kept_state(&scratch.0);
+    let good = fs::read(&file).unwrap();
+    let mut damaged = good.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    for (bytes, offer) in [
+        (Some(damaged), true),
+        (Some(vec![0; 300]), false),
+        (None, false),
+    ] {
+        match bytes {
+            Some(bytes) => fs::write(&file, bytes).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        assert_eq!(offered(), offer);
+        let mut active = waiting_game(&scratch.0);
+        assert_eq!(active.go_on(game), StateResult::Unreadable);
+        assert_eq!(active.session.machine().state_digest(), opened);
+    }
+    // Another version kept it, which laid its states out differently.
+    let tag = b"pinch64/snapshot/v3\0";
+    let layout = good.windows(tag.len()).position(|at| at == tag).unwrap() + tag.len() + 32;
+    let mut other = good.clone();
+    other[layout] ^= 1;
+    let hashed = crate::states::DIGEST + 7;
+    let digest = pinch64_host::sha256_hex(&other[hashed..]);
+    other[7..hashed].copy_from_slice(digest.as_bytes());
+    fs::write(&file, other).unwrap();
+    assert!(!offered());
+    let mut active = waiting_game(&scratch.0);
+    assert_eq!(active.go_on(game), StateResult::OtherVersion);
+    drop(active);
+
+    // The game never opens again with a buffered EEPROM or a Game Boy
+    // cartridge by itself.
+    let tag = b"pinch64/cartridge-snapshot/v5\0";
+    let hardware = good.windows(tag.len()).position(|at| at == tag).unwrap() + tag.len();
+    let game_boy = hashed + 2 * gamepad::PORTS;
+    for (at, bits) in [(hardware, 4), (game_boy, 1)] {
+        let mut other = good.clone();
+        assert_eq!(other[at] & bits, 0);
+        other[at] |= bits;
+        fs::write(&file, other).unwrap();
+        assert!(!offered());
+    }
+
+    // The game was saved after Home looked.
+    fs::write(&file, &good).unwrap();
+    assert!(offered());
+    let mut active = waiting_game(&scratch.0);
+    let save = vec![0x31; FLASH_BYTES].into_boxed_slice();
+    active.session.reset_with_save(save).unwrap();
+    assert!(active.sync_save());
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    let opened = active.session.machine().state_digest();
+    assert_eq!(active.go_on(game), StateResult::ProtectProgress);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    assert_eq!(fs::read(&file).unwrap(), good, "the point stays");
+}
+
+#[test]
+fn home_does_not_go_on_past_newer_progress() {
+    let scratch = Scratch::new("left-off-newer");
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50;
+    let mut fitted = Fitted::default();
+    fitted.paks[0] = PakChoice::Controller;
+    let mut active = boot_with(&scratch.0, "card.z64", bytes, fitted);
+    let game = active.session.cartridge_sha256();
+    step(&mut active);
+    active.keep_end();
+    drop(active);
+    let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
+    let ended = fs::metadata(kept_state(&scratch.0))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let offered = || crate::can_go_on(&scratch.0, &game, false);
+    assert!(offered());
+    let write = |file: &str, time| {
+        let file = scratch.0.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::File::create(file).unwrap().set_modified(time).unwrap();
+    };
+    let second = Duration::from_secs(1);
+    // The other cards are none of its business.
+    for (file, newer) in [
+        ("paks/controller-1.mpk".to_owned(), true),
+        ("paks/controller-3.mpk".to_owned(), false),
+        (format!("saves/{name}.sav"), true),
+    ] {
+        write(&file, ended);
+        assert!(offered(), "{file}");
+        write(&file, ended + second);
+        assert_eq!(offered(), !newer, "{file}");
+        write(&file, ended - second);
+        assert!(offered(), "{file}");
+    }
+}
+
+#[test]
 fn only_the_games_that_ended_last_keep_a_point() {
     let scratch = Scratch::new("left-off-games");
     let active = waiting_game(&scratch.0);
@@ -2871,9 +3752,17 @@ fn only_the_games_that_ended_last_keep_a_point() {
     }
     active.keep_end();
     let left = |name: String| states.join(name).exists();
+    // The player may open the oldest one next.
+    assert!((1..=9).all(|age| left(format!("{age}-end.state"))));
+    // Each game that opens forgets the oldest, but never its own.
+    let own = active.state_files.end_mark().with_extension("state");
+    let file = fs::File::options().write(true).open(own).unwrap();
+    file.set_modified(SystemTime::now() - hour * 50).unwrap();
+    drop(active);
+    let active = waiting_game(&scratch.0);
     for age in 1..=9 {
-        assert_eq!(left(format!("{age}-end.state")), age <= 7, "{age}");
-        assert_eq!(left(format!("{age}-end.png")), age <= 7, "{age}");
+        assert_eq!(left(format!("{age}-end.state")), age <= 8, "{age}");
+        assert_eq!(left(format!("{age}-end.png")), age <= 8, "{age}");
         assert!(left(format!("{age}.state")));
     }
     assert!(
@@ -2883,8 +3772,114 @@ fn only_the_games_that_ended_last_keep_a_point() {
                 &active.session,
                 Mounted::new(&active.session, &active.progress)
             )
-            .is_some()
+            .is_ok()
     );
+}
+
+#[test]
+fn an_end_that_cannot_be_kept_is_reported() {
+    let scratch = Scratch::new("left-off-lost");
+    let lost = |active: Active| {
+        let failed = Active::end(Some(active));
+        failed.iter().any(|slot| slot.load(Ordering::Relaxed) != 0)
+    };
+    // A file where the folder belongs.
+    fs::write(scratch.0.join("states"), b"").unwrap();
+    // Nobody expects a point after a moment's look.
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_left_off();
+    assert!(!lost(active));
+    let mut active = waiting_game(&scratch.0);
+    play_a_minute(&mut active);
+    assert!(!active.keep_left_off());
+    // The question before the end has said it already.
+    assert!(!lost(active));
+
+    fs::remove_file(scratch.0.join("states")).unwrap();
+    let mut active = waiting_game(&scratch.0);
+    play_a_minute(&mut active);
+    active.keep_left_off();
+    assert!(!lost(active));
+}
+
+#[test]
+fn a_game_stays_open_until_its_end_is_written_or_given_up() {
+    let scratch = Scratch::new("end-unkept");
+    let states = scratch.0.join("states");
+    let away = scratch.0.join("states-away");
+    let mut active = waiting_game(&scratch.0);
+    play_a_minute(&mut active);
+    assert!(active.keep_left_off());
+    drop(active);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    // Paused after a minute of play, with a file where the folder belongs.
+    let at_a_minute = || {
+        let mut player = play(&scratch.0, waiting_game);
+        for action in [Action::Pause, Action::Continue] {
+            assert!(player.request(action));
+            wait_for(&mut player, &idle);
+        }
+        fs::rename(&states, &away).unwrap();
+        fs::write(&states, b"").unwrap();
+        player
+    };
+    let mend = || {
+        fs::remove_file(&states).unwrap();
+        fs::rename(&away, &states).unwrap();
+    };
+    let refused = |player: &mut Player, times| {
+        assert!(player.request(Action::End { lose_place: false }));
+        let view = wait_for(player, &idle);
+        assert_eq!((view.phase, view.unkept_ends), (Phase::Paused, times));
+        assert_eq!((view.problem, view.state_unkept), (Problem::None, 0));
+        assert!(!view.save_blocked);
+        view.guest_ticks
+    };
+    let ended = |mut player: Player, action| {
+        assert!(player.request(action));
+        let home = wait_for(&mut player, &|view| view.phase == Phase::Home);
+        assert_eq!(home.unkept_ends, 0);
+        player.finish().unwrap();
+        home.state_unkept
+    };
+    let kept = || fs::read(kept_state(&scratch.0)).unwrap();
+    let first = kept();
+
+    let mut player = at_a_minute();
+    let ticks = refused(&mut player, 1);
+    assert_eq!(refused(&mut player, 2), ticks);
+    // The game plays on. An end in play, as the window closes, pauses it.
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.guest_ticks > ticks);
+    assert!(
+        !player.request(Action::End { lose_place: true }),
+        "nobody was asked"
+    );
+    assert!(refused(&mut player, 3) > ticks);
+    // The next end is kept.
+    mend();
+    assert_eq!(ended(player, Action::End { lose_place: false }), 0);
+    let second = kept();
+    assert!(second != first);
+
+    // Giving it up ends the game without a report, and the earlier one stays.
+    let mut player = at_a_minute();
+    refused(&mut player, 1);
+    assert_eq!(ended(player, Action::End { lose_place: true }), 0);
+    mend();
+    assert!(kept() == second);
+
+    // Nobody was asked here, so Home says it.
+    let end = Action::Return {
+        discard_programming: false,
+    };
+    assert_ne!(ended(at_a_minute(), end), 0);
+    // A game that leaves no point yet ends at once.
+    let mut player = play(&scratch.0, waiting_game);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &idle);
+    assert_eq!(ended(player, Action::End { lose_place: false }), 0);
 }
 
 #[test]
@@ -2937,31 +3932,377 @@ fn the_pause_menu_offers_where_the_game_ended() {
     assert!(file.exists());
 }
 
+fn opened(active: Active) -> Opened {
+    Opened {
+        active,
+        game_ports: None,
+        game_ports_problem: None,
+        game_display: GameDisplay::default(),
+        game_start: None,
+        game_start_problem: None,
+        double_refused: false,
+        game_buttons: GameButtons::default(),
+        cheats: None,
+    }
+}
+
 /// A player with `game` open and playing.
 fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
     let profile = profile.to_owned();
-    let (opened, ready) = mpsc::channel();
+    let (begun, ready) = mpsc::channel();
     let player = Player::spawn(move |exchange, requests| {
-        let game = Opened {
-            active: game(&profile),
-            game_ports: None,
-            game_display: GameDisplay::default(),
-            double_refused: false,
-            game_buttons: GameButtons::default(),
-            cheats: None,
-        };
+        let game = opened(game(&profile));
         let active = {
             let mut output = exchange.output.lock().unwrap();
             let active = game.publish(&mut output);
             output.phase = Phase::Playing;
             active
         };
-        opened.send(()).unwrap();
+        begun.send(()).unwrap();
         run(exchange, requests, &|| {}, Some(active))
     })
     .unwrap();
     ready.recv_timeout(ADVANCE_TIMEOUT).unwrap();
     player
+}
+
+#[test]
+fn a_game_opened_from_home_waits_where_it_ended() {
+    let scratch = Scratch::new("left-off-opened");
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let beginning = active.session.machine().observe_cpu().time.ticks();
+    step(&mut active);
+    active.keep_end();
+    let ended = active.session.machine().observe_cpu().time.ticks();
+    assert!(ended > beginning);
+    drop(active);
+
+    for (played, result, ticks) in [
+        (game, StateResult::Loaded, ended),
+        ([7; 32], StateResult::OtherGame, beginning),
+    ] {
+        let (began, at) = mpsc::channel();
+        // Without a graphics card, stand in for the part of opening a game
+        // that needs one.
+        let mut player = Player::spawn(move |exchange, requests| {
+            let Action::Open(request) = requests.recv().unwrap() else {
+                panic!("expected open");
+            };
+            let mut game = opened(waiting_game(&request.profile));
+            let went_on = game.go_on(&request.start);
+            began
+                .send(game.active.session.machine().observe_cpu().time.ticks())
+                .unwrap();
+            let active = {
+                let mut output = exchange.output.lock().unwrap();
+                let mut active = game.publish(&mut output);
+                active.begin(&request.start, went_on, &mut output);
+                active
+            };
+            run(exchange, requests, &|| {}, Some(active))
+        })
+        .unwrap();
+        assert!(player.open_left_off("wait.z64".into(), None, scratch.0.clone(), played));
+        assert_eq!(at.recv_timeout(ADVANCE_TIMEOUT).unwrap(), ticks);
+        let view = wait_for(&mut player, &|view| view.phase != Phase::Home);
+        assert_eq!((view.phase, view.state_result), (Phase::Paused, result));
+        assert_eq!(
+            view.undo_load == UndoLoad::Undo,
+            result == StateResult::Loaded
+        );
+        player.finish().unwrap();
+    }
+}
+
+#[test]
+fn a_game_goes_on_by_itself_unless_that_went_wrong_the_last_time() {
+    let scratch = Scratch::new("resume");
+    let profile = &scratch.0;
+    let trying = |active: &Active| active.state_files.end_mark().exists();
+    let open = |start: &Start| {
+        let mut game = opened(waiting_game(profile));
+        let went_on = game.go_on(start);
+        let result = went_on.as_ref().map(|went_on| went_on.result);
+        let mut output = Output::default();
+        let mut active = game.publish(&mut output);
+        active.begin(start, went_on, &mut output);
+        (active, result, output)
+    };
+    let resume = Start::Resume(None);
+
+    // It never ended, so it plays from its beginning.
+    let (mut active, result, output) = open(&resume);
+    assert_eq!((result, output.phase), (None, Phase::Playing));
+    assert!(!trying(&active));
+    let ticks = |active: &Active| active.session.machine().observe_cpu().time.ticks();
+    let beginning = ticks(&active);
+    step(&mut active);
+    active.keep_end();
+    let ended = ticks(&active);
+    drop(active);
+
+    // The mark is there until the game has gone on for a while.
+    let (mut active, result, output) = open(&resume);
+    assert_eq!(result, Some(StateResult::Loaded));
+    assert_eq!((output.phase, ticks(&active)), (Phase::Paused, ended));
+    active.settle(ended + SETTLED_TICKS - 1);
+    assert!(trying(&active));
+    active.settle(ended + SETTLED_TICKS);
+    assert!(!trying(&active));
+    drop(active);
+
+    // The process stops soon after. The game then waits at its beginning,
+    // each time, until the player's own Continue works.
+    drop(open(&resume));
+    for _ in 0..2 {
+        let (mut active, result, output) = open(&resume);
+        assert_eq!(result, Some(StateResult::WentWrong));
+        assert_eq!((output.phase, ticks(&active)), (Phase::Paused, beginning));
+        assert_eq!(output.state_result, StateResult::WentWrong);
+        assert!(output.left_off.is_some(), "it can still go on");
+        // Ending it from there says nothing about the point.
+        active.keep_left_off();
+        assert!(trying(&active));
+    }
+    let (mut active, ..) = open(&resume);
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert!(trying(&active));
+    // Whoever ends the game could still use it.
+    active.keep_left_off();
+    assert!(!trying(&active));
+    drop(active);
+
+    // A new point has not gone wrong.
+    drop(open(&resume));
+    let (active, ..) = open(&resume);
+    active.keep_end();
+    assert!(!trying(&active));
+    drop(active);
+    let (mut active, result, _) = open(&resume);
+    assert_eq!(result, Some(StateResult::Loaded));
+    active.keep_left_off();
+    drop(active);
+
+    // A choice on Home is no attempt of its own.
+    let digest = waiting_game(profile).session.cartridge_sha256();
+    let (active, result, _) = open(&Start::LeftOff(digest));
+    assert_eq!(result, Some(StateResult::Loaded));
+    assert!(!trying(&active));
+    drop(active);
+
+    // A point that can't be used says why, and stays.
+    let end = opened(waiting_game(profile))
+        .active
+        .state_files
+        .end_mark()
+        .with_extension("state");
+    fs::write(&end, b"damaged").unwrap();
+    let (active, result, output) = open(&resume);
+    assert_eq!(result, Some(StateResult::Unreadable));
+    assert_eq!((output.phase, ticks(&active)), (Phase::Paused, beginning));
+    assert!(!trying(&active));
+    assert_eq!(fs::read(&end).unwrap(), b"damaged");
+}
+
+#[test]
+fn only_a_point_that_was_tried_can_go_wrong() {
+    let scratch = Scratch::new("resume-tried");
+    let resume = Start::Resume(None);
+    let open = || {
+        let mut game = opened(waiting_game(&scratch.0));
+        let result = game.go_on(&resume).unwrap().result;
+        (game, result)
+    };
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_end();
+    let mark = active.state_files.end_mark();
+    drop(active);
+
+    // The player gave up before the game ran.
+    let (mut game, result) = open();
+    assert_eq!(result, StateResult::Loaded);
+    assert!(mark.exists());
+    game.cancel(&resume);
+    drop(game);
+    assert!(!mark.exists());
+
+    // The player went elsewhere in the game, which may be hours earlier.
+    let elsewhere: [fn(&mut Active); 2] = [
+        |active| active.restart(&Exchange::default()),
+        |active| assert_eq!(active.undo_load(), StateResult::Undone),
+    ];
+    for go in elsewhere {
+        let (mut game, result) = open();
+        assert_eq!(result, StateResult::Loaded);
+        go(&mut game.active);
+        assert!(!mark.exists());
+    }
+
+    // Giving up says nothing about an attempt before that.
+    drop(open());
+    let (mut game, result) = open();
+    assert_eq!(result, StateResult::WentWrong);
+    game.cancel(&resume);
+    drop(game);
+    assert!(mark.exists());
+
+    // A point that is older than the save says so instead.
+    let mut game = opened(waiting_game(&scratch.0));
+    let capacity = game.active.session.save().unwrap().len();
+    let save = vec![1; capacity].into_boxed_slice();
+    game.active.session.reset_with_save(save).unwrap();
+    let result = game.go_on(&resume).unwrap().result;
+    assert_eq!(result, StateResult::ProtectProgress);
+    drop(game);
+
+    // So does one that can't be read, which can't be tried again either.
+    let end = mark.with_extension("state");
+    let point = fs::read(&end).unwrap();
+    fs::write(&end, b"damaged").unwrap();
+    let (game, result) = open();
+    assert_eq!(result, StateResult::Unreadable);
+    assert!(game.active.continues_from().is_none());
+    assert!(mark.exists());
+    drop(game);
+    fs::write(&end, point).unwrap();
+    fs::remove_file(&mark).unwrap();
+
+    // Playing on is what shows that it worked.
+    let mut player = play(&scratch.0, |profile| {
+        let mut active = waiting_game(profile);
+        assert_eq!(active.resume(), StateResult::Loaded);
+        assert!(active.state_files.end_mark().exists());
+        active.settles_at = Some(0);
+        active
+    });
+    wait_for(&mut player, &|_| !mark.exists());
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_game_starts_where_the_player_chose_for_it() {
+    let scratch = Scratch::new("game-start");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let mut game = opened(flash_guest(profile, 0xff));
+        (game.game_start, game.game_start_problem) = load_game_start(profile, digest);
+        let own = game.game_start;
+        let mut output = player.exchange.output.lock().unwrap();
+        game.publish(&mut output);
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        own
+    };
+    let change = |player: &mut Player| {
+        assert!(player.change_game_start(profile));
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        let view = player.observe(false);
+        assert_eq!(view.edit_result, Some(EditResult::Saved));
+        assert_eq!(view.game_start_problem, None);
+        view.game_start.unwrap()
+    };
+    let off = LaunchSettings::default();
+    let on = off.toggle_resume();
+    let goes_on = |own, shared| match Start::Chosen(shared, None).resolved(own) {
+        Start::Resume(None) => true,
+        Start::Play => false,
+        _ => panic!("another start"),
+    };
+    assert!(!player.change_game_start(profile), "no game");
+    assert_eq!(player.observe(false).game_start, None);
+
+    // Its own choice holds from the next start, whatever the shared one is.
+    let own = play(&mut player);
+    assert_eq!(own, Some(GameStart::LikeOthers));
+    assert!(goes_on(own, on) && !goes_on(own, off));
+    assert_eq!(change(&mut player), GameStart::LeftOff);
+    let own = play(&mut player);
+    assert!(goes_on(own, on) && goes_on(own, off));
+    assert_eq!(change(&mut player), GameStart::Beginning);
+    let own = play(&mut player);
+    assert!(!goes_on(own, on) && !goes_on(own, off));
+    assert_eq!(player.launch_settings(), off);
+
+    // Both ways to start wait for the window if there is one to wait for.
+    for (own, resumes) in [(GameStart::LeftOff, true), (GameStart::Beginning, false)] {
+        let (_ready, wait) = mpsc::channel();
+        match Start::Chosen(on, Some(wait)).resolved(Some(own)) {
+            Start::Resume(Some(_)) => assert!(resumes),
+            Start::AwaitWindow(_) => assert!(!resumes),
+            _ => panic!("another start"),
+        }
+    }
+
+    // With an unusable file the game starts like the others until the player
+    // sets it aside.
+    let path = profile.join(format!("launch-{}.bin", "07".repeat(32)));
+    for (bytes, problem, kept) in [
+        (&b"damaged"[..], Unusable::Damaged, "unusable"),
+        (b"P64LCG\xff and more", Unusable::Newer, "unusable-2"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let own = play(&mut player);
+        assert!(own.is_none() && goes_on(own, on) && !goes_on(own, off));
+        assert_eq!(player.observe(false).game_start_problem, Some(problem));
+        assert_eq!(change(&mut player), GameStart::LikeOthers);
+        assert_eq!(fs::read(path.with_extension(kept)).unwrap(), bytes);
+        assert_eq!(change(&mut player), GameStart::LeftOff);
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    play(&mut player);
+    assert_eq!(
+        player.observe(false).game_start_problem,
+        Some(Unusable::Unread)
+    );
+    assert!(!player.change_game_start(profile));
+    player.finish().unwrap();
+}
+
+/// Root writes in any folder, so this takes the folder away instead.
+#[test]
+fn a_game_does_not_go_on_by_itself_if_that_can_not_be_noted() {
+    let scratch = Scratch::new("resume-unnoted");
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_end();
+    drop(active);
+    let mut game = opened(waiting_game(&scratch.0));
+    let beginning = game.active.session.machine().state_digest();
+    let mark = game.active.state_files.end_mark();
+    fs::remove_dir_all(mark.parent().unwrap()).unwrap();
+    assert_eq!(game.active.resume(), StateResult::Unnoted);
+    assert_eq!(game.active.session.machine().state_digest(), beginning);
+    // The player can still ask for it.
+    assert_eq!(game.active.continue_game(), StateResult::Loaded);
+}
+
+#[test]
+fn a_game_that_stops_after_it_went_on_by_itself_does_not_do_so_again() {
+    let scratch = Scratch::new("resume-stopped");
+    let mut code = guest::vi_ntsc(0x2000);
+    // A reserved instruction in its own handler never ends.
+    code.extend([0x3c08_a000, 0x3409_0005, 0xad09_0180, 0x0000_0005]);
+    let rom = guest::rom(code);
+    let start = Start::Resume(None);
+    let boot = || opened(boot(&scratch.0, "stop.z64", rom.clone()));
+    boot().active.keep_end();
+    let mut game = boot();
+    assert_eq!(game.go_on(&start).unwrap().result, StateResult::Loaded);
+    let mut active = game.active;
+    active.session.run_field_with_ports([None; gamepad::PORTS]);
+    assert!(active.session.halted().is_some());
+    active.keep_left_off();
+    drop(active);
+    assert_eq!(boot().go_on(&start).unwrap().result, StateResult::WentWrong);
 }
 
 #[test]
@@ -2980,13 +4321,12 @@ fn a_stopped_game_or_an_unfinished_save_keeps_the_earlier_point() {
 
     let scratch = Scratch::new("left-off-stopped");
     let mut code = guest::vi_ntsc(0x2000);
-    // A misaligned store in its own handler never ends.
+    // A reserved instruction in its own handler never ends.
     code.extend([
         0x3c08_a000, // lui t0, RDRAM
-        0x3c09_ac00, // lui t1, sw zero, 1(zero)
-        0x3529_0001, // ori t1, t1, 1
+        0x3409_0005, // ori t1, zero, a reserved word
         0xad09_0180, // sw t1, 0x180(t0), the exception handler
-        0xac00_0001, // sw zero, 1(zero)
+        0x0000_0005, // the reserved word
     ]);
     let mut active = boot(&scratch.0, "stop.z64", guest::rom(code));
     active.keep_end();
@@ -2996,6 +4336,66 @@ fn a_stopped_game_or_an_unfinished_save_keeps_the_earlier_point() {
     assert!(active.session.halted().is_some());
     active.keep_end();
     assert!(fs::read(&file).unwrap() == earlier);
+}
+
+#[test]
+fn a_game_that_its_boot_code_refuses_says_so() {
+    let scratch = Scratch::new("refused");
+    let mut player = play(&scratch.0, |profile| {
+        boot(profile, "changed.z64", guest::rom(guest::refusal()))
+    });
+    let view = wait_for(&mut player, &|view| view.picture == Picture::Refused);
+    // It is not a crash, and the player can still end the game.
+    assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    // A restart tries again and ends the same way.
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    assert!(player.request(Action::Restart));
+    let restarted = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(restarted.picture, Picture::Starting);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.picture == Picture::Refused);
+}
+
+#[test]
+fn a_game_with_changed_boot_code_plays_and_restarts() {
+    let scratch = Scratch::new("changed-boot");
+    let mut player = play(&scratch.0, |profile| {
+        let mut bytes = counting_game();
+        // After the end of the IPL3's code.
+        bytes[0xf80] ^= 1;
+        boot(profile, "hack.z64", bytes)
+    });
+    let view = wait_for(&mut player, &|view| view.revision.field >= 2);
+    assert!(view.changed_boot_code);
+    assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    assert!(player.request(Action::Restart));
+    let restarted = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(restarted.changed_boot_code);
+    let start = restarted.revision.field;
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.revision.field >= start + 2);
+}
+
+#[test]
+fn only_a_game_of_an_odd_size_may_be_cut_off() {
+    fn sized<const SIZE: usize>(profile: &Path) -> Active {
+        let mut bytes = counting_game();
+        bytes.resize(SIZE, 0);
+        boot(profile, "game.z64", bytes)
+    }
+    for (open, cut_off) in [
+        (sized::<0x11_0000> as fn(&Path) -> Active, true),
+        (sized::<0x20_0000>, false),
+    ] {
+        let scratch = Scratch::new("cut-off");
+        let mut player = play(&scratch.0, open);
+        let view = wait_for(&mut player, &|view| view.revision.field >= 2);
+        assert_eq!(view.may_be_cut_off, cut_off);
+        assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    }
 }
 
 #[test]
@@ -3408,8 +4808,8 @@ fn a_new_second_session_starts_on_the_machine_that_it_was_told() {
     let rom = guest::rom(code);
     let mut active = boot_with(&scratch.0, "wait.z64", rom, Fitted::default());
     active.session.set_flat_engine(
-        || Box::new(pinch64_hybrid::Hybrid::new(Default::default())),
-        pinch64_hybrid::Options::default().contract,
+        || Box::new(pinch64_flat::Hybrid::new(Default::default())),
+        pinch64_flat::Options::default().contract,
     );
     for held in [false, true] {
         let mut twin = active.session.twin()().unwrap();

@@ -51,6 +51,10 @@ impl ExitAfter {
         }
     }
 
+    pub(super) fn armed(&self) -> bool {
+        self.armed
+    }
+
     /// The command-line open was refused, for example because a dropped
     /// game was already opening. Whatever happens next is not the
     /// launched game.

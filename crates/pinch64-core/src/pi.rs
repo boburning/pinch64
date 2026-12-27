@@ -1090,7 +1090,9 @@ impl Pi {
             return None;
         }
 
-        let crate::hidden_rdram::Rdram { data: ram, hidden } = ram;
+        let crate::hidden_rdram::Rdram {
+            data: ram, hidden, ..
+        } = ram;
         let length = transfer.buffer.published as usize;
         let mut buffer = [0; BUFFER_BYTES as usize];
         let range = layout.range(PhysicalAddress(self.dram), length);

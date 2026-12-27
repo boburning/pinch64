@@ -152,6 +152,7 @@ What the stub supports:
 
 ```sh
 cargo run --locked -p pinch64-headless -- cartridge inspect path/to/image.z64
+cargo run --locked -p pinch64-headless -- cartridge inspect --format json path/to/image.z64
 cargo test --locked -p pinch64-headless --test cli cartridge_inspection
 ```
 
@@ -163,6 +164,35 @@ Identity covers every normalized byte, so the same dump in each supported byte
 order has the same identity. Swapped dumps need complete swap units.
 Automatic detection requires the standard PI timing word. Images with
 other legal PI timing values are outside this command's detection scope.
+
+The default and `--format text` retain the human-readable report. With
+`--format json`, a successful inspection writes one `pinch64-cartridge-inspect`
+version 1 object to stdout and exits 0. `outcome` is `inspected`: it establishes
+readable metadata, not authenticated boot, successful execution or compatibility.
+Unknown CIC and save hardware stay explicit. The input remains unchanged and no
+save or profile is opened.
+
+| Field | Meaning |
+| --- | --- |
+| `bytes`, `cartridge_sha256` | Normalized byte count and lowercase SHA-256 of the complete normalized image. |
+| `header_entry`, `game_code`, `rom_version` | Raw header entry as `0x` plus eight uppercase hex digits, four game-code bytes as lowercase hex, and the numeric revision byte. |
+| `ipl2_checksum_6102`, `ipl2_matches_6102`, `cic` | The checksum and match for the existing 6102/7101 check below; the identified family's name, or `null` when unrecognized. A successful inspection does not require a match. |
+| `player_hardware.television`, `television_source` | `ntsc` or `pal`, with basis `default`, `header_destination` or `region_free_declaration`. |
+| `player_hardware.save_board` | `null` when unresolved; otherwise `device` (`eeprom`, `sram`, `flashram`), `bytes`, and `source` (`homebrew_declaration`, `header_hint`). A header hint does not verify an exact image revision. `flash_model` is `matsushita_fallback` or `mx29l1100` for FlashRAM and `null` otherwise. `eeprom_mode` is the normal plan's `timed` mode for EEPROM and `null` otherwise. |
+| `player_hardware.joybus_clock` | Whether the image selects a Joybus clock. |
+| `player_hardware.expansion_pak`, `expansion_use`, `rdram_bytes` | The player's Auto choice, its evidence (`unspecified`, `declared_unused`, `declared_recommended`, `declared_required`, `verified_required`) and resulting memory size. These use the same launch plan as the text report, without a user override. |
+
+Consumers check `format` and `version`, reject unsupported versions and ignore
+additional fields within version 1. JSON omits the input path and image contents;
+content identities may still be private. Keep reports local unless publication
+is appropriate for the input.
+
+Read or decode failure exits 1. In JSON mode stdout then contains the existing
+`pinch64-cartridge-startup` version 1 object, with `outcome: error`, zero
+`requests_attempted` and stage `read_image` or `boot`. Here `boot` means the image
+decoder rejected the input; no guest instructions ran. Local stderr retains the
+same detailed error as text mode and can contain a path. Invalid command-line
+arguments still use Clap's stderr and exit 2 without a JSON result.
 
 Inspection also computes the six-byte IPL2 checksum over normalized IPL3 bytes
 `[0x40,0x1000)`. It compares the result for seed `0x3f` with the

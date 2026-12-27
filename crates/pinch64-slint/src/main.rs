@@ -7,6 +7,8 @@ mod awake;
 mod contrast;
 #[cfg(all(test, slint_inspection))]
 mod contrast_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod dbus_tests;
 mod failure;
 mod flashing;
 #[cfg(all(test, feature = "player"))]
@@ -20,6 +22,8 @@ mod startup;
 mod surface_tests;
 mod updates;
 mod video;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;

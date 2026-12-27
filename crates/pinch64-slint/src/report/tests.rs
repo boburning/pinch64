@@ -110,6 +110,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
         PakChoice::NoPak,
     ];
     view.expansion_active = true;
+    view.changed_boot_code = true;
     view.picture = Picture::Missing;
     view.archive_labels = ["private/game.z64".to_owned()].into();
     view.save_digest = [0xba; 32];
@@ -179,6 +180,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     assert_eq!(session["active_controller_pak"], true);
     assert_eq!(session.get("requested_memory_mib"), Some(&Value::Null));
     assert_eq!(session["active_memory_mib"], 8);
+    assert_eq!(session["changed_boot_code"], true);
     assert_eq!(session["first_picture"], "missing");
     assert_eq!(
         session["picture_quality"],
@@ -461,6 +463,9 @@ fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
     assert_eq!(load["session"]["temporary_state"], "RecoverRenderer");
     assert!(load["backend"].get("guest_vulkan").is_none());
     assert_eq!(load["session"]["picture_quality"]["reason"], "unavailable");
+    view.picture = Picture::Refused;
+    let refused = &capture(&view)["session"]["first_picture"];
+    assert_eq!(refused, "refused_by_boot_code");
     // Only a game drawn at more than its own resolution can be drawn at less.
     view.sustained_over_budget = true;
     for (scale, refused, reason, limit) in [

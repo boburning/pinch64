@@ -21,6 +21,7 @@ typedef int64_t s64;
 #define AI static inline __attribute__((always_inline))
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+enum { WAYS = 8192 };
 enum { NO_READ = 1, NO_WRITE = 2, UNFILLED = 4 };
 // In a data cache record: the line was written since it was filled.
 enum { CHANGED = 1 << 30 };
@@ -28,6 +29,14 @@ enum { CHANGED = 1 << 30 };
 // for the refusal three bits below, so an exact test can lift it.
 enum { GUARD_READ = NO_READ << 3, GUARD_WRITE = NO_WRITE << 3 };
 enum { INTERPRET = 0, QUANTUM = 1, STEP = 2, IDLE = 3, NEXT = 4, PUBLISH = 5 };
+
+// A region that `find` found for PC, while `generation` is that of all code
+// and the CPU can read its pages.
+struct Ctx;
+typedef struct Way {
+  int (*run)(struct Ctx *);
+  u32 pc, generation, first_page, last_page, region;
+} Way;
 
 typedef struct Ctx {
   u64 *r;
@@ -71,7 +80,24 @@ typedef struct Ctx {
   // Set when an access must wait for deferred RDP output at `publish_at`.
   u32 publish, publish_at, publish_store;
   u64 interpreted, native, native_calls;
+  // Of `native`, what ran one instruction at a time.
+  u64 stepped;
+  // Instructions that each region ran, and the one that `find` found.
+  u64 *ran;
+  u32 found;
+  Way *ways;
+  // Changes with every change to what `find` can find.
+  const u32 *generation;
+  // Reads of FCSR while an Inexact that was kept out of it is missing.
+  u32 inexact_missing;
+  u64 inexact_reads;
+  // The observed interpreter only. `call` is `CALL` with the target while
+  // the word to retire next is a call that it took.
+  void (*observe)(void *, u32 pc, u32 word, u64 call);
+  void *observe_with;
+  u64 call;
 } Ctx;
+#define CALL (1ull << 32)
 
 AI u64 sx(u32 v) { return (u64)(s64)(s32)v; }
 AI u32 be32(const u8 *p) {
@@ -729,7 +755,11 @@ AI int fp_move(FIELDS) {
   switch (rs) {
     case 0: SETR(rt, sx(*fpr_word(c, rd))); return 1;
     case 1: SETR(rt, c->f[c->full ? rd : rd & ~1u]); return 1;
-    case 2: if (rd != 31) return 0; SETR(rt, sx(*c->fcsr)); return 1;
+    case 2:
+      if (rd != 31) return 0;
+      c->inexact_reads += c->inexact_missing;
+      SETR(rt, sx(*c->fcsr));
+      return 1;
     case 4: *fpr_word(c, rd) = (u32)b; return 1;
     case 5: c->f[c->full ? rd : rd & ~1u] = b; return 1;
     default: return 0;
@@ -831,6 +861,13 @@ AI int op_2e(FIELDS) {
 }
 AI int op_2f(FIELDS) {
   DECODE
+  // Match integer_ir::supported_cache_op before translating the operand.
+  // Index Load Tag I, Fill I and Hit Write Back I leave no line changes, and
+  // Fill I takes no time here.
+  const u64 supported = OP(0) | OP(1) | OP(4) | OP(5) | OP(8) | OP(9) |
+                        OP(0x0d) | OP(0x10) | OP(0x11) | OP(0x14) |
+                        OP(0x15) | OP(0x18) | OP(0x19);
+  if (!(supported & OP(rt))) return 0;
   // CACHE: memory is coherent under this contract, so apart from a bad
   // address only the records of lines held can change.
   const u64 va = a + imm;
@@ -838,22 +875,32 @@ AI int op_2f(FIELDS) {
   if (sx((u32)va) == va && ((u32)va >> 30) == 2) pa = (u32)va & 0x1fffffff;
   else if (!readable(c, va, &pa)) return 0;
   u32 *const code = &c->fetched[(u32)va >> 5 & 511], *const data = &c->data[(u32)va >> 4 & 511];
+  const u32 held = *data & ~CHANGED, changed = *data & CHANGED, line = (pa >> 4) + 1;
   switch (rt) {
-    case 0x00: stall(c, 5);  // Index Invalidate, and then as Index Store Tag
-    case 0x08: *code = 0; break;
-    case 0x05: stall(c, 5); break;  // Index Load Tag
-    case 0x10: if (*code == (pa >> 5) + 1) *code = 0; break;  // Hit Invalidate
+    case 0x00: stall(c, 5); *code = 0; break;  // Index Invalidate
+    case 0x04: stall(c, 6); break;             // Index Load Tag I
+    case 0x05: stall(c, 5); break;             // Index Load Tag D
+    case 0x08: stall(c, 6); *code = 0; break;  // Index Store Tag I
+    case 0x09: stall(c, 5); *data = 0; break;  // Index Store Tag D
+    case 0x10:  // Hit Invalidate I
+      stall(c, *code == (pa >> 5) + 1 ? 7 : 5);
+      if (*code == (pa >> 5) + 1) *code = 0;
+      break;
+    case 0x18: stall(c, 5); break;  // Hit Writeback I
     // Index Writeback Invalidate. The core takes 10 for a changed line on its
     // own and 17 for each of a row of them with a loop of four instructions.
-    case 0x01: stall(c, *data & CHANGED ? 17 : 6); *data = 0; break;
-    case 0x09: *data = 0; break;
-    case 0x0d: *data = ((pa >> 4) + 1) | CHANGED; break;  // Create Dirty Exclusive
-    // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback.
+    case 0x01: stall(c, changed ? 17 : held ? 6 : 4); *data = 0; break;
+    case 0x0d:  // Create Dirty Exclusive
+      stall(c, !changed ? 6 : held == line ? 4 : 10);
+      *data = line | CHANGED;
+      break;
+    // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback. The last
+    // mostly runs over rows of changed lines, so it takes the 17 of a row.
     case 0x11: case 0x15: case 0x19:
-      if ((*data & ~CHANGED) != (pa >> 4) + 1) break;
-      if (rt == 0x15) stall(c, *data & CHANGED ? 10 : 6);
-      if (rt == 0x19 && *data & CHANGED) stall(c, 44);
-      *data = rt == 0x19 ? *data & ~CHANGED : 0;
+      if (held != line) { stall(c, 4); break; }
+      if (rt == 0x19) stall(c, changed ? 17 : 4);
+      else stall(c, changed && rt == 0x15 ? 10 : 6);
+      *data = rt == 0x19 ? held : 0;
       break;
   }
   return 1;

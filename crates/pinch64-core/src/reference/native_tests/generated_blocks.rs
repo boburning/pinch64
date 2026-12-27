@@ -1228,10 +1228,11 @@ fn evict(machine: &mut Machine) {
     let mut ram = Rdram {
         data: &mut machine.ram,
         hidden: machine.hidden_rdram.as_mut(),
+        repeat: None,
     };
     for line in (0..8 * 1024).step_by(dcache::LINE_BYTES) {
         let address = VirtualAddress(0xffff_ffff_8000_0000 | line as u64);
-        let unanswered = cache
+        let (_, unanswered) = cache
             .index_write_back_invalidate(address, PhysicalAddress(line as u32), &mut ram, layout)
             .expect("lines in RAM");
         assert!(!unanswered);

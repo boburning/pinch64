@@ -32,13 +32,13 @@ These examples assume Cargo's default output location.
 **Windows PowerShell**
 
 ```powershell
-.\target\release\pinch64.exe --profile "$HOME\Pinch64 test"
+.\target\release\pinch64.exe --profile "$HOME\Pinch64 trial"
 ```
 
 **Linux**
 
 ```sh
-./target/release/pinch64 --profile "$HOME/Pinch64 test"
+./target/release/pinch64 --profile "$HOME/Pinch64 trial"
 ```
 
 Keep using the same profile path to see the same saves. The default profile
@@ -60,11 +60,16 @@ On the published packages, moving a copy and adopting a profile
 and updating from Preview 14 to 15 and back
 ([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
 [Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
-worked. On [Windows Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524)
+worked.
+
+On [Windows Preview 16](https://github.com/boburning/pinch64/issues/41#issuecomment-8104192951)
 an ordinary copy and a portable copy kept separate saves and Controller Paks
-while both were open. On that version, pause before switching windows. If
-the keyboard stops controlling the game on return, press Escape to pause
-and Escape again to resume.
+while both were open. In both launch orders, the game that resumed when the
+other window closed responded to the first fresh key. A game paused by
+the player stayed paused. On
+[Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524),
+pause before switching windows. If the keyboard stops controlling the game
+on return, press Escape to pause and Escape again to resume.
 
 On a [full Windows memory drive](https://github.com/boburning/pinch64/issues/41#issuecomment-8092753205),
 the portable copy kept the previous saves and let us copy the latest
@@ -143,7 +148,12 @@ where available and uses a square focus outline.
    command. Cartridge formats include `.z64`, `.v64` and `.n64`. On Windows
    and X11 (including XWayland), you can also drop one local file on Home.
    The file manager must allow Copy. Pinch64 leaves the file in place.
-   Native Wayland windows do not support file drops.
+   Native Wayland windows do not support file drops. A [BPS
+   patch](#play-a-game-with-a-patch) or a [cheat
+   file](#play-a-game-with-cheats) works in both places: choose the game it is
+   for next. The first folder that you drop on Home becomes your games
+   folder. A save from another emulator isn't a game: Home says where to
+   import it.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it or Escape to leave the list.
    An archive containing a single game opens directly.
@@ -152,10 +162,32 @@ where available and uses a square focus outline.
    before the screen changes, so Escape may pause the game instead.
    Choose **End game** from the pause menu to stop. This won't undo
    changes to the cartridge save or a shared Controller Pak.
-4. Use the controls below. Press Escape to pause and choose **Resume** to
-   continue. F11 or Alt+Enter toggles fullscreen during a session.
+4. Use the controls below. When your first game shows its picture, a notice
+   says how to open the menu and, without a gamepad, which keys are Start and
+   A. Press Escape to pause and choose **Resume** to continue. F11 or
+   Alt+Enter toggles fullscreen during a session.
 5. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
+
+If a game stays dark with **This game can’t start**, the cartridge's own boot
+code refused it: the start of the game doesn't match the checksum in its
+header. A console refuses such a file too. It can be damaged, or edited by
+a tool that didn't correct the checksum. End the game and try another copy.
+
+If a game stops and Pinch64 says **Its file may be incomplete**, its size isn't
+that of a cartridge, which holds whole megabytes. A download that ended early
+can be the reason, so try another copy. Homebrew often has such a size and is
+complete: it plays as usual, and only a stop shows the message. A patched game
+never shows it, because the patch has checked it.
+
+Some hacks and translations change that boot code itself, usually to turn the
+check off. A console refuses their cartridge, because its boot chip doesn't
+know the code. Pinch64 starts such a file. It can't tell a change from damage,
+so it says **This game's start-up code is changed or damaged** when the game
+opens, until there is a point to continue from, and when the game stops
+unexpectedly. The file and its saves are handled like those of any other game.
+It doesn't show in the games folder, which also can't find it again after it
+moves: use **Open game**.
 
 To check a game before it runs, choose **Game setup…** on Home, then
 use **Open paused…** to select the file. A cancelled load or archive
@@ -163,24 +195,25 @@ choice here takes you back to Game setup. To leave without playing, wait
 for **Paused** and choose **End game**. Pressing Escape at the pause
 menu can start play.
 
-Home lists up to eight **Recent games**, newest first. A game joins the
-list once its session starts, whether it plays or opens paused to show a
-warning. An open that fails or is cancelled adds nothing, and neither do
-the Game setup options to open paused, with buffered EEPROM or with an
-imported save. Choose a game to open it as if you had picked its file
-again. An archive with several games asks again which one to play. When two
-games share a file name, the list adds the folder name. A game whose
-file is missing, for example on an unplugged drive, stays listed as not
-found. Choose it again once the drive is back, or choose **Forget**
-beside it. Home checks the files in the background when it starts, when
-you return from a game and when a listed game fails to open or is
-cancelled, so a network drive that does not answer holds up neither Home
-nor the other games. A game counts as there until its check says
-otherwise. Opening a game from a drive that does not answer still waits
-for the system to give up, like any other open. The list is `recent.bin`
-in the profile. It holds file paths, also of patches and cheat files, and the SHA-256 of
-each game before and after any patch. Deleting it removes only the list, never saves
-or settings. A list written on another operating system is ignored and replaced by the next game.
+Home lists up to eight **Recent games**, newest first. A game joins the list
+once it shows a picture, runs for ten seconds without one, or pauses sooner,
+for example to show a warning. A game that its own boot code refused before
+that adds nothing. An open that fails or is cancelled adds nothing, and neither
+do the Game setup options to open paused, with buffered EEPROM or with an
+imported save. Choose a game to open it as if you had picked its file again. An
+archive with several games asks again which one to play. When two games share a
+file name, the list adds the folder name. A game whose file is missing, for
+example on an unplugged drive, stays listed as not found. Choose it again once
+the drive is back, or choose **Forget** beside it. Home checks the files in the
+background when it starts, when you return from a game and when a listed game
+fails to open or is cancelled, so a network drive that does not answer holds up
+neither Home nor the other games. A game counts as there until its check says
+otherwise. Opening a game from a drive that does not answer still waits for the
+system to give up, like any other open. The list is `recent.bin` in the
+profile. It holds file paths, also of patches and cheat files, and the SHA-256
+of each game before and after any patch. Deleting it removes only the list,
+never saves or settings. A list written on another operating system is ignored
+and replaced by the next game.
 
 If the window has room beside the list, Home shows the picture of the latest
 game: your own, or **Where you left off**, as in the games folder below. Point
@@ -190,6 +223,21 @@ patch, it is only where you left off in the patched game. An older entry with a
 patch shows that after you play it again. An archive with several games shows
 none, unless you play it with a patch. Home reads the pictures again when you
 return from a game or from the games folder.
+
+**Continue** beside a recent game opens it and goes straight back to where you
+left off, as **Continue where you left off** does on the [pause
+menu](#manage-progress). The game doesn't start from its beginning first, so
+nothing that it saves as it starts can get in the way. Choose the game's name to
+start it as usual. If the game [continues by itself](#manage-progress), the name
+does that, and the button says **Start over**. **Continue** shows only if
+Pinch64 kept that point, can still read it, and nothing was saved since in the
+game or on the cards it used. It doesn't show for a point with a Game Boy
+cartridge in a Transfer Pak, or one from **Open buffered…**. It can still show
+if you changed a Pak during play. Home looks again when you return from a game,
+and opening the game checks everything once more. If the point can't be used
+after all, the game waits at its beginning on the pause menu, which says why.
+**Resume** then plays it from your save. The kept point stays until you play for
+a minute and end the game.
 
 When a recent game is missing, Home looks for it in your games folder by
 content, in the background. If you renamed the file or moved it within
@@ -245,7 +293,7 @@ games can't have one. Pinch64 downloads and includes no game pictures.
 A game without a picture of its own shows **Where you left off** there: the
 game as the window showed it at the last ending that Pinch64 kept for
 **Continue where you left off**. [Manage progress](#manage-progress) says which
-endings those are. The picture can stay when an update or newer saves prevent
+endings those are. The picture can stay when an update or changed saves prevent
 continuing. Your own picture takes its place, and removing that one brings it
 back. A game opened with a cheat file or a patch leaves no picture here, only
 on Home.
@@ -467,7 +515,8 @@ on a gamepad, or close the window, to return to ES-DE.
 ## Controls
 
 Choose **Controls…** on Home or in the pause menu to check your current
-keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
+keys and shortcuts. It starts with the keys that play the game and the default
+gamepad layout. Scroll with Up and Down. Press Escape to return. You
 can also use the first gamepad's D-pad, the bottom face button to choose
 and Back to return. It also moves through the pages for playing with another
 player, opens a small keyboard on a text field, and chooses files and folders
@@ -504,8 +553,9 @@ fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, the left face button
 (X on Xbox-style pads) for the next state slot, or the top face button (Y) for
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
-button, or left on the D-pad to rewind. While paused, **Gamepads…** › **Controller 1 controls** can move these
-eight shortcuts to other buttons or triggers, but not the right stick; choosing
+button, or left on the D-pad to rewind. Hold Back and press up on the D-pad to
+[switch to the previous game](#manage-progress). **Gamepads…** ›
+**Controller 1 controls** can move these nine shortcuts to other buttons or triggers, but not the right stick; choosing
 one that another shortcut uses swaps them. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
 were already holding, such as Z, stays in the game, so you can still pause
@@ -542,9 +592,9 @@ you can use the keyboard again without clicking the picture. Release any keys
 you held while away and press them again. If you paused before switching,
 the pause menu stays open. You also get the menu if gamepad 1 went missing
 with **Pause on disconnect** on, or if a memory card needs your attention.
-To let a game run beside other work, set **In another window** in the pause
-menu to **Keep playing**. This is saved in the profile and applies to every
-game. Games over the network and frame advance don't pause this way.
+To let a game run beside other work, choose **Starting and pausing…** in the
+pause menu and set **In another window** to **Keep playing**. This is saved in
+the profile and applies to every game. Games over the network and frame advance don't pause this way.
 
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for
@@ -585,11 +635,28 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
-**Speed and rewind…** in the pause menu holds the choices for the controls
-below. **Back to pause menu**, Escape or the gamepad's Back leaves the page.
+**Settings…** on Home has the settings that apply to every game: the volume,
+the size of Pinch64's own text, what happens in another window, when a game opens
+and when Pinch64 starts, the picture, and speed and rewind. The pause menu has
+them too. A change is saved at once and the next game uses it. A game with its
+own [picture settings](#controls), or its own choice for **When this game
+opens**, keeps them. If a setting can't be saved, the page says so and nothing changes, except
+that a new volume lasts until you close Pinch64. **Back**, Escape or the
+gamepad's Back returns to Home. A dropped file opens only on Home itself.
 
-To go back after a mistake, first set **Rewind** there to **Last 30
-seconds**. From then on the player keeps the last 30 seconds of play in
+**Text size** makes the text of Pinch64's own pages, menus and notices up to
+twice as large as the desktop's, in steps, and after 200% goes back to 100%. The
+game's picture and the text in the game stay as they are. It is in **Settings…**
+and in the pause menu. While you play with others, it changes only your computer,
+and the game must be paused.
+
+**Speed and rewind…** in the pause menu holds the choices for the controls
+below, and **Starting and pausing…** the ones for another window, opening a game
+and starting Pinch64. **Back to pause menu**, Escape or the gamepad's Back leaves
+a page.
+
+To go back after a mistake, first set **Rewind** under
+**Speed and rewind…** to **Last 30 seconds**. From then on the player keeps the last 30 seconds of play in
 memory, which takes up to about 400 MB and about 10 milliseconds every
 second, so it is off by default. Hold \` to go
 back: the picture steps back a second at a time, several times a second,
@@ -676,18 +743,30 @@ You can see the effect of all but **Game resolution** behind the menu.
   resolution.
 
 They are saved in the profile at once and apply to every game. To keep other
-choices for one game, set **Picture settings** to **This game** first. It starts
-from what you see, and the rows below it then change only that game. A changed
-or patched copy counts as another game. **Every game** discards the game's own
-choices and returns to the shared ones. If the row says it couldn't read this
-game's settings, the rows below change every game. To repair that, delete the
-game's `display-….bin` in the profile, which is named by its SHA-256,
-and open the game again.
+choices for one game, set **Picture settings** to **This game** first. The
+first time, it starts from what you see. The rows below it then change only
+that game. A changed or patched copy counts as another game. **Every game**
+returns to the shared choices and keeps the game's own for later. A line below
+the row says so, and **This game** brings them back. To start them over, or keep
+none, choose **Delete this game's own picture settings…**, the next row. It asks
+first, and the game returns to the shared choices. If this game's own settings
+are damaged, or a newer version of Pinch64 saved them, the game has the shared
+ones and the row says **Repair this game's…**. The rows below then change
+nothing, so a change you meant for this game can't reach every other one.
+Choosing the row asks first. The game then uses the shared settings, and you
+can give it its own again. The old file stays in the profile under a name that
+ends in `unusable`, with a number if there is an earlier one. A newer version
+doesn't look for it there, so update Pinch64 instead if you want to keep those
+settings. While you play with another player, the row only says what is wrong:
+repair or delete the settings when you play by yourself. If the file can't be opened at
+all, there is nothing to repair. Check the profile folder and open the game
+again.
 
 None of these change what the game does or its own filtering. Screenshots have
 the resolution that the game is drawn at, and nothing else from this page.
 
-Open **Keyboard…** while paused to see all current bindings. Game controls,
+Open **Keyboard…** while paused, or **Controls…** and then **Change keys…** on
+Home, to see and change all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,
 the player and editor use the function key your desktop sends, including
 when you bind one to a speed control. Choose a control and press an
@@ -722,10 +801,39 @@ and searches need no capitals. An invitation to a room is too long to type this
 way: paste it, or use **Find a game nearby…**. It also has no brackets, which
 an IPv6 address needs when you give it a port.
 
-On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
-move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
-stick to identify the pad. Moving it leaves the keyboard on controller 1
-and keeps each Pak in its original port.
+On Home, **Gamepads…** names each gamepad that Pinch64 found and its controller,
+also when you connect one while the page is open. Choose **Controller 1
+controls** and so on to change the buttons, dead zone and toggle or repeat
+buttons for every game. Controller 1 is there without a gamepad too, because its
+toggle and repeat buttons also apply to the keyboard. You can also set
+**Pause on disconnect** there. To correct a stick's center or travel, or give one
+game its own buttons, open **Gamepads…** while paused.
+
+To move a gamepad to another controller, choose **Select gamepad 2**, for
+example, and then where it goes: **Move to controller 1**, or **Swap with
+gamepad 1** if another one is there. This works on Home and while paused. On
+either page, tilt the left stick to identify the pad. Moving a gamepad leaves the
+keyboard on controller 1 and keeps each Pak in its original port.
+
+Pinch64 remembers which of the gamepads comes first. When the same ones are
+connected again, on Home or at the next start, they are in that order. A gamepad
+that is connected alone is controller 1. After you swapped two different ones,
+disconnecting the one on controller 1 on Home makes the other one controller 1
+until it returns.
+A gamepad that you connect during a game never takes the place of another one.
+Pinch64 can't tell two gamepads of the same kind apart, so it doesn't remember a
+swap of those. It doesn't remember one during a game with another player on
+another computer either.
+
+Some controllers and adapters don't tell a program which button is which.
+**Gamepads…** names such a controller. Many have a mode switch or button, such
+as X and D, and work in the other position. For the others, choose **Set up…**
+in **Gamepads…** on Home. Pinch64 asks for one N64 control after another. Press
+the matching button, or choose **Skip this one** if there is none. The last
+question is for the button that opens the pause menu. The controller works right
+after that, also the next time you connect it. **Set up again…** corrects a
+mistake. The keyboard and mouse work all the time, and **Cancel** changes
+nothing.
 
 If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**
@@ -736,11 +844,12 @@ controller's controls while it is paused and set **Buttons** to **This game**.
 They start as the ones you use now, and what you change from then on stays with
 this game, on all four controllers and also when you play it with another
 player. **Every game** returns to the shared buttons and keeps the game's own
-for later. A changed or patched copy counts as another game. The stick, toggle
-and repeat buttons, Back shortcuts and keyboard keys are the same in every game. If the
-page says it couldn't read this game's own buttons, delete the game's
-`gamepads-….bin` in the profile, which is named by its SHA-256, and open the
-game again.
+for later. **Delete this game's own buttons…**, the next row, asks first and
+then deletes them for all four controllers. A changed or patched copy counts as
+another game. The stick, toggle and repeat buttons, Back shortcuts and keyboard
+keys are the same in every game. If this game's own buttons are damaged, or a newer version of Pinch64
+saved them, the page says so and offers **Repair this game's own buttons…**. It
+works as for the picture settings above, and until then no button can change.
 
 Button bindings, dead zone and the full tilt setting stay with the port.
 If the stick drifts, let it rest before capturing its center. Increase
@@ -797,9 +906,10 @@ Before **Host a game…**, the host can set **Players on this computer** and
 **Players on the other computer**, up to four in all. The host's players come
 first, so with two on each, the guest computer has players 3 and 4. The game
 says at its start which players are on this computer, and the pause menu keeps
-it. On each computer, the first player uses the keyboard and gamepad of
-controller 1, the second the gamepad of controller 2, and so on. The
-controller of a player without a gamepad rests.
+it. So it does with the warning about changed or damaged start-up code. On each
+computer, the first player uses the keyboard and gamepad of controller 1, the
+second the gamepad of controller 2, and so on. The controller of a player
+without a gamepad rests.
 
 With **Other computers** the host lets two or three computers join, and one
 player plays on each of them. If two people share one of the computers, host
@@ -811,9 +921,9 @@ everybody presses, so choose the one with the best connection.
 [What differs with three or four computers](#three-or-four-computers) is below.
 
 The first gamepad belongs to controller 1. If the first player uses the
-keyboard and the second one the only gamepad, pause the game and choose
-**Gamepads…** to move it to controller 2. A gamepad that was disconnected is
-reconnected there too. Controls can't be edited during such a game.
+keyboard and the second one the only gamepad, choose **Gamepads…** on Home or
+while the game is paused to move it to controller 2. A gamepad that was
+disconnected during the game is reconnected there while it is paused. Controls can't be edited during such a game.
 
 The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.
@@ -880,7 +990,8 @@ While the game is paused, **Picture…** changes how this computer alone draws
 it. The page has the choices of the [pause menu](#controls) of a game alone,
 also for this game only, except **Game resolution**: a game together is always
 drawn at its original one. The page closes when someone goes on with the game,
-and when the menu has news, such as a lost connection.
+and when the menu has news, such as a lost connection. **Text size** is for this
+computer alone too.
 
 If the connection is lost for more than five seconds, **Connection lost**
 comes up on both computers. The game stands still and goes on by itself, where
@@ -970,9 +1081,10 @@ between two homes.
 ## Play a game with a patch
 
 Translations and other changes to a game are often shared as a patch: a
-small file that turns one exact game into another. Open **Game setup…** on
-Home, choose **Open with a patch…**, pick the `.bps` patch, then the game it
-was made for. A launcher can pass the patch instead:
+small file that turns one exact game into another. Choose **Open game** on
+Home, pick the `.bps` patch, then the game it was made for. Dropping the
+patch on Home, or **Open with a patch…** in **Game setup…**, does the same. A
+launcher can pass the patch instead:
 
 ```sh
 pinch64 --patch "/path/to/translation.bps" "/path/to/game.z64"
@@ -1014,8 +1126,9 @@ D0123457 0020
 
 RetroArch `.cht` files work too.
 
-Open **Game setup…** on Home, choose **Open with cheats…**, pick that file,
-then the game. A launcher can pass the file instead:
+Choose **Open game** on Home, pick that file, then the game. Dropping the file
+on Home, or **Open with cheats…** in **Game setup…**, does the same. A launcher
+can pass the file instead:
 
 ```sh
 pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"
@@ -1136,6 +1249,21 @@ priority in this window. **Clear port overrides** discards unsaved port
 choices and restores game preferences with the profile as fallback. Memory
 and pause on disconnect stay as set.
 
+If a game's saved choices are damaged, or a newer version of Pinch64 saved them,
+they can't be changed. The game may also not start, because the choices could
+name another card than the one it would get. Then choose the Pak for that
+controller in **Game setup…** on Home and open the game. Pause it, open **Game
+setup…** and choose **Repair this game's setup…**, which asks first. The game
+then follows the profile from its next launch, and you can save choices for it
+again. If it used a Controller Pak, choose that card again, or the game may not
+find its progress. Choose **Auto** for the game's own card, or **Controller
+Pak** for the card with the same number as its controller. For another one,
+[insert that card](#change-a-pak-during-play) and save the choice. The old file
+stays in the profile under a name that ends in `unusable`, with a number if
+there is an earlier one. Saves and cards stay as they are. A newer version
+doesn't look for the file there, so update Pinch64 instead if you want to keep
+the choices.
+
 Use **Open paused…** on Home in Game setup to inspect the hardware before
 the game runs. **Open buffered…** starts paused and skips the EEPROM
 programming delay for this session. Use it for homebrew that needs
@@ -1175,7 +1303,7 @@ Shift+F3 goes back to the previous slot. A notice names the slot. Saving and loa
 couldn't be written, the row says that it lasts only until you end the game.
 
 Beside the page's title is a picture of the game as the window showed it when the
-state was saved, and **Replace state…** shows the one you'd lose. A state has
+state was saved, and **Replace state…** shows the one you'd replace. A state has
 no picture if an older version of Pinch64 saved it, or if the window showed no
 picture of the game, as right after **Restart game…**. The picture is smaller in a low window. A window less than about 600 pixels
 high, or more with large text, has no room for it, and neither does one less
@@ -1194,7 +1322,8 @@ until you're ready to replace a state.
 
 Press F2 to quick save during play or on the pause menu's first page, and F1
 to quick load, as in DuckStation. A quick save replaces the state in the
-current slot without asking, and the game keeps running. A quick load from
+current slot without asking, and the game keeps running. If you didn't mean
+to, pause and choose **Undo save state** in **Game progress…**. A quick load from
 play pauses briefly, loads and continues. With **Pause on disconnect** on, if
 gamepad 1 disconnects during that load, the game stays paused instead. "State
 saved in slot 1" or "State loaded from slot 1", with the slot used, shows over
@@ -1221,20 +1350,107 @@ point. Continuing or loading a state restores the elapsed time in the game.
 If the game has already run for a minute, even a short visit can replace
 the point when you quit.
 
-**Continue where you left off** appears only when the point can load. An
-update that changes what a state holds, newer saves or different Paks or
-cards can prevent this. If the only change is a Rumble Pak or Controller Pak
-where controller 1 had none, it still appears, and the player asks you to
-[remove the Pak](#change-a-pak-during-play) first. Put the Pak back after you
-continue. Pinch64 keeps no new point if the game stopped by
+If Pinch64 can't write the point, such as on a full drive, **End game**,
+**Switch games…** and closing the window leave the game open and ask. **Cancel**
+stays in the game, so that you can make room and end it again. **End game
+anyway** or **Close anyway** ends it without a new point. Saves from inside the
+game are already written by then.
+
+**Continue where you left off** appears only when the point can load. An update
+that changes what a state holds, changed saves or different Paks or cards can
+prevent this. If the only change is a Rumble Pak or Controller Pak where
+controller 1 had none, it still appears, also as **Continue** on Home, and the
+player asks you to [remove the Pak](#change-a-pak-during-play) first. Put the
+Pak back after you continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
+
+To have every game do this when it opens, set **When a game opens** under
+**Starting and pausing…** in the pause menu, or in **Settings…** on Home, to
+**Continue where you left off**. It is **Start from the beginning** by default. The choice is saved in the profile and
+applies to games opened from Home, the games folder, a file chooser, a dropped
+file or the command line, also with a patch or cheats. **Open paused…**, **Open
+buffered…** and games with another player always start as before.
+
+**When this game opens**, the next row on that page, is for the open game
+alone. It is **Like every game** by default. **Continue where you left off** and
+**Start from the beginning** hold for this game whatever you choose for every
+game, also with its cheats. A patched game has its own choice.
+
+If the game's own choice is damaged or from a newer version of Pinch64, the game
+opens like every game. That page of the pause menu says so, and the row resets
+it, so that you can choose again. The file stays in the profile folder under a name that ends in
+`unusable`, with a number if there is an earlier one. A newer version doesn't
+look for it there either. If Pinch64 can't open the file at all, check the
+profile folder, then end the game and open it again.
+
+- A game that has no such point plays from its beginning.
+- If the point can't be used, such as when your save has changed, the game waits
+  at its beginning and the pause menu says why. **Resume** plays from your save.
+- On Home, the button beside a game that continues says **Start over**, which plays
+  it from its beginning with your save. **Restart game…** in **Game progress…**
+  does the same for an open game.
+- If the game or Pinch64 stops within ten seconds of emulated time after it went
+  on this way, the game waits at its beginning the next time. It also waits there
+  if Pinch64 can't write to the profile folder to keep track of that. Choose
+  **Resume** to play from your save, or **Continue where you left off** to go
+  back there.
+
+To change to another game, choose **Switch games…** in the pause menu. It lists
+your other recent games, with a picture of the selected one, and says whether it
+plays on where you left off or starts from its beginning. The open game ends
+first, as with **End game**, so you can also switch back later. A line at the
+top says whether you can continue it later. You can't in the first minute of
+play, during a save or with a Game Boy cartridge in a Transfer Pak. If its
+progress can't be written, or you cancel a question about the end, you stay in
+the game. If something else needs your attention, such as a save state that
+couldn't be written, Home says so instead of opening the other game. The row
+isn't there without another recent game, with another player, after **Open
+paused…** or **Open buffered…**, or when a launcher started Pinch64 with
+`--exit-after-game`.
+
+On the first gamepad, holding Back and pressing up on the D-pad during play
+switches straight to the first game in that list whose file is there. The game
+pauses on **Switch games…** instead, so that you can decide, if you couldn't
+continue it later, if none of the listed files is there, or if finding them takes
+more than five seconds. A key, a click or a gamepad button before then also
+leaves the choice to you.
+
+To go on in your last game as soon as you start Pinch64, set **When Pinch64
+starts** under **Starting and pausing…** in the pause menu, or in **Settings…**
+on Home, to **Continue in your last game**. It is **Show Home** by default. Pinch64 then does what **Continue**
+beside the first recent game does, without your asking.
+
+- Home shows instead if that game has no such point, isn't where it was, or takes
+  more than five seconds to find. A key or a click before then also stays on
+  Home.
+- A game on the command line, or one that you open with Pinch64 from your
+  desktop, always comes first.
+- Only one window does this at a time. A second one shows Home.
+- If the game or Pinch64 stops before the game has played for ten seconds
+  without a pause, the next start shows Home and says why. Choose the game there
+  to play it. Once a game has played that long, or you turn the setting off and
+  on again, Pinch64 opens the last game by itself again.
 
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then
 takes that back. Only the last load can be undone. It uses none of the slots,
 and ends with the game or with **Restart game…**. It is refused like a load
 if you have saved in the game since.
+
+Saved a state by mistake? **Undo save state** in **Game progress…** gives the
+current slot back the state that its last save replaced, with its picture and
+the time it was saved. The game stays where it is. To go there,
+choose **Load state**, unless you have saved in the game since. **Redo save
+state** then puts the newer state back. Each slot
+keeps one earlier state, also after you end the game, until you save another
+point there. Two saves by mistake in a row replace it, but saving the same
+paused point twice doesn't. Neither does saving over a damaged state. If another window changed the slot in the
+meantime, Pinch64 says so and changes nothing until you ask again. If the last
+state couldn't be written, there is nothing to undo: the earlier one is still
+in its file, and the slot has it the next time you open the game. Replacing a
+state that couldn't be written loses it. The game opens at the slot with the
+newest date, which can be another one after an undo.
 
 Save in the game too for progress you want to keep, because a state [may not
 load after an update](#states-from-another-version). A load can also be refused if it would overwrite
@@ -1243,14 +1459,15 @@ state, use the same cards, Paks and Game Boy cartridges on the same
 controllers, the same console memory, and **Open buffered…** if you used it. If
 controller 1 had no Pak at that point, [remove its
 Pak](#change-a-pak-during-play), load again and then put it back. A refused
-state stays until you save another one in that slot. A game opened with a cheat file has its own states. For games with a cartridge clock,
+state stays in its slot until you save another one there. A game opened with a cheat file has its own states. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an
-earlier session the clock keeps its current time.
+earlier session, or one that **Undo save state** brought back, the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
 the game's folder in `cheats`, named by the SHA-256 of the game, with the slot
-number after it from slot 2 on, or `-end` for where the game ended last. A state's picture is a small `.png` of
+number after it from slot 2 on, `-replaced` for the one that a save replaced, or
+`-end` for where the game ended last. A state's picture is a small `.png` of
 up to about 200 KB with the same name. You can delete them while the game isn't open.
 Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.
@@ -1352,10 +1569,10 @@ Keep games, personal saves and local paths private. For the meanings of
 individual measurements, see the
 [report reference](../pinch64-player/README.md#reading-a-desktop-report).
 
-If you see **Audio unavailable**, check the system’s default playback
-device. Once the desktop services start, the player keeps trying to open
-the device while the game is running or paused. When the warning clears,
-resume the game to check what you hear.
+If you see **No sound**, check the system’s default playback device. Once the
+desktop services start, the player keeps trying to open the device while the
+game is running or paused. When the warning clears, resume the game to check
+what you hear.
 
 For startup and display help, see the
 [downloaded player instructions](../../tools/package/PLAYER.md).

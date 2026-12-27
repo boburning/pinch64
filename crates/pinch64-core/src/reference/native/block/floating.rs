@@ -147,9 +147,10 @@ impl Block {
             ram: Rdram {
                 data: &mut machine.ram,
                 hidden: machine.hidden_rdram.as_mut(),
+                repeat: None,
             },
             layout,
-            rdp: machine.dp.as_ref(),
+            rdp: machine.dp.as_mut(),
             timing: timed.then_some(LineTiming {
                 ri: machine.ri.as_mut(),
                 dirty_refill: &mut machine.dirty_refill,

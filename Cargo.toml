@@ -1,12 +1,18 @@
 [workspace]
 members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-native", "crates/pinch64-player", "crates/pinch64-slint", "crates/pinch64-rdp", "crates/pinch64-room", "crates/pinch64-sdl"]
-# A research crate that needs clang at run time and a Unix loader.
-exclude = ["research/pinch64-hybrid"]
 # Plain `cargo build` and `cargo test` need neither the renderer submodule
 # nor Slint, and build no networking. Build the graphical player separately
 # from the headless pinch64.
 default-members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-sdl"]
+# Compile the research interpreter only with an explicit headless opt-in.
+# The patched third-party library belongs to its desktop dependency graph.
+exclude = ["research/pinch64-hybrid", "research/pinch64-hybrid-runtime", "third_party/zbus-5.19.0"]
 resolver = "3"
+
+# Temporary RUSTSEC-2026-0724 backport for all five Linux desktop callers.
+# See third_party/zbus-5.19.0/PINCH64.md for provenance and removal.
+[patch.crates-io]
+zbus = { path = "third_party/zbus-5.19.0" }
 
 [workspace.package]
 version = "0.1.0"

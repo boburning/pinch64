@@ -6,19 +6,21 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, TelevisionLines } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, GameResolution, GameStart, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
-import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
+import { FirstFolder, LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
 import { FolderAction, FolderPanel, FolderStatus, FolderView } from "folder-panel.slint";
 export { FolderAction, FolderStatus, FolderView }
 import { PakPanel } from "pak-panel.slint";
-import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
-export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
+import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupFault, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
+export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupFault, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
+import { SettingsPanel, SettingsView } from "settings-panel.slint";
+export { SettingsView }
 import { SessionPanel } from "session-panel.slint";
 import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
-import { ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
+import { Bindings, ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
 import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView, PressMode } from "gamepad-panel.slint";
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView, PressMode }
@@ -28,7 +30,7 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomPicture, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
+export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -42,6 +44,7 @@ export global PlayerMessages {
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
     out property <string> match-title: @tr("Choose the matching game, or its patch, to import the save");
+    out property <string> open-filter: @tr("Games, BPS patches and cheat files");
     out property <string> patchable-filter: @tr("Games and BPS patches");
     out property <string> patch-title: @tr("Choose a BPS patch");
     out property <string> patch-game-title: @tr("Choose the game this patch is for");
@@ -67,11 +70,17 @@ export global PlayerMessages {
     out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
     out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
     out property <string> boot: @tr("Couldn’t start this cartridge. Try a supported N64 cartridge image, ZIP or 7z file.");
-    out property <string> renderer: @tr("The game renderer could not start. Check Vulkan support and your graphics driver.");
+    out property <string> renderer: @tr("The game renderer could not start. Update your graphics driver, and check that your graphics card supports Vulkan.");
+    out property <string> no-graphics-driver: @tr("No working graphics driver with Vulkan was found, and games need one. Install or update the driver for your graphics card.");
+    out property <string> software: @tr("The game runs slowly because your graphics card isn’t in use. Install or update its driver.");
     out property <string> game-stopped: @tr("The game stopped unexpectedly.");
+    out property <string> cut-off-game-stopped: @tr("The game stopped unexpectedly. Its file may be incomplete. Try another copy of it.");
+    out property <string> changed-game-stopped: @tr("The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.");
     out property <string> read-save: @tr("Couldn’t read this game’s save or open its folder. Check the profile folder before trying again.");
     out property <string> write-save: @tr("Couldn’t save progress. Check the profile folder and try again.");
     out property <string> action-unavailable: @tr("That action is no longer available.");
+    out property <string> no-other-game: @tr("There’s no other recent game to switch to.");
+    out property <string> no-switch: @tr("Can’t switch from this game now.");
     out property <string> could-not-end: @tr("Couldn’t end the game.");
     out property <string> still-open: @tr("Progress still needs attention. The game is open.");
     out property <string> invalid-picture: @tr("The game returned an invalid picture.");
@@ -83,6 +92,12 @@ export global PlayerMessages {
     out property <string> unsupported-archive: @tr("Pinch64 can’t unpack this archive. Choose an ordinary ZIP or 7z file without a password, or unpack it first.");
     out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller archive.");
     out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
+    out property <string> patch-kind: @tr("Pinch64 can’t use this kind of patch. Only BPS patches work.");
+    out property <string> patch-alone: @tr("This file is a patch. Choose Open game, pick the patch, then the game it is for.");
+    out property <string> cheats-alone: @tr("This is a cheat file. Choose Open game, pick the file, then the game its cheats are for.");
+    out property <string> save-alone: @tr("This is a save, not a game. To use it, choose Game setup…, then Import cartridge save…, or Controller Pak files… for a memory card.");
+    out property <string> folder-alone: @tr("This is a folder. To see the games in it, choose Games folder… and pick it there.");
+    out property <string> other-folder: @tr("Pinch64 already has a games folder. To use this one instead, choose Games folder… and pick it there.");
     out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
     out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line, or a RetroArch .cht file.");
     pure public function cheat-line(line: int) -> string { return @tr("The game can’t use line {} of this cheat file. Correct or remove that line, or choose another file.", line); }
@@ -97,7 +112,7 @@ export global PlayerMessages {
     out property <string> save-size: @tr("The cartridge save has the wrong size. If it’s short, leave it in place and use Game setup → Import cartridge save… with a verified copy. Keep an oversized file safe outside the profile before importing.");
     out property <string> missing-card: @tr("The saved card is missing. In Game setup, choose Restore previous card… to recover a copy or No accessory to play without it.");
     out property <string> card-conflict: @tr("Two controllers request the same card. Choose No accessory on one port in Game setup, then edit this game’s settings while paused.");
-    out property <string> unreadable-card-binding: @tr("Couldn’t read this game’s controller settings. In Game setup, choose No accessory or select Controller Pak again to use the card matching that port.");
+    out property <string> unreadable-card-binding: @tr("Couldn’t read this game’s controller settings. In Game setup, choose No accessory or select Controller Pak again to use the card matching that port. Then open the game, pause it and look in Game setup for a way to repair the settings.");
     out property <string> buffered-eeprom-unavailable: @tr("Buffered EEPROM requires a game declaring 4 or 16 Kbit EEPROM. Open the game normally to use standard saves.");
     out property <string> game-card-unavailable: @tr("This game’s Controller Pak may be missing, damaged or in use. End other sessions using it. In Game setup, choose Restore previous card… for an earlier copy or No accessory to play without it.");
     out property <string> game-card-drive-full: @tr("There’s not enough space for this game’s Controller Pak. Free space on the profile drive and open the game again.");
@@ -129,10 +144,13 @@ export global PlayerMessages {
     out property <string> speed-unsynced: @tr("Setting updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
+    out property <string> display-not-repaired: @tr("Couldn’t repair the picture settings, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.");
+    out property <string> display-not-deleted: @tr("Couldn’t delete the picture settings, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.");
+    out property <string> start-not-reset: @tr("Couldn’t reset the setting, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.");
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
-    out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
+    out property <string> state-lost: @tr("Couldn’t keep a state of that game or where it ended. Check the profile folder.");
     pure public function state-loaded(slot: int, other-version: bool) -> string {
         return other-version
             ? @tr("State loaded from slot {}. Another version of Pinch64 saved it.", slot)
@@ -140,7 +158,27 @@ export global PlayerMessages {
     }
     out property <string> away: @tr("Paused while you are in another window");
     out property <string> double-refused: @tr("Double resolution couldn’t start on this graphics card. This game uses its original resolution.");
+    out property <string> changed-boot: @tr("This game’s start-up code is changed or damaged, so it may not start or play correctly.");
+    // In the first game a player ever starts.
+    pure public function first-keys(start: string, a: string) -> string {
+        return @tr("{} is Start and {} is A. Press Esc for the menu, where Controls… lists the rest.", Bindings.key-name(start), Bindings.key-name(a));
+    }
+    out property <string> first-buttons: @tr("Press Back on the gamepad, or Esc, for the menu. Controls… there lists every button.");
     out property <string> left-off: @tr("Pause to continue where you left off");
+    // Why a game that was opened to continue is paused at its beginning.
+    out property <string> left-off-older: @tr("Your save has changed since you left off, so the game didn’t go back. Resume to play from your save.");
+    out property <string> left-off-take-pak: @tr("Controller 1 had no Pak where you left off. In Paks, remove its Pak. Then choose Continue where you left off.");
+    out property <string> left-off-paks: @tr("Where you left off needs the same cards, Paks and Game Boy cartridges on the same controllers. Resume to play from your save, or end the game and check Game setup.");
+    out property <string> left-off-version: @tr("Another version of Pinch64 kept where you left off, so it can’t continue here. Resume to play from your save.");
+    out property <string> left-off-memory: @tr("Where you left off needs the console memory it was played with. Resume to play from your save, or end the game and check Game setup.");
+    out property <string> left-off-other-game: @tr("This file has another game now, so it can’t continue where you left off. Resume to play it from its save.");
+    out property <string> left-off-went-wrong: @tr("The game or Pinch64 stopped soon after the game last continued where you left off, so it waits here. Resume to play from your save, or choose Continue where you left off to try again.");
+    out property <string> left-off-unnoted: @tr("Pinch64 couldn’t write to your profile folder, so the game didn’t go back by itself. Resume to play from your save, or choose Continue where you left off.");
+    out property <string> last-unnoted: @tr("Pinch64 couldn’t use a file in your profile folder, so it didn’t open your last game.");
+    pure public function last-went-wrong(game: string) -> string {
+        @tr("Pinch64 didn’t open {}, because the game or Pinch64 stopped soon after it did that last time. Choose the game to play it.", game)
+    }
+    out property <string> left-off-unusable: @tr("Where you left off couldn’t be used. Resume to play from your save.");
     pure public function continued(other-version: bool) -> string {
         return other-version
             ? @tr("Back where you left off in another version of Pinch64")
@@ -173,6 +211,57 @@ export struct UpdateView {
     page: string,
 }
 
+// Keep each pair in tab order and move the same buttons on resize. Measure
+// both labels at their final width, including a wrapped or enlarged caption.
+component HomePair inherits Rectangle {
+    in property <string> first;
+    in property <string> second;
+    in property <string> description;
+    in property <bool> primary;
+    in property <bool> enabled;
+    in property <bool> prefer-first;
+    in property <bool> prefer-second;
+    in property <ActionViewport> viewport;
+    callback reveal(length, length);
+    callback choose-first();
+    callback choose-second();
+    forward-focus: a;
+
+    in property <length> spacing;
+    private property <length> column: (self.width - self.spacing) / 2;
+    private property <bool> stacked: self.width < 420px
+        || (!root.primary && max(a.unwrapped-width, b.unwrapped-width) > self.column);
+    private property <length> row-height: max(a.wrapped-height, b.wrapped-height, root.primary ? 40px : 0px);
+    height: self.stacked ? a.height + self.spacing + b.height : self.row-height;
+
+    a := WrappedButton {
+        x: !root.stacked && Theme.rtl ? parent.width - self.width : 0px;
+        y: 0px;
+        width: root.stacked ? parent.width : root.column;
+        height: root.stacked ? self.wrapped-height : root.row-height;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        caption: root.first;
+        description: root.description;
+        primary: root.primary;
+        enabled: root.enabled;
+        init => { if (self.enabled && root.prefer-first) { self.focus(); } }
+        clicked => { root.choose-first(); }
+    }
+    b := WrappedButton {
+        x: root.stacked || Theme.rtl ? 0px : parent.width - self.width;
+        y: root.stacked ? a.height + root.spacing : 0px;
+        width: a.width;
+        height: root.stacked ? self.wrapped-height : root.row-height;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        caption: root.second;
+        enabled: root.enabled;
+        init => { if (self.enabled && root.prefer-second) { self.focus(); } }
+        clicked => { root.choose-second(); }
+    }
+}
+
 /// A row on Home with what came of it below.
 component AnsweredRow inherits VerticalLayout {
     in property <string> caption;
@@ -188,6 +277,7 @@ component AnsweredRow inherits VerticalLayout {
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         caption: root.caption;
+        quiet: true;
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
@@ -229,6 +319,9 @@ export struct OpenWithView {
 
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
+    // At 0 Slint uses the desktop's own size.
+    default-font-size: root.screen.text-size > 100 ? root.desktop-text() * root.screen.text-size / 100 : 0px;
+    pure callback desktop-text() -> length;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
     // screenshot, fullscreen, the GameShark button, which the app reads
@@ -257,6 +350,7 @@ export component AppWindow inherits Window {
     // Its page with the picture. While the game goes on, the progress is that
     // of the last pause.
     private property <bool> room-picture: root.room.menu && root.screen.paused && root.progress.settings == SettingsPage.picture;
+    in property <SettingsView> settings;
     in property <SetupView> setup;
     private property <bool> configuring: root.setup.page != SetupPage.closed;
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
@@ -314,6 +408,7 @@ export component AppWindow inherits Window {
     callback change-open-with();
     // Said like the answer about updates.
     private property <string> open-with-news;
+    private property <string> refused-text: @tr("This game can’t start. Its file may be damaged or changed. Try another copy of it.");
     private property <bool> open-with-fresh;
     changed open-with-text => {
         root.open-with-news = root.at-home ? root.open-with-text : "";
@@ -366,6 +461,8 @@ export component AppWindow inherits Window {
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     in property <RecentPicture> recent-picture;
+    in property <[SwitchGame]> switch-games;
+    callback switch-game(int);
     private property <string> recent-picture-name: PlayerMessages.game-name(root.recent-picture.game, root.recent-picture.patch, root.recent-picture.cheats);
     // The pointer or the focus came to a recent game.
     callback look-at-recent(int);
@@ -374,6 +471,9 @@ export component AppWindow inherits Window {
     in-out property <int> recent-focus: -1;
     callback open-recent(int);
     callback forget-recent(int);
+    // Go on from where this recent game ended last.
+    callback continue-recent(int);
+    callback start-recent(int);
     in property <string> archive-key;
     out property <bool> game-focused: game-scope.has-focus;
     // Below the header, which fullscreen hides.
@@ -417,6 +517,9 @@ export component AppWindow inherits Window {
     private property <string> hold-text: root.screen.held-blank
         ? root.no-field-text(root.screen.held-fields)
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields) + " " + root.advance-steps;
+    private property <string> compact-hold-text: root.screen.held-blank
+        ? @tr("{n} field. No field this step." | "{n} fields. No field this step." % root.screen.held-fields)
+        : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields);
     private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
     private property <string> rewind-text: root.screen.rewinding == Rewinding.off ? @tr("Rewind is off. Turn it on in the pause menu.")
@@ -543,7 +646,7 @@ export component AppWindow inherits Window {
                     root.request(Intent.cancel-open);
                     return accept;
                 }
-                if ((root.screen.paused || root.screen.interrupted) && !root.busy) {
+                if ((root.screen.paused || root.screen.interrupted || root.settings.showing) && !root.busy) {
                     root.request(Intent.back);
                     return accept;
                 }
@@ -618,10 +721,7 @@ export component AppWindow inherits Window {
                     height: self.below ? max(self.preferred-height, min(reserve.preferred-height, self.limit))
                         : self.preferred-height;
                     horizontal-alignment: Theme.reading;
-                    text: !self.compact ? self.accessible-label
-                        : root.screen.held-blank
-                            ? @tr("{n} field. No field this step." | "{n} fields. No field this step." % root.screen.held-fields)
-                            : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields);
+                    text: self.compact ? root.compact-hold-text : self.accessible-label;
                     color: Theme.text;
                     wrap: word-wrap;
                     accessible-role: text;
@@ -645,6 +745,7 @@ export component AppWindow inherits Window {
                         || actions.preferred-width + self.mark-width + 2 * self.spacing + 2 * self.padding <= self.width;
                     if controls.branded && controls.use-image : Image {
                         source: root.brand;
+                        accessible-role: none;
                         width: controls.mark-width;
                         height: self.width * 550 / 1415;
                         image-fit: contain;
@@ -654,17 +755,22 @@ export component AppWindow inherits Window {
                         text: "Pinch64";
                         color: Theme.text;
                         font-weight: 700;
-                        font-size: 21px;
+                        font-size: clamp(1.2rem, 21px, 30px);
                     }
-                    title := Text {
-                        horizontal-alignment: Theme.reading;
-                        text: root.screen.home || status.visible ? "" : root.game-name;
-                        // Keep both controls readable when only an ellipsis would fit.
-                        opacity: self.width < 60px ? 0 : 1;
-                        color: Theme.secondary;
-                        overflow: elide;
+                    title := Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        if !root.screen.home && !status.visible : Text {
+                            width: 100%;
+                            height: 100%;
+                            horizontal-alignment: Theme.reading;
+                            vertical-alignment: center;
+                            text: root.game-name;
+                            // Keep both controls readable when only an ellipsis would fit.
+                            opacity: self.width < 60px ? 0 : 1;
+                            color: Theme.secondary;
+                            overflow: elide;
+                        }
                     }
                     actions := FlexboxLayout {
                         flex-direction: Theme.row;
@@ -741,25 +847,39 @@ export component AppWindow inherits Window {
                 }
                 // Fullscreen hides the header. Keep the badge in a corner,
                 // clear of most of the picture that frame advance inspects.
-                if root.screen.playing && root.screen.holding && root.screen.full : Rectangle {
+                hold-badge := Rectangle {
+                    visible: root.screen.playing && root.screen.holding && root.screen.full;
                     x: 8px;
                     y: 8px;
                     width: min(badge.preferred-width + 16px, stage.width - 16px);
                     height: badge.preferred-height + 8px;
                     background: #18151ce6;
+                    // At large desktop text sizes, reserve space for a
+                    // short temporary notice even when one is not showing.
+                    // The compact caption preserves the field and step
+                    // result, with the complete instructions accessible.
+                    full-hold := Text {
+                        visible: false;
+                        text: root.hold-text;
+                        width: stage.width - 32px;
+                        wrap: word-wrap;
+                    }
                     badge := Text {
                         x: 8px;
                         width: parent.width - 16px;
-                        text: root.hold-text;
+                        text: full-hold.preferred-height + max(64px, 3rem) + 28px > stage.height
+                            ? root.compact-hold-text : root.hold-text;
                         wrap: word-wrap;
                         color: #f7ecdf;
                         accessible-role: text;
-                        accessible-label: self.text;
+                        accessible-label: root.hold-text;
                     }
                 }
-                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no || root.screen.notice != "" || root.room.waiting) : Rectangle {
+                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no || root.screen.notice != "" || root.room.waiting) : feedback-badge := Rectangle {
                     x: 8px;
-                    y: 8px;
+                    // Temporary feedback must not cover the frame status,
+                    // including when a step reaches no field and wraps.
+                    y: hold-badge.visible ? hold-badge.y + hold-badge.height + 4px : 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
                     height: fast.preferred-height + 8px;
                     background: #18151ce6;
@@ -788,9 +908,13 @@ export component AppWindow inherits Window {
                     // at large text sizes may leave only a single line.
                     height: root.screen.full ? stage.height : max(0px, banner.y);
                     vertical-alignment: center;
-                    accessible-label: @tr("Waiting for a picture from the game.");
-                    text: !root.screen.full && self.height < 3rem
-                        ? @tr("No picture yet.") : self.accessible-label;
+                    accessible-label: root.screen.refused
+                        ? root.refused-text
+                        : @tr("Waiting for a picture from the game.");
+                    // The longer sentence takes up to five lines in the smallest window.
+                    text: root.screen.full || self.height >= (root.screen.refused ? 6.5rem : 3rem) ? self.accessible-label
+                        : root.screen.refused ? @tr("This game can’t start.")
+                        : @tr("No picture yet.");
                 }
                 banner := Rectangle {
                     visible: root.screen.playing && (root.screen.save-blocked || root.screen.no-audio
@@ -816,7 +940,7 @@ export component AppWindow inherits Window {
                         property <string> alert: !root.screen.save-blocked && !root.screen.no-audio ? ""
                             : root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
                             : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
-                            : @tr("Audio unavailable");
+                            : @tr("No sound. Check your system’s playback device.");
                         property <string> reconnect: root.screen.pad-missing
                             ? @tr("{} Press Esc for Gamepads.", root.reconnect-hint) : "";
                         // Leave room for picture above the padded notices.
@@ -826,7 +950,7 @@ export component AppWindow inherits Window {
                             accessible-label: notices.alert;
                             text: !notices.compact ? self.accessible-label
                                 : root.screen.conflict ? @tr("Save conflict. Pause.")
-                                : root.screen.save-blocked ? @tr("Check saves. Pause.") : notices.alert;
+                                : root.screen.save-blocked ? @tr("Check saves. Pause.") : @tr("No sound.");
                         }
                         if root.hardware-hint != "" : PlayNotice {
                             accessible-label: root.hardware-hint;
@@ -874,7 +998,9 @@ export component AppWindow inherits Window {
                     keyboard: root.keyboard;
                     home: root.screen.home;
                     enabled: !root.busy;
+                    editable: root.screen.home && !root.room.playing;
                     back(key) => { root.keyboard-action(KeyboardAction.back, 0, key); }
+                    edit(key) => { root.keyboard-action(KeyboardAction.edit, 0, key); }
                 }
                 if root.keyboard.showing && !root.keyboard.controls : KeyboardPanel {
                     width: min(stage.width - 32px, 500px);
@@ -889,7 +1015,14 @@ export component AppWindow inherits Window {
                     in-room: root.room.playing;
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
-                if root.library.showing : LibraryPanel {
+                if root.library.showing && root.library.folder == "" : FirstFolder {
+                    width: min(stage.width - 32px, 480px);
+                    available: stage.height - 24px;
+                    library: root.library;
+                    enabled: !root.busy;
+                    action(kind, row, key) => { root.library-action(kind, row, key); }
+                }
+                if root.library.showing && root.library.folder != "" : LibraryPanel {
                     // Large text needs a wider panel for the picture beside the list.
                     width: min(stage.width - 32px, max(900px, 30rem + 240px));
                     height: min(stage.height - 24px, 620px);
@@ -907,6 +1040,14 @@ export component AppWindow inherits Window {
                     report: root.report;
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
+                }
+                if root.settings.showing : SettingsPanel {
+                    width: min(stage.width - 32px, 540px);
+                    height: min(stage.height - 24px, 620px);
+                    screen: root.screen;
+                    warning: root.settings-warning;
+                    enabled: !root.busy;
+                    request(intent) => { root.request(intent); }
                 }
                 if root.setting-room : RoomPanel {
                     width: min(stage.width - 32px, 540px);
@@ -942,6 +1083,8 @@ export component AppWindow inherits Window {
                         enabled: !root.busy;
                         volume: root.screen.volume;
                         muted: root.screen.muted;
+                        text-size: root.screen.text-size;
+                        text-size-editable: root.screen.text-size-editable;
                         action(kind, text) => { root.room-action(kind, text); }
                     }
                 }
@@ -960,6 +1103,11 @@ export component AppWindow inherits Window {
                         screen: root.screen;
                         progress: root.progress;
                         state-picture: root.state-picture;
+                        recent-picture: root.recent-picture;
+                        switch-games: root.switch-games;
+                        game-name(game, patch, cheats) => { PlayerMessages.game-name(game, patch, cheats) }
+                        switch-game(row) => { root.switch-game(row); }
+                        look-at-recent(row) => { root.look-at-recent(row); }
                         room: stage.height - 24px;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
@@ -977,7 +1125,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring
-                    && !root.library.showing && !root.reporting && !root.gamepads.showing && !root.keyboard.showing && !root.setting-room : Rectangle {
+                    && !root.library.showing && !root.reporting && !root.gamepads.showing && !root.keyboard.showing && !root.setting-room
+                    && !root.settings.showing : Rectangle {
                     background: transparent;
                     // The illustration uses spare space beside the unchanged action panel.
                     // Keep the pointing claw facing the panel in either reading direction.
@@ -994,6 +1143,7 @@ export component AppWindow inherits Window {
                         // Keep the fitted image at 1:1 even at fractional DPI.
                         width: floor(parent.art-width / 4phx) * 4phx;
                         height: self.width * 5 / 4;
+                        accessible-role: none;
                         source: root.fit-mascot(root.mascot, round(self.width / 1phx));
                         image-fit: contain;
                     }
@@ -1036,6 +1186,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     panel := Rectangle {
+                        private property <bool> show-actions: root.screen.home && !root.screen.waiting && !root.screen.failed;
                         x: (parent.width - self.width + (parent.welcome ? parent.art-width + 32px : 0px)) / 2;
                         y: (parent.height - self.height) / 2;
                         width: min(520px, stage.width - 40px);
@@ -1058,13 +1209,13 @@ export component AppWindow inherits Window {
                                         : root.screen.opening ? @tr("Opening game…")
                                         : @tr("Open a game");
                                     color: Theme.text;
-                                    font-size: 25px;
+                                    font-size: clamp(1.2rem, 25px, 30px);
                                     font-weight: 700;
                                     wrap: word-wrap;
                                 }
                                 if root.screen.home && !root.busy && !root.screen.failed : Text {
                                     horizontal-alignment: Theme.reading;
-                                    text: @tr("Choose a cartridge image, ZIP or 7z file, or drop it here.");
+                                    text: @tr("Choose or drop a game, ZIP or 7z file, BPS patch or cheat file.");
                                     color: Theme.secondary;
                                     wrap: word-wrap;
                                 }
@@ -1099,75 +1250,53 @@ export component AppWindow inherits Window {
                                     accessible-role: text;
                                     accessible-label: self.text;
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : FlexboxLayout {
-                                    flex-direction: root.width < 510px ? FlexboxLayoutDirection.column : Theme.row;
-                                    flex-wrap: no-wrap;
-                                    alignment: stretch;
-                                    spacing: root.height < 500px ? 8px : 14px;
-                                    WrappedButton {
-                                        viewport: home.bounds;
-                                        reveal(position, size) => { home.reveal(position, size); }
-                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
-                                        caption: @tr("Open game");
-                                        // Focus lands here after a failed open or an ended
-                                        // session, so carry that result for screen readers.
-                                        description: root.home-result;
-                                        primary: true;
-                                        // A picker can finish and the game can start before Slint
-                                        // retires this button. Its enabled handler must only take
-                                        // focus when the player actually returns to Home.
-                                        enabled: root.screen.home && !root.screen.failed && !root.busy;
-                                        private property <bool> preferred: !root.report.return-focus && !root.gamepads.return-focus
-                                            && !root.setup.return-focus && !root.keyboard.return-focus && !root.library.return-focus
-                                            && !root.room.return-focus;
-                                        init => {
-                                            if (self.enabled && self.preferred) { self.focus(); }
-                                            if (root.recent-focus == -2) { root.recent-focus = -1; }
-                                        }
-                                        changed enabled => { if (self.enabled && self.preferred) { self.focus(); } }
-                                        private property <int> recent-focus: root.recent-focus;
-                                        changed recent-focus => {
-                                            if (root.recent-focus == -2) {
-                                                root.recent-focus = -1;
-                                                self.focus();
-                                            }
-                                        }
-                                        clicked => { root.request(Intent.open-game); }
-                                    }
-                                    WrappedButton {
-                                        viewport: home.bounds;
-                                        reveal(position, size) => { home.reveal(position, size); }
-                                        width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
-                                        caption: @tr("Game setup…");
-                                        enabled: !root.busy;
-                                        init => { if (root.setup.return-focus) { self.focus(); } }
-                                        clicked => { root.request(Intent.setup); }
-                                    }
-                                }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                if panel.show-actions : HomePair {
+                                    spacing: content.spacing;
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    caption: @tr("Games folder…");
-                                    enabled: !root.busy;
-                                    init => { if (root.library.return-focus) { self.focus(); } }
-                                    clicked => { root.library-action(LibraryAction.show, 0, ""); }
+                                    first: @tr("Open game");
+                                    primary: true;
+                                    // Focus returns here with the result of a failed open or ended session.
+                                    description: root.home-result;
+                                    second: @tr("Game setup…");
+                                    enabled: root.screen.home && !root.screen.failed && !root.busy;
+                                    prefer-first: !root.report.return-focus && !root.gamepads.return-focus
+                                        && !root.setup.return-focus && !root.keyboard.return-focus && !root.library.return-focus
+                                        && !root.room.return-focus && !root.settings.return-focus;
+                                    prefer-second: root.setup.return-focus;
+                                    // A picker can finish before Slint retires this row.
+                                    changed enabled => { if (self.enabled && self.prefer-first) { self.focus(); } }
+                                    init => { if (root.recent-focus == -2) { root.recent-focus = -1; } }
+                                    private property <int> recent-focus: root.recent-focus;
+                                    changed recent-focus => {
+                                        if (root.recent-focus == -2) {
+                                            root.recent-focus = -1;
+                                            self.focus();
+                                        }
+                                    }
+                                    choose-first => { root.request(Intent.open-game); }
+                                    choose-second => { root.request(Intent.setup); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                if panel.show-actions : HomePair {
+                                    spacing: content.spacing;
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    caption: @tr("Play with another player…");
+                                    first: @tr("Games folder…");
+                                    second: @tr("Play with another player…");
                                     enabled: !root.busy;
-                                    init => { if (root.room.return-focus) { self.focus(); } }
-                                    clicked => { root.room-action(RoomAction.show, ""); }
+                                    prefer-first: root.library.return-focus;
+                                    prefer-second: root.room.return-focus;
+                                    choose-first => { root.library-action(LibraryAction.show, 0, ""); }
+                                    choose-second => { root.room-action(RoomAction.show, ""); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.recent-games.length > 0 : Text {
+                                if panel.show-actions && root.recent-games.length > 0 : Text {
                                     horizontal-alignment: Theme.reading;
                                     text: @tr("Recent games");
                                     color: Theme.text;
                                     font-weight: 700;
                                     wrap: word-wrap;
                                 }
-                                for game[index] in root.screen.home && !root.screen.waiting && !root.screen.failed ? root.recent-games : [] : HorizontalLayout {
+                                for game[index] in panel.show-actions ? root.recent-games : [] : HorizontalLayout {
                                     spacing: root.height < 500px ? 8px : 14px;
                                     // Forget leaves when its game is found. Keep its focus here.
                                     private property <bool> forgetting;
@@ -1175,6 +1304,15 @@ export component AppWindow inherits Window {
                                     changed found => {
                                         if (self.found && self.forgetting) {
                                             self.forgetting = false;
+                                            row.focus();
+                                        }
+                                    }
+                                    // So does Continue when that is no longer possible.
+                                    private property <bool> continuing;
+                                    private property <bool> continues: game.continues;
+                                    changed continues => {
+                                        if (!self.continues && self.continuing) {
+                                            self.continuing = false;
                                             row.focus();
                                         }
                                     }
@@ -1188,7 +1326,6 @@ export component AppWindow inherits Window {
                                             : game.missing == MissingFile.patch ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
                                             : @tr("Not found in {}. Choose it to look again.", game.folder);
                                         enabled: !root.busy;
-                                        watch-hover: true;
                                         changed hovered => { if (self.hovered) { root.look-at-recent(index); } }
                                         changed has-focus => { if (self.has-focus) { root.look-at-recent(index); } }
                                         init => {
@@ -1198,6 +1335,28 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         clicked => { root.open-recent(index); }
+                                    }
+                                    private property <bool> resumes: game.start == GameStart.left-off
+                                        || (game.start != GameStart.beginning && root.screen.resumes);
+                                    if game.continues : WrappedButton {
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
+                                        horizontal-stretch: 0;
+                                        width: min(self.unwrapped-width, home.visible-width / 2);
+                                        // Whichever the name beside it doesn't do.
+                                        caption: resumes ? @tr("Start over") : @tr("Continue");
+                                        description: resumes ? @tr("Start {} from its beginning, with your save", parent.name)
+                                            : @tr("Go on from where you left off in {}", parent.name);
+                                        enabled: !root.busy;
+                                        changed hovered => { if (self.hovered) { root.look-at-recent(index); } }
+                                        changed has-focus => {
+                                            continuing = self.has-focus;
+                                            if (self.has-focus) { root.look-at-recent(index); }
+                                        }
+                                        clicked => {
+                                            if (resumes) { root.start-recent(index); }
+                                            else { root.continue-recent(index); }
+                                        }
                                     }
                                     if !game.found : WrappedButton {
                                         viewport: home.bounds;
@@ -1211,62 +1370,88 @@ export component AppWindow inherits Window {
                                         clicked => { root.forget-recent(index); }
                                     }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
-                                    viewport: home.bounds;
-                                    reveal(position, size) => { home.reveal(position, size); }
-                                    caption: @tr("Gamepads…");
-                                    enabled: !root.busy;
-                                    init => { if (root.gamepads.return-focus) { self.focus(); } }
-                                    clicked => { root.request(Intent.gamepads); }
+                                if panel.show-actions : Rectangle {
+                                    height: 1px;
+                                    background: Theme.divider;
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                if panel.show-actions : HomePair {
+                                    spacing: content.spacing;
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    caption: @tr("Controls…");
+                                    first: @tr("Gamepads…");
+                                    second: @tr("Controls…");
                                     enabled: !root.busy;
-                                    init => { if (root.keyboard.return-focus) { self.focus(); } }
-                                    clicked => { root.request(Intent.controls); }
+                                    prefer-first: root.gamepads.return-focus;
+                                    prefer-second: root.keyboard.return-focus;
+                                    choose-first => { root.request(Intent.gamepads); }
+                                    choose-second => { root.request(Intent.controls); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                if panel.show-actions : HomePair {
+                                    spacing: content.spacing;
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
-                                    caption: @tr("Diagnostics…");
+                                    first: @tr("Settings…");
+                                    second: @tr("Diagnostics…");
                                     enabled: !root.busy;
-                                    init => { if (root.report.return-focus) { self.focus(); } }
-                                    clicked => { root.report-action(ReportAction.show, ""); }
+                                    prefer-first: root.settings.return-focus;
+                                    prefer-second: root.report.return-focus;
+                                    choose-first => { root.request(Intent.settings); }
+                                    choose-second => { root.report-action(ReportAction.show, ""); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with.state != OpenWithState.unavailable : AnsweredRow {
-                                    spacing: parent.spacing;
-                                    viewport: home.bounds;
-                                    reveal(position, size) => { home.reveal(position, size); }
-                                    caption: root.open-with.step == OpenWithStep.working ? @tr("Changing how N64 files open…")
-                                        : root.open-with.state == OpenWithState.this ? @tr("Stop opening N64 files with Pinch64")
-                                        : root.open-with.state == OpenWithState.other ? @tr("Open N64 files with this Pinch64")
-                                        : @tr("Open N64 files with Pinch64");
-                                    enabled: !root.busy;
-                                    answer: root.open-with-text;
-                                    failed: root.open-with-failed;
-                                    fresh <=> root.open-with-fresh;
-                                    // The app ignores a press while it works.
-                                    clicked => { root.change-open-with(); }
+                                if panel.show-actions : Rectangle {
+                                    height: 1px;
+                                    background: Theme.divider;
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : AnsweredRow {
-                                    spacing: parent.spacing;
-                                    viewport: home.bounds;
-                                    reveal(position, size) => { home.reveal(position, size); }
-                                    caption: root.updates.step == UpdateStep.asking ? @tr("Checking for updates…")
-                                        : root.updates.page != "" ? @tr("Open the page of {}…", root.updates.newest)
-                                        : @tr("Check for updates");
-                                    enabled: !root.busy;
-                                    answer: root.update-text;
-                                    failed: root.page-unopened || root.updates.step == UpdateStep.failed;
-                                    fresh <=> root.update-fresh;
-                                    clicked => {
-                                        // The app ignores a press while it asks.
-                                        if (root.updates.page == "") {
-                                            root.check-updates();
-                                        } else {
-                                            root.page-unopened = !root.open-page(root.updates.page);
+                                if panel.show-actions : Rectangle {
+                                    // Replies stay below the action that produced them. Keep the
+                                    // same targets if a caption or a result needs another line.
+                                    private property <bool> files: root.open-with.state != OpenWithState.unavailable;
+                                    private property <bool> paired: self.files && self.width >= max(420px, 32rem);
+                                    private property <length> column: self.paired ? (self.width - content.spacing) / 2 : self.width;
+                                    height: max(association.height, update.y + update.height);
+                                    association := VerticalLayout {
+                                        x: parent.paired && Theme.rtl ? parent.width - self.width : 0px;
+                                        y: 0px;
+                                        width: parent.column;
+                                        height: self.preferred-height;
+                                        if parent.files : AnsweredRow {
+                                            spacing: content.spacing;
+                                            viewport: home.bounds;
+                                            reveal(position, size) => { home.reveal(position, size); }
+                                            caption: root.open-with.step == OpenWithStep.working ? @tr("Changing how N64 files open…")
+                                                : root.open-with.state == OpenWithState.this ? @tr("Stop opening N64 files with Pinch64")
+                                                : root.open-with.state == OpenWithState.other ? @tr("Open N64 files with this Pinch64")
+                                                : @tr("Open N64 files with Pinch64");
+                                            enabled: !root.busy;
+                                            answer: root.open-with-text;
+                                            failed: root.open-with-failed;
+                                            fresh <=> root.open-with-fresh;
+                                            // The app ignores a press while it works.
+                                            clicked => { root.change-open-with(); }
+                                        }
+                                    }
+                                    update := AnsweredRow {
+                                        x: parent.paired && !Theme.rtl ? parent.width - self.width : 0px;
+                                        y: !parent.paired && parent.files ? association.height + content.spacing : 0px;
+                                        width: parent.column;
+                                        height: self.preferred-height;
+                                        spacing: content.spacing;
+                                        viewport: home.bounds;
+                                        reveal(position, size) => { home.reveal(position, size); }
+                                        caption: root.updates.step == UpdateStep.asking ? @tr("Checking for updates…")
+                                            : root.updates.page != "" ? @tr("Open the page of {}…", root.updates.newest)
+                                            : @tr("Check for updates");
+                                        enabled: !root.busy;
+                                        answer: root.update-text;
+                                        failed: root.page-unopened || root.updates.step == UpdateStep.failed;
+                                        fresh <=> root.update-fresh;
+                                        clicked => {
+                                            // The app ignores a press while it asks.
+                                            if (root.updates.page == "") {
+                                                root.check-updates();
+                                            } else {
+                                                root.page-unopened = !root.open-page(root.updates.page);
+                                            }
                                         }
                                     }
                                 }
@@ -1315,6 +1500,9 @@ export component AppWindow inherits Window {
 
     Announcement { text: root.update-news; }
     Announcement { text: root.open-with-news; }
+    // The focus stays on the row that was used.
+    Announcement { text: root.settings.showing ? root.screen.status : ""; }
+    Announcement { text: root.screen.playing && root.screen.refused ? root.refused-text : ""; }
 
     // A hotkey result such as "State saved" is shown over the game or on
     // the pause menu, away from focus. A new announcer speaks it, so each

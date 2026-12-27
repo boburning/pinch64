@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// RSP instruction semantics shared by the interpreter and generated code,
-// without a pipeline or stall model. They restate the Rust ones in
-// `pinch64-core` (rsp.rs, rsp_vector.rs, rsp_divider.rs), which the tests
-// compare them with. A word that needs the core returns 0 before any effect.
+// Live RSP interpreter adapted from #1838 at b9d06ec7. The operations
+// follow pinch64-core's rsp, rsp_vector and rsp_divider modules. A word
+// that needs a device or the reference machine refuses before any effect.
 #pragma once
+#include <stddef.h>
 #include <immintrin.h>
 #include <stdint.h>
 #include <string.h>
@@ -16,10 +16,8 @@ typedef uint64_t u64;
 typedef int16_t s16;
 typedef int32_t s32;
 typedef int64_t s64;
-#ifndef AI
 #define AI static inline __attribute__((always_inline))
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
-#endif
 
 // Eight halfword lanes, lane 0 first, and their signed view.
 typedef u16 V __attribute__((vector_size(16)));
@@ -27,50 +25,30 @@ typedef s16 S __attribute__((vector_size(16)));
 typedef u8 B __attribute__((vector_size(16)));
 typedef V Vu __attribute__((aligned(2)));
 
-enum { RSP_WORDS = 0, RSP_STEP = 1, RSP_NEXT = 2, RSP_INTERPRET = 3 };
-enum { RSP_NONE = 1, RSP_COUNTED = 2 };
+// Rust vector registers are only halfword-aligned.
+_Static_assert(sizeof(Vu) == 16 && _Alignof(Vu) == 2, "unexpected lane layout");
 
-struct RspCtx;
-// The context, DMEM and IMEM, scalar registers, vector registers and
-// accumulator slices (high, middle, low) never overlap.
-typedef int (*RspRegion)(struct RspCtx *__restrict, u8 *__restrict, u32 *__restrict,
-                         Vu *__restrict, Vu *__restrict);
-
-typedef struct RspCtx {
+// Only scalar fields cross the context boundary. RSP memory, GPRs, vectors
+// and accumulator (high, middle, low) are disjoint, borrowed arrays.
+typedef struct {
   const u16 *rcp, *rsq;
-  // Flags as lane masks: carry and not-equal halves of VCO, compare and
-  // clip halves of VCC, and VCE.
-  V co, ne, cc, clip, ce;
-  s64 left;
-  u32 pc;
-  u32 slot;    // Whether the PC is a delay slot that continues at `resume`.
-  u32 resume;
-  u32 taken;
+  u32 pc, slot, resume, taken;
   u32 div_pending, div_in, div_out;
-  // SP COP0 registers that cannot change while the RSP runs on its own.
+  u32 vco, vcc, vce;
   u32 cop0_known;
-  u32 cop0[8];
-  // One entry per IMEM word: prepared code, 0 to ask the engine,
-  // RSP_COUNTED to tell it when a transfer comes here, or RSP_NONE.
-  size_t *table;
-  void *engine;
-  u64 native;
+  u32 cop0[7];
+} RspState;
+
+typedef struct {
+  RspState *state;
+  // Carry and not-equal halves of VCO, compare and clip halves of VCC, VCE.
+  V co, ne, cc, clip, ce;
 } RspCtx;
 
 #define RSP RspCtx *const c, u8 *const m, u32 *const r, Vu *const v, Vu *const acc
 #define RSP_ARGS c, m, r, v, acc
 
 #define PC_MASK 0xffcu
-
-// Generated code is C++ so that the front end folds each constant word. The
-// interpreter is C.
-#ifdef __cplusplus
-#define RSP_OP(name) template <u32 w> AI int name(RSP)
-#define RSP_CALL(name) name<w>(RSP_ARGS)
-#else
-#define RSP_OP(name) AI int name(RSP, const u32 w)
-#define RSP_CALL(name) name(RSP_ARGS, w)
-#endif
 
 AI u32 rbe32(const u8 *p) { u32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 AI u16 rbe16(const u8 *p) { u16 v; memcpy(&v, p, 2); return __builtin_bswap16(v); }
@@ -129,7 +107,8 @@ AI void set_acc(RSP, V high, V middle, V low) {
 }
 
 AI s64 acc_lane(RSP, int i) {
-  return (s64)(s16)acc[0][i] << 32 | (u64)acc[1][i] << 16 | acc[2][i];
+  // Sign-extend the 48-bit value without shifting a negative signed lane.
+  return (s64)(s16)acc[0][i] * (1LL << 32) + ((s64)acc[1][i] << 16) + acc[2][i];
 }
 AI void set_acc_lane(RSP, int i, s64 x) {
   acc[0][i] = (u16)(x >> 32);
@@ -138,8 +117,8 @@ AI void set_acc_lane(RSP, int i, s64 x) {
 }
 AI u16 clamp16(s64 x) { return (u16)(x < -32768 ? -32768 : x > 32767 ? 32767 : x); }
 
-// VMULQ, VMACQ, VRNDP and VRNDN, which only video microcode uses.
-static __attribute__((noinline, unused)) void rare_multiply(RSP, u32 w) {
+// VMULQ, VMACQ, VRNDP and VRNDN.
+static __attribute__((noinline)) void rare_multiply(RSP, u32 w) {
   const u32 fn = w & 63, vd = w >> 6 & 31, vs = w >> 11 & 31;
   const V a = v[vs], b = routed(v[w >> 16 & 31], w >> 21 & 15);
   V d = {0};
@@ -164,7 +143,7 @@ static __attribute__((noinline, unused)) void rare_multiply(RSP, u32 w) {
   v[vd] = d;
 }
 
-AI u16 divide(RspCtx *c, u32 fn, u16 operand) {
+AI u16 divide(RspState *c, u32 fn, u16 operand) {
   if (fn == 0x32 || fn == 0x36) {
     c->div_pending = 1;
     c->div_in = operand;
@@ -191,7 +170,7 @@ AI u16 divide(RspCtx *c, u32 fn, u16 operand) {
   return (u16)result;
 }
 
-RSP_OP(vector_op) {
+AI int vector_op(RSP, const u32 w) {
   const u32 fn = w & 63, vd = w >> 6 & 31, vs = w >> 11 & 31, vt = w >> 16 & 31;
   const u32 e = w >> 21 & 15;
   const V zero = {0}, ones = ~zero;
@@ -378,7 +357,7 @@ RSP_OP(vector_op) {
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: {
       const u32 lane = vs & 7;
       d = v[vd];
-      d[lane] = fn == 0x33 ? b[lane] : divide(c, fn, v[vt][e & 7]);
+      d[lane] = fn == 0x33 ? b[lane] : divide(c->state, fn, v[vt][e & 7]);
       acc[2] = b;
       break;
     }
@@ -440,7 +419,7 @@ AI void store_span(RSP, u32 vt, u32 first, u32 at, u32 count) {
   dmem_put(RSP_ARGS, at, shuffle((B)(V)v[vt], control ^ byte_splat(1)), count);
 }
 
-static __attribute__((noinline, unused)) int rare_transfer(RSP, u32 w, u32 at) {
+static __attribute__((noinline)) int rare_transfer(RSP, u32 w, u32 at) {
   const u32 vt = w >> 16 & 31, kind = w >> 11 & 31, e = w >> 7 & 15;
   const u32 start = at & ~7u, offset = at & 7;
   u8 g[16], x[16];
@@ -515,7 +494,7 @@ static __attribute__((noinline, unused)) int rare_transfer(RSP, u32 w, u32 at) {
 #undef MEM
 }
 
-RSP_OP(transfer_op) {
+AI int transfer_op(RSP, const u32 w) {
   const u32 vt = w >> 16 & 31, kind = w >> 11 & 31, e = w >> 7 & 15;
   const u32 log = kind < 4 ? kind : kind == 6 || kind == 7 ? 3 : 4;
   if (kind > 11) return 0;
@@ -549,7 +528,7 @@ AI void wr(RSP, u32 i, u32 x) {
   if (i) r[i] = x;
 }
 
-RSP_OP(move_op) {
+AI int move_op(RSP, const u32 w) {
   const u32 rt = w >> 16 & 31, vs = w >> 11 & 31, e = w >> 7 & 15;
   if (w & 0x7f) return 0;
   switch (w >> 21 & 31) {
@@ -613,7 +592,7 @@ AI u16 dmem_half(RSP, u32 at) {
 }
 
 // Every word without control flow.
-RSP_OP(rsp_op) {
+AI int rsp_op(RSP, const u32 w) {
   const u32 rs = w >> 21 & 31, rt = w >> 16 & 31, rd = w >> 11 & 31, sa = w >> 6 & 31;
   const u32 a = r[rs], b = r[rt];
   const u32 imm = (u32)(s32)(s16)w, zimm = w & 0xffff;
@@ -654,10 +633,10 @@ RSP_OP(rsp_op) {
     case 0x0e: wr(RSP_ARGS, rt, a ^ zimm); return 1;
     case 0x0f: if (rs) return 0; wr(RSP_ARGS, rt, zimm << 16); return 1;
     case 0x10:
-      if ((w & 0x7ff) || rs || rd > 7 || !(c->cop0_known >> rd & 1)) return 0;
-      wr(RSP_ARGS, rt, c->cop0[rd]);
+      if ((w & 0x7ff) || rs || rd >= 7 || !(c->state->cop0_known >> rd & 1)) return 0;
+      wr(RSP_ARGS, rt, c->state->cop0[rd]);
       return 1;
-    case 0x12: return rs & 16 ? RSP_CALL(vector_op) : RSP_CALL(move_op);
+    case 0x12: return rs & 16 ? vector_op(RSP_ARGS, w) : move_op(RSP_ARGS, w);
     case 0x20: wr(RSP_ARGS, rt, (u32)(s32)(int8_t)m[(a + imm) & 0xfff]); return 1;
     case 0x21: wr(RSP_ARGS, rt, (u32)(s32)(s16)dmem_half(RSP_ARGS, a + imm)); return 1;
     case 0x23: case 0x27: wr(RSP_ARGS, rt, dmem_word(RSP_ARGS, a + imm)); return 1;
@@ -680,7 +659,7 @@ RSP_OP(rsp_op) {
       }
       return 1;
     }
-    case 0x32: case 0x3a: return RSP_CALL(transfer_op);
+    case 0x32: case 0x3a: return transfer_op(RSP_ARGS, w);
     default: return 0;
   }
 }

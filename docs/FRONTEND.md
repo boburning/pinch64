@@ -37,6 +37,14 @@ selection, and text alongside semantic color. Keep the layout adaptive to
 available space, with touch and controller behavior based on actual input
 capabilities. The prototype supplies design evidence for later roadmap owners.
 
+For player actions, start with [WrappedButton](../crates/pinch64-slint/ui/button.slint)
+so enlarged or translated labels can reflow. Use Button for a measured
+single line. Reserve the primary treatment for the next step. A custom row
+with its own input rules can reuse ButtonFace for hover, focus and held
+feedback. Keep one accessible target per action and preserve its identity
+as the layout changes. [Inspect the results](TESTING.md#inspect-the-slint-player)
+in software and on the affected desktop.
+
 | Input | Authority | SHA-256 |
 | --- | --- | --- |
 | `pinch64_brand_v3.1_creative.zip` | Private masters, editable marks, provenance, source lock and export tooling | `00379235d623e792a16bf1b6006df1c2ec85670044bcc047a98e3a6fbd83bb6b` |

@@ -126,6 +126,43 @@ Feature: Save and load the exact point of a game
         | I end the game              |
         | the game saves its progress |
 
+  Rule: Switch games
+
+    @implemented
+    Scenario: Switch to another recent game and back
+      Given I played two games for more than a minute each
+      When I choose "Switch games…" in the pause menu and then the other game
+      Then the open game ends as "End game" does
+      And the other game plays on from where I left it
+      And I can switch back the same way
+
+    @implemented
+    Scenario: Go straight to the previous game with a gamepad
+      Given I played two games for more than a minute each
+      When I hold Back and press up on the D-pad during play
+      Then it is as if I had chosen the first game in "Switch games…" whose file is there
+
+    @implemented @edge
+    Scenario: The shortcut leaves the choice to me
+      Given the open game has played for less than a minute
+      When I hold Back and press up on the D-pad during play
+      Then the game pauses on "Switch games…", which says that I can't continue it later
+
+    @implemented @edge
+    Scenario: The open game can't end
+      Given the open game's progress can't be written
+      When I choose another game in "Switch games…"
+      Then the open game stays open and the pause menu says why
+
+    @implemented @edge
+    Scenario: The open game's point can't be kept
+      Given the profile's "states" folder can't be written
+      And the open game has played for more than a minute
+      When I choose another game in "Switch games…"
+      Then the open game stays open and asks whether to end without keeping your place
+      And "Cancel" returns to the pause menu
+      And "End game anyway" opens the other game
+
   Rule: Continue where you left off
 
     @implemented
@@ -150,7 +187,24 @@ Feature: Save and load the exact point of a game
     @implemented
     Scenario: Points are kept for the last eight games
       Given I ended nine different games without cheat files
+      When I open another game
       Then the points of the last eight are kept
+
+    @implemented @edge
+    Scenario: The point can't be kept
+      Given the profile's "states" folder can't be written
+      When I choose "End game" after ten minutes of play
+      Then the game stays open and asks whether to end without keeping your place
+      And "Cancel" returns to the pause menu
+      And "End game anyway" ends it, and the earlier point is kept
+
+    @implemented @edge
+    Scenario: The point can't be kept as the window closes
+      Given the profile's "states" folder can't be written
+      When I close the window after ten minutes of play
+      Then the window stays and asks whether to close without keeping your place
+      And "Cancel" returns to the pause menu
+      And "Close anyway" closes Pinch64, and the earlier point is kept
 
   Rule: Quick keys don't act at the wrong time
 

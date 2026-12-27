@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::{SettingsFile, game_name};
+use crate::bindings::{SettingsFile, Unusable, game_name};
 use pinch64_host::WriteStateError;
 use std::{
     io::{self, Read},
@@ -22,13 +22,15 @@ const VERSION_3: &[u8] = b"P64DSP\x03";
 const VERSION_4: &[u8] = b"P64DSP\x04";
 /// One game's own settings: its digest, whether it uses them, and the
 /// settings as in the current version of the shared file.
-const GAME_HEADER: [u8; 7] = *b"P64DSG\x04";
+const GAME_HEADER: [u8; 7] = *b"P64DSG\x05";
 /// This version had no television lines.
 const GAME_VERSION_1: &[u8] = b"P64DSG\x01";
 /// This version had no softer flashing.
 const GAME_VERSION_2: &[u8] = b"P64DSG\x02";
 /// This version had no double resolution.
 const GAME_VERSION_3: &[u8] = b"P64DSG\x03";
+/// This version and the older ones kept no settings that weren't in use.
+const GAME_VERSION_4: &[u8] = b"P64DSG\x04";
 
 /// The choices for [`Settings::crop`], in the order of the editor.
 const CROPS: [u8; 5] = [0, 2, 4, 6, 8];
@@ -68,6 +70,14 @@ pub struct Settings {
     pub soften_flashing: bool,
     /// Draw the game at twice its own resolution, from its next start.
     pub double_resolution: bool,
+}
+
+/// The settings one game has for itself. It keeps them while it uses the
+/// shared ones.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GameSettings {
+    pub in_use: bool,
+    pub settings: Settings,
 }
 
 impl Settings {
@@ -153,9 +163,8 @@ impl Settings {
         })
     }
 
-    /// The settings of the game with this SHA-256, or None if it uses the
-    /// shared ones.
-    pub fn load_game(profile: &Path, digest: [u8; 32]) -> io::Result<Option<Self>> {
+    /// The settings of the game with this SHA-256, or None if it has none.
+    pub fn load_game(profile: &Path, digest: [u8; 32]) -> io::Result<Option<GameSettings>> {
         let name = game_name("display", digest);
         let file = game_file(&name);
         let Some(open) = file.open(profile)? else {
@@ -164,10 +173,15 @@ impl Settings {
         let mut bytes = Vec::new();
         open.take(47).read_to_end(&mut bytes)?;
         // Older versions are shorter. Their missing choices are Off.
-        if bytes.len() == 43 && bytes.starts_with(GAME_VERSION_1)
-            || bytes.len() == 44 && bytes.starts_with(GAME_VERSION_2)
-            || bytes.len() == 45 && bytes.starts_with(GAME_VERSION_3)
-        {
+        let older = [
+            (43, GAME_VERSION_1),
+            (44, GAME_VERSION_2),
+            (45, GAME_VERSION_3),
+            (46, GAME_VERSION_4),
+        ]
+        .into_iter()
+        .any(|(length, version)| bytes.len() == length && bytes.starts_with(version));
+        if older {
             bytes[..7].copy_from_slice(&GAME_HEADER);
             bytes.resize(46, 0);
         }
@@ -179,23 +193,50 @@ impl Settings {
         };
         let settings = Self::decode([size, sharp, crop, lines, soften, double])
             .ok_or_else(|| file.invalid())?;
-        Ok((own == 1).then_some(settings))
+        let in_use = own == 1;
+        Ok((in_use || !older).then_some(GameSettings { in_use, settings }))
     }
 
-    /// Give one game its own settings, or with None the shared ones again,
-    /// if its file still has the editor's prior choice.
+    /// Replace a game's record if it still matches the editor's prior one.
     pub fn save_game(
-        next: Option<Self>,
+        next: GameSettings,
         profile: &Path,
         digest: [u8; 32],
-        previous: Option<Self>,
+        previous: Option<GameSettings>,
     ) -> Result<(), WriteStateError> {
         let mut payload = digest.to_vec();
-        payload.push(u8::from(next.is_some()));
-        payload.extend(next.unwrap_or_default().encode());
+        payload.push(u8::from(next.in_use));
+        payload.extend(next.settings.encode());
         game_file(&game_name("display", digest)).save(profile, &payload, || {
             Ok(Self::load_game(profile, digest)? == previous)
         })
+    }
+
+    /// Delete a game's record if it is still this one, so that it has none.
+    pub fn delete_game(
+        profile: &Path,
+        digest: [u8; 32],
+        previous: GameSettings,
+    ) -> Result<(), WriteStateError> {
+        game_file(&game_name("display", digest)).delete(profile, || {
+            Ok(Self::load_game(profile, digest)? == Some(previous))
+        })
+    }
+
+    /// Why [`Self::load_game`] failed.
+    pub fn unusable_game(profile: &Path, digest: [u8; 32]) -> Unusable {
+        game_file(&game_name("display", digest)).unusable(profile)
+    }
+
+    /// Return a game to the shared settings if its own can't be used, for
+    /// this reason. Its file is kept under another name.
+    pub fn set_aside_game(
+        profile: &Path,
+        digest: [u8; 32],
+        reason: Unusable,
+    ) -> Result<(), WriteStateError> {
+        game_file(&game_name("display", digest))
+            .set_aside(profile, reason, || Self::load_game(profile, digest).is_ok())
     }
 
     pub fn next_size(mut self) -> Self {
@@ -342,39 +383,52 @@ mod tests {
 
         let digest = [0xaf; 32];
         let path = profile.join(format!("display-{}.bin", "af".repeat(32)));
+        let own = |settings| GameSettings {
+            in_use: true,
+            settings,
+        };
+        let double = soft.toggle_double_resolution();
         for (header, choices, expected) in [
-            (b"P64DSG\x03", &[1, 1, 6, 2, 1][..], soft),
+            (b"P64DSG\x04", &[1, 1, 6, 2, 1, 1][..], double),
+            (b"P64DSG\x03", &[1, 1, 6, 2, 1], soft),
             (b"P64DSG\x02", &[1, 1, 6, 2], strong),
             (b"P64DSG\x01", &[1, 1, 6], expected),
         ] {
-            for (own, loaded) in [(1, Some(expected)), (0, None)] {
-                let bytes = [header, &digest[..], &[own], choices].concat();
+            for (in_use, loaded) in [(1, Some(own(expected))), (0, None)] {
+                let bytes = [header, &digest[..], &[in_use], choices].concat();
                 fs::write(&path, &bytes).unwrap();
                 assert_eq!(Settings::load_game(profile, digest).unwrap(), loaded);
             }
         }
-        let next = expected.next_lines();
-        Settings::save_game(Some(next), profile, digest, None).unwrap();
+        let next = own(expected.next_lines());
+        Settings::save_game(next, profile, digest, None).unwrap();
         assert_eq!(Settings::load_game(profile, digest).unwrap(), Some(next));
     }
 
     #[test]
-    fn a_game_keeps_its_own_settings_until_it_shares_them_again() {
+    fn a_game_keeps_its_own_settings_while_it_uses_the_shared_ones() {
         let TestProfile(profile) = &TestProfile::new();
         let (game, other) = ([0xaf; 32], [0x03; 32]);
         let path = profile.join(format!("display-{}.bin", "af".repeat(32)));
         assert_eq!(Settings::load_game(profile, game).unwrap(), None);
         assert!(!path.exists());
-        let own = Settings {
-            size: Size::Stretch,
-            sharp: true,
-            crop: 6,
-            lines: Lines::Strong,
-            soften_flashing: true,
-            double_resolution: true,
+        let own = GameSettings {
+            in_use: true,
+            settings: Settings {
+                size: Size::Stretch,
+                sharp: true,
+                crop: 6,
+                lines: Lines::Strong,
+                soften_flashing: true,
+                double_resolution: true,
+            },
         };
-        Settings::save_game(Some(own), profile, game, None).unwrap();
-        let mut bytes = b"P64DSG\x04".to_vec();
+        let kept = GameSettings {
+            in_use: false,
+            ..own
+        };
+        Settings::save_game(own, profile, game, None).unwrap();
+        let mut bytes = b"P64DSG\x05".to_vec();
         bytes.extend([0xaf; 32]);
         bytes.extend([1, 2, 1, 6, 2, 1, 1]);
         assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -382,17 +436,24 @@ mod tests {
         assert_eq!(Settings::load_game(profile, other).unwrap(), None);
         assert_eq!(Settings::load(profile).unwrap(), Settings::default());
         // Another window changed it first.
-        assert!(Settings::save_game(None, profile, game, None).is_err());
+        assert!(Settings::save_game(kept, profile, game, None).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        Settings::save_game(None, profile, game, Some(own)).unwrap();
-        assert_eq!(Settings::load_game(profile, game).unwrap(), None);
+        Settings::save_game(kept, profile, game, Some(own)).unwrap();
+        assert_eq!(Settings::load_game(profile, game).unwrap(), Some(kept));
+        // Even the defaults are a choice of the game's own.
+        let defaults = GameSettings {
+            settings: Settings::default(),
+            ..kept
+        };
+        Settings::save_game(defaults, profile, game, Some(kept)).unwrap();
+        assert_eq!(Settings::load_game(profile, game).unwrap(), Some(defaults));
 
         // Another game's file, unknown values and other lengths are kept.
         for (at, value) in [
             (6, 1),
             (6, 2),
             (6, 3),
-            (6, 5),
+            (6, 6),
             (7, 0),
             (39, 2),
             (40, 3),
@@ -406,7 +467,7 @@ mod tests {
             bad[at] = value;
             fs::write(&path, &bad).unwrap();
             assert!(Settings::load_game(profile, game).is_err(), "byte {at}");
-            assert!(Settings::save_game(None, profile, game, None).is_err());
+            assert!(Settings::save_game(kept, profile, game, None).is_err());
             assert_eq!(fs::read(&path).unwrap(), bad);
         }
         for bad in [

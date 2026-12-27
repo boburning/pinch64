@@ -25,6 +25,13 @@ Feature: Play and navigate with a keyboard or gamepads
         | Enter      | Start            |
 
     @implemented
+    Scenario: Learn the first keys
+      Given "Recent games" is empty and no gamepad is connected
+      When a game shows its picture
+      Then a short notice names the keys for Start and A and how to open the menu
+      And no later game shows it
+
+    @implemented
     Scenario Outline: Use a hotkey
       When I press "<key>" during play
       Then the player performs "<action>"
@@ -62,6 +69,7 @@ Feature: Play and navigate with a keyboard or gamepads
         | left face button  | next state slot  |
         | top face button   | screenshot       |
         | right face button | GameShark button |
+        | D-pad up          | previous game    |
 
     @implemented
     Scenario: Back alone pauses
@@ -159,11 +167,59 @@ Feature: Play and navigate with a keyboard or gamepads
       And each Pak stays in its original port
 
     @implemented
+    Scenario: Move a gamepad before the first game
+      Given Home is open and my gamepad is on controller 2
+      When I select it in "Gamepads…" and move it to controller 1, or swap it with the one there
+      Then the next game starts with it on controller 1
+
+    @implemented
+    Scenario: Connect a controller whose buttons are unknown
+      Given I connected a controller that Pinch64 has no button layout for
+      When I open "Gamepads…"
+      Then it names the controller and says why it can't be used
+      And it suggests another position of the controller's mode switch
+
+    @implemented
+    Scenario: Set up a controller whose buttons are unknown
+      Given such a controller is connected and Home is open
+      When I choose to set it up in "Gamepads…"
+      Then Pinch64 asks for one N64 control after another
+      And I can skip a control that the controller doesn't have
+      And an input that another control already uses is refused with its name
+      And the controller works after the last control and whenever I connect it again
+
+    @implemented
+    Scenario: Leave the setup of a controller
+      Given I am setting up a controller
+      When I cancel or disconnect the controller
+      Then its buttons are as they were before
+
+    @implemented
+    Scenario: Change the controls before the first game
+      Given Home is open
+      When I change a connected gamepad's buttons in "Gamepads…" or a key in "Controls…"
+      Then the next game uses the change without opening the pause menu
+
+    @implemented
     Scenario: Swap two gamepads
       Given gamepads are connected on controllers 1 and 2 and the game is paused
       When I select gamepad 1 and choose to swap it with gamepad 2
       Then each plays the other's controller
       And button settings and Paks stay with their ports
+
+    @implemented
+    Scenario: Keep the order of two gamepads
+      Given I swapped two different gamepads
+      When Pinch64 starts again, or I connect both again on Home
+      Then they are in the order I gave them
+      And one of them connected alone plays controller 1
+      And if the first one is disconnected on Home, the other one plays controller 1 until it returns
+
+    @implemented @edge
+    Scenario: A game keeps its gamepads where they are
+      Given a gamepad that comes first is not connected
+      When I connect it during a game
+      Then the gamepads that were there keep their controllers
 
     @implemented
     Scenario: Change a gamepad's buttons

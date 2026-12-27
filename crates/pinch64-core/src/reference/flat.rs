@@ -26,6 +26,9 @@
 //!   whose register the next word names and a store before another load or
 //!   store take the clocks that the core charges for them. The crate's README
 //!   lists what is simpler;
+//! * line fills delay the RDP's work as the core's do, once for all fills
+//!   since the last time the devices caught up. A changed line that a fill
+//!   replaces delays nothing more;
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
@@ -54,6 +57,7 @@
 //! All guest state stays in [`Machine`], so a snapshot needs no engine state.
 
 use super::*;
+use crate::dp::contention;
 
 /// The timing parameters under test, one set of values for every title.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -180,6 +184,10 @@ impl crate::rsp::DpcPort for RefuseDpc {
 
     fn refuse_dma(&mut self, _: crate::dp::DmaSpan) -> bool {
         true
+    }
+
+    fn dma_started(&mut self, _: u32) {
+        unreachable!("every DMA is refused")
     }
 
     fn output_pending(&self) -> bool {
@@ -410,6 +418,10 @@ pub(crate) struct FlatMode {
     fetched: Vec<u32>,
     /// [`FlatBurst::data`], likewise.
     data: Vec<u32>,
+    /// What the engine's line fills will take from the RDP's work, in ticks.
+    /// Counted at the next [`Machine::sync_flat`], whose time is the same for
+    /// every host.
+    traffic: u32,
 }
 
 impl FlatMode {
@@ -451,6 +463,7 @@ impl FlatMode {
             hash.update(rest.to_be_bytes());
             hash.update(self.rsp_time.to_be_bytes());
             hash.update(self.cpu_carry.to_be_bytes());
+            hash.update(self.traffic.to_be_bytes());
             for line in self.fetched.iter().chain(&self.data) {
                 hash.update(line.to_be_bytes());
             }
@@ -713,6 +726,7 @@ impl Machine {
             cpu_carry: 0,
             fetched: vec![0; FETCH_LINES],
             data: vec![0; DATA_LINES],
+            traffic: 0,
         };
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
@@ -834,6 +848,12 @@ impl Machine {
     /// Bring the RSP and then the devices to the CPU's time. Returns false
     /// when the host must first draw what the RSP submitted.
     fn sync_flat(&mut self) -> Result<bool, ExecutionExit> {
+        let traffic = std::mem::take(&mut self.flat_mode.traffic);
+        if traffic != 0
+            && let Some(dp) = self.dp.as_mut()
+        {
+            dp.contend(self.cpu.time.ticks(), traffic);
+        }
         self.run_flat_rsp()?;
         if self.rdp_output_pending() {
             return Ok(false);
@@ -1380,6 +1400,12 @@ impl Machine {
         flat.stats.fills += fills;
         flat.stats.data_fills += data_fills;
         flat.stats.stalls += stalls;
+        let traffic = fills * u64::from(contention::INSTRUCTION_FILL)
+            + data_fills * u64::from(contention::DATA_FILL);
+        self.flat_mode.traffic = self
+            .flat_mode
+            .traffic
+            .saturating_add(u32::try_from(traffic).unwrap_or(u32::MAX));
         flat.engine = Some(engine);
         self.flat = Some(flat);
         if count != 0 {

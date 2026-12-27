@@ -86,7 +86,7 @@ fn service(address: u64, stride: u64, width: u64, height: u64, startup: u64) -> 
 
 #[cfg(test)]
 mod tests {
-    use crate::dp::{Dpc, GuestTime, OutputStage, RdpOutput, Submitter};
+    use crate::dp::{Dpc, GuestTime, OutputStage, RdpOutput, Source, Submitter};
 
     const COLOR: u64 = 0xff10_013f_001f_4580;
     const SCISSOR: u64 = 0xed00_0000_0050_03c0;
@@ -95,6 +95,10 @@ mod tests {
     const FULL: u64 = 0xe900_0000_0000_0000;
 
     fn submit(dp: &mut Dpc, tick: u64, list: &[u64]) {
+        submit_beside(None, dp, tick, list);
+    }
+
+    fn submit_beside(vi: Option<&crate::vi::Vi>, dp: &mut Dpc, tick: u64, list: &[u64]) {
         let fetch = |at: u32, _| Some(list[at as usize / 8].to_be_bytes());
         let time = GuestTime::from_ticks(tick);
         assert!(dp.write(
@@ -102,7 +106,10 @@ mod tests {
             list.len() as u32 * 8,
             time,
             fetch,
-            Submitter::Cpu.into(),
+            Source {
+                submitter: Submitter::Cpu,
+                vi
+            },
             None
         ));
         // This tests the interface only. Complete the publication handshake.
@@ -353,6 +360,30 @@ mod tests {
         let spread = elapsed(320, square);
         bracket(spread - elapsed(64, square), 584, 662);
         bracket(spread - elapsed(320, strip), 548, 626);
+    }
+
+    #[test]
+    fn fills_slow_down_only_while_the_vi_reads_a_picture() {
+        // Accu64 FEP1: eight 320x240 fills launched at line 96 of a picture
+        // from the same megabyte, VI control 13016. Visible scanout adds
+        // 45,300 Count to the 265,590 with the pixel type off.
+        let vi = crate::vi::Vi::showing(0x1_3016, 0x1c_ed80, 18, true);
+        let added = |line: u64, count| {
+            let time = |vi| {
+                let mut dp = start();
+                // Lines take 3,094 video clocks, 5,958 ticks.
+                submit_beside(vi, &mut dp, 5_958 * line, &fills(count, 240, false));
+                dp.next_due().unwrap()
+            };
+            time(Some(&vi)) - time(None)
+        };
+        let console = 2 * 45_300;
+        assert!(added(96, 8).abs_diff(console) * 100 < console * 12);
+        // One fill in the picture's last lines, and one after them.
+        assert_eq!(added(250, 1), added(96, 1));
+        assert_eq!(added(256, 1), 0);
+        // A list written in the blanking runs into the next picture.
+        assert!((added(96, 8) / 2..added(96, 8)).contains(&added(260, 8)));
     }
 
     #[test]

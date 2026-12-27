@@ -10,8 +10,8 @@ use std::rc::Rc;
 use x11rb::{
     connection::Connection,
     protocol::{Event, xproto::*},
-    rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
+    xcb_ffi::XCBConnection,
 };
 
 use super::{Offer, Target};
@@ -48,7 +48,7 @@ pub(super) fn listen(window: Window, target: Target) -> Listener {
 }
 
 struct Proxy {
-    conn: RustConnection,
+    conn: XCBConnection,
     atoms: Atoms,
     window: Window,
     proxy: Window,
@@ -56,7 +56,7 @@ struct Proxy {
 }
 
 async fn receive(window: Window, target: Target) -> Result<()> {
-    let (conn, _) = x11rb::connect(None)?;
+    let (conn, _) = crate::x11::connect()?;
     let atoms = Atoms::new(&conn)?.reply()?;
     let proxy = conn.generate_id()?;
     // An unmapped child lives at most as long as the player window. XDND
@@ -75,7 +75,7 @@ async fn receive(window: Window, target: Target) -> Result<()> {
         &CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
     )?
     .check()?;
-    let socket = async_io::Async::new(conn.stream().as_fd().try_clone_to_owned()?)?;
+    let socket = async_io::Async::new(conn.as_fd().try_clone_to_owned()?)?;
     conn.change_property32(
         PropMode::REPLACE,
         proxy,
@@ -127,7 +127,7 @@ struct Drag<'a> {
     source: Window,
     offer: Option<Offer>,
     copy: bool,
-    dropped: Option<(Timestamp, WindowWrapper<&'a RustConnection>)>,
+    dropped: Option<(Timestamp, WindowWrapper<&'a XCBConnection>)>,
 }
 
 // The source is owed a single Finished from Drop until selection completes.
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     #[ignore = "run under xvfb-run -a"]
     fn replacing_a_submitted_drop_finishes_only_its_source() -> Result<()> {
-        let (conn, screen) = x11rb::connect(None)?;
+        let (conn, screen) = crate::x11::connect()?;
         let window = conn.setup().roots[screen].root;
         let atoms = Atoms::new(&conn)?.reply()?;
         let site = Rc::new(Proxy {

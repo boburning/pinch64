@@ -11,18 +11,23 @@ pub mod game_ports;
 pub mod gamepad;
 pub mod input;
 pub mod keyboard;
+pub mod launch;
+pub mod layouts;
 pub mod library;
 pub mod pad_bindings;
+pub mod pad_order;
 mod portable;
 pub mod recent;
 pub mod setup;
 mod sound;
 pub mod speed;
 pub mod stick_settings;
+pub mod text_size;
 pub mod toggles;
 pub mod volume;
 pub mod window;
 
+pub use bindings::Unusable;
 pub use portable::{PORTABLE_PROFILE, adopt, settle};
 pub use sound::{AudioPressure, HostAudio, QueuePlan, Sound};
 

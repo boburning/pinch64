@@ -11,7 +11,7 @@ host or performance support.
 
 The [December 23 status](IMPLEMENTATION_PLAN.md#december-23-status) sets the
 current work under [D33](DECISIONS.md#d33-delivery-boundaries). E21 and the parallel
-base runtime gate are headless research only. E20's December 20–22 checkpoints
+base runtime gate are headless research only, apart from the [December 26 amendment](DECISIONS.md#december-26-committed-direction). E20's December 20–22 checkpoints
 closed as superseded, not as passed. Its comparisons below retain their original scope.
 
 ## Feasibility and intended outcome
@@ -927,7 +927,7 @@ review incorporated licenses and distribution requirements before publishing any
 package. No automatic distribution is authorized here. A per-game factory is
 authorized only as the headless research test of
 [D33](DECISIONS.md#d33-delivery-boundaries), which publishes no code map, patch
-or route derived from a commercial ROM.
+or route derived from a commercial ROM. The [December 26 amendment](DECISIONS.md#december-26-committed-direction) does not change that.
 
 ## Validation corpus
 

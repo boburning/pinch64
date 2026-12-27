@@ -49,10 +49,13 @@ mod voice;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
 use core::mem::MaybeUninit;
+use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use pinch64_core::{AudioBatch, CartridgeClock, CartridgeImage, VideoError, VideoFrame};
+use pinch64_core::{
+    AudioBatch, CartridgeClock, CartridgeImage, SnapshotBuild, VideoError, VideoFrame,
+};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -917,7 +920,8 @@ fn auto_card_warning(
 // With an unfinished note, the same card bytes can occur at cold startup
 // and in the middle of a save. Only a checked mount can rule out startup
 // with an already damaged card. Keep this distinction local to libretro.
-// As with the enclosing state, trust captures from this build's encoder.
+// As with the enclosing state, trust captures from Pinch64's encoders. Other
+// builds read and write this marker, so change its version with its meaning.
 const AUTO_WRITE: &[u8] = b"pinch64/libretro/auto-pak-write/v1\0";
 
 fn auto_write_prefix(
@@ -1250,7 +1254,8 @@ impl Cartridge {
 
     /// Prepare the current media and renderer for a pre-run restore.
     /// On refusal the frontend may still finish loading its save files.
-    fn load_state(&mut self, input: &[u8]) -> Result<(), StateRefusal> {
+    /// A state from another build with the same layout needs `any_build`.
+    fn load_state(&mut self, input: &[u8], any_build: bool) -> Result<SnapshotBuild, StateRefusal> {
         if !self.started {
             self.adopt_memory(None);
         }
@@ -1259,8 +1264,14 @@ impl Cartridge {
             return Err(StateRefusal::other("the renderer is not ready"));
         }
         let marked = input.strip_prefix(AUTO_WRITE);
-        let state = host::CartridgeSnapshot::from_bytes(marked.unwrap_or(input), &self.session)
-            .map_err(StateRefusal::other)?;
+        let input = marked.unwrap_or(input);
+        let (state, build) = if any_build {
+            host::CartridgeSnapshot::from_any_build(input, &self.session)
+        } else {
+            host::CartridgeSnapshot::from_bytes(input, &self.session)
+                .map(|state| (state, SnapshotBuild::This))
+        }
+        .map_err(StateRefusal::other)?;
         // A state binds the cheats it was saved with, so a rewind cannot
         // cross a change of cheats either.
         if let Err(refusal) = state.check_cheats(&self.session) {
@@ -1342,7 +1353,7 @@ impl Cartridge {
         // A later restore with empty slots leaves removed cards alone.
         self.removed_after_restore.get_or_insert_default();
         self.refresh_system_memory();
-        Ok(())
+        Ok(build)
     }
 
     /// The field's guest PCM at the fixed [`CARTRIDGE_SAMPLE_RATE`]. Games
@@ -2024,11 +2035,16 @@ const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
 /// The frontend still owns device resampling and rate control.
 const CARTRIDGE_SAMPLE_RATE: (u32, u16) = (host::OUTPUT_RATE, 1);
 const LIBRARY_NAME: &CStr = c"Pinch64";
-const LIBRARY_VERSION: &CStr =
-    match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
-        Ok(version) => version,
-        Err(_) => panic!("the package version contains a NUL"),
-    };
+/// The package version, and the start of the commit that the package tool
+/// (`tools/package/libretro.py`) built. Previews share one package version.
+static LIBRARY_VERSION: LazyLock<CString> = LazyLock::new(|| {
+    let mut version = env!("CARGO_PKG_VERSION").to_owned();
+    if let Some(commit) = option_env!("PINCH64_COMMIT") {
+        version.push(' ');
+        version.extend(commit.chars().take(12));
+    }
+    CString::new(version).expect("neither part contains a NUL")
+});
 const EXTENSIONS: &CStr = c"z64|n64|v64|bin|ndd|d64|m3u";
 
 // The exported signatures must match the declarations generated from the pinned
@@ -3430,18 +3446,22 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
     false
 }
 
-/// Only ordinary loads affect the player's pending on-screen warning.
-fn ordinary_state_load(query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) -> bool {
-    let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
+/// The notice after loading a state from another build. A small RetroArch
+/// window can show only the first line.
+const OTHER_VERSION: &CStr = c"State from another version\nIf the game goes wrong, reset it.";
+
+/// What the frontend says it loads a state for. Older frontends may decline.
+fn state_context(query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) -> Option<c_uint> {
+    let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_UNKNOWN;
     // SAFETY: no locks held. The frontend can write one context
-    // for this call. Older frontends may decline the query.
+    // for this call.
     let known = unsafe {
         query(
             sys::RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT,
             (&raw mut context).cast(),
         )
     };
-    !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
+    known.then_some(context)
 }
 
 #[unsafe(no_mangle)]
@@ -3451,38 +3471,48 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     }
     // SAFETY: the frontend passes a readable buffer of `size` bytes (module contract).
     let input = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) };
+    const NORMAL: c_uint = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
+    let environment = environment();
+    let context = environment.and_then(state_context);
+    // Only ordinary loads affect the player's pending on-screen warning.
+    let ordinary = context.is_none_or(|context| context == NORMAL);
+    // Netplay and run-ahead need the same machine on both sides, so a load
+    // that could be theirs needs this exact build.
+    let any_build = context == Some(NORMAL);
     let result = {
         let mut state = frontend();
         let result = match state.content.as_mut() {
             Some(Content::Program(session)) => session
                 .restore_state(input)
-                .map(|()| [None; PORTS])
+                .map(|()| ([None; PORTS], SnapshotBuild::This))
                 .map_err(StateRefusal::other),
             Some(Content::Cartridge(cartridge)) => {
-                let result = cartridge.load_state(input);
+                let result = cartridge.load_state(input, any_build);
                 if result.is_ok()
                     && let Some(log) = cartridge.debug_log.as_mut()
                 {
                     log.end_lines();
                 }
-                result.map(|()| cartridge.rumble_change(false))
+                result.map(|build| (cartridge.rumble_change(false), build))
             }
             None => return false,
         };
-        if result.is_ok() {
+        if let Ok((_, build)) = &result {
             state.invalidate_frames();
             state.reported_halt = false;
             state.refusal_streak = None;
+            if ordinary {
+                state.state_notice = (*build == SnapshotBuild::Other).then_some(OTHER_VERSION);
+            }
         } else {
             state.refused_since_run = true;
         }
-        result.map(|changes| (changes, state.state_notice.is_some()))
+        result
     };
     match result {
-        Ok((changes, notice_pending)) => {
-            // Without an environment the retry has no reported context.
-            if notice_pending && environment().is_none_or(ordinary_state_load) {
-                frontend().state_notice = None;
+        Ok((changes, build)) => {
+            if build == SnapshotBuild::Other {
+                info_text("Pinch64: another version of Pinch64 saved the loaded state\n");
             }
             // Copied out: no lock is held while the frontend runs it.
             let rumble = callbacks().rumble;
@@ -3490,7 +3520,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
             true
         }
         Err(error) => {
-            if environment().is_some_and(ordinary_state_load) {
+            if environment.is_some() && ordinary {
                 // A frontend's rewind loads a state before every run
                 // while it is held, as an ordinary load. Report a
                 // refusal it repeats once, not every frame.

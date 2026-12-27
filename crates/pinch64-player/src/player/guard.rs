@@ -166,7 +166,7 @@ impl Guard {
             kept: VecDeque::new(),
             ports: VecDeque::new(),
             ordinary: true,
-            tasks: pinch64_hybrid::graphics_tasks(),
+            tasks: pinch64_flat::graphics_tasks(),
             drew: 0,
             ran: false,
             began: Instant::now(),
@@ -296,7 +296,7 @@ impl Active {
             guard.way = None;
             guard.looked = (0, 0);
             guard.suspect = None;
-            guard.tasks = pinch64_hybrid::graphics_tasks();
+            guard.tasks = pinch64_flat::graphics_tasks();
             guard.drew = guard.field;
             guard.ran = false;
             guard.busy = Duration::ZERO;
@@ -347,7 +347,7 @@ impl Active {
         let Some(guard) = &mut self.guard else {
             return outcome;
         };
-        let tasks = pinch64_hybrid::graphics_tasks();
+        let tasks = pinch64_flat::graphics_tasks();
         if tasks != guard.tasks {
             guard.tasks = tasks;
             guard.drew = guard.field;
@@ -489,7 +489,7 @@ impl Active {
             .truncate(guard.ports.len().saturating_sub(undone));
         guard.kept.retain(|other| other.field < kept.field);
         guard.field = kept.field;
-        guard.tasks = pinch64_hybrid::graphics_tasks();
+        guard.tasks = pinch64_flat::graphics_tasks();
         guard.drew = kept.field;
         guard.ran = false;
         guard.busy = Duration::ZERO;
@@ -509,7 +509,7 @@ fn check(
     found: &Sender<Answer>,
     stop: &AtomicBool,
 ) {
-    pinch64_hybrid::stay_behind();
+    pinch64_flat::stay_behind();
     // The guest sees most of what the renderer draws only when it reads it.
     flat::HIDE_DRAWS.set(true);
     if !twin.draw_nothing() {
@@ -542,12 +542,11 @@ fn check(
                     }
                     let mut drawn = 0;
                     for (field, &ports) in (kept.field..).zip(ports) {
-                        let before = pinch64_hybrid::graphics_tasks();
+                        let before = pinch64_flat::graphics_tasks();
                         if !run(&mut twin, ports, stop) {
                             return false;
                         }
-                        if field >= drew + fields - ends
-                            && pinch64_hybrid::graphics_tasks() != before
+                        if field >= drew + fields - ends && pinch64_flat::graphics_tasks() != before
                         {
                             drawn += 1;
                             if drawn == enough {

@@ -57,6 +57,7 @@ and report actual [host and backend coverage](docs/TESTING.md#current-host-verif
 
 ## Review and delivery
 
+Use the shared [PR title and commit message convention](docs/DEVELOPMENT.md#pr-titles-and-commit-messages).
 Apply accepted target-branch policy even when editing it. Substantive changes
 require [independent, non-writing review](docs/DEVELOPMENT.md#independent-review).
 Consequential emulator and policy changes default to high effort. The delivery

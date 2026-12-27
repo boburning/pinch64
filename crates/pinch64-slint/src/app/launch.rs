@@ -22,7 +22,7 @@ pub(super) enum Launch {
     Play,
     Patched,
     Cheats,
-    // The game for the cheats chosen in Game setup.
+    // The game for the cheats chosen from their list.
     CheatGame,
     Paused,
     Buffered,
@@ -41,6 +41,8 @@ pub(super) enum Launch {
 /// What asked for a file.
 pub(super) enum Pick {
     Play,
+    /// The rest for a dropped patch or cheat file.
+    Dropped(PathBuf),
     Setup(SetupAction, SharedString),
     /// The room panel, which holds the room to open.
     Room(Launch),
@@ -106,6 +108,10 @@ pub(super) enum GameOpen {
     Drop,
     /// Chosen from the recent games or the games folder.
     Listed,
+    /// Continue on a recent game, with the digest it was played with.
+    LeftOff([u8; 32]),
+    /// Start over on a recent game.
+    Beginning,
     Picker(Launch),
 }
 
@@ -113,8 +119,26 @@ impl GameOpen {
     fn plan(self, awaiting_window: bool) -> (Launch, bool) {
         match self {
             Self::CommandLine => (Launch::Play, awaiting_window),
-            Self::Drop | Self::Listed => (Launch::Play, false),
+            Self::Drop | Self::Listed | Self::LeftOff(_) | Self::Beginning => (Launch::Play, false),
             Self::Picker(mode) => (mode, false),
+        }
+    }
+
+    /// Whether this is a file the player just named, not a game that Pinch64
+    /// lists.
+    fn just_named(&self) -> bool {
+        match self {
+            Self::CommandLine | Self::Drop | Self::Picker(_) => true,
+            Self::Listed | Self::LeftOff(_) | Self::Beginning => false,
+        }
+    }
+
+    /// Whether the game starts where the player chose for games that open.
+    fn as_chosen(&self) -> bool {
+        match self {
+            Self::CommandLine | Self::Drop | Self::Listed => true,
+            Self::LeftOff(_) | Self::Beginning => false,
+            Self::Picker(mode) => mode.ordinary(),
         }
     }
 }
@@ -180,10 +204,73 @@ impl Files<'_> {
 
 const GAMES: [&str; 5] = ["z64", "n64", "v64", "zip", "7z"];
 const PATCHES: [&str; 2] = ["bps", "BPS"];
+const CHEATS: [&str; 4] = ["txt", "TXT", "cht", "CHT"];
+/// Patches that Pinch64 can't use, so that it can say so.
+const OTHER_PATCHES: [&str; 7] = ["ips", "ups", "xdelta", "vcdiff", "ppf", "aps", "rup"];
+/// Saves and memory cards, which Game setup imports.
+const SAVES: [&str; 6] = ["sav", "eep", "sra", "fla", "srm", "mpk"];
+
+fn is_any(path: &Path, kinds: &[&str]) -> bool {
+    path.extension().is_some_and(|extension| {
+        kinds
+            .iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind))
+    })
+}
+
+/// A folder. This waits for the drive, so ask only about a path the player
+/// just named. A name that games have isn't looked up at all.
+pub(super) fn is_folder(path: &Path) -> bool {
+    !is_any(path, &GAMES) && path.is_dir()
+}
 
 fn is_patch(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("bps"))
+}
+
+fn is_cheat_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        CHEATS
+            .iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind))
+    })
+}
+
+/// A file that starts together with a game, which Home asks for next.
+pub(super) fn needs_game(path: &Path) -> bool {
+    is_patch(path) || is_cheat_file(path)
+}
+
+/// The message for a file that can't start on its own, although it isn't a
+/// broken game: a patch or cheat file that still needs its game, a patch of
+/// another kind, a save or a folder.
+fn not_a_game(ui: &AppWindow, path: &Path) -> Option<SharedString> {
+    let text = ui.global::<PlayerMessages>();
+    if is_folder(path) {
+        return Some(text.get_folder_alone());
+    }
+    if is_patch(path) {
+        return Some(text.get_patch_alone());
+    }
+    if is_cheat_file(path) {
+        return Some(text.get_cheats_alone());
+    }
+    if is_any(path, &OTHER_PATCHES) {
+        return Some(text.get_patch_kind());
+    }
+    is_any(path, &SAVES).then(|| text.get_save_alone())
+}
+
+/// Ask for the game that a patch is for.
+async fn choose_patch_game(files: &Files<'_>) -> Option<PathBuf> {
+    if files.desktop.upgrade()?.borrow().closing {
+        return None;
+    }
+    let text = files.ui.global::<PlayerMessages>();
+    files
+        .pick(text.get_patch_game_title(), text.get_game_filter(), &GAMES)
+        .await
 }
 
 /// Ask for a game, or for a patch and then the game it is for.
@@ -199,27 +286,70 @@ async fn choose_patchable(
     if !is_patch(&chosen) {
         return Some((chosen, None));
     }
-    if files.desktop.upgrade()?.borrow().closing {
-        return None;
-    }
-    let game = files
-        .pick(text.get_patch_game_title(), text.get_game_filter(), &GAMES)
-        .await?;
+    let game = choose_patch_game(files).await?;
     Some((game, Some(chosen)))
 }
 
-async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
+/// Ask for the game that these cheats are for.
+async fn choose_cheat_game(
+    files: &Files<'_>,
+    file: PathBuf,
+    on: Option<Vec<String>>,
+) -> Option<Selection> {
+    let title = files.ui.global::<PlayerMessages>().get_cheats_game_title();
+    let (game, patch) = choose_patchable(files, title).await?;
+    let add_on = AddOn::Cheats { file, on, patch };
+    Some(Selection::With { game, add_on })
+}
+
+/// Go on from a cheat file: to its named cheats, or else to the game.
+async fn choose_cheats(files: &Files<'_>, file: PathBuf, room: bool) -> Option<Selection> {
+    // On Auto the game decides, so its start checks the codes again.
+    // A room is always on Auto.
+    let expansion_pak = {
+        let desktop = files.desktop.upgrade()?;
+        let desktop = desktop.borrow();
+        if desktop.closing {
+            return None;
+        }
+        room || desktop.view.requested_expansion != Some(false)
+    };
+    match pinch64_player::cheat_file(&file, expansion_pak) {
+        Err(problem) => Some(Selection::Unusable(problem)),
+        Ok(cheats) if !cheats.cheats().is_empty() => Some(Selection::Cheats(file, cheats)),
+        Ok(_) if room => Some(Selection::AllCheats(file)),
+        Ok(_) => choose_cheat_game(files, file, None).await,
+    }
+}
+
+/// Go on from what was dropped on Home or chosen in Open game.
+async fn choose_to_play(files: &Files<'_>, dropped: Option<PathBuf>) -> Option<Selection> {
+    let chosen = match dropped {
+        Some(file) => file,
+        None => {
+            let text = files.ui.global::<PlayerMessages>();
+            let all = [&GAMES[..], &PATCHES[..], &CHEATS[..]].concat();
+            files
+                .pick(text.get_open_title(), text.get_open_filter(), &all)
+                .await?
+        }
+    };
+    if is_cheat_file(&chosen) {
+        return choose_cheats(files, chosen, false).await;
+    }
+    if !is_patch(&chosen) {
+        return Some(Selection::Game(chosen));
+    }
+    let game = choose_patch_game(files).await?;
+    let add_on = AddOn::Patch(chosen);
+    Some(Selection::With { game, add_on })
+}
+
+async fn choose(files: &Files<'_>, mode: Launch, dropped: Option<PathBuf>) -> Option<Selection> {
     let &Files { ui, desktop, .. } = files;
     let text = ui.global::<PlayerMessages>();
-    let with_cheats = async |file, on| {
-        let title = text.get_cheats_game_title();
-        let (game, patch) = choose_patchable(files, title).await?;
-        let add_on = AddOn::Cheats { file, on, patch };
-        Some(Selection::With { game, add_on })
-    };
-    let mut add_on = None;
     let title = match mode {
-        Launch::Play => text.get_open_title(),
+        Launch::Play => return choose_to_play(files, dropped).await,
         Launch::Paused => text.get_paused_title(),
         Launch::Buffered => text.get_buffered_title(),
         Launch::HostRoom | Launch::JoinRoom => {
@@ -265,44 +395,19 @@ async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
             let patch = files
                 .pick(text.get_patch_title(), text.get_patch_filter(), &PATCHES)
                 .await?;
-            if desktop.upgrade()?.borrow().closing {
-                return None;
-            }
-            add_on = Some(AddOn::Patch(patch));
-            text.get_patch_game_title()
+            let game = choose_patch_game(files).await?;
+            let add_on = AddOn::Patch(patch);
+            return Some(Selection::With { game, add_on });
         }
         Launch::Cheats | Launch::RoomCheats => {
-            let cheats = files
-                .pick(
-                    text.get_cheats_title(),
-                    text.get_cheats_filter(),
-                    &["txt", "TXT", "cht", "CHT"],
-                )
+            let file = files
+                .pick(text.get_cheats_title(), text.get_cheats_filter(), &CHEATS)
                 .await?;
-            let file = cheats;
-            // On Auto the game decides, so its start checks the codes again.
-            // A room is always on Auto.
-            let expansion_pak = {
-                let desktop = desktop.upgrade()?;
-                let desktop = desktop.borrow();
-                if desktop.closing {
-                    return None;
-                }
-                mode == Launch::RoomCheats || desktop.view.requested_expansion != Some(false)
-            };
-            match pinch64_player::cheat_file(&file, expansion_pak) {
-                Err(problem) => return Some(Selection::Unusable(problem)),
-                Ok(cheats) if !cheats.cheats().is_empty() => {
-                    return Some(Selection::Cheats(file, cheats));
-                }
-                Ok(_) if mode == Launch::RoomCheats => return Some(Selection::AllCheats(file)),
-                Ok(_) => {}
-            }
-            return with_cheats(file, None).await;
+            return choose_cheats(files, file, mode == Launch::RoomCheats).await;
         }
         Launch::CheatGame => {
             let (file, on) = desktop.upgrade()?.borrow().setup.chosen_cheats()?;
-            return with_cheats(file, Some(on)).await;
+            return choose_cheat_game(files, file, Some(on)).await;
         }
         Launch::Import => {
             let save = files
@@ -324,10 +429,7 @@ async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
         }
     };
     let game = files.pick(title, text.get_game_filter(), &GAMES).await?;
-    Some(match add_on {
-        Some(add_on) => Selection::With { game, add_on },
-        None => Selection::Game(game),
-    })
+    Some(Selection::Game(game))
 }
 
 pub(super) fn file_name(path: &Path) -> String {
@@ -369,7 +471,10 @@ impl Desktop {
             patched: None,
             add_on,
         };
-        if !matches!(source, GameOpen::Listed) {
+        if !matches!(
+            source,
+            GameOpen::Listed | GameOpen::LeftOff(_) | GameOpen::Beginning
+        ) {
             game = game.settled(&self.profile);
         }
         if matches!(source, GameOpen::CommandLine) {
@@ -389,15 +494,31 @@ impl Desktop {
         if !self.idle() {
             return false;
         }
+        if add_on.is_none()
+            && source.just_named()
+            && let Some(message) = not_a_game(ui, &path)
+        {
+            self.message = message;
+            self.observe(ui, false);
+            return false;
+        }
         let game = self.asked(path, add_on, &source);
         let Played { path, add_on, .. } = game.clone();
         let name = game_name(ui, &file_name(&path), add_on.as_ref());
         self.message = SharedString::default();
         let command_line = matches!(source, GameOpen::CommandLine);
+        let played = match source {
+            GameOpen::LeftOff(played) => Some(played),
+            _ => None,
+        };
+        let chosen = source.as_chosen();
         let (launch, wait) = source.plan(self.awaiting_window);
-        let accepted = if wait {
+        let accepted = if chosen {
             self.player
-                .open_during_startup(path, add_on, self.profile.clone())
+                .open_as_chosen(path, add_on, self.profile.clone(), wait)
+        } else if let Some(played) = played {
+            self.player
+                .open_left_off(path, add_on, self.profile.clone(), played)
         } else if let Some(add_on) = add_on {
             self.player.open_with(path, add_on, self.profile.clone())
         } else {
@@ -412,6 +533,7 @@ impl Desktop {
             // Only an ordinary start is a game to come back to.
             self.recents.opening(launch.ordinary().then_some(game));
             self.recovery = None;
+            self.going_on = chosen || played.is_some();
             self.setup.launched(launch);
             ui.set_game_name(name);
             self.ensure_timer(ui);
@@ -432,6 +554,7 @@ impl Desktop {
         if desktop.closing || desktop.picking {
             return;
         }
+        let mut dropped = None;
         let mode = match asked {
             Pick::Setup(SetupAction::CheatGame, key) if desktop.setup.for_room() => {
                 desktop.use_room_cheats(ui, &key);
@@ -445,7 +568,11 @@ impl Desktop {
                 mode
             }
             Pick::Play if desktop.idle() => Launch::Play,
-            Pick::Play => return,
+            Pick::Dropped(path) if desktop.idle() => {
+                dropped = Some(path);
+                Launch::Play
+            }
+            Pick::Play | Pick::Dropped(_) => return,
             Pick::Room(mode) => mode,
         };
         desktop.picking = true;
@@ -471,7 +598,7 @@ impl Desktop {
                 desktop: &weak,
                 gamepad,
             };
-            let file = choose(&files, mode).await;
+            let file = choose(&files, mode, dropped).await;
             if let Some(state) = weak.upgrade() {
                 state.borrow_mut().finish_pick(&parent, mode, Ok(file));
             }
@@ -513,10 +640,17 @@ impl Desktop {
                 Ok(Some(Selection::Cheats(file, cheats))) => {
                     let file = pinch64_player::settle(&self.profile, &file);
                     let on = self.recents.cheats_on(&file);
-                    self.setup.choose_cheats(&self.view, file, &cheats, on);
+                    if mode == Launch::Play {
+                        self.setup.choose_home_cheats(&self.view, file, &cheats, on);
+                    } else {
+                        self.setup.choose_cheats(&self.view, file, &cheats, on);
+                    }
                 }
                 Ok(Some(Selection::Unusable(problem))) => {
-                    self.setup.return_home();
+                    // Only what Game setup asked for goes back to it.
+                    if mode != Launch::Play {
+                        self.setup.return_home();
+                    }
                     self.message = super::problem_message(ui, problem);
                 }
                 Ok(Some(Selection::Import {
@@ -551,6 +685,195 @@ fn only_a_bps_file_names_the_patched_game() {
     }
 }
 
+#[cfg(slint_inspection)]
+#[test]
+fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
+    use super::drop_site::drop_file;
+    use crate::{FolderAction, FolderStatus};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let (games, profile) = (root.path().join("games"), root.path().join("profile"));
+    std::fs::create_dir(&games).unwrap();
+    std::fs::create_dir(&profile).unwrap();
+    // Where the list starts.
+    pinch64_player::save_folder(&profile, &games, None).unwrap();
+    // Neither is a real one, so each start fails and says at what.
+    for name in ["game.z64", "hack.bps"] {
+        std::fs::write(games.join(name), "not one").unwrap();
+    }
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile,
+        brand: None,
+        game: None,
+        portable: false,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    ui.show().unwrap();
+    let text = ui.global::<PlayerMessages>();
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            ui.invoke_observe(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    // The list for gamepads, where the backend has no native chooser.
+    let choose = |row: i32| {
+        until("the folder is read", &|| {
+            ui.get_folders().status == FolderStatus::Ready
+        });
+        ui.invoke_folder_action(FolderAction::Enter, row, ui.get_folders().key);
+    };
+    ui.set_by_gamepad(true);
+    assert!(drop_file(&app, &ui, games.join("hack.bps")));
+    assert_eq!(ui.get_folders().title, text.get_patch_game_title());
+    // Cancel starts nothing.
+    ui.invoke_folder_action(FolderAction::Back, 0, ui.get_folders().key);
+    assert!(app.borrow().idle() && ui.get_screen().status.is_empty());
+
+    assert!(drop_file(&app, &ui, games.join("hack.bps")));
+    choose(0);
+    assert_eq!(ui.get_game_name(), "game.z64 with hack.bps");
+    until("the start fails", &|| {
+        app.borrow().idle() && !ui.get_screen().status.is_empty()
+    });
+
+    // Codes without names go straight on to the game, and named ones to
+    // their list first, from which Back leads Home again.
+    let cheats = root.path().join("lives.cht");
+    std::fs::write(&cheats, "80001000 0063\n").unwrap();
+    assert!(drop_file(&app, &ui, cheats.clone()));
+    assert_eq!(ui.get_folders().title, text.get_cheats_game_title());
+    choose(0);
+    assert_eq!(ui.get_game_name(), "game.z64 with lives.cht");
+    until("the start fails", &|| {
+        app.borrow().idle() && !ui.get_screen().status.is_empty()
+    });
+    std::fs::write(&cheats, "[Lives]\n80001000 0063\n").unwrap();
+    assert!(drop_file(&app, &ui, cheats.clone()));
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Cheats);
+    ui.invoke_setup_action(
+        SetupAction::Back,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Closed);
+    assert!(app.borrow().idle() && !ui.get_setup().return_focus);
+    let list = pinch64_player::cheat_file(&cheats, true).unwrap();
+    // A file without any code stays on Home and says why.
+    std::fs::write(&cheats, "read me\n").unwrap();
+    assert!(drop_file(&app, &ui, cheats.clone()));
+    assert_eq!(ui.get_screen().status, text.invoke_cheat_line(1));
+    assert!(app.borrow().idle() && !ui.get_setup().return_focus);
+    // The same file from Game setup leads back there.
+    {
+        let desktop = &mut *app.borrow_mut();
+        let view = &desktop.view;
+        desktop.setup.choose_cheats(view, cheats, &list, None);
+    }
+    ui.invoke_observe(false);
+    ui.invoke_setup_action(
+        SetupAction::Back,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Overview);
+    ui.invoke_setup_action(
+        SetupAction::Back,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+
+    // Without its game a file says what to do. Other patches can't be used.
+    let mut desktop = app.borrow_mut();
+    for (name, expected) in [
+        ("hack.BPS", text.get_patch_alone()),
+        ("lives.TXT", text.get_cheats_alone()),
+        ("hack.ips", text.get_patch_kind()),
+        ("hack.XDELTA", text.get_patch_kind()),
+        ("game.srm", text.get_save_alone()),
+        ("game.EEP", text.get_save_alone()),
+        ("", text.get_folder_alone()),
+    ] {
+        assert!(!desktop.open(&ui, games.join(name), None, GameOpen::CommandLine));
+        assert_eq!(ui.get_screen().status, expected, "{name}");
+        assert!(desktop.idle());
+    }
+    // A game that is listed has played, whatever its name. The worker looks
+    // for it, because its drive may be gone.
+    assert!(desktop.open(&ui, games.join("game.srm"), None, GameOpen::Listed));
+    drop(desktop);
+    until("the start fails", &|| app.borrow().idle());
+    ui.hide().unwrap();
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn a_dropped_folder_becomes_the_games_folder_only_if_there_is_none() {
+    use super::drop_site::drop_file;
+    use super::setup::folder::tests::connect;
+    use crate::LibraryAction;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    // A folder's name can look like a save, and a game's like a folder.
+    let (games, other) = (root.path().join("games.sav"), root.path().join("other"));
+    for folder in [&games, &other] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("game.z64"), "not one").unwrap();
+    }
+    let (ui, app) = connect(&profile, false, None);
+    let text = ui.global::<PlayerMessages>();
+    let shown = || {
+        let app = app.borrow();
+        (
+            app.library.showing(),
+            app.library.folder().map(Path::to_owned),
+        )
+    };
+    let back = || {
+        ui.invoke_library_action(LibraryAction::Back, -1, SharedString::default());
+        assert!(app.borrow().idle());
+    };
+    assert_eq!(shown(), (false, None));
+    assert!(drop_file(&app, &ui, games.clone()));
+    let ours = pinch64_player::settle(&profile, &games);
+    assert_eq!(shown(), (true, Some(ours.clone())));
+    // Not while its list is open.
+    assert!(!drop_file(&app, &ui, other.clone()));
+    back();
+    assert!(!drop_file(&app, &ui, other));
+    assert_eq!(ui.get_screen().status, text.get_other_folder());
+    assert_eq!(shown(), (false, Some(ours.clone())));
+    // The same one only opens its list.
+    assert!(drop_file(&app, &ui, games.clone()));
+    assert_eq!(ui.get_screen().status, "");
+    assert_eq!(shown(), (true, Some(ours)));
+    back();
+    // A game is asked for as before, and a save is no game.
+    assert!(drop_file(&app, &ui, games.join("game.z64")));
+    let begun = std::time::Instant::now();
+    while !app.borrow().idle() || ui.get_screen().status.is_empty() {
+        assert!(begun.elapsed().as_secs() < 60);
+        app.borrow_mut().observe(&ui, false);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!drop_file(&app, &ui, root.path().join("game.fla")));
+    assert_eq!(ui.get_screen().status, text.get_save_alone());
+    app.borrow_mut().closing = true;
+    Desktop::finish(app).unwrap();
+}
+
 #[test]
 fn a_retry_before_the_first_redraw_does_not_inherit_the_startup_wait() {
     assert!(matches!(
@@ -566,6 +889,217 @@ fn a_retry_before_the_first_redraw_does_not_inherit_the_startup_wait() {
         GameOpen::CommandLine.plan(false),
         (Launch::Play, false)
     ));
+}
+
+#[test]
+fn only_an_ordinary_launch_may_go_on_where_the_game_ended() {
+    for source in [GameOpen::CommandLine, GameOpen::Drop, GameOpen::Listed] {
+        assert!(source.as_chosen());
+    }
+    for source in [GameOpen::LeftOff([0; 32]), GameOpen::Beginning] {
+        assert!(!source.as_chosen());
+    }
+    for (mode, may) in [
+        (Launch::Play, true),
+        (Launch::Patched, true),
+        (Launch::Cheats, true),
+        (Launch::CheatGame, true),
+        (Launch::Paused, false),
+        (Launch::Buffered, false),
+        (Launch::HostRoom, false),
+        (Launch::JoinRoom, false),
+    ] {
+        assert_eq!(GameOpen::Picker(mode).as_chosen(), may);
+    }
+}
+
+// The Windows package runner has no Vulkan device.
+#[cfg(slint_inspection)]
+#[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+#[test]
+fn games_go_on_where_they_ended_once_the_player_sets_that() {
+    use super::setup::folder::tests::connect;
+    use crate::guest;
+    use pinch64_player::{Action, Problem, StateResult};
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = tempfile::tempdir().unwrap();
+    let (profile, game) = (folder.path().join("profile"), folder.path().join("a.z64"));
+    let mut code = guest::vi_ntsc(0x10_0000);
+    code.extend([0x1000_ffff, 0]);
+    std::fs::write(&game, guest::rom(code)).unwrap();
+    let (ui, app) = connect(&profile, false, None);
+    let until = |done: &dyn Fn(&super::Desktop) -> bool| {
+        let begun = std::time::Instant::now();
+        while !done(&app.borrow()) {
+            assert!(begun.elapsed().as_secs() < 60, "{:?}", ui.get_screen());
+            app.borrow_mut().observe(&ui, false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let open = |source| {
+        assert!(app.borrow_mut().open(&ui, game.clone(), None, source));
+        until(&|app| app.view.phase != Phase::Home || app.view.problem != Problem::None);
+        app.borrow().view.state_result
+    };
+    let pause = || {
+        // Going on may have asked to play since the last look.
+        app.borrow_mut().observe(&ui, false);
+        until(&|app| app.view.pending == Pending::None);
+        if app.borrow().view.phase == Phase::Playing {
+            assert!(app.borrow_mut().player.request(Action::Pause));
+            until(&|app| app.view.phase == Phase::Paused);
+        }
+    };
+    let end = || {
+        pause();
+        let end = Action::Return {
+            discard_programming: false,
+        };
+        assert!(app.borrow_mut().player.request(end));
+        until(&|app| app.view.phase == Phase::Home);
+    };
+
+    open(GameOpen::Listed);
+    if app.borrow().view.problem == Problem::NoGraphicsDriver && std::env::var_os("CI").is_none() {
+        eprintln!("skipped: no Vulkan device");
+        app.borrow_mut().closing = true;
+        drop(super::Desktop::finish(app));
+        return;
+    }
+    assert_eq!(app.borrow().view.problem, Problem::None);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    assert!(app.borrow_mut().player.request(Action::CaptureState));
+    until(&|app| app.view.state_result == StateResult::Captured);
+    end();
+    // A game that played for a minute keeps this itself.
+    let state = std::fs::read_dir(profile.join("states"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|path| path.extension().is_some_and(|end| end == "state"))
+        .unwrap();
+    let name = format!("{}-end.state", state.file_stem().unwrap().display());
+    std::fs::copy(&state, state.with_file_name(name)).unwrap();
+
+    // Off, as it is for everyone at first.
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    // The pause menu's own test presses this row, on its page.
+    let press = |row| {
+        ui.invoke_request(crate::Intent::Starting);
+        ui.invoke_request(row);
+    };
+    ui.invoke_request(crate::Intent::Starting);
+    assert_eq!(ui.get_progress().focus, crate::Intent::Background);
+    press(crate::Intent::ResumeGames);
+    until(&|app| app.row_saving.is_none());
+    assert!(ui.get_screen().resumes);
+    end();
+
+    assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    // The game's own choice comes first, and Home knows it.
+    let choose = |choice| {
+        pause();
+        while ui.get_screen().game_start != choice {
+            press(crate::Intent::GameStart);
+            assert!(app.borrow().row_saving.is_some());
+            until(&|app| app.row_saving.is_none());
+        }
+        end();
+        until(&|app| app.recents.left_off(0).is_some() && !app.recents.looking_at_last());
+        let row = slint::Model::row_data(&ui.get_recent_games(), 0).unwrap();
+        assert_eq!(row.start, choice);
+    };
+    choose(crate::GameStart::Beginning);
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    press(crate::Intent::ResumeGames);
+    until(&|app| app.row_saving.is_none());
+    assert!(!ui.get_screen().resumes);
+    end();
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    choose(crate::GameStart::LeftOff);
+    assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    choose(crate::GameStart::LikeOthers);
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    press(crate::Intent::ResumeGames);
+    until(&|app| app.row_saving.is_none());
+    choose(crate::GameStart::LeftOff);
+    assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    choose(crate::GameStart::LikeOthers);
+    assert_eq!(open(GameOpen::Beginning), StateResult::Idle);
+    until(&|app| app.view.pending == Pending::None);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    press(crate::Intent::ReopenLast);
+    until(&|app| app.row_saving.is_none());
+    assert!(ui.get_screen().reopens);
+    end();
+    app.borrow_mut().closing = true;
+    drop(super::Desktop::finish(app));
+
+    // The next starts do as they were told.
+    let start = |asked: Option<&PathBuf>, done: &dyn Fn(&super::Desktop) -> bool| {
+        let (ui, app) = connect(&profile, false, asked.cloned());
+        let begun = std::time::Instant::now();
+        while !done(&app.borrow()) {
+            assert!(begun.elapsed().as_secs() < 60, "{:?}", ui.get_screen());
+            ui.invoke_observe(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        (ui, app)
+    };
+    let close = |app: std::rc::Rc<std::cell::RefCell<super::Desktop>>| {
+        app.borrow_mut().closing = true;
+        super::Desktop::finish(app).unwrap();
+    };
+    let mark = profile.join("reopen.lock");
+    let (_ui, app) = start(None, &|app| app.view.state_result == StateResult::Loaded);
+    assert_eq!(std::fs::metadata(&mark).unwrap().len(), 1);
+    // Another window leaves that game alone.
+    let (_other_ui, other) = start(None, &|app| !app.reopen.waits());
+    assert_eq!(other.borrow().view.pending, Pending::None);
+    assert_eq!(other.borrow().message, "");
+    close(other);
+    // The window went without a close, such as when its display failed.
+    super::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::metadata(&mark).unwrap().len(), 1);
+    std::fs::write(&mark, b"").unwrap();
+
+    // The player can close it, so it works.
+    let (ui, app) = start(None, &|app| app.view.state_result == StateResult::Loaded);
+    app.borrow_mut().closing = true;
+    while app.borrow().view.phase != Phase::Home || app.borrow().view.pending != Pending::None {
+        ui.invoke_observe(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::metadata(&mark).unwrap().len(), 0);
+    close(app);
+
+    // A process that stopped leaves this.
+    std::fs::write(&mark, b"1").unwrap();
+    let (_ui, app) = start(None, &|app| !app.reopen.waits());
+    assert_eq!(app.borrow().view.pending, Pending::None);
+    assert!(app.borrow().message.contains("didn’t open a.z64"));
+    close(app);
+    std::fs::write(&mark, b"").unwrap();
+
+    // A game that was asked for comes first.
+    let other = folder.path().join("b.z64");
+    std::fs::copy(&game, &other).unwrap();
+    let (ui, app) = start(Some(&other), &|app| app.view.phase != Phase::Home);
+    assert_eq!(ui.get_game_name(), "b.z64");
+    close(app);
+
+    // Now that one is the last game. Gone, it leaves Home as it is.
+    std::fs::remove_file(&other).unwrap();
+    let (_ui, app) = start(None, &|app| !app.reopen.waits());
+    assert_eq!(app.borrow().view.pending, Pending::None);
+    close(app);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RewindStop, RoomProblem, StatePicture, StateResult,
+    Problem, RewindStop, RoomProblem, StatePicture, StateResult, Unusable,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -22,8 +22,8 @@ use crate::flashing::Limiter;
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
-    AppWindow, GameResolution, Intent, PictureScope, PictureSize, Question, Rewinding, Screen,
-    TelevisionLines, video,
+    AppWindow, GameResolution, GameStart, Intent, PictureScope, PictureSize, Question, Rewinding,
+    Screen, TelevisionLines, video,
 };
 
 mod artwork;
@@ -48,9 +48,12 @@ mod question;
 mod quick;
 mod recent;
 mod recovery;
+mod reopen;
 mod room;
+mod settings;
 mod setup;
 mod shot;
+mod switch;
 mod updates;
 mod volume;
 mod window;
@@ -90,6 +93,13 @@ fn confirmation_delay() -> Option<Duration> {
     Some(interval.max(Duration::from_millis(500)))
 }
 
+// The text size that Slint uses in a window without its own. A binding that
+// calls this follows later changes of the desktop's font.
+fn desktop_text() -> f32 {
+    let size = i_slint_backend_selector::with_global_context(|c| c.platform_default_font_size());
+    size.ok().flatten().map_or(12., |size| size.get())
+}
+
 pub struct Desktop {
     player: Player,
     view: Observation,
@@ -115,14 +125,24 @@ pub struct Desktop {
     keyboard: keyboard::Editor,
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
+    text_size_readable: bool,
+    launch_readable: bool,
+    reopen: reopen::Reopen,
+    /// The game to switch to once the open one has ended.
+    next: Option<switch::Next>,
     /// Display settings could be read, so they can be edited.
     display_readable: bool,
     /// The pause menu row whose setting is being saved.
     row_saving: Option<Intent>,
+    settings: settings::Settings,
     /// A quick save or load in progress.
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
     notice: Option<(SharedString, Instant)>,
+    /// The player's first game started and has not said its keys yet.
+    first_keys: bool,
+    /// The player was told why games run slowly without a graphics card.
+    told_software: bool,
     /// The latest hotkey result for screen readers, and which of two
     /// announcers speaks it.
     told: (SharedString, bool),
@@ -143,6 +163,10 @@ pub struct Desktop {
     unwritable: Option<SharedString>,
     /// The last failed state write that was reported.
     state_unkept: u32,
+    /// The last [`Observation::unkept_ends`] that the player was asked about.
+    unkept_ends: u32,
+    /// The switch to the previous game under way.
+    previous: Option<switch::Previous>,
     /// The hotkeys last given to the window.
     hotkeys: Option<[u8; pinch64_player::speed::HOTKEYS]>,
     setup: setup::Editor,
@@ -157,6 +181,8 @@ pub struct Desktop {
     open_with: open_with::OpenWith,
     /// A listed game is being opened. If it fails, focus goes to Open game.
     listed_open: bool,
+    /// The open under way goes on from where its game ended last.
+    going_on: bool,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -166,6 +192,7 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ReadGame => text.get_read_game(),
         Problem::Boot => text.get_boot(),
         Problem::Renderer => text.get_renderer(),
+        Problem::NoGraphicsDriver => text.get_no_graphics_driver(),
         Problem::GameStopped => text.get_game_stopped(),
         Problem::ReadSave => text.get_read_save(),
         Problem::WriteSave => text.get_write_save(),
@@ -241,6 +268,20 @@ fn shown_picture(
     StatePicture::new(picture.width(), picture.height(), rgba)
 }
 
+/// Whether the player presses something.
+fn acts(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } => event.state == ElementState::Pressed && !is_synthetic,
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::Touch(_) => true,
+        _ => false,
+    }
+}
+
 impl Desktop {
     /// Join the worker. True when a game launched with
     /// `--exit-after-game` did not run cleanly.
@@ -271,6 +312,7 @@ impl Desktop {
             }
             DEVICES.with(|_| ());
         }
+        ui.on_desktop_text(desktop_text);
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }
@@ -281,6 +323,12 @@ impl Desktop {
         let library = library::Library::load(&launch.profile, wakeup(ui.as_weak()));
         let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
         let open_with = open_with::OpenWith::new(&launch.profile, launch.portable);
+        let reopen = if player.launch_settings().reopen {
+            // A game that was asked for comes first.
+            reopen::Reopen::start(&launch.profile, launch.game.is_none())
+        } else {
+            reopen::Reopen::default()
+        };
         let profile = recovery::display(&launch.profile);
         // The player must not learn it from the first save that is lost.
         let unwritable =
@@ -314,10 +362,17 @@ impl Desktop {
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
+            text_size_readable: settings.text_size,
+            launch_readable: settings.launch,
+            reopen,
+            next: None,
             display_readable: settings.display,
             row_saving: None,
+            settings: settings::Settings::default(),
             quick: None,
             notice: None,
+            first_keys: false,
+            told_software: false,
             told: (SharedString::default(), false),
             picture: None,
             state_picture: None,
@@ -329,6 +384,8 @@ impl Desktop {
             pointer: pointer::Pointer::default(),
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
+            unkept_ends: 0,
+            previous: None,
             hotkeys: None,
             setup: setup::Editor::new(settings.hardware, profile, launch.portable),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -341,6 +398,7 @@ impl Desktop {
             updates: updates::Updates::default(),
             open_with,
             listed_open: false,
+            going_on: false,
         }));
 
         let readable = settings.keyboard
@@ -350,6 +408,10 @@ impl Desktop {
             && settings.speed
             && settings.display
             && settings.volume
+            && settings.text_size
+            && settings.launch
+            && settings.layouts
+            && settings.pad_order
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
@@ -366,6 +428,7 @@ impl Desktop {
                 let (phase, pending, commands) = {
                     let mut desktop = state.borrow_mut();
                     desktop.observe(&ui, devices);
+                    desktop.reopen_last(&ui);
                     (
                         desktop.view.phase,
                         desktop.view.pending,
@@ -449,7 +512,33 @@ impl Desktop {
             if let (Some(state), Some(ui), Ok(row)) =
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
             {
-                state.borrow_mut().open_recent(&ui, row);
+                state.borrow_mut().open_recent(&ui, row, GameOpen::Listed);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_start_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state
+                    .borrow_mut()
+                    .open_recent(&ui, row, GameOpen::Beginning);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_continue_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().continue_recent(&ui, row);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_switch_game(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().switch_to(&ui, row);
             }
         });
         let (state, window) = weak();
@@ -597,6 +686,7 @@ impl Desktop {
 
         desktop.borrow().recents.project();
         ui.set_recent_games(desktop.borrow().recents.model());
+        ui.set_switch_games(desktop.borrow().recents.others_model());
         desktop.borrow_mut().project(ui);
         if let Some(game) = launch.game {
             let (state, window) = weak();
@@ -649,11 +739,12 @@ impl Desktop {
     }
 
     fn project_recent_picture(&mut self, ui: &AppWindow) {
-        let home = self.view.phase == Phase::Home && !self.library.showing();
+        let listed = self.view.phase == Phase::Home && !self.library.showing()
+            || self.progress.page == progress::Page::Switch;
         if self.library.take_added_picture() {
             self.recents.picture_changed();
         }
-        self.recents.project_picture(ui, home);
+        self.recents.project_picture(ui, listed);
     }
 
     #[cfg(test)]
@@ -661,7 +752,7 @@ impl Desktop {
         self.library.add_picture(game, source);
     }
 
-    fn open_recent(&mut self, ui: &AppWindow, row: usize) {
+    fn open_recent(&mut self, ui: &AppWindow, row: usize, source: GameOpen) {
         if !self.idle() {
             return;
         }
@@ -671,7 +762,19 @@ impl Desktop {
         // A missing game may be back. The worker finds out, as it does for a
         // picked file, and a failure looks for the file again.
         self.listed_open = true;
-        self.open(ui, game.path, game.add_on, GameOpen::Listed);
+        self.open(ui, game.path, game.add_on, source);
+    }
+
+    /// Go on from where this game ended last, without playing its beginning.
+    fn continue_recent(&mut self, ui: &AppWindow, row: usize) {
+        if !self.idle() {
+            return;
+        }
+        let Some((game, played)) = self.recents.left_off(row) else {
+            return;
+        };
+        self.listed_open = true;
+        self.open(ui, game.path, game.add_on, GameOpen::LeftOff(played));
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -706,11 +809,13 @@ impl Desktop {
             && !self.setup.showing()
             && !self.library.showing()
             && !self.rooms.showing()
+            && !self.settings.showing()
     }
 
     /// Focus no longer returns to the row that opened the last panel.
     fn clear_panel_focus(&mut self) {
         self.library.clear_focus();
+        self.settings.clear_focus();
         self.diagnostics.clear_focus();
         self.keyboard.clear_focus();
         self.setup.clear_focus();
@@ -773,6 +878,10 @@ impl Desktop {
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         self.pointer_event(ui, event);
+        if acts(event) {
+            self.reopen.give_up();
+            self.previous = None;
+        }
         if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
             self.ensure_timer(ui);
         }
@@ -925,6 +1034,16 @@ impl Desktop {
         }
     }
 
+    fn text_size_editable(&self) -> bool {
+        self.text_size_readable && self.row_saving.is_none()
+    }
+
+    fn change_text_size(&mut self) -> bool {
+        let next = self.player.text_size().next();
+        let accepted = self.player.change_text_size(&self.profile, next);
+        self.save_row(Intent::TextSize, accepted)
+    }
+
     /// The menu waits for the save of a setting row. Leave focus on the row
     /// instead of returning it to Resume.
     fn save_row(&mut self, row: Intent, accepted: bool) -> bool {
@@ -939,6 +1058,31 @@ impl Desktop {
     fn request_shown(&mut self, action: Action) -> bool {
         self.player
             .request_with(action, shown_picture(&self.picture))
+    }
+
+    /// Ask before the game ends without the point to continue from. A window
+    /// that was closing stays for the answer.
+    fn ask_unkept_end(&mut self, ui: &AppWindow) {
+        let ends = self.view.unkept_ends;
+        if std::mem::replace(&mut self.unkept_ends, ends) != ends && ends > 0 {
+            self.ending = false;
+            let question = if std::mem::take(&mut self.closing) {
+                Question::CloseUnkept
+            } else {
+                Question::EndUnkept
+            };
+            if !self.progress.ask(question, &self.view) {
+                self.message = ui.global::<crate::PlayerMessages>().get_could_not_end();
+            }
+        }
+    }
+
+    /// End the open game, or ask first if that would lose a save.
+    fn end_game(&mut self) -> bool {
+        self.progress.end(&self.view, |action| {
+            self.player
+                .request_with(action, shown_picture(&self.picture))
+        })
     }
 
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
@@ -963,7 +1107,11 @@ impl Desktop {
         }
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
-        if (self.progress.confirming() || self.progress.page == progress::Page::SaveDetails)
+        if self.settings.showing() {
+            if !settings::offers(intent) {
+                return;
+            }
+        } else if (self.progress.confirming() || self.progress.page == progress::Page::SaveDetails)
             && intent != Intent::Back
             || self.progress.page == progress::Page::Progress
                 && !matches!(
@@ -973,6 +1121,7 @@ impl Desktop {
                         | Intent::Capture
                         | Intent::Load
                         | Intent::UndoLoad
+                        | Intent::UndoSave
                         | Intent::Restart
                 )
             || !self.progress.offers_setting(intent)
@@ -991,6 +1140,11 @@ impl Desktop {
                 self.closing = true;
                 true
             }
+            Intent::Settings if self.idle() => {
+                self.settings.open();
+                true
+            }
+            Intent::Back if self.settings.showing() => self.settings.back(),
             Intent::Setup => self.setup.open(&self.view),
             Intent::Paks => self.setup.open_paks(&self.view),
             Intent::Cheats => self.setup.open_cheats(&self.view),
@@ -1016,11 +1170,35 @@ impl Desktop {
                 let accepted = self.player.change_speed(&self.profile, next);
                 self.save_row(intent, accepted)
             }
+            Intent::ResumeGames if self.launch_readable && self.row_saving.is_none() => {
+                let next = self.player.launch_settings().toggle_resume();
+                let accepted = self.player.change_launch(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
+            Intent::TextSize if self.text_size_editable() => self.change_text_size(),
+            Intent::GameStart if self.row_saving.is_none() => {
+                let accepted = self.player.change_game_start(&self.profile);
+                self.save_row(intent, accepted)
+            }
+            Intent::ReopenLast if self.launch_readable && self.row_saving.is_none() => {
+                let next = self.player.launch_settings().toggle_reopen();
+                let accepted = self.player.change_launch(&self.profile, next);
+                if accepted && next.reopen {
+                    self.reopen.turn_on(&self.profile);
+                }
+                self.save_row(intent, accepted)
+            }
             Intent::PictureScope
                 if self.view.own_display.is_some() && self.row_saving.is_none() =>
             {
                 let accepted = self.player.toggle_own_display(&self.profile);
                 self.save_row(intent, accepted)
+            }
+            Intent::PictureScope if self.row_saving.is_none() => {
+                self.progress.ask_repair(&self.view)
+            }
+            Intent::PictureDelete if self.row_saving.is_none() => {
+                self.progress.ask(Question::PictureDelete, &self.view)
             }
             Intent::PictureSize
             | Intent::PictureCrop
@@ -1051,10 +1229,8 @@ impl Desktop {
             Intent::Advance => self.player.request(Action::Advance),
             Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
-            Intent::EndGame if stopped => self.progress.end(&self.view, |action| {
-                self.player
-                    .request_with(action, shown_picture(&self.picture))
-            }),
+            Intent::EndGame if stopped => self.end_game(),
+            Intent::SwitchGames if stopped => self.show_switch(),
             Intent::SaveDetails if stopped && self.view.save_failures().next().is_some() => {
                 self.progress.page = progress::Page::SaveDetails;
                 true
@@ -1065,6 +1241,15 @@ impl Desktop {
                 self.speed_readable,
                 intent,
             ),
+            Intent::Starting if stopped && self.view.phase == Phase::Paused => {
+                let first = progress::first_start_row(
+                    self.speed_readable,
+                    self.launch_readable,
+                    ui.get_screen().game_start_editable,
+                );
+                self.progress.open_page(progress::Page::Starting, first);
+                true
+            }
             Intent::Progress if stopped => {
                 self.progress.page = progress::Page::Progress;
                 self.progress.select(Intent::Back);
@@ -1093,6 +1278,10 @@ impl Desktop {
                 self.progress.focus = Intent::UndoLoad;
                 self.request_shown(Action::UndoLoad)
             }
+            Intent::UndoSave if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::UndoSave;
+                self.player.request(Action::UndoSave)
+            }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
             }
@@ -1103,6 +1292,7 @@ impl Desktop {
                 self.start_quick(ui, intent)
             }
             Intent::NextSlot => self.change_slot(ui, false),
+            Intent::PreviousGame => self.start_previous(ui),
             Intent::PreviousSlot => self.change_slot(ui, true),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Mute | Intent::Quieter | Intent::Louder | Intent::Volume => {
@@ -1132,10 +1322,36 @@ impl Desktop {
         {
             return;
         }
-        if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
+        let now = Instant::now();
+        let change = if self.progress.repair(&self.view, key, now) {
+            let accepted = self.player.repair_own_display(&self.profile);
+            Some((Intent::PictureScope, accepted))
+        } else if self.progress.delete_picture(&self.view, key, now) {
+            let accepted = self.player.delete_own_display(&self.profile);
+            Some((Intent::PictureDelete, accepted))
+        } else {
+            None
+        };
+        if let Some((row, accepted)) = change {
+            self.message = SharedString::default();
+            if accepted {
+                // The question has chosen the row for the focus.
+                self.row_saving = Some(row);
+            } else {
+                self.message = ui
+                    .global::<crate::PlayerMessages>()
+                    .get_action_unavailable();
+            }
+            self.observe(ui, false);
+            return;
+        }
+        let closes = self.progress.asks(Question::CloseUnkept);
+        if let Some(action) = self.progress.review_action(&self.view, key, now) {
             self.message = SharedString::default();
             let copying = matches!(action, Action::CopySaves { .. });
             if self.request_shown(action) {
+                // The window goes on closing once the game has ended.
+                self.closing = closes;
                 if copying {
                     self.progress.receipt = copies::Receipt::Submitted;
                 }
@@ -1172,8 +1388,12 @@ impl Desktop {
                 self.project(ui);
             }
             Pending::None => {
-                self.ending = self.request_shown(Action::Return {
-                    discard_programming: self.view.room.is_some() && self.gives_up(),
+                self.ending = self.request_shown(if self.view.room.is_some() {
+                    Action::Return {
+                        discard_programming: self.gives_up(),
+                    }
+                } else {
+                    Action::End { lose_place: false }
                 });
                 if !self.ending {
                     self.closing = false;
@@ -1301,6 +1521,7 @@ impl Desktop {
             self.gamepads.clear_focus();
             self.setup.clear_focus();
             self.library.clear_focus();
+            self.settings.clear_focus();
             self.rooms.clear_focus();
         }
         if let Some(pads) = self.gamepads.observe(&mut self.player, &next, devices) {
@@ -1320,6 +1541,7 @@ impl Desktop {
         self.keyboard
             .reconcile(&mut self.player, &self.profile, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
+        self.settings.reconcile(&next, self.closing);
         if next.pending != Pending::SavingSettings
             && let Some(row) = self.row_saving.take()
         {
@@ -1333,10 +1555,18 @@ impl Desktop {
                     | Intent::PictureLines
                     | Intent::PictureFlashing
                     | Intent::PictureResolution
+                    | Intent::PictureDelete
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
-                    self.message = if picture {
+                    self.message = if row == Intent::PictureScope && next.display_problem.is_some()
+                    {
+                        messages.get_display_not_repaired()
+                    } else if row == Intent::PictureDelete {
+                        messages.get_display_not_deleted()
+                    } else if row == Intent::GameStart && next.game_start_problem.is_some() {
+                        messages.get_start_not_reset()
+                    } else if picture {
                         messages.get_display_not_saved()
                     } else {
                         messages.get_speed_not_saved()
@@ -1368,6 +1598,8 @@ impl Desktop {
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);
+        // Last, since it can explain more. Game setup also shows the resolution.
+        self.warn_changed_boot_code(ui, before);
         let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
@@ -1395,6 +1627,12 @@ impl Desktop {
         {
             ui.window().set_fullscreen(true);
         }
+        self.reopen.observe(&self.view);
+        if !self.view.menu_commands.is_empty() {
+            self.reopen.give_up();
+            self.previous = None;
+        }
+        self.follow_going_on();
         self.advance_quick(ui);
         self.follow_focus();
         // The last of these to speak is the one that stays.
@@ -1402,6 +1640,8 @@ impl Desktop {
         self.warn_unkept(ui);
         self.warn_unwritable();
         self.settle_volume(ui, Instant::now());
+        self.show_first_keys(ui);
+        self.warn_software(ui);
         self.awake.set(keeps_screen_on(
             self.view.phase,
             self.view.hold.is_some(),
@@ -1414,7 +1654,9 @@ impl Desktop {
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             // A gamepad moves through Home only while the window has the focus.
-            if self.focused && self.player.has_gamepad() {
+            if self.focused
+                && (self.player.has_gamepad() || self.player.controller_setup().is_some())
+            {
                 16
             } else {
                 250
@@ -1432,6 +1674,7 @@ impl Desktop {
             || self.setup.showing()
             || self.library.showing()
             || self.rooms.showing()
+            || self.settings.showing()
             || self.diagnostics.showing()
             || ui.get_showing_controls()
             || ui.get_report().step != crate::ReportStep::Closed;
@@ -1443,6 +1686,7 @@ impl Desktop {
             // A refused open never started the device timer.
             self.ensure_timer(ui);
         }
+        self.ask_unkept_end(ui);
         self.project(ui);
         self.menu.sample(
             devices,
@@ -1467,6 +1711,7 @@ impl Desktop {
         if self.keys.context(self.context()) || self.view.pending == Pending::Opening {
             self.publish_keys();
         }
+        self.follow_games(ui);
         if self.closing {
             self.close(ui);
         }
@@ -1474,9 +1719,12 @@ impl Desktop {
 
     /// Whether the picture rows other than their scope can change: no row is
     /// being saved, and their file could be read. That is the game's own if
-    /// it has one, or else the shared one.
+    /// it has one, or else the shared one. A game whose own can't be used
+    /// changes neither.
     fn display_editable(&self) -> bool {
-        (self.display_readable || self.view.own_display == Some(true)) && self.row_saving.is_none()
+        (self.display_readable || self.view.own_display == Some(true))
+            && self.view.display_problem.is_none()
+            && self.row_saving.is_none()
     }
 
     fn warn_unwritable(&mut self) {
@@ -1519,6 +1767,9 @@ impl Desktop {
         let changed = view.save_blocked && feedback::progress_changed(view);
         let status = if !self.message.is_empty() {
             self.message.clone()
+        } else if self.settings.showing() {
+            // Not why a game didn't open, which Home still says.
+            self.volume_status(ui)
         } else if changed {
             text.get_save_conflict()
         } else if view.save_blocked {
@@ -1533,6 +1784,10 @@ impl Desktop {
         {
             // The panel that set the room up says it.
             SharedString::default()
+        } else if view.problem == Problem::GameStopped && view.changed_boot_code {
+            text.get_changed_game_stopped()
+        } else if view.problem == Problem::GameStopped && view.may_be_cut_off {
+            text.get_cut_off_game_stopped()
         } else if view.problem != Problem::None {
             problem_message(ui, view.problem)
         } else {
@@ -1567,7 +1822,8 @@ impl Desktop {
             rejected_write: view.eeprom_writes_busy != 0,
             memory_conflict: view.expansion_conflict,
             missing_pak: view.missing_save_card.unwrap_or_default() as i32,
-            no_picture: view.picture == Picture::Missing,
+            no_picture: matches!(view.picture, Picture::Missing | Picture::Refused),
+            refused: view.picture == Picture::Refused,
             primary_missing: view.missing_gamepads & 1 != 0,
             pad_missing: view.missing_gamepads != 0,
             can_resume: self.can_resume(),
@@ -1597,6 +1853,8 @@ impl Desktop {
             background: speed.background,
             volume: view.volume.level().into(),
             muted: view.volume.muted(),
+            text_size: self.player.text_size().percent().into(),
+            text_size_editable: self.text_size_editable(),
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,
@@ -1605,10 +1863,32 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|cheats| !cheats.list.cheats().is_empty()),
             speed_editable: self.speed_readable && self.row_saving.is_none(),
+            resumes: self.player.launch_settings().resume,
+            reopens: self.player.launch_settings().reopen,
+            game_start: match (view.game_start, view.game_start_problem) {
+                (Some(start), _) => start.into(),
+                (None, Some(Unusable::Damaged)) => GameStart::Damaged,
+                (None, Some(Unusable::Newer)) => GameStart::Newer,
+                (None, Some(Unusable::Unread) | None) => GameStart::Unreadable,
+            },
+            game_start_editable: self.row_saving.is_none()
+                && (view.game_start.is_some()
+                    || matches!(
+                        view.game_start_problem,
+                        Some(Unusable::Damaged | Unusable::Newer)
+                    )),
+            can_switch: self.can_switch(),
+            keeps_place: self.keeps_place(),
+            launch_editable: self.launch_readable && self.row_saving.is_none(),
             picture_scope: match view.own_display {
                 Some(true) => PictureScope::ThisGame,
+                Some(false) if view.own_display_kept => PictureScope::OwnKept,
                 Some(false) => PictureScope::EveryGame,
-                None => PictureScope::Unreadable,
+                None => match view.display_problem {
+                    Some(Unusable::Damaged) => PictureScope::Damaged,
+                    Some(Unusable::Newer) => PictureScope::Newer,
+                    Some(Unusable::Unread) | None => PictureScope::Unreadable,
+                },
             },
             picture_size: match display.size {
                 pinch64_player::PictureSize::Fit => PictureSize::Fit,
@@ -1658,6 +1938,9 @@ impl Desktop {
         if self.rooms.project(ui) {
             self.menu.invalidate();
         }
+        if self.settings.project(ui) {
+            self.menu.invalidate();
+        }
         if self.library.project(ui, self.window_active(ui)) {
             self.menu.invalidate();
         }
@@ -1672,6 +1955,11 @@ impl Desktop {
         }
         if screen.paused || screen.interrupted {
             let mut progress = self.progress.project(view);
+            if self.progress.page == progress::Page::Switch && self.recents.first_other().is_none()
+            {
+                // No row can take the focus.
+                progress.focus = Intent::Back;
+            }
             if self.progress.page == progress::Page::SaveDetails {
                 progress.details = feedback::details(ui, &self.profile, view);
             }
@@ -1700,6 +1988,108 @@ impl Desktop {
     }
 }
 
+// The Windows package runner has no Vulkan device.
+#[cfg(slint_inspection)]
+#[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+#[test]
+fn a_game_can_lose_its_own_picture_settings_and_buttons_after_a_question() {
+    use crate::guest;
+    use i_slint_backend_testing::ElementHandle;
+    use setup::folder::tests::{connect, press};
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = tempfile::tempdir().unwrap();
+    let (profile, game) = (folder.path().join("profile"), folder.path().join("a.z64"));
+    std::fs::write(&game, guest::rom(guest::vi_ntsc(0x10_0000))).unwrap();
+    let (ui, app) = connect(&profile, false, None);
+    let until = |done: &dyn Fn() -> bool| {
+        let begun = Instant::now();
+        while !done() {
+            assert!(begun.elapsed().as_secs() < 60);
+            app.borrow_mut().observe(&ui, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let opened = app
+        .borrow_mut()
+        .player
+        .open(game, profile.clone(), true, false);
+    assert!(opened);
+    until(&|| {
+        let view = &app.borrow().view;
+        view.phase == Phase::Paused || view.problem != Problem::None
+    });
+    if app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+        eprintln!("skipped: no Vulkan device");
+        app.borrow_mut().closing = true;
+        drop(Desktop::finish(app));
+        return;
+    }
+    assert_eq!(app.borrow().view.problem, Problem::None);
+    let saved = || {
+        until(&|| {
+            let app = app.borrow();
+            app.view.pending == Pending::None && app.row_saving.is_none()
+        })
+    };
+    let usable = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .any(|row| row.accessible_enabled() == Some(true))
+    };
+    let record = |kind: &str| {
+        let mut files = std::fs::read_dir(&profile).unwrap();
+        files.find_map(|file| {
+            let path = file.unwrap().path();
+            let name = path.file_name()?.to_str()?;
+            (name.starts_with(kind) && name.ends_with(".bin")).then_some(path)
+        })
+    };
+
+    const PICTURE: &str = "Delete this game’s own picture settings";
+    // The pause menu shows only its first rows here.
+    ui.invoke_request(Intent::Picture);
+    press(&ui, "Picture settings · Every game");
+    saved();
+    press(&ui, &format!("{PICTURE}…"));
+    press(&ui, "Cancel");
+    let path = record("display-").unwrap();
+    // Another window changes them during the question, so they stay.
+    let seen = std::fs::read(&path).unwrap();
+    let mut other = seen.clone();
+    *other.last_mut().unwrap() ^= 1;
+    for (bytes, deleted) in [(&other, false), (&seen, true)] {
+        press(&ui, &format!("{PICTURE}…"));
+        std::fs::write(&path, bytes).unwrap();
+        until(&|| usable(PICTURE));
+        press(&ui, PICTURE);
+        saved();
+        assert_eq!(path.exists(), !deleted);
+        let told = ui.get_screen().status;
+        assert_eq!(told.contains("Couldn’t delete the picture"), !deleted);
+        if !deleted {
+            assert_eq!(&std::fs::read(&path).unwrap(), bytes);
+            ui.invoke_request(Intent::Picture);
+        }
+    }
+    assert!(usable("Picture settings · Every game") && !usable(&format!("{PICTURE}…")));
+    press(&ui, "Back to pause menu");
+
+    const BUTTONS: &str = "Delete this game’s own buttons";
+    ui.invoke_request(Intent::Gamepads);
+    press(&ui, "Controller 3 controls");
+    press(&ui, "Buttons · Every game");
+    until(&|| usable("Buttons · This game"));
+    let path = record("gamepads-").unwrap();
+    press(&ui, &format!("{BUTTONS}…"));
+    press(&ui, "Cancel");
+    assert!(path.exists());
+    press(&ui, &format!("{BUTTONS}…"));
+    press(&ui, BUTTONS);
+    until(&|| usable("Buttons · Every game"));
+    assert!(!path.exists() && !usable(&format!("{BUTTONS}…")));
+    app.borrow_mut().closing = true;
+    drop(Desktop::finish(app));
+}
+
 #[cfg(slint_inspection)]
 #[test]
 fn each_state_that_could_not_be_kept_is_reported_once() {
@@ -1717,7 +2107,8 @@ fn each_state_that_could_not_be_kept_is_reported_once() {
     };
     let app = Desktop::connect(&ui, startup).unwrap();
     const UNKEPT: &str = "State saved until you end the game. Check the profile folder.";
-    const LOST: &str = "Couldn’t keep a state of that game. Check the profile folder.";
+    const LOST: &str =
+        "Couldn’t keep a state of that game or where it ended. Check the profile folder.";
     for (phase, pending, blocked, failure, told) in [
         (Phase::Playing, Pending::None, false, 0, ""),
         (Phase::Playing, Pending::CapturingState, false, 1, ""),
@@ -1763,7 +2154,11 @@ fn picture_rows_follow_the_file_in_use() {
     for (own, readable, scope, editable) in [
         (Some(true), true, PictureScope::ThisGame, true),
         (Some(false), true, PictureScope::EveryGame, true),
-        (None, true, PictureScope::Unreadable, true),
+        (Some(false), true, PictureScope::OwnKept, true),
+        // A change meant for the game must not reach every other one.
+        (None, true, PictureScope::Damaged, false),
+        (None, true, PictureScope::Newer, false),
+        (None, true, PictureScope::Unreadable, false),
         // The shared file can't be read, which a game's own doesn't need.
         (Some(true), false, PictureScope::ThisGame, true),
         (Some(false), false, PictureScope::EveryGame, false),
@@ -1772,6 +2167,13 @@ fn picture_rows_follow_the_file_in_use() {
         let desktop = &mut *app.borrow_mut();
         desktop.display_readable = readable;
         desktop.view.own_display = own;
+        desktop.view.own_display_kept = scope == PictureScope::OwnKept;
+        desktop.view.display_problem = match scope {
+            PictureScope::Damaged => Some(Unusable::Damaged),
+            PictureScope::Newer => Some(Unusable::Newer),
+            PictureScope::Unreadable => Some(Unusable::Unread),
+            _ => None,
+        };
         desktop.view.display = pinch64_player::DisplaySettings::default().next_crop();
         desktop.project(&ui);
         let screen = ui.get_screen();
@@ -1898,6 +2300,75 @@ fn a_game_that_opens_says_where_it_can_go_on() {
     }
     app.borrow_mut().view.double_refused = false;
     app.borrow_mut().message = SharedString::default();
+    for (picture, missing, refused) in [
+        (Picture::Missing, true, false),
+        (Picture::Refused, true, true),
+        (Picture::Shown, false, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.picture = picture;
+        desktop.project(&ui);
+        let screen = ui.get_screen();
+        assert_eq!((screen.no_picture, screen.refused), (missing, refused));
+    }
+    for (before, phase, changed, point, told) in [
+        (Phase::Home, Phase::Playing, true, false, true),
+        (Phase::Home, Phase::Playing, false, false, false),
+        (Phase::Home, Phase::Paused, true, false, true),
+        // It has run here before.
+        (Phase::Home, Phase::Playing, true, true, false),
+        (Phase::Paused, Phase::Playing, true, false, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.told.0 = SharedString::default();
+        desktop.view.phase = phase;
+        desktop.view.changed_boot_code = changed;
+        desktop.view.left_off = point.then(|| "2026-12-22 17:05".into());
+        desktop.warn_changed_boot_code(&ui, before);
+        let heard = desktop
+            .told
+            .0
+            .starts_with("This game’s start-up code is changed or damaged");
+        assert_eq!(heard, told, "{before:?} {phase:?} {changed} {point}");
+    }
+    {
+        // As for the resolution.
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Paused;
+        desktop.view.changed_boot_code = true;
+        desktop.view.card_risk = CardRisk::Format(2);
+        desktop.warn_changed_boot_code(&ui, Phase::Home);
+        assert_eq!(desktop.message, "");
+        desktop.view.card_risk = CardRisk::None;
+        desktop.warn_changed_boot_code(&ui, Phase::Home);
+        assert!(desktop.message.starts_with("This game’s start-up code"));
+        desktop.message = SharedString::default();
+    }
+    const CHANGED: &str =
+        "The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.";
+    for (changed, cut_off, status) in [
+        (false, false, "The game stopped unexpectedly."),
+        (
+            false,
+            true,
+            "The game stopped unexpectedly. Its file may be incomplete. Try another copy of it.",
+        ),
+        (true, false, CHANGED),
+        (true, true, CHANGED),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Interrupted;
+        desktop.view.problem = Problem::GameStopped;
+        desktop.view.changed_boot_code = changed;
+        desktop.view.may_be_cut_off = cut_off;
+        desktop.project(&ui);
+        assert_eq!(ui.get_screen().status, status);
+    }
+    app.borrow_mut().view.problem = Problem::None;
+    app.borrow_mut().view.changed_boot_code = false;
+    app.borrow_mut().view.may_be_cut_off = false;
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),
@@ -1950,9 +2421,13 @@ fn a_page_accepts_only_its_rows() {
         (progress::Page::SaveDetails, Intent::StateSlot, false),
         (progress::Page::Progress, Intent::UndoLoad, true),
         (progress::Page::SaveDetails, Intent::UndoLoad, false),
+        (progress::Page::Progress, Intent::UndoSave, true),
+        (progress::Page::SaveDetails, Intent::UndoSave, false),
         (progress::Page::Speed, Intent::Rewind, true),
         (progress::Page::Speed, Intent::PictureCrop, false),
         (progress::Page::Speed, Intent::EndGame, false),
+        (progress::Page::Starting, Intent::Background, true),
+        (progress::Page::Starting, Intent::Rewind, false),
         (progress::Page::Picture, Intent::PictureCrop, true),
         (progress::Page::Picture, Intent::Rewind, false),
         (progress::Page::Progress, Intent::Rewind, false),

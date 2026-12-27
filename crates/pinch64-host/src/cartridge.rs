@@ -667,6 +667,18 @@ fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
 }
 
 impl SnapshotHeader {
+    fn hardware(byte: u8) -> Option<LaunchHardware> {
+        (byte <= 0b111).then_some(LaunchHardware {
+            expansion_pak: byte & 1 != 0,
+            is_viewer: byte & 2 != 0,
+            eeprom_mode: if byte & 4 != 0 {
+                EepromMode::Buffered
+            } else {
+                EepromMode::Timed
+            },
+        })
+    }
+
     fn encode(&self, machine: &[u8]) -> Vec<u8> {
         let mut bytes = SNAPSHOT_TAG.to_vec();
         bytes.push(
@@ -733,6 +745,25 @@ impl CartridgeSnapshot {
         Ok((snapshot, build))
     }
 
+    /// The most bytes that [`Self::written_by`] needs.
+    pub const HEAD_BYTES: usize =
+        SNAPSHOT_TAG.len() + 2 + 3 * 4 + 1 + 32 + 8 + 32 + Snapshot::HEAD_BYTES;
+
+    /// Which core build wrote a checkpoint whose bytes start like these, and
+    /// for which hardware, if this build can read its layout.
+    /// [`Self::from_any_build`] checks everything else.
+    pub fn written_by(head: &[u8]) -> Option<(SnapshotBuild, LaunchHardware)> {
+        let rest = head.strip_prefix(SNAPSHOT_TAG)?;
+        let (&[hardware, rendered], rest) = rest.split_first_chunk::<2>()?;
+        let hardware = SnapshotHeader::hardware(hardware)?;
+        let rest = rest.get(if rendered == 0 { 0 } else { 3 * 4 }..)?;
+        let (&cheats, rest) = rest.split_first()?;
+        let digest = if cheats & 1 == 0 { 0 } else { 32 };
+        // Then the length and the digest of this header.
+        let build = Snapshot::build(rest.get(digest + 8 + 32..)?).ok()?;
+        Some((build, hardware))
+    }
+
     fn decode(
         bytes: &[u8],
         session: &CartridgeSession,
@@ -744,18 +775,8 @@ impl CartridgeSnapshot {
         let (&[hardware, rendered], rest) = rest
             .split_first_chunk::<2>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
-        if hardware > 0b111 {
-            return Err(RestoreError::State(SnapshotError::InvalidState));
-        }
-        let hardware = LaunchHardware {
-            expansion_pak: hardware & 1 != 0,
-            is_viewer: hardware & 2 != 0,
-            eeprom_mode: if hardware & 4 != 0 {
-                EepromMode::Buffered
-            } else {
-                EepromMode::Timed
-            },
-        };
+        let hardware = SnapshotHeader::hardware(hardware)
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
         // Before the core's bytes, whose RDRAM size would also differ.
         if hardware != session.hardware {
             return Err(RestoreError::OtherHardware);
@@ -1041,6 +1062,15 @@ struct RendererRecovery {
     cold: bool,
 }
 
+/// How a cartridge's IPL3 starts.
+#[derive(Clone, Copy)]
+enum Boot {
+    /// Only once a supported CIC accepts it.
+    Authenticated,
+    /// Also when none does.
+    Any,
+}
+
 /// What a session cold-boots from.
 enum BootMedia {
     /// A cartridge, with a 64DD attached beside it if any.
@@ -1110,6 +1140,8 @@ pub struct CartridgeSession {
     pictures: bool,
     #[cfg(feature = "rdp")]
     pending_pictures: bool,
+    #[cfg(feature = "rdp")]
+    prepared_pipelines: bool,
     /// The player's active cheats, never empty.
     cheats: Option<Cheats>,
     /// Whether codes have started in this boot: whether a request boundary
@@ -1184,8 +1216,44 @@ impl CartridgeSession {
             save,
             hardware,
             accessory,
+            Boot::Authenticated,
         )?;
         Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// [`Self::boot_image`] for the standalone player, which also plays games
+    /// whose boot code was changed. See
+    /// [`Machine::start_shared_cartridge_with_any_ipl3`].
+    pub fn boot_image_to_play(
+        cartridge: CartridgeImage,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+    ) -> Result<Self, CartridgeLoadError> {
+        let machine = Self::start(
+            BootMedia::Cartridge(Arc::new(cartridge), None),
+            save,
+            hardware,
+            accessory,
+            Boot::Any,
+        )?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// Whether no supported CIC accepts the cartridge's boot code, so that a
+    /// console would not start it.
+    pub fn has_changed_boot_code(&self) -> bool {
+        self.machine
+            .cartridge_image()
+            .is_some_and(|image| pinch64_core::CartridgeCic::identify(image).is_none())
+    }
+
+    /// Whether the image can be the start of a longer one. Cartridges hold
+    /// whole MiB. Homebrew need not, and plays at any size.
+    pub fn may_be_cut_off(&self) -> bool {
+        self.machine
+            .cartridge_image()
+            .is_some_and(|image| !image.bytes().len().is_multiple_of(1 << 20))
     }
 
     /// Authenticate a 64DD IPL and cold-boot a console with the drive
@@ -1202,6 +1270,7 @@ impl CartridgeSession {
             None,
             hardware,
             accessory,
+            Boot::Authenticated,
         )?;
         Ok(Self::with_machine(hardware, machine))
     }
@@ -1223,6 +1292,7 @@ impl CartridgeSession {
             save,
             hardware,
             accessory,
+            Boot::Authenticated,
         )?;
         Ok(Self::with_machine(hardware, machine))
     }
@@ -1259,6 +1329,8 @@ impl CartridgeSession {
             pictures: true,
             #[cfg(feature = "rdp")]
             pending_pictures: false,
+            #[cfg(feature = "rdp")]
+            prepared_pipelines: false,
             cheats: None,
             cheats_started: false,
             gameshark_button: false,
@@ -1286,7 +1358,7 @@ impl CartridgeSession {
         let (accessory, extras) = (self.pak_copy(), self.extra_copies());
         let flat_engine = self.flat_engine;
         move || {
-            let machine = Self::start(media, save, hardware, accessory)?;
+            let machine = Self::start(media, save, hardware, accessory, Boot::Any)?;
             let mut twin = Self::with_machine(hardware, machine);
             for (port, accessory) in (1..).zip(extras) {
                 if accessory.is_some() {
@@ -1394,25 +1466,28 @@ impl CartridgeSession {
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
+        boot: Boot,
     ) -> Result<Machine, CartridgeLoadError> {
         let accessory = accessory.map(Into::into);
+        let start_cartridge = match boot {
+            Boot::Authenticated => Machine::start_shared_cartridge_ipl3,
+            Boot::Any => Machine::start_shared_cartridge_with_any_ipl3,
+        };
         let mut machine = match media {
-            BootMedia::Cartridge(cartridge, drive) => Machine::start_shared_cartridge_ipl3(
-                cartridge,
-                save,
-                accessory,
-                hardware.eeprom_mode,
-            )
-            .map(|mut machine| {
-                if let Some(DriveMedia { ipl, disk }) = drive {
-                    assert!(
-                        machine.attach_disk_drive(ipl),
-                        "a fresh cartridge console takes a drive"
-                    );
-                    insert_fresh_disk(&mut machine, disk);
-                }
-                machine
-            }),
+            BootMedia::Cartridge(cartridge, drive) => {
+                start_cartridge(cartridge, save, accessory, hardware.eeprom_mode).map(
+                    |mut machine| {
+                        if let Some(DriveMedia { ipl, disk }) = drive {
+                            assert!(
+                                machine.attach_disk_drive(ipl),
+                                "a fresh cartridge console takes a drive"
+                            );
+                            insert_fresh_disk(&mut machine, disk);
+                        }
+                        machine
+                    },
+                )
+            }
             // No cartridge, so no save board to take the bytes.
             BootMedia::DiskDrive(..) if save.is_some() => Err(Ipl3BootError::SaveNotDeclared),
             BootMedia::DiskDrive(DriveMedia { ipl, disk }) => {
@@ -1767,7 +1842,8 @@ impl CartridgeSession {
             .filter(|&port| port != 0 || accessory.is_none());
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
-        let mut machine = Self::start(self.media(), save, self.hardware, accessory)?;
+        // What booted once boots again, also with changed boot code.
+        let mut machine = Self::start(self.media(), save, self.hardware, accessory, Boot::Any)?;
         // The SD card keeps what the guest wrote to it.
         machine
             .carry_sc64_from(&self.machine)
@@ -2283,6 +2359,27 @@ impl CartridgeSession {
         &self.machine
     }
 
+    /// Whether the cartridge's boot code has refused the game. A retail IPL3
+    /// compares the game's first MiB with the checksum in its header, from
+    /// its own copy at the bottom of RDRAM. When they differ, it branches to
+    /// itself with `bal`, before the game's first instruction. Meaningful
+    /// only until the first VI field.
+    pub fn boot_refused(&self) -> bool {
+        const HALT: u32 = 0x0411_ffff; // bgezal zero, .
+        const BOOT_CODE: std::ops::Range<u32> = 0..0x400;
+        let cpu = self.machine.observe_cpu();
+        let branch = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
+        // KSEG0 and KSEG1 both map the bottom of RDRAM directly.
+        let pc = branch.0 as u32;
+        let address = pc & 0x1fff_ffff;
+        (0x8000_0000..0xc000_0000).contains(&pc)
+            && BOOT_CODE.contains(&address)
+            && self
+                .machine
+                .observe_word(pinch64_core::PhysicalAddress(address))
+                == Some(HALT)
+    }
+
     /// The cartridge's Joybus clock now, or `None` without one.
     pub fn cartridge_clock(&self) -> Option<CartridgeClock> {
         self.machine.cartridge_clock()
@@ -2795,6 +2892,9 @@ impl CartridgeSession {
         self.render_scale = renderer.rdp().scale();
         self.vi_gamma_dither = renderer.rdp().vi_gamma_dither();
         renderer.set_pending_pictures(self.pending_pictures);
+        if self.prepared_pipelines {
+            renderer.prepare_pipelines();
+        }
         self.renderer = Some(renderer);
         true
     }
@@ -2804,6 +2904,9 @@ impl CartridgeSession {
     fn install_renderer(&mut self, mut renderer: Renderer) {
         renderer.set_vi_gamma_dither(self.vi_gamma_dither);
         renderer.set_pending_pictures(self.pending_pictures);
+        if self.prepared_pipelines {
+            renderer.prepare_pipelines();
+        }
         self.renderer = Some(renderer);
     }
 
@@ -2817,6 +2920,18 @@ impl CartridgeSession {
         self.pending_pictures = on;
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_pending_pictures(on);
+        }
+    }
+
+    /// Start to compile the pipelines that games usually need in the
+    /// background, on this session's renderer and every later one. For a host
+    /// that shows the game in real time, whose first picture otherwise waits
+    /// for them. The guest and the pixels are the same either way. A
+    /// frontend's device allows no worker, so there this changes nothing.
+    pub fn prepare_pipelines(&mut self) {
+        self.prepared_pipelines = true;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.prepare_pipelines();
         }
     }
 
@@ -2901,6 +3016,50 @@ mod tests {
                 timed.memory_description(),
                 "Expansion Pak explicitly enabled, declared unused, 8 MiB RDRAM"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_halt_in_the_boot_codes_place_refuses_the_game() {
+        const BAL_SELF: u32 = 0x0411_ffff;
+        // Copy the loop to `target` through KSEG1 and run it from KSEG0.
+        let copied = |halt: u32, target: u32| {
+            [
+                0x3c08_a000, // lui t0, KSEG1
+                0x3c09_0000 | halt >> 16,
+                0x3529_0000 | halt & 0xffff,
+                0xad09_0000 | target,       // sw t1, target(t0)
+                0xad00_0000 | (target + 4), // its delay slot
+                0x3c08_8000,                // lui t0, KSEG0
+                0x3508_0000 | target,
+                0x0100_0008, // jr t0
+                0,
+            ]
+        };
+        for (halt, target, refused) in [
+            (BAL_SELF, 0x198, true),
+            (BAL_SELF, 0x248, true),
+            // An ordinary idle loop there is not the boot code's.
+            (0x1000_ffff, 0x1c8, false),
+            // The game's own code starts at 0x400 or later.
+            (BAL_SELF, 0x600, false),
+        ] {
+            let mut rom =
+                include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+                    .to_vec();
+            let code = copied(halt, target);
+            rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
+            rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+            let mut session = CartridgeSession::boot(rom, None).unwrap();
+            assert!(!session.boot_refused(), "before it runs");
+            // A request can end in the branch or its delay slot.
+            for _ in 0..2 {
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::NoField
+                );
+                assert_eq!(session.boot_refused(), refused, "{halt:#x} at {target:#x}");
+            }
         }
     }
 

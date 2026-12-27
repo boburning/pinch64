@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::{SettingsFile, assign, game_name, valid_row};
+use crate::bindings::{SettingsFile, Unusable, assign, game_name, valid_row};
 use crate::gamepad::PORTS;
 use pinch64_host::WriteStateError;
 use std::io;
@@ -124,6 +124,30 @@ impl GameBindings {
             Ok(Self::load(profile, digest)? == previous)
         })
     }
+
+    /// Delete the game's record if it is still this one, so that it has none.
+    pub fn delete(self, profile: &Path, digest: [u8; 32]) -> Result<(), WriteStateError> {
+        game_file(&game_name("gamepads", digest))
+            .delete(profile, || Ok(Self::load(profile, digest)? == Some(self)))
+    }
+}
+
+impl GameBindings {
+    /// Why [`Self::load`] failed.
+    pub fn unusable(profile: &Path, digest: [u8; 32]) -> Unusable {
+        game_file(&game_name("gamepads", digest)).unusable(profile)
+    }
+
+    /// Return a game to the shared map if its own can't be used, for this
+    /// reason. Its file is kept under another name.
+    pub fn set_aside(
+        profile: &Path,
+        digest: [u8; 32],
+        reason: Unusable,
+    ) -> Result<(), WriteStateError> {
+        game_file(&game_name("gamepads", digest))
+            .set_aside(profile, reason, || Self::load(profile, digest).is_ok())
+    }
 }
 
 fn game_file(name: &str) -> SettingsFile<'_> {
@@ -227,6 +251,10 @@ mod tests {
         assert!(shared.save(profile, game, None).is_err());
         shared.save(profile, game, Some(own)).unwrap();
         assert_eq!(GameBindings::load(profile, game).unwrap(), Some(shared));
+        assert!(own.delete(profile, game).is_err());
+        assert_eq!(GameBindings::load(profile, game).unwrap(), Some(shared));
+        shared.delete(profile, game).unwrap();
+        assert!(!path.exists() && shared.delete(profile, game).is_err());
 
         // Another version or game, unknown values and other lengths are kept.
         let mut wrong = Vec::new();

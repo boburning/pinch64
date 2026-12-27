@@ -205,6 +205,7 @@ fn active_session(session: &mut Value, view: &Observation) {
     session["active_rumble_pak"] = json!(view.installed_paks[0] == PakChoice::Rumble);
     session["expansion_conflict"] = json!(view.expansion_conflict);
     session["active_memory_mib"] = json!(memory_mib(view.expansion_active));
+    session["changed_boot_code"] = json!(view.changed_boot_code);
     session["cartridge_save"] = json!(view.save_board.is_some());
     session["temporary_state"] = json!(match view.state_result {
         StateResult::Idle => "Idle",
@@ -224,6 +225,14 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::OtherVersion => "OtherVersion",
         StateResult::OtherMemory => "OtherMemory",
         StateResult::Unreadable => "Unreadable",
+        StateResult::WentWrong => "WentWrong",
+        StateResult::Unnoted => "Unnoted",
+        StateResult::OtherGame => "OtherGame",
+        StateResult::SaveUndone => "SaveUndone",
+        StateResult::SaveRedone => "SaveRedone",
+        StateResult::SlotChanged => "SlotChanged",
+        StateResult::EarlierUnreadable => "EarlierUnreadable",
+        StateResult::SlotFailed => "SlotFailed",
         StateResult::Restarted => "Restarted",
         StateResult::RestartPakBusy => "RestartPakBusy",
         StateResult::RestartFailed => "RestartFailed",
@@ -232,6 +241,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         Picture::Shown => "shown",
         Picture::Starting => "starting",
         Picture::Missing => "missing",
+        Picture::Refused => "refused_by_boot_code",
     });
     let scale = view.vulkan.map(|v| v.render_scale).filter(|&s| s > 0);
     session["picture_quality"] = json!({
@@ -396,7 +406,9 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::None => "none",
         Problem::ReadGame => "read_game",
         Problem::Boot => "boot",
-        Problem::Renderer | Problem::OptionalExpansionRenderer => "renderer",
+        Problem::Renderer | Problem::NoGraphicsDriver | Problem::OptionalExpansionRenderer => {
+            "renderer"
+        }
         Problem::GameStopped => "game_stopped",
         Problem::ReadSave => "read_save",
         Problem::WriteSave => "write_save",

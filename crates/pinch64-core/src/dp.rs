@@ -22,12 +22,13 @@
 //!
 //! Command fetch runs to END within the register write that allows it;
 //! only the address DPC_CURRENT reports trails it.
-//! Commands issue in sequence. PipeSync, ordinary fill-cycle rectangles
-//! ([`fill`]), other draws ([`raster`]) and 16-bit texture uploads take additional time. SyncFull
-//! raises MI.DP after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
-//! START_GCLK span from the start of a transfer, even an empty one, until
-//! SyncFull completes. TMEM_BUSY and DPC_TMEM follow a window around each
-//! modeled 16-bit upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow
+//! Commands issue in sequence. PipeSync, SyncTile, ordinary fill-cycle
+//! rectangles ([`fill`]), other draws ([`raster`]) and texture and palette
+//! uploads take additional time. SyncFull raises MI.DP after its own time
+//! and a fixed drain (see [`texture`]). PIPE_BUSY and START_GCLK span from the
+//! start of a transfer, even an empty one, until SyncFull completes.
+//! TMEM_BUSY and DPC_TMEM follow a window around each modeled 16-bit
+//! upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow
 //! the command intake (see [`intake`]), and CMD_BUSY each write's commands
 //! from their first arrival until the last has issued (see [`command`]).
 //!
@@ -93,6 +94,7 @@
 //! publishes. Guest observations stay in the same order.
 
 mod command;
+pub(crate) mod contention;
 mod fill;
 mod freeze;
 mod intake;
@@ -567,6 +569,11 @@ pub(crate) struct Dpc {
     publish_requested: bool,
     /// FREEZE's hold on work scheduled before it set.
     hold: freeze::Hold,
+    /// Time that other RDRAM traffic took from the work in progress.
+    debt: contention::Debt,
+    /// The pictures that the VI reads beside that work, as they stood at the
+    /// DPC write that brought its last commands.
+    scan: Option<crate::vi::PictureScan>,
 }
 
 /// A device DMA transfer that may still access RDRAM: its physical start
@@ -618,21 +625,20 @@ pub(crate) enum Submitter {
     Rsp,
 }
 
-/// Who wrote a DPC register, and what the VI was doing then.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Source {
+/// Who wrote a DPC register, and the VI that slows the work it starts.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
     pub(crate) submitter: Submitter,
-    /// The VI scans a picture line ([`crate::vi::Vi::picture_line`]).
-    pub(crate) scanout: bool,
+    pub(crate) vi: Option<&'a crate::vi::Vi>,
 }
 
 /// A write with scanout closed.
 #[cfg(test)]
-impl From<Submitter> for Source {
+impl From<Submitter> for Source<'_> {
     fn from(submitter: Submitter) -> Self {
         Self {
             submitter,
-            scanout: false,
+            vi: None,
         }
     }
 }
@@ -746,10 +752,10 @@ impl Dpc {
         value: u32,
         time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
-        source: Source,
+        source: Source<'_>,
         completion: Completion<'_, '_>,
     ) -> bool {
-        let Source { submitter, scanout } = source;
+        let Source { submitter, vi } = source;
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
         // The next fetched doubleword begins a transfer.
@@ -882,8 +888,10 @@ impl Dpc {
         if thaw.is_some_and(|thaw| !self.thaw_fits(thaw)) {
             return false;
         }
+        // Held work owes no debt, so at most one of the two moves an edge.
+        let delay = self.delay(time.ticks());
         let shift = |tick| thaw.map_or(tick, |thaw| thaw.shift(tick));
-        let Some(plan) = self.plan(fetched, time, scanout, shift(self.load_through)) else {
+        let Some(plan) = self.plan(fetched, time, vi, shift(self.delayed_end(delay))) else {
             return false;
         };
         let transfers = fetched
@@ -904,7 +912,10 @@ impl Dpc {
             time.ticks(),
             &plan,
             cursor.current,
-            shift(self.intake_free),
+            (
+                shift(delay.intake(self.intake_free)),
+                self.last_arrival(delay),
+            ),
             added,
         ) else {
             return false;
@@ -1004,6 +1015,7 @@ impl Dpc {
         let freezes = freeze && !self.freeze;
         self.freeze = freeze;
         self.flush = flush;
+        self.settle(delay);
         if let Some(thaw) = thaw {
             self.apply_thaw(thaw);
         }
@@ -1013,6 +1025,9 @@ impl Dpc {
             self.intake_used = 0;
         }
         self.load_through = plan.through;
+        if !fetched.is_empty() {
+            self.scan = plan.scan;
+        }
         self.syncs.extend(plan.syncs);
         self.tmem.extend(plan.uploads);
         for word in fetched.iter() {
@@ -1246,8 +1261,9 @@ impl Dpc {
         let mut saved = self.clone();
         let work = self.work_now(now.ticks());
         saved.retire_intakes(now.ticks());
-        if saved.syncs.is_empty() {
-            saved.load_through = self.work_through(work).unwrap_or(0);
+        if saved.syncs.is_empty() && self.work_through(work).is_none() {
+            saved.load_through = 0;
+            saved.clear_debt();
         }
         saved.retire_cmd(work);
         saved
@@ -1324,6 +1340,11 @@ impl Dpc {
             hash.update((self.syncs.len() as u32).to_be_bytes());
             for due in &self.syncs {
                 hash.update(due.to_be_bytes());
+            }
+            self.hash_debt(hash);
+            if let Some(scan) = &self.scan {
+                hash.update(b"DPSC\0");
+                scan.hash(hash);
             }
         }
         self.hash_cmd(hash, work);
@@ -1635,7 +1656,7 @@ impl crate::Machine {
                 time,
                 source: Source {
                     submitter: Submitter::Rsp,
-                    scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
+                    vi: self.vi.as_ref(),
                 },
                 devices: self.rdp_defer_active.then_some(DeviceDma {
                     pi: self.pi.as_ref(),
@@ -1765,8 +1786,8 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
-    /// The RSP, and whether the VI scans a picture line at `time`.
-    source: Source,
+    /// The RSP, and the VI at `time`.
+    source: Source<'a>,
     /// Present while RDP output may be deferred.
     devices: Option<DeviceDma<'a>>,
 }
@@ -1821,6 +1842,12 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
 
     fn refuse_dma(&mut self, span: DmaSpan) -> bool {
         self.dp.as_mut().is_some_and(|dp| dp.refuse_dma(span))
+    }
+
+    fn dma_started(&mut self, length: u32) {
+        if let Some(dp) = &mut self.dp {
+            dp.contend_dma(self.time.ticks(), length);
+        }
     }
 
     fn output_pending(&self) -> bool {
@@ -1885,6 +1912,10 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
 
     fn refuse_dma(&mut self, span: DmaSpan) -> bool {
         self.bus.refuse_dma(span)
+    }
+
+    fn dma_started(&mut self, length: u32) {
+        self.bus.dma_started(length);
     }
 
     fn output_pending(&self) -> bool {

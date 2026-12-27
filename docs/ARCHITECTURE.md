@@ -95,6 +95,14 @@ Document the safety obligations of interfaces still present.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
+The opt-in research library owns the C boundaries for the
+[CPU](../research/pinch64-hybrid/src/ffi.rs) and
+[RSP](../research/pinch64-hybrid/src/rsp/ffi.rs). Each request borrows one
+machine's registers and memory. Only checked translations enter the CPU's
+private page table. The RSP entry checks host SIMD support and IMEM offsets
+before running live words. The headless binary retains its unsafe-code
+prohibition.
+
 Keep OS-specific files, executable-memory APIs, windows, audio and graphics in the
 owning host integration. Default distributables must not silently inherit the
 development CPU's instruction set; capability-specific code needs an explicit
@@ -502,8 +510,9 @@ The pinned VR4300 probes above establish shared readback and full-source
 MTC0 capture on unused registers. The pinned ares comparator applies
 full-source capture to both transfer widths across COP0 destinations.
 
-In 32-bit kernel mode an address whose upper half fails to sign-extend
-bit 31 raises AdEL or AdES before translation or bus access. Address
+With 32-bit addressing, an address with bit 31 set whose upper half fails
+to sign-extend it raises AdEL or AdES before translation or bus access.
+With bit 31 clear, [any upper half reaches the TLB](#narrow-addresses). Address
 errors update Context and XContext with the failed address's page
 fields and preserve the configured PTE bases, including on nested
 entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
@@ -511,8 +520,8 @@ and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a
 
 NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. Pinch64
 records the fault address's region and VPN2 in EntryHi and preserves ASID
-for address errors in 64-bit mode and for sign-extended addresses in
-32-bit mode. A failed 32-bit sign-extension check leaves EntryHi unchanged.
+for every address error, including a failed 32-bit sign-extension check.
+Narrow user addresses [record their low word](#narrow-addresses) instead.
 TLB faults update EntryHi in both modes as specified. The
 [pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
 checks the tag with ASID zero.
@@ -525,8 +534,10 @@ reads `0420a09c` after a [seed of `0051e09c`](https://github.com/rcombs/Accu64/b
 An existing EXL preserves the earlier EPC and BD while the tag changes.
 Using the full tag across fetch, load and store errors is an inference
 from the two probes and [shared capture in ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp#L208-L236).
-The upper bits in 32-bit mode and the malformed-address case still need
-direct hardware checks.
+The user-mode probes [below](#narrow-addresses) measure the tag after a
+misaligned address and after a failed sign-extension check. Changing the
+tag after a failed check in 32-bit kernel or supervisor mode is an
+inference from them, as are its upper bits after any address error there.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
@@ -939,15 +950,36 @@ An untaken inner branch continues one word past the outer target. That
 is inferred: in both sources the lexical successor slides into the same
 markers. BC1T and BC1F share the conditional path without direct evidence.
 
+A likely inner branch in a taken transfer's slot follows the same rule
+when it is taken. Untaken, it annuls the outer target's first word and
+continues after it. The [newer BEQL probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/conditionals.rs)
+check both under J and a taken BEQL. Other likely forms, their links and
+other outer transfers are inferred. The annulled word is not fetched. The [jump matrix](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jump_delay_matrix.rs)
+there repeats the taken jump cases with distinguishable targets.
+
 The displaced word runs with the inner transfer as its pending branch.
-EPC and BD for an exception there are unmeasured, so a fetch or execution
-fault or a watch match stops with an unsupported exit before any effect,
-including its fetch fill, FCSR cause and fault latency, and an interrupt
-waits for the next instruction. Likely inner branches, a third
-transfer in a displaced slot, a J or JAL whose outer target lies in
-another 256 MiB region than the next PC, and jumps after an untaken outer
-stay unsupported. The pending record cannot tell an untaken outer from a
-taken one whose target is the next word.
+A synchronous exception there sets BD and saves the inner transfer's PC
+in EPC, so a handler that returns to EPC restarts the inner transfer
+without the outer one. [Four probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/delay_slot_exceptions.rs)
+measure this for SYSCALL and BREAK, with J and a taken BEQ outside and J
+and JAL inside. Address errors, TLB faults, Watch matches, traps and COP1
+exceptions use the same entry; that is inferred. An interrupt or a
+postponed Watch match on the displaced word is unmeasured and waits for
+the next instruction. A third transfer or an ERET in a displaced slot
+and a J or JAL whose outer target lies in another 256 MiB region than the
+next PC stay unsupported.
+
+After an untaken outer branch, the inner transfer owns the next word as
+its slot. J, JAL, JR and JALR there jump and link the word after that
+slot, in the [J and JAL](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/j_and_jal.rs)
+and [JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jr_and_jalr.rs).
+The pending record cannot tell an untaken outer from a taken one whose
+target is the next word, so a likely branch there acts as in a taken
+transfer's slot. That case is inferred.
+
+ERET in the slot of a J or a BEQ, taken or untaken, continues at EPC and
+clears EXL. Other outer transfers are inferred. The outer transfer has no
+further effect ([probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/exception_instructions/mod.rs)).
 
 A non-likely relative branch can also execute in a full-profile delay slot
 when the prior branch's recorded successor is the sequential next PC.
@@ -1256,8 +1288,8 @@ User accesses use the mapped
 low segment. Supervisor also has the mapped `0xFFFFFFFFC0000000` through
 `0xFFFFFFFFDFFFFFFF` segment and, with SX set, `0x4000000000000000`
 through `0x400000FFFFFFFFFF`. UX and SX extend the low virtual segment
-to 40 bits. In 32-bit addressing, virtual addresses must sign-extend
-bit 31. Protected accesses raise AdEL or AdES before TLB lookup.
+to 40 bits. In 32-bit addressing, virtual addresses with bit 31 set must
+sign-extend it. Protected accesses raise AdEL or AdES before TLB lookup.
 In user and supervisor modes, a clear CU0 raises CpU with CE=0 on COP0
 and CACHE before instruction operand effects. Integer doubleword opcodes
 and doubleword moves between CPU and coprocessor registers require an
@@ -1267,6 +1299,22 @@ the [pinned ares interpreter](https://github.com/ares-emulator/ares/tree/99a40a4
 does not apply those restrictions. See NEC §§5.2.1–4, §6.3.5, §§6.4.7,
 6.4.12–13, the instruction descriptions, and the
 [ares address map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+
+<a id="narrow-addresses"></a>
+With 32-bit addressing and bit 31 clear, the upper half selects no address
+error. Kernel and supervisor accesses match the full address, so EntryHi
+bits 63:62 and 39:13 take part and bits 61:40 don't. User accesses, and
+those under the reserved KSU=3, match the low word alone. After such a user
+fault, BadVAddr keeps bits 61:40 and 31:0 of the address, while Context,
+XContext and EntryHi describe the low word. Other faults record the full
+address. The [upper-bit probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/address_error_exception/mod.rs),
+[privilege probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/privilege/mod.rs)
+and [kernel fetch probe](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/tlb/exceptions.rs)
+measure LW in every mode, and SW and an instruction fetch in kernel mode.
+They read the fault registers in user mode only. The same rules for other
+accesses, CACHE and the fault registers under KSU=3 are inferences, as are
+the full-address fault registers in kernel and supervisor mode. With ERL
+set, such an address stops as unsupported because nothing measures it.
 
 MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept
@@ -1458,7 +1506,9 @@ as the guest initializes them. The [pinned SM5 reconstruction](https://github.co
 zeroes external RAM, clears the checksum command before the waiting phase
 and clears the command at termination. The pinned ares comparator leaves
 earlier checksum command bits until termination. The reference follows
-the SM5 reconstruction for the initial word. The boot watchdog and live
+the SM5 reconstruction for the initial word. The words below offset `0x24`
+read as zero before the guest writes them. This is inferred: the PIF zeroes
+its RAM, and boot uses it only from the CIC seeds there on. Later unwritten words stop the load. The boot watchdog and live
 CIC exchanges remain outside this profile.
 
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
@@ -1483,7 +1533,8 @@ and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/REA
 This is the M2-02 statement of what normal boot supports. Normal boot
 means the authenticating `start_cartridge_ipl3*` and
 `start_shared_cartridge_ipl3` entries, and `CartridgeSession`, which builds
-on the shared entry. The cartridge's own IPL3 runs after the
+on the shared entry, except for games with
+[changed boot code](#changed-boot-code) in the player. The cartridge's own IPL3 runs after the
 [IPL2 handoff](#cartridge-ipl3-handoff). No console firmware file is
 needed; the boot embeds only the eight owner-approved IPL2 IMEM words.
 The fixed `start_ntsc_6102_ipl3` and `start_pal_7101_ipl3` entries are
@@ -1495,13 +1546,30 @@ never count as retail boot compatibility.
 |---|---|---|
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
 | Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges) and Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
-| Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. |
+| Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. The standalone player alone [makes an exception](#changed-boot-code). |
 | Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
 | Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). In the standalone player and libretro, Auto installs the Pak unless an ED header declares it unused. The core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
 | Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
 | EEPROM mode | Timed by default: an accepted block programs for the [documented upper bound](#cartridge-si-eeprom-and-controller-pak) while the chip answers busy. Buffered only by explicit choice for ED-declared EEPROM. | Measured retail and flashcart commit times. |
 | Board timing | Modeled PI, SRAM and FlashRAM timing. | 32 KiB SRAM aliasing follows ares, with no board probed. ROM reads past the image end are unprobed ([#384](https://github.com/boburning/pinch64/issues/384)). FlashRAM times are approximate published figures (upper bounds for Matsushita), not measurements. Development boards (IS-Viewer 64, SummerCart64) are separate host choices. |
+
+<a id="changed-boot-code"></a>
+**Changed boot code.** Some hacks and translation patches change the IPL3,
+usually to turn off its check of the game's checksum. No supported CIC accepts
+the result, and a console with one stops. The standalone player starts it
+anyway, as it does an image for an unsupported CIC or a damaged IPL3, with the
+seed and handoff of a 6102 (a 7101 on a PAL console), through
+`CartridgeSession::boot_image_to_play`. This is a deliberate exception to
+console behavior, for games that a supported CIC does not accept and only for
+them. Such a run never counts as normal boot or as evidence that a game works on
+a console, and a game made for
+another family can miss something, such as the 6105 challenge. The bytes, their
+SHA-256 and the saves keyed by it are unchanged, and the player and its report
+say that the boot code is changed or damaged. The other core entries, headless,
+libretro, the older desktop frontend and the games folder scan still refuse these images. An IPL3 that a CIC accepts
+but that stops because the header checksum is wrong still stops
+([#2117](https://github.com/boburning/pinch64/issues/2117)).
 
 **Evidence.** In `crates/pinch64-core/tests/cartridge_ipl3.rs`, authored
 guests boot through normal boot on the redistributable libdragon IPL3s and
@@ -2021,7 +2089,8 @@ to another ID. Cached accesses, including LL/SC and reverse-endian ones,
 use these lines like any other, and MI Upper does not gate them, as for
 answered RAM. Create Dirty Exclusive for such a line, instruction cache
 fills, instruction fetch, uncached reverse-endian accesses, uncached
-accesses during MI Upper, and any access during MI Repeat stay uncovered
+accesses during MI Upper, and cached fills, writebacks and uncached
+accesses during MI Repeat stay uncovered
 and stop with an unsupported exit.
 The reference always reads zero; the page's unverified report of stray
 nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
@@ -2161,8 +2230,9 @@ bits of its AckWinDelay, ReadDelay, AckDelay and WriteDelay fields fixed
 at 3, 3, 2 and 3, as in pinned ares: 0x2b3b1a0b after the IPL3
 broadcast, which the pinned Nemu probe records on hardware. RefInterval,
 MinInterval, AddressSelect and the six reserved words read zero. The
-model accepts no store to them or to a directed Delay, so they keep the
-reset value; those stores stop as unsupported.
+model accepts no store that changes them or a directed Delay, so they keep
+the reset value. Those stores stop as unsupported, except a store that MI
+Repeat spends on the reserved words.
 
 Without MI Upper or Repeat, CPU loads of any width see the same bus
 words: LB, LH and LWL take lanes of the addressed word, and LD reads
@@ -2202,7 +2272,7 @@ hardware description warns about odd-word lane loss and about readback
 before calibration. The boot program reads Mode before calibration and
 reads the description after calibration. The digital reference uses the
 comparator's description and RAS register readback once the chip is enabled. Uncached ordinary RAM accesses with Upper, other
-device register operations, combining MI Repeat with these chip registers,
+device register operations, MI Repeat into chip registers that hold state,
 per-chip current programming, live addressing changes for RDRAM data,
 physical RAS/refresh timing and analog calibration remain outside the
 covered slice. The
@@ -2591,16 +2661,21 @@ and generalization across register modes are inferred. Other transfer
 widths, operations and uncached producers retain their prior timing.
 This does not resolve cold triple spacing or scanout contention.
 
-On cartridge, integer overflow, taken trap instructions, misaligned loads
-and load TLB misses deliver synchronously without retiring. The first
+On cartridge, integer overflow, taken trap instructions, and data
+transfers with an address error or a TLB miss deliver synchronously
+without retiring. The first
 handler instruction waits five clocks. The pinned [JustFire cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L928-L1307)
 report six, including one clock from the harness as detailed below.
-The aligned loads at virtual address zero exercise translation with an
-empty TLB here. Count alone cannot distinguish a miss from an invalid
-entry on hardware. Apply the miss timing across addresses, including
-linked, merge and COP1 loads. This does not time invalid entries,
-protection faults, CACHE, stores, fetch or watchpoints. Warm probes
-do not establish a separate cold-fetch cost on faults.
+Later cases [measure the same six](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/mod.rs#L2323-L2457)
+for stores and for aligned addresses outside the 32-bit or 64-bit
+segments.
+The older loads at virtual address zero run with whatever the TLB holds, so
+Count alone cannot distinguish a miss from an invalid entry there. The later
+cases clear the TLB first. Apply the miss timing across addresses, including
+linked, merge and COP1 transfers. Store misses other than SW, SC and SCD
+faults, and address errors outside kernel mode are inferred. This does not
+time invalid entries, protection faults, CACHE, fetch or watchpoints. Warm
+probes do not establish a separate cold-fetch cost on faults.
 
 SYSCALL, BREAK and reserved primary opcodes 0x1c–0x1f wait four clocks.
 This extends the [0x1c measurement](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1309-L1317)
@@ -2695,11 +2770,15 @@ retires owes stall ticks for its accesses:
 | Data-cache store miss in installed RDRAM without a dirty victim | 37–38 on the known row, 45 otherwise |
 | Data-cache store miss with a dirty victim in ordinary RDRAM | 45 within one bank, 43 across banks, plus any wait for prior service |
 | Fallback data-cache fill | 44, plus 44 for a dirty victim |
-| Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
-| D-cache Hit Writeback Invalidate (CACHE 0x15) | 6 on a hit, plus 4 if dirty |
-| D-cache Index Load Tag (CACHE 0x05) | 5 |
-| I-cache Index Invalidate (CACHE 0x00) | 5 |
-| D-cache Index Writeback Invalidate (CACHE 0x01) | 6, plus 4 for a valid dirty line |
+| D-cache Hit Writeback (CACHE 0x19) | 4 on a miss or a clean hit, 10 on a dirty hit |
+| D-cache Hit Writeback Invalidate (CACHE 0x15) | 4 on a miss, 6 on a clean hit, 10 on a dirty hit |
+| D-cache Hit Invalidate (CACHE 0x11) | 4 on a miss, 6 on a hit |
+| D-cache Index Writeback Invalidate (CACHE 0x01) | 4 for an invalid line, 6 for a clean one, 10 for a dirty one |
+| D-cache Create Dirty Exclusive (CACHE 0x0d) | 4 on a dirty hit, 6 otherwise, plus 4 for a dirty victim |
+| D-cache Index Load Tag and Index Store Tag (CACHE 0x05 and 0x09) | 5 |
+| I-cache Index Load Tag and Index Store Tag (CACHE 0x04 and 0x08) | 6 |
+| I-cache Index Invalidate and Hit Writeback (CACHE 0x00 and 0x18) | 5 |
+| I-cache Hit Invalidate (CACHE 0x10) | 5 on a miss, 7 on a hit |
 
 The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
 measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
@@ -3035,8 +3114,9 @@ CACHE operations, DMA, scanout or refresh against that reservation.
 For Index Writeback Invalidate D, [Accu64 #32](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L694-L726)
 measured 2,561–2,562 Count on 512 clean lines. The [timed loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_program.S#L108-L117)
 has three opening clocks and four instructions per line. At two clocks
-per Count this leaves six stalls per index. Apply the same base to an
-invalid index and supported uncached aliases by inference. The
+per Count this leaves six stalls per index. Apply the same base to
+supported uncached aliases by inference. An invalid index takes four, from
+the base timings below. The
 [spaced sweep](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L644-L675)
 adds 31–33 Count for 16 dirty lines 32 indices apart. Charge four more
 clocks per dirty victim, consistent with the [short controls](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L156-L168).
@@ -3071,8 +3151,37 @@ six Count in either opening phase. Each dirty line added two more
 Count in either position. At two clocks per Count, each hit therefore
 uses the same six extra clocks as the indexed operation and four more
 if dirty. Replacing the following NOP with SYNC left the contrast
-unchanged. A tag miss still owes no stall by assumption. These controls
-do not measure misses, dense bursts or Hit Writeback without invalidation.
+unchanged.
+
+nemu64-test measures the [base of every CACHE operation](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/cache_instruction_timing.rs#L92-L120)
+except Fill, on a warm loop with nothing to write back. Including the issue
+clock, the data cache takes five for a hit operation that misses and for
+Index Writeback Invalidate of an invalid line, six for either tag operation
+and seven for Create Dirty Exclusive on a clean line it already holds. The
+instruction cache takes six for Index Invalidate and for a hit operation
+that misses, and seven for either tag operation.
+
+Accu64 measures three groups with exact clocks:
+
+- [HWI1](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cpu.md#hwi1-hit-writeback-invalidate-d)
+  runs both hit writebacks over up to 25 lines. Each lookup adds four clocks
+  to a NOP and each dirty line six more. Hit Writeback Invalidate adds two
+  more on a clean line. Four adjacent dirty lines issue as fast as four
+  spaced ones.
+- [HCM1](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cpu.md#hcm1-hit-d-cache-writeback-and-i-cache-invalidate)
+  finds two more clocks for Hit Invalidate I on a line that is there.
+- [Rows 1668 and 1669](https://github.com/rcombs/Accu64/blob/d5bf30a74363b2a7cfa49a175589d2b93b7ab457/docs/qualification/cache-operation-costs.md)
+  take five clocks for Create Dirty Exclusive on a dirty line and seven on
+  an invalid one. They also confirm the tag loads and Hit Writeback I.
+
+The rest is inferred. An uncached operand address takes the same time as a
+cached one. Hit Invalidate D takes seven clocks on a hit, as the other
+invalidates of a clean line. Create Dirty Exclusive on another line takes
+the same as a writeback invalidate, dirty victim included. Hit Writeback I
+takes its miss time on a hit and charges nothing for its transfer. Dirty hit
+writebacks share the service of the indexed operation above, which agrees
+with HWI1 and slows only longer or denser trains than it measured. The longer
+uncached read that HWI1 finds after four adjacent dirty lines isn't modeled.
 
 The comparison isolates the CACHE cost. Using the earlier operand for
 OR and the retained Count for SUBU distinguishes the four and three
@@ -3271,10 +3380,8 @@ fallback write-back costs follow ares, which charges a write-back apart from
 the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/dcache.cpp#L6-L17)),
 at CEN64's fill magnitude. The same ares
 [CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
-calls that timed write-back on dirty hits for both explicit operations.
-Keep that estimate for Hit Writeback D only. Hit Invalidate D discards
-the line without writing it back and owes no modeled stall.
-Create Dirty Exclusive remains untimed.
+calls that timed write-back on dirty hits for both explicit operations,
+where the console takes far less.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill (superseded here) and 40 for a data fill.
@@ -3293,8 +3400,7 @@ until service ends. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects incurs no memory stall. An instruction-cache line
 filled for an instruction that then takes an exception stays filled, uncharged.
-CACHE operations outside the table add no stall of their own. A failed
-SC that makes no access charges nothing. Run budgets and reports count
+A failed SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 While the CPU owes [stall ticks](../crates/pinch64-core/src/reference.rs)
@@ -4038,8 +4144,8 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 [ares MI registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/io.cpp).
 
 MI_MODE exposes RepeatCount in bits 6:0 and the armed Repeat flag in
-read bit 7. Write bits 7 and 8 clear and set the flag, with set taking
-precedence. For an uncached CPU store to installed RDRAM, RepeatCount+1
+read bit 7. Write bits 7 and 8 clear and set the flag. Writing both or
+neither changes nothing, and only a set takes the count. For an uncached CPU store to installed RDRAM, RepeatCount+1
 counts bytes from the aligned doubleword base. The store's starting lane
 masks the preceding bytes, and the burst wraps within the starting 2 KiB
 row. An SD supplies the full eight-byte pattern. SW repeats its low word
@@ -4047,10 +4153,29 @@ in both halves, and SB and SH shift the full low GPR word into the
 selected SysAD lane before duplication. Each covered store validates the
 whole destination before writing and consumes Repeat on success, even if
 all lanes are masked. Other MMIO, including PI domain register stores,
-leaves Repeat armed. RAM reads, merge stores and cached data or cache
-writeback operations stay outside the covered Repeat behavior. The store
-uses the existing guest instruction boundary. EBus mode and physical
-burst timing remain open. See the [pinned Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/mi/repeat.rs),
+leaves Repeat armed.
+
+A dirty data-cache line written back while Repeat is armed consumes it,
+whether a miss or a CACHE operation evicts it. Its last doubleword repeats
+from the line's address. SWL repeats its shifted word from the addressed
+byte and SWR from the aligned word. SDL and SDR drive one word at a time
+unless they store the whole doubleword. The first word repeats, then any
+second word is written normally. A successful SC or SCD repeats like SW or
+SD. A failed one leaves Repeat armed, as do uncached RAM loads, data-cache
+fills and cache hits. A store to the read-only DeviceManufacturer or the
+reserved registers after it consumes Repeat and changes nothing else.
+
+These stop before any effect: a repeated store that reaches other RDRAM
+registers, except the Delay broadcast; SC, SCD or a two-word SDL or SDR to
+any RDRAM register; and an instruction fetch, fill or writeback through
+RDRAM. The probes found fills inconsistent on hardware.
+They also leave open whether DMA consumes Repeat. Pinch64 leaves it armed.
+Loads other than LW follow LW by inference, and Create Dirty Exclusive
+follows the measured evictions. MI Upper does not change a repeated
+writeback, also by inference. A repeated writeback takes the time of an ordinary
+one, which nothing measures. The store uses the existing guest instruction
+boundary. EBus mode and physical burst timing remain open. See the
+[Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs),
 [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 
@@ -4069,7 +4194,7 @@ status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
 allows it. Each framed command takes four guest CPU ticks to issue after
-the preceding work finishes. PipeSync, triangles, rectangles and texture
+the preceding work finishes. PipeSync, SyncTile, triangles, rectangles and texture
 uploads can add service. SYNC_FULL drains for 116 more ticks and raises
 MI source 5 when that ends, never at the END store itself. Later commands
 wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
@@ -4134,18 +4259,18 @@ the clock origin or starting a transfer. The pinned
 writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
 It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
 Counter state survives restore and depends only on guest time.
-General memory contention, depth-dependent raster timing and counter accuracy
+Memory contention other than below, depth-dependent raster timing and counter accuracy
 during unqualified fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
-**Texture uploads and completion.** On a 16-bit Set Texture Image, LoadBlock
-and LoadTile add guest CPU clocks after their own command time. The CPU
-samples before retirement, the RSP at its shared tick. LoadBlock has one row
-of integral S coordinates. LoadTile uses the integral parts of the S and T
-endpoints. Each span is inclusive. Skip the timing estimate for reversed
-extents, transfers larger than TMEM after row padding, other image sizes and
-TLUTs. Command framing, renderer work and memory effects still apply.
+**Texture uploads and completion.** On an 8-, 16- or 32-bit Set Texture Image,
+LoadBlock and LoadTile add guest CPU clocks after their own command time, and
+so does LoadTLUT on a 16-bit one. The CPU samples before retirement, the RSP at
+its shared tick. LoadBlock has one row of integral S coordinates. LoadTile uses
+the integral parts of the S and T endpoints. Each span is inclusive. Skip the timing estimate for reversed
+extents, transfers larger than TMEM after row padding and 4-bit images.
+Command framing, renderer work and memory effects still apply.
 
-For a row of `w` doublewords (four texels per word, rounded up) and `h`
+For a row of `w` doublewords (its texels' bytes, rounded up) and `h`
 rows, use `32 + 5*w*h + 9*(h-1) + 27*extra` ticks. Here `extra` counts the
 additional 64-byte blocks when each row starts a separate transfer,
 `h*ceil(w/8) - ceil(w*h/8)`. This estimates the incremental time to raw
@@ -4179,6 +4304,33 @@ MI.DP over a matched no-load list.
   also accounts for 64-byte blocks. Pinch64 uses a nominal aligned cost.
   Actual address alignment, source stride, page crossings, concurrent
   traffic and format-specific anomalies remain unqualified.
+- The same runs show that only bytes and rows count, not the texel size.
+  RGBA32 and CI8 tiles (cases 398–401) fit the formula within 2%. With 512
+  loads each, [v34b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34b_ntsc_001.txt),
+  [v34c](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34c_ntsc_001.txt)
+  and [v34d](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v34d_ntsc_001.txt)
+  time 2 KiB as I8, CI8 and RGBA16 tiles, and as CI8, RGBA32 and RGBA16
+  blocks, within 0.1% of each other. A load declared 4-bit stopped the
+  console there, though Accu64 #1410 completes 4×4 ones, so it takes only
+  its issue time.
+- While the picture is scanned out, cases 398–400 take 7–11 ticks more per
+  load and case 401 (512 doublewords) 43. The model adds nothing to 8- and
+  32-bit loads. The same table shows less for repeated 16-bit loads than the
+  scanout cost below: 11 and 50 ticks per LoadBlock of 256 and 512
+  doublewords, 23 and 50 per LoadTile, where the model adds 175 and 399.
+
+A LoadTLUT of `n` entries in one row takes `77 + 13*n/8` ticks, rounded up.
+Cases 402 and 403 (16 and 256 entries) and v34d give the slope. [Accu64 #1119
+and #1120](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/rdp-texture.md#forward-and-reversed-s-multi-row-loadtlut)
+raise raw MI.DP 158–184 Count after END for a list with one 33-entry load,
+which leaves 51–103 ticks for the fixed part. Its midpoint also reproduces the
+whole lists of cases 402 and 403, so it may hold part of the unmodeled
+LoadSync time. In v34d each load, with a LoadSync before it and a PipeSync and
+SyncTile after it, takes 6 or 7 ticks less than the model. Visible scanout does
+not lengthen cases 402 and 403. A load of 45 rows stopped the console, and with S
+reversed it loaded nothing but took roughly 600 ticks (#1119, #1120). Both
+kinds keep their issue time, as do images of other sizes and more than 256
+entries.
 
 The command time and drain come from [Accu64
 8dd51ed](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
@@ -4210,8 +4362,8 @@ MTE1's lists of 16 2 KiB loads where the model adds 1,867; no per-upload cost
 fits both. MTV2 adds 546–1,316 more when the scan plane shares the
 texture's 1 MiB group, which the model ignores. Each upload takes the line
 state at the write and is not split when it starts later or crosses into
-or out of the picture. Other VI widths and formats, interlace, PAL, LoadTile
-and most IA16 loads take the same cost without evidence. Not modeled: the
+or out of the picture. Other VI widths and formats, interlace, PAL and most
+IA16 loads take the same cost without evidence. Not modeled: the
 further delay SFR1 shows after LoadSync; TMS1's 512-byte arm,
 6–28 Count later than the model; and the much larger shortfall
 of #1408's lists of 16 LoadSyncs.
@@ -4236,8 +4388,14 @@ for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls
 at +1,041. Accu64 #1405's lone 512-byte load reads the bit clear
 (`0A0`) before the +96 arm's append. Pinch64 sets it at +122.5 Count.
-The exact read time is unqualified. The model also omits other
-upload types.
+The exact read time is unqualified. Loads from 8- and 32-bit images and
+palettes set no TMEM_BUSY, though the console does. N64Research's cases 398–403
+count within 8% of what this window would give, except 16 RCP clocks against 28
+for 16 palette entries and 128 against about 880 for a CI8 32×32 tile. A FREEZE
+inside a window stalls the DPC for good, which was measured for one 16-bit
+LoadBlock only, so here it pauses these loads. Rows under 64 bytes count one
+clock per doubleword, and 16-bit tiles share that: 8×8 counts 16 against the
+model's 184 and 16×16 64 against 428 (cases 390 and 391).
 
 **FREEZE hold.** Accu64 TFR1 (VI stopped, SP halted, a primed 512-byte
 RGBA16 LoadBlock or a NoOp between LoadSync and FullSync, FREEZE at +48
@@ -4251,7 +4409,7 @@ it stalls the upload for good: FROZEN and TMEM_BUSY stay set, DPC_TMEM
 gains 210 RCP clocks between cuts about 157 Count apart, and after the
 thaw STATUS reads `0x0F0`, CURRENT is at END and raw MI.DP stays clear
 past +32,768 Count. Pinch64 holds outstanding work at the FREEZE write,
-except that an upload whose service began runs on to just before its
+except that a 16-bit upload whose service began runs on to just before its
 TMEM_BUSY rise, a choice fitted to the 142–166 calibration (a hold at the
 write gives 192); on the thaw every later edge moves by the hold, and a
 thaw that would move one past guest time stops. Intakes already
@@ -4261,9 +4419,9 @@ the SyncFull edges read as of the hold point. FREEZE
 set while the modeled TMEM_BUSY is set stalls the DPC: that window and
 any open CMD_BUSY interval never end, PIPE_BUSY stays set with
 START_GCLK clear, no later work runs or raises MI.DP, and a later START
-or END stops. The hold point of PipeSync, fill and drain service other
-than TFR1's NoOp drain and FREEZE in an upload window's fall delay are
-extrapolated. The model's LoadSync list drains early (above), so an
+or END stops. The hold point of PipeSync, SyncTile, fill and drain service other
+than TFR1's NoOp drain, of palette, 8-bit and 32-bit loads (which stand still
+at the write), and FREEZE in an upload window's fall delay are extrapolated. The model's LoadSync list drains early (above), so an
 early FREEZE written 55 Count or more after END, still inside TFR1's
 24-Count write aperture, falls outside the NoOp calibration, and from
 +64 finds the list already finished. START_GCLK during a stall's hold is
@@ -4273,7 +4431,7 @@ no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
 the pipe counter.
 
-**Fill-cycle rectangles and PipeSync.** A PipeSync occupies 75 CPU ticks
+**Fill-cycle rectangles and pipeline syncs.** A PipeSync occupies 75 CPU ticks
 including issue. On both RDRAM and XBUS the
 [NTSC measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L420-L434)
 give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
@@ -4281,6 +4439,22 @@ give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
 NoOps. All six stopped [FPS1 contrasts](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-pipesync-overlap)
 include that value, even with no draws. SFR1's PipeSync, NoOp, SyncFull
 takes 99.5 Count here and 92–114 on hardware.
+
+A SyncTile occupies 50 CPU ticks including issue, from case 406 of the same
+file: 8,448 extra clocks for 256 of them. After texture loads, N64Research
+v34b and v34d measure 46 ticks. Both syncs have a flat cost, but the console
+absorbs much of it after blended depth draws. With its SetTile, a SyncTile adds
+33–37 clocks after write-only rectangles of up to 320x8 and 5–29 after blended
+depth ones ([r6_b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/r6_b.txt)),
+where this model charges 36. A SetTile, SetTileSize and SyncTile before each
+blended depth triangle add −6 to +9 clocks
+([v24](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v24_ntsc_002.txt)),
+where it charges 39, and a PipeSync adds 4 to 21, where it charges 50. Those
+triangles take 710–1,350 clocks each.
+
+A LoadSync takes 25 clocks alone (case 407), but only its issue time here. The
+upload cost was fitted to lists with a LoadSync before each load and holds part
+of it, so charging both would make those loads too long.
 
 Estimate the service of whole-pixel RGBA16 and RGBA32 fills without
 interlace, depth access or image reads, using the state at the command.
@@ -4315,12 +4489,12 @@ submitting write.
   per one-pixel row after subtracting the empty-list median.
   Accumulate fractions and round once per rectangle.
 
-These estimates do not model bank or page state, overlap, active VI
-traffic or timing differences within the accepted fill modes.
+These estimates do not model bank or page state, overlap or timing
+differences within the accepted fill modes.
 [FMS1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-mode-and-scissor)
 has scissor and additivity contrasts consistent with zero at closed
 scanout, but changing OtherModes adds 58–136 Count to the train and
-visible scanout costs about 10,000 more. Neither delay is included.
+visible scanout costs about 10,000 more. The first delay is not included.
 
 **Triangles and other rectangles.** Outside fill cycle, a triangle or
 rectangle adds a fixed cost per line drawn and a cost per pixel. The pair
@@ -4334,33 +4508,204 @@ and image read, all taken from the state at the command.
   within 12% of every such case, copy within 18%. The one-pixel-wide
   cases do not follow the line: the model gives 46% less to 27% more.
 - Shade, texture and filter commands add under 3% there. The triangle
-  cases were not fitted. Opaque ones are within 16%, and those passing a
-  depth test within 7%, or 20% less at 8 pixels.
+  cases were not fitted. Opaque ones are within 16%.
+- Those rectangles lie on top of each other. Triangles spread over the
+  picture cost more for each line with pixels when they read the image or
+  use depth. In 16-bit modes such a line adds these RCP clocks. 32-bit
+  color was not measured and adds none.
+
+  | Cycle type | Image read | Depth | Both, compare alone | Both, with update |
+  | --- | ---: | ---: | ---: | ---: |
+  | One | 12 | 12 | 6 | 6 |
+  | Two | 12 | 8 | 0 | 8 |
+
+- They are chosen for N64Research's console times of game triangles in their
+  own lists, VI off. Each time below is a difference to a list with No_Ops
+  in the triangles' place, whose 2.67 clocks each are added back. The ratios
+  are these rates to the console, with lines and pixels of the game triangles
+  as the study's emulator logged them. It takes the widths as this model does
+  but counts at least one pixel a line, so the model itself is a few points
+  lower. The v89 rows are net of the No_Ops, which changes them by about 0.01:
+
+  | Triangles | Without the extra | With it |
+  | --- | ---: | ---: |
+  | 89 groups of 16, two cycles ([v89](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v89_ntsc_001.txt)) | 0.95 | 1.01 |
+  | Those groups with at most 8 lines on average | 0.92 | 1.01 |
+  | One frame, one cycle ([v107](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v107_ntsc_001.txt)): image read | 0.81 | 0.97 |
+  | The same frame: depth | 0.76 | 0.96 |
+  | The same frame: both | 0.92 | 1.00 |
+  | Strips 1 to 8 pixels wide (v107): image read | 0.65–0.75 | 0.86–0.95 |
+  | The same strips: depth | 0.64–0.74 | 0.82–0.89 |
+  | The same strips: both | 0.83–0.92 | 0.91–0.99 |
+
+  The 53 groups of v89 that mostly pass the depth test go from 0.91 to 0.96
+  and the 20 that mostly fail it from 1.07 to 1.15. Single groups range from
+  0.70 to 1.63. The extras of 8 and 0 clocks for both favor triangles that
+  pass: a least squares fit over all the v51 parts below, failing ones
+  included, gives about 0 to -2 and -6 to -7.
+  Two cycles with image read alone have only triangles of three lines
+  ([v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt)), now 0.89 to 0.98. Opaque triangles in one cycle get no extra
+  and stay at 0.86 in that frame and 0.73 to 0.89 as strips.
+- The console also takes a fixed time for each triangle in the strips, but
+  adding one makes the smallest game triangles too long.
+- Seven of the eight frames of one game were checked whole, VI off
+  ([v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt)). Their
+  triangles, all in two cycles, take 0.94 to 1.04 of the console's time, net
+  of the No_Ops, and took 0.89 to 0.98 with widths from the middle of the
+  line and extras of 6 for depth and 4 for both. Three of the frames were also
+  measured a twelfth of the triangles at a time
+  ([v51](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v51_ntsc_001.txt)),
+  which helped choose the extras. Of the 36 parts 22 are within 10%. The rest
+  go from 0.76 to 1.44. Those over 1.10 are mostly small triangles, or have
+  many that fail the depth test.
+- Single triangles at random places cost more than those of games. Blended
+  depth triangles up to 8 pixels wide that pass (v22) take 0.68 to 0.92 of
+  the console's time at 2 to 16 lines and 0.57 to 0.64 at one line. Upright,
+  slanted and pointed ones 4 and 12 pixels wide
+  ([v23](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v23_ntsc_002.txt)) take 0.88 to 0.95. Those 24 to 64
+  pixels wide in v22 are at 0.78 to 1.25. With depth alone, v22's triangles up
+  to 8 pixels wide take 0.72 to 0.83 at three lines.
+- Triangles that pass a depth test on top of each other are up to 21% too
+  long in the `tri` cases and up to 55% in v23.
 - Accu64 [#1131](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#repeated-opaque-triangles)
   and [#1132](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#framebuffer-reads-and-z-traffic)
-  are a second source of blended depth triangles. The model gives 23%
-  less than the console for their 16-line minus 4-line contrast, and 25%
-  and 31% less for image read at 16 and 4 lines. Small triangles of this
-  kind are therefore charged too little. Their own placements differ by
-  about 11%.
+  are a second source of blended depth triangles. The model gives 20%
+  less than the console for their 16-line minus 4-line contrast. For #1132's
+  image read with depth on, it gives 33% less at 16 lines and 31% less at 4.
+  Their color and depth images share a megabyte, which v24 also finds slower.
+  Their own placements differ by about 11%.
 - Lines and widths are clipped to the scissor, including its interlace
-  field. A triangle's span is taken at the middle of each line, or the
-  nearest quarter line covered. A line whose edges coincide costs the
+  field. The RDP walks a triangle's edges on each quarter line and draws from
+  the leftmost to the rightmost place they reach in the line. A slope of
+  eight pixels a line makes a line six pixels wider in the model. At the
+  model's cost per pixel, the console charges it as four to five in N64Research's
+  [v36](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v36_ntsc_001.txt).
+  A line whose edges coincide costs the
   fixed part. In raw MI.DP that is within 5% with depth compare, and about
   9% too much without it in
   [pilot values](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/src/rdp/rdp_zero_width.inc),
   of Accu64's
   [zero-width edges](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#zero-width-edge-service-by-height).
 
-Without the pixels, the model cannot tell which depth tests fail and
-charges each as a pass. Of the modeled time, the cases that fail all of
-them mostly take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles
-at 16 bits. Scenes with much hidden overdraw are charged too much.
-Compare-only and update-only depth are charged as both, and 4- and 8-bit
-color images as 16-bit. Lines outside the scissor, or whose edges cross by
-a quarter pixel or more, are charged nothing, which was not measured. In fill cycle, triangles and
-texture rectangles still take only issue time. Active VI and other RDRAM
-traffic, which slow the console further, are not included.
+Without the pixels, the model cannot tell which depth tests fail and charges
+each as a pass. Of the modeled time, the cases that fail all of them mostly
+take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles at 16 bits. Small
+blended triangles that fail are charged up to 38% too much at 3 to 8 lines
+(v22, v24). Scenes with much hidden overdraw are charged too much.
+Update-only depth is charged as compare and update. That is 15 to 17% too
+much for small triangles in v24. In one cycle, for rectangles and without
+image read, compare-only depth is too. 4- and 8-bit color images are charged as
+16-bit. Lines outside the scissor, or whose edges cross by a quarter pixel
+or more on all their quarter lines, are charged nothing, which was not measured. In fill cycle,
+triangles and texture rectangles still take only issue time. What the
+picture and other RDRAM traffic take is added separately (below).
+
+**Drawing while a picture is shown.** Fills, copies, triangles and other
+rectangles take longer while the VI reads a picture from RDRAM. The costs
+above are for the VI off. A draw that starts on a line of the picture takes
+these 64ths more:
+
+| VI_CTRL anti-aliasing mode | 640 bytes shown per line | 1,280 bytes | Console, VI on over VI off |
+| --- | ---: | ---: | --- |
+| 0 or 1 | 8 | 24 | 1.10 to 1.14 at 640 ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)), 1.32 to 1.34 at 1,280 ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
+| 2, resampling only | 2 | 2 | 1.02 to 1.04 at 1,280 ([v45](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v45_ntsc_001.txt)) |
+| 3, replicated | 0 | 2 | 1.003 to 1.007 at 640 ([v43](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v43_ntsc_001.txt)), 1.034 to 1.038 at 1,280 (v15) |
+
+- Between the two widths the share grows evenly in whole 64ths, which is
+  assumed. Below and above them it stays the same.
+- Where the share is not 0, it takes 2 more when the picture starts in the
+  megabyte that is drawn to. In v45 that costs 1 to 5%.
+- The v88 rows are parts of four lists of one game and lie mostly inside a
+  picture. The v15 lists also run through the vertical blanking, where
+  traces of [task_timing v26](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v26_ntsc_001.txt) show almost no loss.
+- [FEP1](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/graphics-scheduling.md#matched-rgba16-fill-pacing-across-scanout-modes),
+  not used for the shares, has eight fills inside a picture. They take 17.1%
+  longer than with the pixel type off, and 15.6% here.
+- The kind of draw matters on the console and not here. In v45, with mode 0
+  at 640 bytes, fills and opaque texture take 15% longer in a color image 320
+  pixels wide and 5% in one 640 wide. Depth and blended draws take 9 to 11%.
+  Opaque two-cycle triangles without depth lose 5% ([section on v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)).
+  Draws that fail the depth test lose about a third of what passing ones do
+  (`rdp_timing_005`, mode 2).
+- `rdp_timing_005` also has mode 2 at 640 bytes inside a picture. Most
+  passing draws take 5 to 7% longer there, against 3 or 6% here.
+- The other commands of a list lose time too: 12 to 14% in v88's rows
+  without draws. Only 16-bit uploads have such a cost here (above), so a
+  whole list still gains less than on a console. About 4% more is lost when
+  the picture lies in the depth buffer's megabyte, which is not included.
+- The registers and the current line at the DPC write give the pictures for
+  all the work it starts, also in later fields. A later change of the VI
+  registers, a leap line of another length, or work held by FREEZE does not
+  move them.
+- A 32-bit picture counts by its bytes, which was not measured. PAL takes the
+  same shares, but its console loses more: 1.18 against 1.12 in mode 0 at 640
+  bytes ([v15b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15b_pal_001.txt)) and about 1.15
+  against 1.04 in mode 2 at 1,280 bytes.
+
+**Memory traffic beside the RDP.** A cache line transfer that starts, or an RSP
+DMA that is requested, while command work is outstanding makes that work end
+later. The costs are averages over whole game lists on an NTSC console with the
+VI off, in RCP clocks for each transfer:
+
+| Transfer | Pinch64 | Console, [v42](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v42_ntsc_001.txt), ten lists | Console, [v56](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v56_ntsc_001.txt), four lists |
+| --- | ---: | ---: | ---: |
+| Data cache fill | 10.7 | 8.5 to 11.8, mean 10.4 | 8.4 to 11.5, mean 10.2 |
+| Instruction cache fill | 6.7 | 5.1 to 8.0, mean 6.4 | 5.5 to 7.1, mean 6.3 |
+| Data cache fill and writeback | 14.0 | 12.1 to 15.0, mean 13.8 | 11.9 to 14.4, mean 13.5 |
+| RSP DMA, 64 bytes | 10.7 | 8.1 to 10.4 | |
+| RSP DMA, 168 bytes | 25.3 | | 25.6 to 30.3, mean 27.9 |
+| RSP DMA, 344 bytes | 49.3 | | 44.7 to 50.5, mean 47.2 |
+| RSP DMA, 512 bytes | 72.7 | 69.0 to 73.7 | |
+
+The costs were chosen from v42, with a line chosen for its DMA lengths.
+That line gives 25.3, 49.3 and 144.0 for the lengths in
+[v57](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v57_ntsc_001.txt):
+26 to 34 on the console for 168 bytes, 45 to 53 for 344 and 145 to 155 for
+1,024, by list and place in RDRAM. v56 repeats four of the same lists on
+another run. A real task that was not used, frame 2316 in the study's [section
+on
+v20b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md),
+loses 0.057 of a field to its 1,164 RSP DMAs of 262 bytes on average with the
+VI off, and 0.080 with it on. These costs give 0.043 and, with the picture's
+part below, 0.053.
+
+- An Index or Hit Writeback D costs what a writeback with a fill adds.
+- The cost is a debt until guest time reaches the next SyncFull or a DPC write
+  arrives. Then the later edges move by it. Until then STATUS, DPC_TMEM and
+  DPC_CURRENT follow the old schedule. DPC_CURRENT, DMA_BUSY and CBUF_READY
+  move only at a DPC write, so nothing the CPU does without one changes what an
+  RSP lead reads.
+- Work that FREEZE holds and idle time take no cost.
+- While the VI reads the picture, a cache fill or writeback costs 22/64 more in
+  VI anti-aliasing modes 0 and 1 and 9/64 more in mode 2, and an RSP DMA 16/64
+  and 6/64 more, in whole CPU ticks. In v56, over lists that also run through
+  the blanking, data fills and writebacks cost 1.27 to 1.36 times as much in
+  modes 0 and 1 and 1.10 to 1.16 times in mode 2, and RSP DMA 1.19 to 1.28 and
+  1.07 to 1.14 times. Instruction fills cost 1.33 to 1.38 and 1.10 to 1.14
+  times in
+  [v59](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v59_ntsc_001.txt).
+  The pictures are those of the last DPC write that brought commands, as for
+  drawing (above).
+- Against a [console
+  log](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/bar_tasklog_hw_005_normal_frames.txt)
+  of a game's intro that gives no number here, matched frame by frame, drawing
+  ends 2 to 9% too early in means of 20 frames over the first 160. Without the
+  picture's part it was 7 to 15%. Both were with triangle widths from the
+  middle of the line and the earlier extras. With the widths and extras above, five of those lists
+  alone with the VI off end between 3% too early and 3% too late in
+  [rdp_timing v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt).
+  Texture loads agree within 1% and fills within 2%.
+- Not included: the kind of command in work, where in RDRAM the transfer lies,
+  mode 3 and widths that v56 leaves out, PAL's own factors, instruction fills
+  from the megabyte that the VI reads (1.57 times in modes 0 and 1 and 1.24 to
+  1.38 in mode 2, in v56), uncached CPU accesses (2.7 for a word store in v42),
+  CACHE Fill I, Hit Writeback I and Create Dirty Exclusive, PI, SI and AI DMA,
+  and the time that the CPU and the RSP lose to the RDP. With the VI off and
+  mostly loads and state commands in work, the study's patches 0059 and 0060
+  have 1.7 to 6.3 for a data fill, 1.7 to 7.1 for an instruction fill and 6.9
+  to 7.5 for a fill with its writeback.
+- The research runtime `research/pinch64-hybrid` counts its own cache fills and
+  does not charge them.
 
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the
@@ -4691,8 +5036,8 @@ such as addresses, CPU observations and controller state,
 expose their Serde derives. The layout follows
 the Rust types, so `Snapshot::from_bytes` refuses bytes from any other core
 build as incompatible rather than reinterpreting them; they are pre-release
-states, not a compatibility promise. `Snapshot::from_any_build`, which only the
-standalone player uses, also accepts another build whose layout digest is the
+states, not a compatibility promise. `Snapshot::from_any_build`, which the
+standalone player and libretro's ordinary state loads use, also accepts another build whose layout digest is the
 same, and reports which it was. The
 [build script](../crates/pinch64-core/build/layout.rs) computes that digest
 over the definitions that the snapshot reaches: serialized fields and variants

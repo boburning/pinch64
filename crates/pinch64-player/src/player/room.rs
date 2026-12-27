@@ -361,8 +361,8 @@ impl Machine {
             pak: card,
         };
         let starts = named(&saves);
-        let mut session = CartridgeSession::boot_with_accessory(
-            image.bytes().to_vec(),
+        let mut session = CartridgeSession::boot_image_to_play(
+            image,
             saves.cartridge,
             hardware,
             saves.pak.map(Accessory::ControllerPak),
@@ -384,8 +384,14 @@ impl Machine {
                 Renderer::scaled(RdpDevice::Own, hardware.expansion_pak, RenderScale::Native)
                     .map_err(|error| {
                         report_error!("start renderer: {error}");
-                        Problem::Renderer
+                        match error {
+                            RdpError::LoaderUnavailable | RdpError::NoDevice => {
+                                Problem::NoGraphicsDriver
+                            }
+                            _ => Problem::Renderer,
+                        }
                     })?;
+            session.prepare_pipelines();
             if !session.attach_renderer(renderer) {
                 return Err(Problem::Renderer);
             }
@@ -458,6 +464,9 @@ impl Machine {
     /// Start again as after a console reset. `false` if it can't go on.
     fn restart(&mut self) -> bool {
         self.session.reset();
+        for together in self.together.iter_mut().flatten() {
+            together.restarted();
+        }
         #[cfg(feature = "native-cpu")]
         self.native.restart();
         match self.session.halted() {
@@ -827,6 +836,8 @@ fn play_in(
             vulkan: VulkanDevice::attached(session),
             native_rsp: Some(session.native_rsp()),
             expansion_active: session.hardware().expansion_pak,
+            changed_boot_code: session.has_changed_boot_code(),
+            may_be_cut_off: session.may_be_cut_off() && machine.patch.is_none(),
             // All of them stay connected in the game. Only the first can
             // play without a gamepad.
             active_presence: std::array::from_fn(|controller| {
@@ -1436,6 +1447,8 @@ impl Run {
                 } else {
                     output.pictures.clear();
                 }
+            } else {
+                output.refused = !output.pictured && machine.session.boot_refused();
             }
         }
         if field || halted {
@@ -1550,6 +1563,16 @@ mod tests {
         }
         // So these still differ from the host's.
         assert_eq!(taken("80001abc 0063"), "80001ABC 0063");
+    }
+
+    #[test]
+    fn a_room_takes_a_game_with_changed_boot_code() {
+        let mut bytes = crate::guest::rom(vec![0x1000_ffff, 0]);
+        // After the end of the IPL3's code.
+        bytes[0xf80] ^= 1;
+        let image = CartridgeImage::from_bytes(bytes).unwrap();
+        let machine = Machine::boot((image, None), None, None, false).unwrap();
+        assert!(machine.session.has_changed_boot_code());
     }
 
     /// A pause that this player took back too late, and asks for again before

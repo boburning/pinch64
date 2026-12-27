@@ -110,6 +110,7 @@ fn main() {
             "native/scratch-reuse.patch",
             "native/instance-reuse.patch",
             "native/queued-mirror-upload.patch",
+            "native/prepared-pipelines.patch",
         ],
     );
 

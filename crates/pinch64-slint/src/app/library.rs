@@ -805,6 +805,28 @@ impl Desktop {
         desktop.observe(ui, false);
     }
 
+    /// List the games in a dropped folder, unless another folder is in use.
+    pub(super) fn drop_folder(&mut self, ui: &AppWindow, folder: PathBuf) -> bool {
+        if !self.idle() {
+            return false;
+        }
+        self.message = SharedString::default();
+        let settled = pinch64_player::settle(&self.profile, &folder);
+        let current = self.library.folder();
+        let (first, other) = (current.is_none(), current.is_some_and(|now| now != settled));
+        if other {
+            self.message = ui.global::<PlayerMessages>().get_other_folder();
+        } else {
+            self.clear_panel_focus();
+            self.library.show(&self.profile);
+            if first {
+                self.library.choose(&self.profile, folder);
+            }
+        }
+        self.observe(ui, false);
+        !other
+    }
+
     fn choose_picture(state: &Rc<RefCell<Self>>, ui: &AppWindow, game: [u8; 32]) {
         let refuse =
             move |library: &mut Library| library.refuse_picture(game, LibraryStatus::NoPicker);

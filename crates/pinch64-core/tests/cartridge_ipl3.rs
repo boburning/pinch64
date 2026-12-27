@@ -1271,6 +1271,16 @@ fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
         Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
     ));
 
+    // The entry for games with changed boot code gives it the 6102's seed.
+    let any = Machine::start_shared_cartridge_with_any_ipl3(
+        std::sync::Arc::new(CartridgeImage::from_bytes(bytes.clone()).unwrap()),
+        None,
+        None,
+        EepromMode::Timed,
+    )
+    .unwrap();
+    assert_eq!(any.observe_cpu().register(22), Some(0x3f));
+
     let direct = Machine::load_cartridge_test_program(
         CartridgeImage::from_bytes(bytes).unwrap(),
         VirtualAddress(0xffff_ffff_b000_0040),
@@ -1382,8 +1392,9 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         0x4200_0018, // eret
         0x0000_000d, // must never fall through
     ];
-    let mut words = vec![
-        0x0000_000d, // trap before the ELF entry
+    let mut words = vec![0x0000_000d]; // trap before the ELF entry
+    words.extend([0; 16]); // put the release on the RSP phase checked below
+    words.extend([
         0x3c0e_a000, // t6 = uncached handler source
         0x35ce_0000 | HANDLER_SOURCE as u32,
         0x3c0a_a000, // t2 = uncached general vector
@@ -1420,7 +1431,7 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         0x408b_6000,
         0x340b_010d, // CLR_HALT | CLR_BROKE | CLR_INTR | SET_INTR_BREAK
         0xad0b_0010, // release SP
-    ];
+    ]);
     let wait = VirtualAddress(SEGMENT + 4 * words.len() as u64);
     words.extend([0x26b5_0001; WAIT_WORDS]); // addiu s5, s5, 1
     words.push(0x4017_6000); // mfc0 s7, Status after ERET
@@ -1597,6 +1608,8 @@ fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
         0xadc0_0008,
         0xadc0_000c,
     ]);
+    // A cache fill can still delay one list's work past the last store.
+    words.extend([0; 8]);
     let finished = VirtualAddress(SEGMENT + 4 * words.len() as u64);
     words.push(0x0000_000d);
     let mut rom = production_ipl3_rom(&words);
@@ -3036,6 +3049,37 @@ fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
         assert_eq!(cpu.time.ticks(), store_issue + RETURN_TICKS + 1);
     }
     assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
+fn pif_ram_that_boot_never_uses_reads_zero() {
+    // The PIF zeroes its RAM and boot uses it from the CIC seeds on.
+    let words = [
+        0x0000_000d,
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x240a_ffff,
+        0x8d2a_0000, // lw t2, 0(t1)
+        0x240b_ffff,
+        0x8d2b_0020, // lw t3, $20(t1)
+        0x8d2c_0024, // lw t4, $24(t1), the seeds
+    ];
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let report = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2400 + 4 * 8)),
+        event_at: None,
+        instruction_budget: 2_000_000,
+    });
+    assert_eq!(
+        report.exit,
+        ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_bfc0_07e4),
+            access: pinch64_core::Access::Load,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!((cpu.register(10), cpu.register(11)), (Some(0), Some(0)));
 }
 
 #[test]

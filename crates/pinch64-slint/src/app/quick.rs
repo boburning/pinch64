@@ -5,11 +5,14 @@
 //! from F3 (Shift+F3 for the one before) or Back with the left face button. A save during play
 //! keeps playing. A load from play pauses, loads and resumes, with the
 //! pause menu hidden meanwhile. Continuing from where the game ended last
-//! is such a load that starts on the pause menu.
+//! is such a load that starts on the pause menu, or on Home as part of opening
+//! the game.
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Action, CardRisk, Observation, Pending, Phase, STATE_SLOTS, StateResult};
+use pinch64_player::{
+    Action, CardRisk, Observation, Pending, Phase, Picture, STATE_SLOTS, StateResult,
+};
 use slint::{ComponentHandle, SharedString};
 
 use super::progress;
@@ -19,6 +22,14 @@ use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 const NOTICE: Duration = Duration::from_secs(2);
 /// The same for one that offers something to do.
 pub(super) const OFFER: Duration = Duration::from_secs(6);
+/// The same for the first keys, which take a while to find.
+const FIRST_KEYS: Duration = Duration::from_secs(10);
+/// The same for what to do about slow games.
+const SOFTWARE: Duration = Duration::from_secs(10);
+
+/// Where these two are among the keyboard's controls.
+const A: usize = 8;
+const START: usize = 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -44,6 +55,8 @@ pub(super) struct QuickRun {
     /// A load from play or a continue: play follows, with the menu hidden
     /// until then.
     resumes: bool,
+    /// The game was opened to go on, so it has not run yet.
+    opened: bool,
     /// The primary pad was already missing, with pause on disconnect on.
     primary_missing: bool,
     /// The state came from another version, noted before a resume clears it.
@@ -57,6 +70,7 @@ impl QuickRun {
         Self {
             kind: Kind::Load,
             resumes: true,
+            opened: false,
             primary_missing: false,
             other_version: false,
             stage: Stage::Acting,
@@ -218,10 +232,28 @@ impl Start {
         Plan::Request(QuickRun {
             kind,
             resumes: load && (playing || kind == Kind::Continue),
+            opened: false,
             primary_missing: self.primary_missing,
             other_version: false,
             stage,
         })
+    }
+}
+
+/// Why a game that was opened to go on is at its beginning instead.
+fn not_continued(text: &PlayerMessages, result: StateResult) -> SharedString {
+    match result {
+        StateResult::ProtectProgress | StateResult::ProtectControllerPak => {
+            text.get_left_off_older()
+        }
+        StateResult::TakePakOut => text.get_left_off_take_pak(),
+        StateResult::DifferentPaks => text.get_left_off_paks(),
+        StateResult::OtherVersion => text.get_left_off_version(),
+        StateResult::OtherMemory => text.get_left_off_memory(),
+        StateResult::OtherGame => text.get_left_off_other_game(),
+        StateResult::WentWrong => text.get_left_off_went_wrong(),
+        StateResult::Unnoted => text.get_left_off_unnoted(),
+        _ => text.get_left_off_unusable(),
     }
 }
 
@@ -310,14 +342,50 @@ impl super::Desktop {
                     self.tell(loaded);
                 }
             }
+            // Held back until play, where it shows over the game.
+            Next::Resumed if run.opened && self.view.double_refused => {
+                self.tell_for(text.get_double_refused(), OFFER);
+            }
             Next::Loaded | Next::LoadedPadLost | Next::Resumed => self.tell(loaded),
             Next::NotSaved => self.tell(text.get_state_not_saved()),
+            // Playing from the beginning is up to the player.
+            Next::Explain
+                if run.opened
+                    && self.view.phase == Phase::Paused
+                    && self.view.state_result != StateResult::RecoverRenderer =>
+            {
+                self.tell(not_continued(&text, self.view.state_result));
+            }
             Next::Explain => {
                 self.progress.page = progress::Page::Progress;
                 self.progress.select(Intent::Back);
             }
             Next::Stop => {}
         }
+    }
+
+    /// Once a game that was opened to go on from where it ended last is there,
+    /// play it, or say why it isn't.
+    pub(super) fn follow_going_on(&mut self) {
+        if !self.going_on || self.view.phase == Phase::Home && self.view.pending != Pending::None {
+            return;
+        }
+        self.going_on = false;
+        // It never ended or was not to go on, so it plays from its beginning.
+        if matches!(self.view.phase, Phase::Home | Phase::Playing)
+            || self.view.state_result == StateResult::Idle
+        {
+            return;
+        }
+        // The worker did the first step while it opened the game.
+        self.quick = Some(QuickRun {
+            kind: Kind::Continue,
+            resumes: true,
+            opened: true,
+            primary_missing: primary_missing(&self.view),
+            other_version: false,
+            stage: Stage::Acting,
+        });
     }
 
     /// Go to the next state slot, or back to the one before, and name it. A
@@ -388,18 +456,70 @@ impl super::Desktop {
         }
     }
 
-    /// Say that a game that just opened is not drawn at double resolution,
-    /// although the player chose that. A memory card that a paused game could
-    /// damage comes first.
-    pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
-        let opened = before == Phase::Home
+    /// Whether a game just opened, and a message about it has its turn. A
+    /// memory card that a paused game could damage comes first.
+    fn may_warn_of_opened(&self, before: Phase) -> bool {
+        before == Phase::Home
             && match self.view.phase {
                 Phase::Playing => true,
-                Phase::Paused => self.view.card_risk == CardRisk::None,
+                Phase::Paused => !self.going_on && self.view.card_risk == CardRisk::None,
                 _ => false,
-            };
-        if opened && self.view.double_refused {
+            }
+    }
+
+    /// Say that a game that just opened is not drawn at double resolution,
+    /// although the player chose that.
+    pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
+        if self.may_warn_of_opened(before) && self.view.double_refused {
             self.tell_for(ui.global::<PlayerMessages>().get_double_refused(), OFFER);
+        }
+    }
+
+    /// Say that no console knows the boot code of a game that just opened,
+    /// since that can be why it goes wrong. Not once it has a point to
+    /// continue from: it has run for a while here before. A game that stops
+    /// says it again. In a room, it follows who plays here.
+    pub(super) fn warn_changed_boot_code(&mut self, ui: &AppWindow, before: Phase) {
+        let warned = self.view.left_off.is_some() || self.view.room.is_some();
+        if self.may_warn_of_opened(before) && self.view.changed_boot_code && !warned {
+            self.tell_for(ui.global::<PlayerMessages>().get_changed_boot(), OFFER);
+        }
+    }
+
+    /// Tell a new player how to start the first game and find the menu. After
+    /// any other notice, and not to someone who has found the menu.
+    pub(super) fn show_first_keys(&mut self, ui: &AppWindow) {
+        self.first_keys |= self.recents.take_first();
+        // Neither pause is the player's.
+        let hidden = self.away.hides_menu() || self.quick.is_some_and(QuickRun::hides_menu);
+        if !self.first_keys || hidden {
+            return;
+        }
+        if self.view.phase != Phase::Playing {
+            self.first_keys = false;
+        } else if self.view.picture == Picture::Shown && self.notice().is_empty() {
+            self.first_keys = false;
+            let text = ui.global::<PlayerMessages>();
+            let text = if self.player.gamepad_name(0).is_some() {
+                text.get_first_buttons()
+            } else {
+                let key = |row: usize| char::from(self.player.keys()[row]).to_string().into();
+                text.invoke_first_keys(key(START), key(A))
+            };
+            self.tell_for(text, FIRST_KEYS);
+        }
+    }
+
+    /// Say once why games run slowly on a computer without a working graphics
+    /// driver, after any other notice. A room says itself who is slow.
+    pub(super) fn warn_software(&mut self, ui: &AppWindow) {
+        let slow = self.view.phase == Phase::Playing
+            && self.view.room.is_none()
+            && self.view.pacing_health.runs_slowly()
+            && self.view.vulkan.is_some_and(|device| device.is_software());
+        if slow && !self.told_software && !self.first_keys && self.notice().is_empty() {
+            self.told_software = true;
+            self.tell_for(ui.global::<PlayerMessages>().get_software(), SOFTWARE);
         }
     }
 
@@ -460,6 +580,7 @@ mod tests {
         QuickRun {
             kind,
             resumes,
+            opened: false,
             primary_missing: false,
             other_version: false,
             stage,
@@ -557,6 +678,204 @@ mod tests {
         assert_eq!(loading.next(refused), Next::Explain);
         let resuming = run(Kind::Continue, true, Stage::Resuming);
         assert_eq!(resuming.next(view(Playing, None, Idle)), Next::Resumed);
+    }
+
+    #[test]
+    fn a_game_opened_to_go_on_plays_or_says_why_not() {
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let ui = AppWindow::new().unwrap();
+        let startup = crate::startup::Startup {
+            profile: root.path().to_owned(),
+            brand: None,
+            game: None,
+            portable: false,
+            exit_after_game: false,
+            fullscreen: false,
+            add_on: None,
+        };
+        let app = super::super::Desktop::connect(&ui, startup).unwrap();
+        {
+            let desktop = &mut *app.borrow_mut();
+            // While it opens nothing is known, and a failed open has its
+            // own message.
+            desktop.going_on = true;
+            desktop.view.pending = Pending::Choosing;
+            desktop.follow_going_on();
+            assert!(desktop.going_on && desktop.quick.is_none());
+            desktop.view.pending = Pending::None;
+            desktop.follow_going_on();
+            assert!(!desktop.going_on && desktop.quick.is_none());
+
+            for (result, told) in [
+                (StateResult::ProtectProgress, "Your save has changed"),
+                (StateResult::ProtectControllerPak, "Your save has changed"),
+                (StateResult::TakePakOut, "remove its Pak"),
+                (StateResult::DifferentPaks, "needs the same cards"),
+                (StateResult::OtherVersion, "Another version"),
+                (StateResult::OtherMemory, "console memory"),
+                (StateResult::OtherGame, "another game"),
+                (StateResult::Unreadable, "couldn’t be used"),
+                (StateResult::WentWrong, "stopped soon after"),
+                (StateResult::Unnoted, "couldn’t write"),
+            ] {
+                desktop.message = SharedString::default();
+                desktop.going_on = true;
+                (desktop.view.phase, desktop.view.state_result) = (Phase::Paused, result);
+                desktop.follow_going_on();
+                assert!(desktop.quick.unwrap().hides_menu());
+                desktop.advance_quick(&ui);
+                // The pause menu says it, and Resume is what plays the game.
+                assert!(desktop.message.contains(told), "{}", desktop.message);
+                assert_eq!(desktop.told.0, desktop.message);
+                assert_eq!(desktop.progress.page, progress::Page::Menu);
+                assert!(desktop.quick.is_none());
+            }
+            // A game that never ended plays from its beginning.
+            desktop.going_on = true;
+            desktop.view.phase = Phase::Playing;
+            desktop.follow_going_on();
+            assert!(!desktop.going_on && desktop.quick.is_none());
+            desktop.view.phase = Phase::Paused;
+
+            // Graphics that stopped need the page that recovers them.
+            desktop.going_on = true;
+            desktop.view.state_result = StateResult::RecoverRenderer;
+            desktop.follow_going_on();
+            desktop.advance_quick(&ui);
+            assert_eq!(desktop.progress.page, progress::Page::Progress);
+
+            // A game with a card at risk waits for the player.
+            desktop.going_on = true;
+            desktop.view.state_result = StateResult::Loaded;
+            desktop.follow_going_on();
+            desktop.view.card_risk = CardRisk::Format(1);
+            desktop.advance_quick(&ui);
+            assert_eq!(desktop.message, "Back where you left off");
+            assert!(desktop.quick.is_none());
+            desktop.view.card_risk = CardRisk::None;
+
+            // What the graphics card refused is said once play goes on.
+            desktop.going_on = true;
+            desktop.view.double_refused = true;
+            desktop.message = SharedString::default();
+            desktop.warn_refused_resolution(&ui, Phase::Home);
+            assert_eq!(desktop.message, "");
+            desktop.follow_going_on();
+            desktop.quick.as_mut().unwrap().stage = Stage::Resuming;
+            desktop.view.phase = Phase::Playing;
+            desktop.advance_quick(&ui);
+            assert!(desktop.notice().contains("Double resolution"));
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
+    }
+
+    #[test]
+    fn the_first_game_says_its_keys_once_after_other_notices() {
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let (ui, app) = super::super::setup::folder::tests::connect(&profile, false, None);
+        {
+            let desktop = &mut *app.borrow_mut();
+            let play = |desktop: &mut super::super::Desktop, picture| {
+                let path = root.path().join("game.z64");
+                desktop.recents.opening(Some(pinch64_player::Played {
+                    path,
+                    digest: None,
+                    patched: None,
+                    add_on: None,
+                }));
+                (desktop.view.phase, desktop.view.picture) = (Phase::Playing, picture);
+                assert!(desktop.recents.observe(&profile, &desktop.view));
+            };
+            // A game joins the list after a while without a picture.
+            play(desktop, Picture::Missing);
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "");
+
+            desktop.view.picture = Picture::Shown;
+            desktop.tell("Something else".into());
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "Something else");
+            desktop.notice = None;
+            desktop.show_first_keys(&ui);
+            let told = "Enter is Start and X is A. Press Esc for the menu, \
+                        where Controls… lists the rest.";
+            assert_eq!(desktop.notice(), told);
+            assert_eq!(desktop.told.0, told);
+            desktop.notice = None;
+            play(desktop, Picture::Shown);
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "", "for a second game");
+
+            // Someone who paused has found the menu.
+            desktop.first_keys = true;
+            desktop.view.phase = Phase::Paused;
+            desktop.show_first_keys(&ui);
+            desktop.view.phase = Phase::Playing;
+            desktop.show_first_keys(&ui);
+            assert_eq!(desktop.notice(), "");
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
+    }
+
+    #[test]
+    fn a_slow_game_without_a_graphics_card_says_why_once() {
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let (ui, app) =
+            super::super::setup::folder::tests::connect(&root.path().join("profile"), false, None);
+        {
+            let desktop = &mut *app.borrow_mut();
+            let device = |device_type| {
+                Some(pinch64_player::VulkanDevice {
+                    device_type,
+                    ..Default::default()
+                })
+            };
+            let mut see = |device_type, requests, late_requests| {
+                desktop.view.phase = Phase::Playing;
+                desktop.view.vulkan = device(device_type);
+                desktop.view.pacing_health.requests = requests;
+                desktop.view.pacing_health.late_requests = late_requests;
+                desktop.warn_software(&ui);
+                desktop.notice()
+            };
+            assert_eq!(see(4, 299, 299), "", "still starting");
+            assert_eq!(see(4, 1000, 500), "", "fast enough");
+            assert_eq!(see(2, 1000, 1000), "", "a graphics card");
+            let told = "The game runs slowly because your graphics card isn’t in use. \
+                        Install or update its driver.";
+            desktop.view.vulkan = device(4);
+            desktop.first_keys = true;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "", "after the first keys");
+            desktop.first_keys = false;
+            desktop.view.room = Some(pinch64_player::RoomView::default());
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "", "with another player");
+            desktop.view.room = None;
+            desktop.view.phase = Phase::Paused;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "", "on the pause menu");
+            assert!(!desktop.told_software);
+            desktop.view.phase = Phase::Playing;
+            desktop.tell("Something else".into());
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "Something else");
+            desktop.notice = None;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), told);
+            assert_eq!(desktop.told.0, told);
+            desktop.notice = None;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "", "only once");
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
     }
 
     #[test]

@@ -38,7 +38,7 @@ impl Change {
 
 impl super::Desktop {
     pub(super) fn change_volume(&mut self, ui: &AppWindow, intent: Intent) -> bool {
-        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
+        if !matches!(self.view.phase, Phase::Playing | Phase::Paused) && !self.settings.showing() {
             return false;
         }
         let before = self.player.volume();

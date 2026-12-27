@@ -88,10 +88,12 @@ version-matched [player guidance](../package/PLAYER.md).
 
 Within an eligible release, Windows ZIP and Linux AppImage lead the
 standalone choices. The Linux archive stays visible as the option that
-runs without FUSE. Libretro cores have their own section for frontend
-users. Labels and filenames organize packages only after approval; familiar
-filenames never supply approval. Historical labels and names remain usable,
-and other approved formats remain in a secondary group. Clearly named source,
+runs without FUSE. Each says how to start it, and the section links the
+[player guide](../package/PLAYER.md) at the release's own tag. Libretro
+cores have their own section for frontend users. Labels and filenames
+organize packages only after approval; familiar filenames never supply
+approval. Historical labels and names remain usable, and other approved
+formats remain in a secondary group. Clearly named source,
 runtime-source, symbol, log and checksum files cannot become application
 downloads, even if they receive a package label by mistake.
 

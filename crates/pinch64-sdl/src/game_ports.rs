@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::{SettingsFile, game_name};
+use crate::bindings::{SettingsFile, Unusable, game_name};
 use pinch64_host::{PortPresence, WriteStateError};
 use std::io::{self, Read};
 use std::path::Path;
@@ -45,6 +45,22 @@ impl GamePorts {
     pub fn load(profile: &Path, digest: [u8; 32]) -> io::Result<Self> {
         let name = game_name("ports", digest);
         Self::read(&settings(&name, HEADER_V1), profile, digest)
+    }
+
+    /// Why [`Self::load`] failed.
+    pub fn unusable(profile: &Path, digest: [u8; 32]) -> Unusable {
+        settings(&game_name("ports", digest), HEADER_V4).unusable(profile)
+    }
+
+    /// Return a title to the profile's choices if its own can't be used, for
+    /// this reason. Its file is kept under another name.
+    pub fn set_aside(
+        profile: &Path,
+        digest: [u8; 32],
+        reason: Unusable,
+    ) -> Result<(), WriteStateError> {
+        settings(&game_name("ports", digest), HEADER_V4)
+            .set_aside(profile, reason, || Self::load(profile, digest).is_ok())
     }
 
     /// Replace this title's settings only if they still match the editor's prior

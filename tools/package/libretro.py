@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_inputs import (
     Failure,
+    ZBUS_SOURCE,
     build_variables,
     collect,
     crates,
@@ -188,8 +189,10 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
     return env
 
 
-def build(source, target, epoch, environ=os.environ, registry=None):
+def build(source, target, epoch, commit, environ=os.environ, registry=None):
     env = build_env(source, target, epoch, environ, registry)
+    # The core shows it as part of its version.
+    env["PINCH64_COMMIT"] = commit
     if run(["rustc", "--print", "host-tuple"], cwd=source, env=env).strip() != TARGET:
         raise Failure(f"build on a {TARGET} host")
     offline = ["--offline"] if registry else []
@@ -369,7 +372,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         "",
         f"- Pinch64: {REPOSITORY}, commit `{commit}`. The tree includes",
         "  `Cargo.lock`, the vendored Volk files, the committed shader bank and",
-        "  every patch applied to third-party code: the renderer build's in",
+        "  the core's third-party patches: the renderer build's in",
         "  `crates/pinch64-rdp/native`, and the shader bank's, including the",
         "  SPIRV-Tools optimizer patch it was generated with, in",
         "  `crates/pinch64-rdp/generated`.",
@@ -455,8 +458,11 @@ player built from commit `{commit}` of {REPOSITORY}. It contains:
 - the files of that commit;
 - `{SUBMODULE}/`: the paraLLEl-RDP standalone export at commit
   `{module_commit}` of {EXPORT_REPOSITORY};
-- `vendor/`: every Rust crate in `Cargo.lock`, from crates.io, with
+- `vendor/`: every crates.io package in `Cargo.lock`, with
   `.cargo/config.toml` selecting them.
+
+For commits with the Linux player's local zbus patch, see
+`{ZBUS_SOURCE}/PINCH64.md` for its upstream revision and local changes.
 
 Build the core without the network, using the Rust toolchain that
 `rust-toolchain.toml` names, a C and C++ compiler and Git, which the build
@@ -507,7 +513,7 @@ def git_tar(cwd, commit):
 
 
 def vendor(source, env, dest):
-    """`cargo vendor` of every locked crate, from the local registry cache."""
+    """`cargo vendor` of every locked registry crate from the local cache."""
     try:
         subprocess.run(
             ["cargo", "vendor", "--locked", "--offline", "--versioned-dirs", str(dest)],
@@ -637,7 +643,7 @@ def package(repo, commit, epoch, work, out_dir, with_source=False):
     source = work / "src"
     try:
         pinned = checkout(repo, commit, source)
-        library, env = build(source, work / "target", epoch)
+        library, env = build(source, work / "target", epoch, commit)
         result = finish(source, library, env, commit, pinned, epoch, work, out_dir)
         if with_source:
             written = write_source(repo, source, env, commit, pinned, epoch, work, out_dir)
@@ -668,7 +674,7 @@ def package_from_source(source_out, registry, module_commit, commit, epoch, work
     home = work / "cargo-home"
     home.mkdir()
     environ = {**os.environ, "CARGO_HOME": str(home), "CARGO_NET_OFFLINE": "true"}
-    library, env = build(source, work / "target", epoch, environ, registry)
+    library, env = build(source, work / "target", epoch, commit, environ, registry)
     return finish(source, library, env, commit, module_commit, epoch, work, out_dir)
 
 

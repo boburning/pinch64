@@ -810,10 +810,14 @@ class Releases(unittest.TestCase):
         self.assertEqual(primary, [item["browser_download_url"] for item in data["assets"][:2]])
         self.assertEqual(secondary, [item["browser_download_url"] for item in data["assets"][2:5]])
         self.assertLess(source.index("Standalone player"), source.index("Windows x64 player"))
-        self.assertLess(source.index("Linux x64 AppImage"), source.index("Linux archive: extract and run without FUSE."))
+        self.assertLess(source.index("Linux x64 AppImage"), source.index("Without FUSE: extract the archive"))
         self.assertLess(source.index("Linux x64 archive"), source.index("RetroArch and other libretro frontends"))
         self.assertIn("File details", source)
         self.assertIn("source archives and checksums", source)
+        self.assertIn("double-click <code>pinch64.exe</code>", source)
+        self.assertIn("Allow the file to run as a program", source)
+        self.assertIn("run <code>./bin/pinch64</code> there", source)
+        self.assertIn(f'{build.REPO}/blob/{data["tag_name"]}/tools/package/PLAYER.md', [item["href"] for item in anchors])
         for asset in data["assets"][5:]:
             self.assertNotIn(asset["name"], source)
 
@@ -848,7 +852,16 @@ class Releases(unittest.TestCase):
         _, source = build.render_downloads(build.public_releases([older, newer]))
         self.assertIn("No Linux player package is listed for this release", source)
         self.assertNotIn("/releases/download/v0.1.0-preview.9/", source)
+        self.assertNotIn("FUSE", source)
         self.assertEqual(source.count("/releases/download/"), 1)
+
+    def test_cores_alone_get_no_player_guide_or_start_hint(self):
+        data = self.player_release()
+        data["assets"] = data["assets"][3:5]
+        _, source = build.render_downloads(build.public_releases([data]))
+        self.assertEqual(source.count("/releases/download/"), 2)
+        for text in ("PLAYER.md", "pinch64.exe", "FUSE"):
+            self.assertNotIn(text, source)
 
     def test_linux_archive_only_is_available_without_claiming_an_appimage(self):
         data = self.player_release()
@@ -856,7 +869,9 @@ class Releases(unittest.TestCase):
         _, source = build.render_downloads(build.public_releases([data]))
         self.assertIn("No Windows player package is listed for this release", source)
         self.assertIn("No Linux AppImage is listed for this release", source)
-        self.assertIn("Linux archive: extract and run without FUSE", source)
+        self.assertIn("Without FUSE: extract the archive", source)
+        self.assertIn("/tools/package/PLAYER.md", source)
+        self.assertNotIn("pinch64.exe", source)
         self.assertIn(data["assets"][0]["browser_download_url"], source)
         self.assertFalse(any(attrs.get("class") == "button" for tag, attrs in Elements(source).elements if tag == "a"))
 
@@ -909,6 +924,8 @@ class Releases(unittest.TestCase):
         self.assertIn("These downloads belong to v1", source)
         self.assertIn("/releases/download/v1/pinch64-linux.tar.gz", source)
         self.assertNotIn("/releases/download/v2/", source)
+        self.assertIn("/blob/v1/tools/package/PLAYER.md", source)
+        self.assertNotIn("/blob/v2/", source)
 
     def test_a_newer_sources_release_does_not_hide_or_warn_about_packages(self):
         preview = release("v0.1.0-preview.4", True, "2026-12-13T12:00:00Z")

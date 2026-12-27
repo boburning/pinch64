@@ -23,7 +23,7 @@ pub(crate) struct Measure {
     /// Steps between two digests of the machine, `PINCH64_STEP_STATE`.
     digests: Option<u64>,
     #[cfg(feature = "hybrid")]
-    mover: Option<pinch64_hybrid::auto::Mover>,
+    mover: Option<pinch64_flat::auto::Mover>,
     /// Whether the ordinary machine was to run the last step.
     ordinary: bool,
     last_frame: [i16; 2],
@@ -36,7 +36,7 @@ pub(crate) struct Point {
     step: u64,
     last_frame: [i16; 2],
     #[cfg(feature = "hybrid")]
-    mover: Option<pinch64_hybrid::auto::Mover>,
+    mover: Option<pinch64_flat::auto::Mover>,
 }
 
 /// What one paced step did.
@@ -73,7 +73,7 @@ pub(crate) struct Engine {
     /// Regions compiled in this run, and the worker's CPU time for all.
     pub rsp_modules: u64,
     pub rsp_compile_ns: u64,
-    /// `pinch64_hybrid::rsp_held_ns`.
+    /// `pinch64_flat::rsp_held_ns`.
     pub rsp_held_ns: [u64; 3],
 }
 
@@ -82,7 +82,7 @@ impl Engine {
         #[cfg(feature = "hybrid")]
         if let Some(stats) = session.flat_stats()
             && let Some(engine) = session.flat_engine()
-            && let Some(hybrid) = engine.as_any().downcast_ref::<pinch64_hybrid::Hybrid>()
+            && let Some(hybrid) = engine.as_any().downcast_ref::<pinch64_flat::Hybrid>()
         {
             let counters = hybrid.counters();
             return Self {
@@ -91,7 +91,7 @@ impl Engine {
                 rsp_from_cache: counters.rsp_from_cache,
                 rsp_modules: counters.rsp_modules,
                 rsp_compile_ns: counters.rsp_compile_ns,
-                rsp_held_ns: pinch64_hybrid::rsp_held_ns(),
+                rsp_held_ns: pinch64_flat::rsp_held_ns(),
             };
         }
         let _ = session;
@@ -128,7 +128,7 @@ impl Measure {
                 .ok()
                 .map(|steps| steps.parse().expect("a number of steps")),
             #[cfg(feature = "hybrid")]
-            mover: pinch64_hybrid::auto::Mover::from_environment(),
+            mover: pinch64_flat::auto::Mover::from_environment(),
             ordinary: false,
             last_frame: [0; 2],
         }
@@ -160,7 +160,7 @@ impl Measure {
             step: self.step,
             last_frame: self.last_frame,
             #[cfg(feature = "hybrid")]
-            mover: self.mover.as_ref().map(pinch64_hybrid::auto::Mover::point),
+            mover: self.mover.as_ref().map(pinch64_flat::auto::Mover::point),
         }
     }
 
@@ -174,7 +174,7 @@ impl Measure {
         if let Some(mover) = &mut self.mover {
             match point.and_then(|point| point.mover.as_ref()) {
                 Some(point) => mover.go_back(point),
-                None => self.mover = pinch64_hybrid::auto::Mover::from_environment(),
+                None => self.mover = pinch64_flat::auto::Mover::from_environment(),
             }
         }
     }

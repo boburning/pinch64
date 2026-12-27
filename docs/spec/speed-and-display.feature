@@ -152,6 +152,14 @@ Feature: Change speed, picture and capture without changing the game
       When a line of the game has fewer than two and a half screen pixels, and not exactly two
       Then the picture has no gaps and is not darker
 
+    @implemented @edge
+    Scenario: Understand the limits of softer flashing
+      Given I open the picture settings
+      Then the "Soften flashing" row visibly and accessibly explains that first flashes, small flashes and alternating patterns can remain
+      And it warns not to rely on the option if flashing can harm me
+      When I toggle the option on or off
+      Then the same explanation remains available
+
     @implemented
     Scenario: Soften fast flashing
       Given "Soften flashing" is "Off" by default
@@ -172,13 +180,14 @@ Feature: Change speed, picture and capture without changing the game
       When I choose "Stretch"
       Then only this game is stretched
       And choosing "Every game" returns it to the shared choices
+      And choosing "This game" again brings "Stretch" back
 
     @implemented @edge
     Scenario: This game's picture settings can't be read
       Given the "display-….bin" file of this game is damaged
       When I open "Picture…" in the pause menu
-      Then "Picture settings" says that it couldn't read this game's settings
-      And the rows below it change every game
+      Then "Picture settings" says that this game's settings are damaged and offers to repair them
+      And the rows below it change nothing until then
 
     @implemented
     Scenario: Draw a game at double resolution
@@ -210,9 +219,10 @@ Feature: Change speed, picture and capture without changing the game
       And Escape or the gamepad's Back returns to "<page>" in the pause menu
 
       Examples:
-        | page              |
-        | Picture…          |
-        | Speed and rewind… |
+        | page                  |
+        | Picture…              |
+        | Speed and rewind…     |
+        | Starting and pausing… |
 
     @implemented @edge
     Scenario: A choice can't be saved
@@ -252,3 +262,19 @@ Feature: Change speed, picture and capture without changing the game
         | condition                               | message                      |
         | the game has not shown a picture yet    | No picture to save yet       |
         | the screenshots folder can't be written | Couldn’t save the screenshot |
+
+  Rule: The settings for every game need no open game
+
+    @implemented
+    Scenario: Set the player up before the first game
+      Given no game is open
+      When I choose "Settings…" on Home and change the picture size
+      Then the choice is saved at once
+      And the next game that I open uses it, unless it has its own picture settings
+
+    @implemented @edge
+    Scenario: A setting can't be saved
+      Given the profile folder can't be written
+      When I change a setting on Home
+      Then the page says that it couldn't be saved
+      And the setting keeps its value

@@ -14,7 +14,11 @@ fn draw(ui: &AppWindow, translated: bool) {
         .find_all();
     let mut named = 0;
     for element in elements {
-        if element.computed_opacity() == 0. {
+        // ButtonFace paints over a transparent, accessible Fluent button.
+        // Its label and bounds still have to obey the same layout rules.
+        if element.computed_opacity() == 0.
+            && element.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)
+        {
             continue;
         }
         let Some(label) = element.accessible_label().filter(|s| !s.is_empty()) else {
@@ -649,6 +653,107 @@ fn compact_setup_keeps_the_focused_action_in_view() {
     });
     draw(&ui, false);
     check_import(&ui, 400., "Cancel", &|s, _| s.to_owned());
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_game_with_unusable_saved_paks_offers_a_repair_that_asks_first() {
+    let ui = compact_setup();
+    // Only what the list shows can be found, so show all of it.
+    ui.set_text_size(14.);
+    ui.window().set_size(LogicalSize::new(420., 3000.));
+    let shown = |text: &str| ElementHandle::find_by_accessible_label(&ui, text).count() == 1;
+    let repair = "Repair this game’s setup…";
+    let mut view = ui.get_setup();
+    view.game = true;
+    view.available = false;
+    for (index, (fault, told, asked)) in [
+        (
+            SetupFault::None,
+            "Couldn’t read the settings for this game. Check the profile folder before editing.",
+            None,
+        ),
+        (
+            SetupFault::Damaged,
+            "This game’s saved connections and Paks are damaged. Repair them to change the ones below.",
+            Some("are damaged"),
+        ),
+        (
+            SetupFault::Newer,
+            "A newer version of Pinch64 saved this game’s connections and Paks. Repair them to change the ones below.",
+            Some("cancel and update Pinch64"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        view.page = SetupPage::Overview;
+        view.fault = fault;
+        view.focus = SetupAction::AskRepair;
+        view.key = format!("fault-{index}").into();
+        ui.set_setup(view.clone());
+        draw(&ui, false);
+        assert!(shown(told));
+        assert_eq!(shown(repair), asked.is_some());
+        let port = button(&ui, "Controller 1 · Unavailable");
+        assert_eq!(port.accessible_enabled(), Some(false));
+        let Some(asked) = asked else { continue };
+        within_scroll(&ui, "SetupPanel", repair);
+        assert_eq!(
+            button(&ui, repair).accessible_description().unwrap(),
+            told
+        );
+
+        // The question starts on Cancel and has no other choices.
+        view.page = SetupPage::Repair;
+        ui.set_setup(view.clone());
+        draw(&ui, false);
+        assert!(shown("Repair this game’s setup?"));
+        assert!(!shown("Use profile") && !shown("Auto (Use profile)"));
+        inside(&ui, "Cancel");
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        ui.on_setup_action({
+            let actions = actions.clone();
+            move |action, _, _, key| actions.borrow_mut().push((action, key))
+        });
+        setup_tap(&ui, slint::platform::Key::Return);
+        assert_eq!(
+            actions.take(),
+            [(SetupAction::Back, view.key.clone())],
+            "Cancel has the focus"
+        );
+        let confirm = button(&ui, "Use the profile’s setup");
+        let detail = confirm.accessible_description().unwrap();
+        assert!(detail.contains(asked) && detail.contains("choose that card again"));
+        confirm.invoke_accessible_default_action();
+        assert_eq!(
+            actions.take(),
+            [(SetupAction::ConfirmRepair, view.key.clone())]
+        );
+    }
+
+    // Either result is told from Done.
+    view.page = SetupPage::Overview;
+    for (status, told) in [
+        (SetupStatus::NotRepaired, "nothing changed"),
+        (SetupStatus::Repaired, "in Paks… and save the choice"),
+        (SetupStatus::RepairUnconfirmed, "storage could not confirm"),
+    ] {
+        view.available = status != SetupStatus::NotRepaired;
+        view.fault = if view.available {
+            SetupFault::None
+        } else {
+            SetupFault::Damaged
+        };
+        view.status = status;
+        view.key = told.into();
+        ui.set_setup(view.clone());
+        draw(&ui, false);
+        inside(&ui, "Done");
+        let detail = button(&ui, "Done").accessible_description().unwrap();
+        assert!(detail.contains(told), "{detail}");
+        assert_eq!(shown(repair), !view.available);
+    }
     ui.hide().unwrap();
 }
 

@@ -929,3 +929,41 @@ fn a_current_read_under_freeze_with_an_end_waiting_stops_as_in_lockstep() {
     assert_eq!(candidate.state_digest(), control.state_digest());
     assert!(candidate.rsp_lead.has_led(), "the RSP led before FREEZE");
 }
+
+/// Either processor's DMA start takes time from the RDP's work in progress.
+#[test]
+fn sp_dma_from_either_side_delays_the_rdp() {
+    const LENGTH: u32 = 0x157; // 344 bytes
+    let owed = |cpu: bool, rsp: bool| {
+        let program: Vec<u8> = [
+            0x3c08_a404,                                 // lui t0, 0xa404
+            0x3409_0157,                                 // ori t1, zero, LENGTH
+            if cpu { 0xad09_0008 } else { 0x0000_0000 }, // sw t1, SP_RD_LEN
+            0x1000_ffff,                                 // beq zero, zero, .
+            0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+        let microcode = [
+            0x3408_0157,                                 // ori t0, zero, LENGTH
+            if rsp { 0x4088_1000 } else { 0x0000_0000 }, // mtc0 t0, SP_RD_LEN
+            0x0800_0002,                                 // j 2
+            0,
+        ];
+        let mut machine = scheduled(&program, &microcode);
+        let mut dp = crate::dp::Dpc::default();
+        dp.outlast(1 << 40);
+        machine.dp = Some(dp);
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 400,
+            event_at: None,
+        });
+        machine.dp.as_ref().unwrap().owed()
+    };
+    let quiet = owed(false, false);
+    let cost = crate::dp::contention::sp_dma(LENGTH);
+    assert_eq!(owed(true, false), quiet + cost);
+    assert_eq!(owed(false, true), quiet + cost);
+}

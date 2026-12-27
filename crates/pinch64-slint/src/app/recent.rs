@@ -8,11 +8,15 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-use pinch64_player::{AddOn, Observation, Pending, Phase, Played, Recent};
+use pinch64_player::{
+    AddOn, GameStart as Chosen, Observation, Pending, Phase, Picture, Played, Recent, can_go_on,
+};
 use slint::{Model, ModelRc, VecModel};
 
-use super::artwork::{Look, Pictures};
-use crate::{AppWindow, MissingFile, PictureState, RecentGame, RecentPicture};
+use super::artwork::{Job, Look, Pictures, Wake};
+use crate::{
+    AppWindow, GameStart, MissingFile, PictureState, RecentGame, RecentPicture, SwitchGame,
+};
 
 pub(super) fn file_label(game: &Path) -> String {
     game.file_name()
@@ -35,6 +39,29 @@ fn look(game: &Played) -> Look {
         own,
         played: own.or(game.patched),
         cheats: add_on.and_then(AddOn::cheats).is_some(),
+    }
+}
+
+impl From<Chosen> for GameStart {
+    fn from(start: Chosen) -> Self {
+        match start {
+            Chosen::LikeOthers => Self::LikeOthers,
+            Chosen::LeftOff => Self::LeftOff,
+            Chosen::Beginning => Self::Beginning,
+        }
+    }
+}
+
+/// Rows that stay keep their elements, and with them the keyboard focus.
+fn update<T: Clone + PartialEq + 'static>(shown: &VecModel<T>, rows: Vec<T>) {
+    if rows.len() != shown.row_count() {
+        shown.set_vec(rows);
+        return;
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        if shown.row_data(index).as_ref() != Some(&row) {
+            shown.set_row_data(index, row);
+        }
     }
 }
 
@@ -63,6 +90,10 @@ impl Checks {
             answers,
             answer,
         }
+    }
+
+    fn looking(&self, file: &Path) -> bool {
+        self.waiting.iter().any(|(waiting, _)| waiting == file)
     }
 
     fn look(&mut self, file: &Path) {
@@ -113,19 +144,29 @@ pub(super) struct Recents {
     readable: bool,
     /// Whether a missing game is worth one look through the games folder.
     search: bool,
-    /// The game of the last accepted ordinary open, until it plays or ends,
+    /// The game of the last accepted ordinary open, until it joins the list or ends,
     /// and whether it was picked from several in an archive. Its digest comes
     /// with its session.
     starting: Option<(Played, bool)>,
     /// The game in play, if it is one to come back to.
     playing: Option<Played>,
+    /// The list was empty when this game joined it.
+    first: bool,
     /// Remembering a game waits for storage, so it runs off the event
     /// thread. One write at a time keeps the order of sessions.
     writing: Option<JoinHandle<()>>,
     rows: Rc<VecModel<RecentGame>>,
+    /// The rows without the game in play.
+    others: Rc<VecModel<SwitchGame>>,
     pictures: Pictures,
     /// The game whose picture Home shows, if it is not the latest.
     looked_at: Option<Played>,
+    /// The games to offer going on in and where they start when they open, as
+    /// of the last look, and the look under way. Opening the game checks again.
+    going_on: Vec<(Look, Chosen)>,
+    going_on_look: Option<Job<(), Vec<(Look, Chosen)>>>,
+    profile: PathBuf,
+    wake: Wake,
 }
 
 impl Recents {
@@ -140,18 +181,25 @@ impl Recents {
             Err(_) => (Recent::default(), false),
         };
         let pictures = Pictures::new(profile, wake.clone());
+        let checks = Checks::new(probe, wake.clone());
         let mut recents = Self {
             recent,
             missing: Vec::new(),
-            checks: Checks::new(probe, wake),
+            checks,
             readable,
             search: false,
             starting: None,
             playing: None,
+            first: false,
             writing: None,
             rows: Rc::default(),
+            others: Rc::default(),
             pictures,
             looked_at: None,
+            going_on: Vec::new(),
+            going_on_look: None,
+            profile: profile.to_owned(),
+            wake,
         };
         recents.look();
         recents
@@ -178,6 +226,81 @@ impl Recents {
         for file in self.recent.games().iter().flat_map(files) {
             self.checks.look(file);
         }
+        let games: Vec<_> = self.games().iter().map(look).collect();
+        let profile = self.profile.clone();
+        let find = move || {
+            let games = games.into_iter().filter_map(|game| {
+                let played = game.played?;
+                // One that can't be used counts as none.
+                let start = || Chosen::load(&profile, played).unwrap_or_default();
+                can_go_on(&profile, &played, game.cheats).then(|| (game, start()))
+            });
+            games.collect()
+        };
+        self.going_on_look = Some(Job::start((), self.wake.clone(), find));
+    }
+
+    /// The game of a row that offers to go on from where it ended last, and
+    /// the digest that it was played with.
+    pub(super) fn left_off(&self, row: usize) -> Option<(Played, [u8; 32])> {
+        let game = self.games().get(row)?;
+        let look = look(game);
+        self.offered(&look)?;
+        look.played.map(|played| (game.clone(), played))
+    }
+
+    fn offered(&self, look: &Look) -> Option<Chosen> {
+        let offered = self.going_on.iter().find(|(game, _)| game == look);
+        offered.map(|(_, start)| *start)
+    }
+
+    /// The rows of the games that aren't in play.
+    pub(super) fn others(&self) -> impl Iterator<Item = usize> {
+        let games = self.games().iter().enumerate();
+        games
+            .filter(|(_, game)| self.playing.as_ref() != Some(*game))
+            .map(|(row, _)| row)
+    }
+
+    /// The first of them that is there.
+    pub(super) fn first_other(&self) -> Option<usize> {
+        let games = self.games();
+        self.others().find(|&row| {
+            !files(&games[row]).any(|file| self.missing.iter().any(|gone| gone == file))
+        })
+    }
+
+    /// Whether it isn't known yet which of them is the first that is there,
+    /// and whether it can go on. The games after it don't matter.
+    pub(super) fn looking_at_first_other(&self) -> bool {
+        let looking = |row: &usize| {
+            let mut files = files(&self.games()[*row]);
+            files.any(|file| self.checks.looking(file))
+        };
+        let first = self.first_other();
+        let mut until_first = self
+            .others()
+            .take_while(|row| first.is_none_or(|first| *row <= first));
+        self.going_on_look.is_some() || until_first.any(|row| looking(&row))
+    }
+
+    pub(super) fn playing(&self) -> Option<&Played> {
+        self.playing.as_ref()
+    }
+
+    /// Whether it isn't known yet if the latest game is there and can go on.
+    pub(super) fn looking_at_last(&self) -> bool {
+        let last = self.games().first();
+        last.is_some_and(|game| {
+            self.going_on_look.is_some() || files(game).any(|file| self.checks.looking(file))
+        })
+    }
+
+    /// The latest game, if it is there and offers to go on.
+    pub(super) fn last_left_off(&self) -> Option<Played> {
+        let (game, _) = self.left_off(0)?;
+        let there = files(&game).all(|file| !self.missing.iter().any(|missing| missing == file));
+        there.then_some(game)
     }
 
     /// The missing games that can be told by their content. A newer look
@@ -270,6 +393,14 @@ impl Recents {
     /// Take the answers so far. True when a row changed.
     fn answered(&mut self) -> bool {
         let mut changed = false;
+        if let Some(look) = &self.going_on_look
+            && let Some(answer) = look.ended()
+        {
+            let found = answer.unwrap_or_default();
+            changed = found != self.going_on;
+            self.going_on = found;
+            self.going_on_look = None;
+        }
         while let Some((game, found)) = self.checks.answered() {
             let listed = self.lists(&game);
             let Some(found) = found else {
@@ -295,7 +426,7 @@ impl Recents {
     }
 
     /// Any accepted open replaces the last one. Only an ordinary open
-    /// names its game, which is remembered once its session starts.
+    /// names its game, which is remembered once [`Self::observe`] sees it start.
     pub(super) fn opening(&mut self, game: Option<Played>) {
         self.starting = game.map(|game| (game, false));
         self.playing = None;
@@ -340,12 +471,19 @@ impl Recents {
         }
         match phase {
             _ if self.starting.is_none() || !self.readable => answered,
+            // Whether it can start shows in its first moments.
+            Phase::Playing if view.picture == Picture::Starting => answered,
+            Phase::Playing | Phase::Paused if view.picture == Picture::Refused => {
+                self.starting = None;
+                answered
+            }
             Phase::Playing | Phase::Paused => {
                 let (mut game, several) = self.starting.take().expect("checked above");
                 game.digest = (!several).then_some(view.source_digest);
                 let patch = game.add_on.as_ref().and_then(AddOn::patch);
                 game.patched = patch.map(|_| view.save_digest);
                 self.playing = Some(game.clone());
+                self.first = self.games().is_empty();
                 self.recent = self.recent.with(&game);
                 // It has just been read, whatever an older look still finds.
                 for file in files(&game) {
@@ -373,6 +511,11 @@ impl Recents {
                 answered
             }
         }
+    }
+
+    /// True once, when a player's first game has started.
+    pub(super) fn take_first(&mut self) -> bool {
+        std::mem::take(&mut self.first)
     }
 
     /// Come back to the game in play with these cheats.
@@ -430,17 +573,20 @@ impl Recents {
         ModelRc::from(self.rows.clone())
     }
 
+    pub(super) fn others_model(&self) -> ModelRc<SwitchGame> {
+        ModelRc::from(self.others.clone())
+    }
+
     pub(super) fn project(&self) {
         let rows = self.rows();
-        if rows.len() == self.rows.row_count() {
-            for (index, row) in rows.into_iter().enumerate() {
-                if self.rows.row_data(index).as_ref() != Some(&row) {
-                    self.rows.set_row_data(index, row);
-                }
-            }
-        } else {
-            self.rows.set_vec(rows);
-        }
+        let first = self.first_other();
+        let others = self.others().map(|row| SwitchGame {
+            row: row as i32,
+            first: first == Some(row),
+            game: rows[row].clone(),
+        });
+        update(&self.others, others.collect());
+        update(&self.rows, rows);
     }
 
     /// Show the picture of this game, until Home is left.
@@ -452,11 +598,11 @@ impl Recents {
         self.pictures.refresh();
     }
 
-    /// Show one game's picture beside the list. Leaving Home forgets it, so
+    /// Show one game's picture beside a list. Leaving the list forgets it, so
     /// the return reads what play or the games folder changed.
-    pub(super) fn project_picture(&mut self, ui: &AppWindow, home: bool) {
+    pub(super) fn project_picture(&mut self, ui: &AppWindow, listed: bool) {
         self.pictures.observe();
-        if !home {
+        if !listed {
             self.looked_at = None;
         }
         let games = self.recent.games();
@@ -466,7 +612,7 @@ impl Recents {
             .and_then(|game| games.iter().position(|other| other == game))
             .unwrap_or(0);
         self.pictures
-            .want(games.get(row).filter(|_| home).map(look));
+            .want(games.get(row).filter(|_| listed).map(look));
         let state = self.pictures.state();
         if state == PictureState::Loading {
             // The last one stays for a moment, with its own name.
@@ -509,7 +655,8 @@ impl Recents {
         };
         self.games()
             .iter()
-            .map(|game| {
+            .enumerate()
+            .map(|(row, game)| {
                 let alike = || {
                     self.games()
                         .iter()
@@ -540,6 +687,8 @@ impl Recents {
                         (None, _) => MissingFile::None,
                     },
                     found: gone.is_none(),
+                    continues: gone.is_none() && self.left_off(row).is_some(),
+                    start: self.offered(&look(game)).unwrap_or_default().into(),
                 }
             })
             .collect()
@@ -573,6 +722,7 @@ mod tests {
         player.finish().unwrap();
         (view.phase, view.pending) = (phase, pending);
         (view.source_digest, view.save_digest) = (ID, PATCHED);
+        view.picture = Picture::Shown;
         view
     }
 
@@ -600,6 +750,69 @@ mod tests {
             .iter()
             .map(|game| (game.label.to_string(), game.found))
             .collect()
+    }
+
+    #[test]
+    fn a_row_offers_to_go_on_in_the_game_as_it_was_played() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = &directory.path().join("profile");
+        let game = directory.path().join("game.z64");
+        let patch = directory.path().join("fix.bps");
+        for file in [&game, &patch] {
+            std::fs::write(file, b"").unwrap();
+        }
+        let plain = Played {
+            digest: Some(ID),
+            ..at(&game)
+        };
+        let patched = Played {
+            patched: Some(PATCHED),
+            add_on: Some(AddOn::Patch(patch.clone())),
+            ..plain.clone()
+        };
+        let older = Played {
+            add_on: Some(AddOn::Patch(game.clone())),
+            ..plain.clone()
+        };
+        for game in [&older, &patched, &plain] {
+            Recent::add(profile, game).unwrap();
+        }
+        let mut recents = load(profile);
+        let answer = |recents: &mut Recents, looks: Vec<Look>| {
+            let looks = looks.into_iter().map(|look| (look, Chosen::LeftOff));
+            let looks: Vec<_> = looks.collect();
+            let look = Job::start((), recents.wake.clone(), move || looks);
+            recents.going_on_look = Some(look);
+            for _ in 0..1000 {
+                recents.answered();
+                if recents.going_on_look.is_none() && recents.checks.waiting.is_empty() {
+                    recents.project();
+                    let rows: Vec<_> = recents.model().iter().map(|row| row.continues).collect();
+                    return rows;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the look never answered");
+        };
+        // Nothing ended in this profile, whatever the list says.
+        let looks = recents.going_on_look.take().unwrap();
+        while looks.ended().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(answer(&mut recents, Vec::new()), [false; 3]);
+        assert!(recents.left_off(0).is_none());
+        let offered = vec![look(&patched)];
+        assert_eq!(answer(&mut recents, offered), [false, true, false]);
+        assert_eq!(recents.left_off(1), Some((patched.clone(), PATCHED)));
+        // An older entry has no digest of what its patch made.
+        let all = vec![look(&plain), look(&patched), look(&older)];
+        assert_eq!(answer(&mut recents, all.clone()), [true, true, false]);
+        assert_eq!(recents.left_off(0), Some((plain, ID)));
+        assert!(recents.left_off(3).is_none());
+        // Not while a file is missing.
+        std::fs::remove_file(&patch).unwrap();
+        recents.look();
+        assert_eq!(answer(&mut recents, all), [true, false, false]);
     }
 
     #[test]
@@ -636,14 +849,58 @@ mod tests {
         // An archive with several games has no single content.
         assert_eq!(recents.games(), [at(&game)]);
         assert_eq!(rows(&recents), [("game.z64".into(), true)]);
+        assert!(recents.take_first());
         // A restart in the same session adds nothing new.
         assert!(!recents.observe(profile, &seen(Phase::Playing, Pending::None)));
+        assert!(!recents.take_first());
         // The game is written off the event thread.
         recents.finish();
         assert_eq!(load(profile).games(), [at(&game)]);
         recents.opening(Some(at(&game)));
         assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
         assert_eq!(recents.games()[0].digest, Some(ID));
+        assert!(!recents.take_first());
+        recents.finish();
+    }
+
+    #[test]
+    fn a_game_joins_once_its_boot_code_let_it_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = &directory.path().join("profile");
+        let game = directory.path().join("game.z64");
+        std::fs::write(&game, b"").unwrap();
+        let playing = |picture| Observation {
+            picture,
+            ..seen(Phase::Playing, Pending::None)
+        };
+        let mut recents = load(profile);
+        recents.opening(Some(at(&game)));
+        for picture in [Picture::Starting, Picture::Refused, Picture::Refused] {
+            assert!(!recents.observe(profile, &playing(picture)));
+        }
+        // The first look after the refusal can find it paused already.
+        recents.opening(Some(at(&game)));
+        let paused = |picture| Observation {
+            picture,
+            ..seen(Phase::Paused, Pending::None)
+        };
+        assert!(!recents.observe(profile, &paused(Picture::Refused)));
+        // Neither a pause nor a restart brings a refused game in later.
+        for phase in [Phase::Paused, Phase::Playing] {
+            assert!(!recents.observe(profile, &seen(phase, Pending::None)));
+        }
+        recents.finish();
+        assert!(!profile.exists());
+        // One that is only slow to show a picture joins.
+        for picture in [Picture::Shown, Picture::Missing] {
+            recents.opening(Some(at(&game)));
+            assert!(!recents.observe(profile, &playing(Picture::Starting)));
+            assert!(recents.observe(profile, &playing(picture)));
+        }
+        // A pause in the first moments does not lose the game.
+        recents.opening(Some(at(&game)));
+        assert!(!recents.observe(profile, &playing(Picture::Starting)));
+        assert!(recents.observe(profile, &paused(Picture::Starting)));
         recents.finish();
     }
 
@@ -795,6 +1052,24 @@ mod tests {
         assert_eq!(looks.load(Ordering::SeqCst), 3);
         assert_eq!(rows(&recents), [("gone.z64".into(), false)]);
         assert_eq!(recents.missing, [profile.join("gone.z64")]);
+    }
+
+    #[test]
+    fn a_dead_drive_holds_up_a_switch_only_to_its_own_game() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path();
+        let (mut recents, _release, _) = stuck(profile);
+        recents.going_on_look = None;
+        assert!(recents.looking_at_first_other());
+        // With the stuck game in play, only the missing one is left.
+        recents.playing = Some(recents.games()[0].clone());
+        assert!(!recents.looking_at_first_other());
+        recents.playing = None;
+        // A game before the stuck one is there.
+        Recent::add(profile, &at(&profile.join("here.z64"))).unwrap();
+        recents.recent = Recent::load(profile).unwrap();
+        assert_eq!(recents.first_other(), Some(0));
+        assert!(!recents.looking_at_first_other());
     }
 
     #[test]

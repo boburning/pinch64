@@ -38,8 +38,15 @@
 //! before the +96 arm's append. The model sets it at +122.5 Count after
 //! the prefix END. The exact read tick is unqualified.
 //! FREEZE holds or stalls the window ([`super::freeze`]). It ignores
-//! uploads the estimate does not cover (4-bit and 8-bit images, oversized
-//! loads and TLUT loads).
+//! uploads from other than 16-bit images, palettes and loads the estimate
+//! does not cover. The console does set TMEM_BUSY for those: N64Research
+//! ac4def44 cases 398..403 count within 8% of what this window would give,
+//! except 16 RCP clocks against 28 for 16 palette entries and 128 against
+//! about 880 for a CI8 32x32 tile. FREEZE inside a window stalls the DPC for
+//! good and was measured for one 16-bit LoadBlock only, so it pauses these
+//! loads instead. Rows under 64 bytes count one clock per doubleword, and
+//! 16-bit tiles share that: 8x8 counts 16 against the model's 184 and 16x16
+//! 64 against 428 (cases 390 and 391).
 //! Loads whose modeled service is 61 ticks or less (a
 //! LoadBlock of 40 bytes or less) get no window.
 
@@ -144,10 +151,10 @@ impl Dpc {
         self.tmem.back().map_or(0, |busy| busy.fall)
     }
 
-    pub(super) fn shift_tmem(&mut self, thaw: super::freeze::Thaw) {
+    pub(super) fn shift_tmem(&mut self, shift: impl Fn(u64) -> u64) {
         for busy in &mut self.tmem {
-            busy.rise = thaw.shift(busy.rise);
-            busy.fall = thaw.shift(busy.fall);
+            busy.rise = shift(busy.rise);
+            busy.fall = shift(busy.fall);
         }
     }
 

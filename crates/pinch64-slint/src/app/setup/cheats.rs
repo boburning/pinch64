@@ -25,6 +25,8 @@ pub(super) struct Choice {
     shown: Vec<usize>,
     /// These change in place, so the one in use keeps its focus.
     rows: Rc<VecModel<SetupCheat>>,
+    /// The file came from Home and not from Game setup, so Back leads there.
+    pub(super) from_home: bool,
 }
 
 impl Choice {
@@ -108,6 +110,18 @@ impl Editor {
         } else {
             self.focus_first_cheat();
         }
+    }
+
+    /// The same for a file chosen in Open game or dropped on Home.
+    pub fn choose_home_cheats(
+        &mut self,
+        view: &Observation,
+        file: PathBuf,
+        cheats: &CheatFile,
+        played: Option<Vec<String>>,
+    ) {
+        self.choose_cheats(view, file, cheats, played);
+        self.cheats.from_home = true;
     }
 
     /// The same for a game that this player hosts. The room panel is open, and

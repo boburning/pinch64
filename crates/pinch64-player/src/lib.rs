@@ -26,6 +26,7 @@ pub mod internet;
 mod measure;
 mod player;
 mod progress;
+mod reopen;
 pub mod screenshot;
 mod settings;
 mod state_picture;
@@ -48,28 +49,32 @@ pub use pinch64_sdl::display::{
 pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::{KEY_COUNT, Layout as KeyLayout};
+pub use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
+pub use pinch64_sdl::layouts::{Control, Heard};
 pub use pinch64_sdl::library::{load_folder, save_folder};
 pub use pinch64_sdl::pad_bindings::ACTION_BUTTONS;
 pub use pinch64_sdl::recent::{self, AddOn, Played, Recent};
 pub use pinch64_sdl::speed::{self, Settings as SpeedSettings};
+pub use pinch64_sdl::text_size::TextSize;
 pub use pinch64_sdl::volume::Volume;
 pub use pinch64_sdl::window::Settings as WindowSettings;
-pub use pinch64_sdl::{PORTABLE_PROFILE, adopt as adopt_portable, settle};
+pub use pinch64_sdl::{PORTABLE_PROFILE, Unusable, adopt as adopt_portable, settle};
 pub use player::{
     Action, CardRisk, FastForward, Frame, FrameUpdate, GameCheats, GameChoice, GameSettings,
-    InputSampling, MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice,
-    PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence, Problem,
-    Recovery, Revision, RewindStop, Rewinding, RoomCopy, RoomInternet, RoomKnock, RoomPlan,
-    RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView, Slow, SlowCause, StateResult,
-    UndoLoad, VulkanDevice, WorkerRun, cheat_file,
+    InputSampling, KEEPS_END_TICKS, MenuCommand, NativeActivity, Observation, PacingHealth,
+    PakChoice, PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence,
+    Problem, Recovery, Revision, RewindStop, Rewinding, RoomCopy, RoomInternet, RoomKnock,
+    RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView, SetupStep, Slow, SlowCause,
+    StateResult, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,
     game_card_title,
 };
+pub use reopen::ReopenMark;
 pub use settings::{EditResult, SettingsStatus};
 pub use state_picture::StatePicture;
-pub use states::{STATE_SLOTS, left_off_picture};
+pub use states::{STATE_SLOTS, UndoSave, can_go_on, left_off_picture};
 
 // Card identifiers identify newly formatted media, independently of the guest.
 fn new_serial() -> Result<u64, ImportError> {

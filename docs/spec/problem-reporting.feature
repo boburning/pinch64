@@ -43,14 +43,26 @@ Feature: Understand and report a problem
     Scenario: No audio device
       Given the computer has no working playback device
       When I play a game
-      Then "Audio unavailable" is shown and the game goes on
+      Then "No sound. Check your system’s playback device." is shown and the game goes on
       And the player keeps trying to open a device
 
     @implemented @edge
-    Scenario: Graphics can't start
-      Given Vulkan is missing or doesn't meet the renderer's needs
+    Scenario Outline: Graphics can't start
+      Given <cause>
       When I open a game
-      Then Home stays usable and says to check Vulkan and the graphics driver
+      Then Home stays usable and says to <advice>
+
+      Examples:
+        | cause                                                  | advice                                                                |
+        | no working graphics driver with Vulkan is found        | install or update the driver for the graphics card                    |
+        | the graphics card doesn't meet the renderer's needs    | update the driver and check that the graphics card supports Vulkan    |
+
+    @implemented @edge
+    Scenario: The graphics card isn't in use
+      Given the only Vulkan driver that works draws with the processor
+      When a game runs slowly
+      Then a short notice says why and to install or update the graphics card's driver
+      And it shows once until Pinch64 is opened again
 
     @implemented @edge
     Scenario: The game stops

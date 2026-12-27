@@ -11,7 +11,9 @@ use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
     state_picture::{Pictures, StatePicture},
-    states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
+    states::{
+        Kept, LeftOff, Mounted, STATE_SLOTS, Saved, State, StateFiles, UndoSave, Unkept, saved_at,
+    },
 };
 use pinch64_core::{
     CartridgeImage, ControllerState, EepromActivity, EepromMode, GuestTime, SaveBoard,
@@ -28,16 +30,19 @@ use pinch64_host::{
     pak_directory,
 };
 use pinch64_room::Code as RoomCode;
-use pinch64_sdl::display::Settings as DisplaySettings;
+use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as DisplaySettings};
 use pinch64_sdl::game_ports::GamePorts;
+use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
+use pinch64_sdl::pad_order::{Guid, Order};
 use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
+use pinch64_sdl::text_size::TextSize;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::volume::Volume;
 use pinch64_sdl::{
-    gamepad, input,
+    Unusable, gamepad, input,
     pad_bindings::{Bindings as PadBindings, GameBindings},
 };
 use sdl3::event::Event;
@@ -167,6 +172,26 @@ pub enum StateResult {
     OtherMemory,
     /// The kept state's file can't be read, or is damaged.
     Unreadable,
+    /// The game or the player stopped soon after it last went on from there
+    /// by itself. [`Action::Continue`] tries again.
+    WentWrong,
+    /// The game didn't go on by itself, because it couldn't be noted that it
+    /// did. [`Action::Continue`] goes on without that.
+    Unnoted,
+    /// The file has another game than the one to go on in.
+    OtherGame,
+    /// The slot has the state again that its newest one replaced.
+    SaveUndone,
+    /// The slot has its newest state again.
+    SaveRedone,
+    /// Another window saved in the slot since this one last looked, so
+    /// nothing moved.
+    SlotChanged,
+    /// The state that the slot's newest one replaced can't be read, or is
+    /// damaged.
+    EarlierUnreadable,
+    /// The slot's files couldn't change places.
+    SlotFailed,
     Restarted,
     /// Still paused so the game can finish writing its Controller Pak on resume.
     RestartPakBusy,
@@ -177,6 +202,11 @@ impl StateResult {
     /// Whether the game went to another point.
     fn moved(self) -> bool {
         matches!(self, Self::Loaded | Self::LoadedOtherVersion | Self::Undone)
+    }
+
+    /// Whether the slot has another state now.
+    fn slot_moved(self) -> bool {
+        matches!(self, Self::SaveUndone | Self::SaveRedone)
     }
 }
 
@@ -224,6 +254,8 @@ pub enum Problem {
     ArchiveLimit,
     ArchiveNoGame,
     ArchiveChanged,
+    /// No Vulkan driver was found, or none whose device can be used at all.
+    NoGraphicsDriver,
     OptionalExpansionRenderer,
     UnmatchedSave,
     SaveSize,
@@ -283,6 +315,8 @@ pub enum MenuCommand {
     /// Back with the state slot shortcut, by default the left face button
     /// (X on Xbox-style pads).
     NextSlot,
+    /// Back with the previous game shortcut, by default up on the D-pad.
+    PreviousGame,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,6 +412,13 @@ pub struct VulkanDevice {
 }
 
 impl VulkanDevice {
+    /// The computer's processor draws the picture, without a graphics card.
+    #[must_use]
+    pub fn is_software(&self) -> bool {
+        // VK_PHYSICAL_DEVICE_TYPE_CPU
+        self.device_type == 4
+    }
+
     fn attached(session: &CartridgeSession) -> Option<Self> {
         let device = session.renderer_device()?;
         Some(Self {
@@ -491,15 +532,30 @@ pub struct Observation {
     /// game opens, and that decides the size of its frames. It uses none of
     /// the others.
     pub display: DisplaySettings,
-    /// Whether the open game has display settings of its own. None without a
-    /// game, or if its file can't be read, so it uses the shared ones.
+    /// Whether the open game uses display settings of its own. None without a
+    /// game, or if its file can't be used, so it has the shared ones.
     pub own_display: Option<bool>,
+    /// The open game uses the shared display settings and keeps its own.
+    pub own_display_kept: bool,
+    /// Why the game's own display settings can't be used. No display setting
+    /// can change then, until [`Player::repair_own_display`].
+    pub display_problem: Option<Unusable>,
+    /// Where the open game starts when it opens next. None without a game, or
+    /// if its file can't be used, so it starts like every other.
+    pub game_start: Option<GameStart>,
+    /// Why the game's own choice for that can't be used.
+    pub game_start_problem: Option<Unusable>,
     /// The open game asked for double resolution, but its renderer could
     /// only start at the original one.
     pub double_refused: bool,
     /// Whether the open game uses gamepad buttons of its own. None without a
-    /// game, or if its file can't be read, so it uses the shared ones.
+    /// game, or if its file can't be used, so it has the shared ones.
     pub own_buttons: Option<bool>,
+    /// The open game uses the shared gamepad buttons and keeps its own.
+    pub own_buttons_kept: bool,
+    /// Why the game's own gamepad buttons can't be used. No button can change
+    /// then, until [`Player::repair_own_buttons`].
+    pub buttons_problem: Option<Unusable>,
     /// How loud the sound is, as set by [`Player::set_volume`].
     pub volume: Volume,
     pub audio_unavailable: bool,
@@ -521,9 +577,16 @@ pub struct Observation {
     pub requested_expansion: Option<bool>,
     pub expansion_active: bool,
     pub expansion_conflict: bool,
+    /// See [`CartridgeSession::has_changed_boot_code`].
+    pub changed_boot_code: bool,
+    /// See [`CartridgeSession::may_be_cut_off`]. Never for a patched game.
+    pub may_be_cut_off: bool,
     pub save_board: Option<SaveBoard>,
     pub presence: [Presence; gamepad::PORTS],
     pub game_settings: Option<GameSettings>,
+    /// Why the game's own connections and Paks can't be used. None of them
+    /// can change then, until [`Player::repair_game_ports`].
+    pub game_settings_problem: Option<Unusable>,
     /// Available while paused with readable game settings, until a failed
     /// edit makes the next launch uncertain. A card conflict can still
     /// prevent these choices from being used together.
@@ -548,9 +611,15 @@ pub struct Observation {
     pub notes: [[PakNote; 16]; gamepad::PORTS],
     pub installed_paks: [PakChoice; gamepad::PORTS],
     pub gamepad_revision: u32,
+    /// A bit for each port whose left stick is tilted at least half way, on
+    /// Home or while paused.
     pub moving_gamepad_sticks: u32,
     pub missing_gamepads: u32,
     pub reconnect_port: Option<usize>,
+    /// The names of connected controllers that can't be used, because their
+    /// buttons aren't known. A name can be empty. They have no port and don't
+    /// change `gamepad_revision`.
+    pub unknown_controllers: Arc<[String]>,
     /// The slot that saving and loading a state use, from 0.
     pub state_slot: usize,
     /// Whether that slot has a state, from this session or an earlier one.
@@ -558,15 +627,21 @@ pub struct Observation {
     /// When it was saved, as a local date and time, or empty.
     pub state_saved: Arc<str>,
     /// Not zero when the newest state of a slot could not be written to the
-    /// profile, so that it ends with the session. Each failed write has a
+    /// profile, so that it ends with the session, or when a game ended and
+    /// that point could not be kept. Each failed write has a
     /// higher number. It stays on Home after a session that ended with a
     /// failure.
     pub state_unkept: u32,
+    /// How often [`Action::End`] left this game open because the point where
+    /// it would have ended could not be written.
+    pub unkept_ends: u32,
     /// Whether that is so for the current slot.
     pub slot_unkept: bool,
     /// What the game looked like when the current slot's state was saved.
     pub state_picture: Option<Arc<StatePicture>>,
     pub undo_load: UndoLoad,
+    /// Whether the current slot's last save can be undone or redone.
+    pub undo_save: UndoSave,
     /// When the game ended last, if [`Action::Continue`] can go on from
     /// there. Decided at the open and at each pause.
     pub left_off: Option<Arc<str>>,
@@ -725,6 +800,15 @@ pub enum Action {
         /// open then, and [`RoomView::refused_ends`] counts that.
         discard_programming: bool,
     },
+    /// End the game like [`Action::Return`], but only once the point where it
+    /// ends is written, if it leaves one. Otherwise it stays open, and
+    /// [`Observation::unkept_ends`] counts that. An end refused in play
+    /// pauses the game.
+    End {
+        /// Also without that point. The player knows, so Home doesn't say it.
+        /// Only for a paused or stopped game.
+        lose_place: bool,
+    },
     CopySaves {
         parent: PathBuf,
         end_after_copy: bool,
@@ -740,6 +824,9 @@ pub enum Action {
     /// Return to where the game was before the last load, or before the
     /// last undo. Only this session has that point.
     UndoLoad,
+    /// Give the current slot back the state that its newest one replaced, or
+    /// the newest one again. The game stays where it is.
+    UndoSave,
     /// Go on from where this game ended last.
     Continue,
     /// While playing, hold timed play, or run one guest request if already
@@ -751,6 +838,30 @@ enum Start {
     Play,
     Paused,
     AwaitWindow(Receiver<()>),
+    /// Paused where the game with this digest ended last. If that can't be,
+    /// paused at its beginning, with the reason in
+    /// [`Observation::state_result`].
+    LeftOff([u8; 32]),
+    /// Paused where the game ended last, as above, or playing from its
+    /// beginning if it never ended. That waits for the window if there is one
+    /// to wait for.
+    Resume(Option<Receiver<()>>),
+    /// As above or from its beginning, whichever the game's own choice is, or
+    /// else the one for every game.
+    Chosen(LaunchSettings, Option<Receiver<()>>),
+}
+
+impl Start {
+    fn resolved(self, own: Option<GameStart>) -> Self {
+        match self {
+            Self::Chosen(shared, wait) if own.unwrap_or_default().resumes(shared) => {
+                Self::Resume(wait)
+            }
+            Self::Chosen(_, Some(wait)) => Self::AwaitWindow(wait),
+            Self::Chosen(_, None) => Self::Play,
+            start => start,
+        }
+    }
 }
 
 pub struct OpenGame {
@@ -939,6 +1050,13 @@ pub struct PacingHealth {
 }
 
 impl PacingHealth {
+    /// Most of this game's fields came late, after enough of them to leave its
+    /// start behind.
+    #[must_use]
+    pub fn runs_slowly(&self) -> bool {
+        self.requests >= 300 && self.late_requests > self.requests / 2
+    }
+
     fn step(&mut self, decision: PaceDecision, work: Duration) {
         self.requests += 1;
         self.late_requests += u64::from(!decision.late.is_zero());
@@ -1066,12 +1184,17 @@ struct Output {
     cheats: Option<Arc<GameCheats>>,
     expansion_active: bool,
     expansion_conflict: bool,
+    changed_boot_code: bool,
+    may_be_cut_off: bool,
     save_board: Option<SaveBoard>,
     auto_pak_game: AutoPakGame,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
+    game_ports_problem: Option<Unusable>,
     game_ports_uncertain: bool,
     pub(crate) game_display: GameDisplay,
+    game_start: Option<GameStart>,
+    game_start_problem: Option<Unusable>,
     double_refused: bool,
     game_buttons: GameButtons,
     game_card_available: bool,
@@ -1086,8 +1209,10 @@ struct Output {
     states: Saved,
     /// Set by the state writer, beside the worker.
     state_unkept: Arc<Unkept>,
+    unkept_ends: u32,
     /// Set by the state writer, too.
     state_pictures: Arc<Pictures>,
+    states_kept: Arc<Kept>,
     /// What the window shows, for the state about to be saved.
     shown: Option<Arc<StatePicture>>,
     undo_load: UndoLoad,
@@ -1106,6 +1231,8 @@ struct Output {
     run_ticks: u64,
     /// Whether a VI field has started since `run_ticks`.
     pictured: bool,
+    /// Whether the boot code refused the game in this run.
+    refused: bool,
     pictures: readback::Pictures,
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
@@ -1141,6 +1268,9 @@ pub enum Picture {
     Starting,
     /// No field after [`NO_PICTURE_TICKS`] of guest time.
     Missing,
+    /// The cartridge's boot code refused the game, so none will come. See
+    /// [`CartridgeSession::boot_refused`].
+    Refused,
 }
 
 /// Guest time without a VI field before the player says no picture has
@@ -1149,10 +1279,16 @@ pub enum Picture {
 /// is guest time, so a slow host cannot reach it early.
 const NO_PICTURE_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
 
+/// Guest time after which a game that ends keeps the point to continue from.
+/// One opened for a moment has nothing to come back to.
+pub const KEEPS_END_TICKS: u64 = 60 * pinch64_host::GUEST_TICKS_PER_SECOND;
+
 impl Output {
     fn picture(&self) -> Picture {
         if self.pictured {
             Picture::Shown
+        } else if self.refused {
+            Picture::Refused
         } else if self.guest_ticks.saturating_sub(self.run_ticks) < NO_PICTURE_TICKS {
             Picture::Starting
         } else {
@@ -1211,6 +1347,14 @@ impl Output {
             .unwrap_or(0)
     }
 
+    /// A state that couldn't be written left the slot's files as they were.
+    fn undo_save(&self) -> UndoSave {
+        if self.state_unkept[self.state_slot].load(Ordering::Relaxed) != 0 {
+            return UndoSave::Nothing;
+        }
+        self.states_kept.undo(self.state_slot)
+    }
+
     fn finish_state_action(&mut self, result: StateResult, halted: bool) {
         self.state_result = result;
         if result.moved() || result == StateResult::Recovered {
@@ -1235,6 +1379,7 @@ impl Output {
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.run_ticks = self.guest_ticks;
         self.pictured = false;
+        self.refused = false;
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.pictures.clear();
         self.timeline += 1;
@@ -1517,6 +1662,12 @@ pub struct Player {
     pub(crate) pad_bindings: PadBindings,
     pub(crate) display: DisplaySettings,
     pub(crate) volume: Volume,
+    pub(crate) text_size: TextSize,
+    pub(crate) launch_settings: LaunchSettings,
+    /// Buttons of the controllers that the player set up.
+    pub(crate) layouts: pinch64_sdl::layouts::Layouts,
+    /// The order of gamepads that the profile keeps.
+    pub(crate) pad_order: Order,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1583,6 +1734,10 @@ impl Player {
             pad_bindings: PadBindings::default(),
             display: DisplaySettings::default(),
             volume: Volume::default(),
+            text_size: TextSize::default(),
+            launch_settings: Default::default(),
+            layouts: Default::default(),
+            pad_order: Order::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -1726,6 +1881,17 @@ impl Player {
         self.exchange.input.lock().unwrap().set_toggles(toggles);
     }
 
+    /// Where the open game starts, or why its own choice can't be used, and
+    /// its digest.
+    pub(crate) fn game_start(&self) -> (Option<GameStart>, Option<Unusable>, [u8; 32]) {
+        let output = self.exchange.output.lock().unwrap();
+        (
+            output.game_start,
+            output.game_start_problem,
+            output.save_digest,
+        )
+    }
+
     /// How the open game overrides the display settings, and its digest.
     pub(crate) fn game_display(&self) -> (GameDisplay, [u8; 32]) {
         let output = self.exchange.observation();
@@ -1738,9 +1904,21 @@ impl Player {
         (output.game_buttons, output.save_digest)
     }
 
+    pub(crate) fn game_ports_problem(&self) -> (Option<Unusable>, [u8; 32]) {
+        let output = self.exchange.observation();
+        (output.game_ports_problem, output.save_digest)
+    }
+
+    /// Choices that belong to the paused game.
     pub(crate) fn can_edit_bindings(&self) -> bool {
         let output = self.exchange.observation();
         output.phase == Phase::Paused && output.pending == Pending::None
+    }
+
+    /// Settings for every game can change without one, too.
+    pub(crate) fn can_edit_settings(&self) -> bool {
+        let output = self.exchange.observation();
+        matches!(output.phase, Phase::Home | Phase::Paused) && output.pending == Pending::None
     }
 
     pub fn open(
@@ -1777,21 +1955,47 @@ impl Player {
         self.launch(game, Some(add_on), profile, None, Start::Play, false)
     }
 
-    /// Prepare a positional launch while the desktop is still coming up.
-    /// Only this request needs a signal before playing. Normal opens and
-    /// paused starts do not depend on the existence of a window.
-    pub fn open_during_startup(
+    /// Open a game paused where it ended last. No part of it runs first, so
+    /// nothing that it writes when it starts can get in the way. `played` is the
+    /// digest of its image after any patch, as
+    /// [`Observation::save_digest`] had it. If the game can't go on from
+    /// there, it stays paused at its beginning, and
+    /// [`Observation::state_result`] says why.
+    pub fn open_left_off(
         &mut self,
         game: PathBuf,
         add_on: Option<AddOn>,
         profile: PathBuf,
+        played: [u8; 32],
     ) -> bool {
-        let (ready, wait) = mpsc::channel();
-        if !self.launch(game, add_on, profile, None, Start::AwaitWindow(wait), false) {
-            return false;
+        let start = Start::LeftOff(played);
+        self.launch(game, add_on, profile, None, start, false)
+    }
+
+    /// Open a game as the player chose for it, or for every game: from its
+    /// beginning, or where it ended last, as [`Self::open_left_off`] does with
+    /// whatever game the file has now. Without such a point it plays from its
+    /// beginning. `startup` prepares a positional launch while the desktop is
+    /// still coming up: only that waits for [`Self::window_ready`] before
+    /// playing.
+    ///
+    /// If the game or this process stopped soon after it last went on this
+    /// way, it stays paused at its beginning with
+    /// [`StateResult::WentWrong`], so it can't fail the same way each time.
+    pub fn open_as_chosen(
+        &mut self,
+        game: PathBuf,
+        add_on: Option<AddOn>,
+        profile: PathBuf,
+        startup: bool,
+    ) -> bool {
+        let (ready, wait) = startup.then(mpsc::channel).unzip();
+        let start = Start::Chosen(self.launch_settings, wait);
+        let accepted = self.launch(game, add_on, profile, None, start, false);
+        if accepted {
+            self.startup = ready;
         }
-        self.startup = Some(ready);
-        true
+        accepted
     }
 
     /// Let the startup game run when the window requests its first redraw.
@@ -2032,20 +2236,27 @@ impl Player {
         revision: u32,
         replace: bool,
     ) -> bool {
-        let output = self.exchange.observation();
-        if output.phase != Phase::Paused || output.pending != Pending::None {
+        if !self.can_edit_settings() {
             return false;
         }
-        let Some(&destination) = output.active_presence.get(second) else {
-            return false;
+        let output = self.exchange.observation();
+        let in_session = output.phase != Phase::Home;
+        // On Home the next game's ports count.
+        let presence = if in_session {
+            output.active_presence
+        } else {
+            self.presence
         };
         drop(output);
+        let Some(&destination) = presence.get(second) else {
+            return false;
+        };
         let Some(io) = self.sdl.as_mut() else {
             return false;
         };
         // A hotplug event can be pending between GUI polls. Reconcile the
         // whole list before acting on the revision shown in the dialog.
-        io.pump_events(None, true);
+        io.pump_events(None, in_session);
         self.sampled_menu = None;
         // Ordinary moves must never consume a reservation. A replacement
         // must still target the missing seat shown when it was chosen.
@@ -2063,7 +2274,10 @@ impl Player {
         if destination == Presence::Empty && pads.pad(second).is_none() {
             return false;
         }
-        io.move_pad(first, second, replace)
+        let moved = io.move_pad(first, second, replace);
+        // The next events are measured against what the player chose.
+        io.pad_kinds = Some(io.pad_kinds());
+        moved
     }
 
     pub fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
@@ -2115,9 +2329,9 @@ impl Player {
                     .room
                     .as_ref()
                     .is_some_and(|room| room.keeps && room.copy != Some(RoomCopy::Copying)),
-                // Only this player's window draws with them.
+                // Only this player's window shows them.
                 Action::SaveSettings(ref write) => {
-                    output.phase == Phase::Paused && write.is_display()
+                    output.phase == Phase::Paused && write.is_window()
                 }
                 _ => false,
             };
@@ -2212,6 +2426,10 @@ impl Player {
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) if output.room.is_some() => Pending::Returning,
+            (Action::End { .. }, Phase::Paused | Phase::Interrupted, Pending::None)
+            | (Action::End { lose_place: false }, Phase::Playing, Pending::None) => {
+                Pending::Returning
+            }
             (
                 Action::CopySaves {
                     end_after_copy,
@@ -2256,6 +2474,11 @@ impl Player {
                 if output.undo_load != UndoLoad::Nothing =>
             {
                 Pending::LoadingState
+            }
+            (Action::UndoSave, Phase::Paused, Pending::None)
+                if output.undo_save() != UndoSave::Nothing =>
+            {
+                Pending::CapturingState
             }
             (Action::Continue, Phase::Paused, Pending::None) if output.left_off.is_some() => {
                 Pending::LoadingState
@@ -2313,7 +2536,7 @@ impl Player {
         if prepare_input {
             output.renderer_refusal = None;
             if self.sdl.is_none() {
-                self.sdl = DesktopIo::new()
+                self.sdl = DesktopIo::for_profile(&self.layouts, &self.pad_order)
                     .inspect_err(|error| report_error!("desktop input/audio: {error}"))
                     .ok();
             }
@@ -2441,7 +2664,7 @@ impl Player {
     /// because it can hold up the event thread.
     pub fn open_gamepads(&mut self) {
         if self.sdl.is_none() {
-            self.sdl = DesktopIo::new()
+            self.sdl = DesktopIo::for_profile(&self.layouts, &self.pad_order)
                 .inspect_err(|error| report_error!("desktop input: {error}"))
                 .ok();
         }
@@ -2545,6 +2768,7 @@ impl Player {
                 | Action::UndoLoad
                 | Action::Continue
                 | Action::Return { .. }
+                | Action::End { .. }
         ) {
             return self.request(action);
         }
@@ -2652,8 +2876,37 @@ impl Player {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
+                        Change::TextSize { next, .. } => self.text_size = next,
+                        Change::Launch { next, .. } => self.launch_settings = next,
+                        Change::Layouts { next, .. } => {
+                            controller_setup::replace(&mut self.layouts, self.sdl.as_ref(), next);
+                        }
+                        Change::PadOrder { next, .. } => self.pad_order = next,
+                        Change::GameStart { next, .. } => output.game_start = Some(next),
+                        Change::RepairStart { .. } => {
+                            output.game_start = Some(GameStart::default());
+                            output.game_start_problem = None;
+                        }
                         Change::Display { next, .. } => self.display = next,
-                        Change::GameDisplay { next, .. } => output.game_display.own = next,
+                        Change::GameDisplay { next, .. } => output.game_display.saved = Some(next),
+                        Change::DeleteButtons { .. } => output.game_buttons.saved = None,
+                        Change::DeleteDisplay { .. } => output.game_display.saved = None,
+                        Change::RepairPorts { .. } => {
+                            output.game_ports = Some(GamePorts::default());
+                            output.game_ports_problem = None;
+                        }
+                        Change::RepairButtons { .. } => {
+                            output.game_buttons = GameButtons {
+                                readable: true,
+                                ..GameButtons::default()
+                            }
+                        }
+                        Change::RepairDisplay { .. } => {
+                            output.game_display = GameDisplay {
+                                readable: true,
+                                ..GameDisplay::default()
+                            }
+                        }
                     }
                 }
                 result
@@ -2719,12 +2972,18 @@ impl Player {
                     own_display: output
                         .game_display
                         .readable
-                        .then_some(output.game_display.own.is_some()),
+                        .then_some(output.game_display.uses_own()),
+                    own_display_kept: output.game_display.saved.is_some_and(|game| !game.in_use),
+                    display_problem: output.game_display.problem,
+                    game_start: output.game_start,
+                    game_start_problem: output.game_start_problem,
                     double_refused: output.double_refused,
                     own_buttons: output
                         .game_buttons
                         .readable
                         .then_some(output.game_buttons.saved.is_some_and(|game| game.in_use)),
+                    own_buttons_kept: output.game_buttons.saved.is_some_and(|game| !game.in_use),
+                    buttons_problem: output.game_buttons.problem,
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -2743,9 +3002,12 @@ impl Player {
                     requested_expansion: self.expansion,
                     expansion_active: output.expansion_active,
                     expansion_conflict: output.expansion_conflict,
+                    changed_boot_code: output.changed_boot_code,
+                    may_be_cut_off: output.may_be_cut_off,
                     save_board: output.save_board,
                     presence,
                     game_settings: output.game_ports.map(Into::into),
+                    game_settings_problem: output.game_ports_problem,
                     next_ports,
                     next_card_conflict,
                     game_card_available: output.game_card_available,
@@ -2767,6 +3029,7 @@ impl Player {
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
                     missing_gamepads: 0,
+                    unknown_controllers: Default::default(),
                     reconnect_port: None,
                     state_slot: output.state_slot,
                     has_state: output.states[output.state_slot].is_some(),
@@ -2779,8 +3042,10 @@ impl Player {
                         .map(|failed| failed.load(Ordering::Relaxed))
                         .max()
                         .unwrap_or(0),
+                    unkept_ends: output.unkept_ends,
                     slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
                         != 0,
+                    undo_save: output.undo_save(),
                     state_picture: output.state_pictures.get(output.state_slot),
                     state_result: output.state_result,
                     pak_result: output.pak_result,
@@ -2815,7 +3080,7 @@ impl Player {
         let live = controls_live(phase, pending);
         let identifying = self.window_focused
             && pending == Pending::None
-            && matches!(phase, Phase::Paused | Phase::Interrupted);
+            && matches!(phase, Phase::Home | Phase::Paused | Phase::Interrupted);
         if service_io {
             let active = live && self.input_active;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
@@ -2904,6 +3169,7 @@ impl Player {
         if let Some(io) = &self.sdl {
             view.gamepad_revision = io.gamepad_revision;
             view.missing_gamepads = io.missing;
+            view.unknown_controllers = io.unknown.iter().map(|(_, name)| name.clone()).collect();
             view.reconnect_port = io.reconnect_port;
         }
         if identifying {
@@ -2977,8 +3243,10 @@ const KEY_ORDER: [Scancode; 18] = [
 /// The key after those, which holds the stick keys to half their tilt.
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
+mod controller_setup;
 #[cfg(feature = "hybrid")]
 mod guard;
+mod pad_order;
 mod readback;
 mod reserve;
 mod rewind;
@@ -2986,6 +3254,7 @@ mod room;
 mod stick_center;
 mod tempo;
 
+pub use controller_setup::SetupStep;
 pub use rewind::{RewindStop, Rewinding};
 pub use room::{
     Knock as RoomKnock, RoomCopy, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat,
@@ -2997,10 +3266,19 @@ struct DesktopIo {
     calibration: stick_center::Calibration,
     audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
+    /// Connected controllers whose buttons SDL doesn't know, with their
+    /// names. They can't be used as gamepads.
+    unknown: Vec<(JoystickId, String)>,
+    setup: Option<controller_setup::Setup>,
     events: EventPump,
     quit_requested: bool,
     menu_buttons_held: [u16; gamepad::PORTS],
     gamepad_revision: u32,
+    /// Which gamepads come first, also while that isn't saved.
+    pad_order: Order,
+    /// The kinds of gamepads after the last events. SDL forgets them with
+    /// the gamepad. None before its first events, about the connected ones.
+    pad_kinds: Option<[Option<Guid>; gamepad::PORTS]>,
     missing: u32,
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
@@ -3053,6 +3331,7 @@ impl Chords {
             Shortcut::QuickLoad => Some(MenuCommand::QuickLoad),
             Shortcut::Screenshot => Some(MenuCommand::Screenshot),
             Shortcut::NextSlot => Some(MenuCommand::NextSlot),
+            Shortcut::PreviousGame => Some(MenuCommand::PreviousGame),
         })
     }
 
@@ -3148,6 +3427,32 @@ struct UnassignedPad {
     primary_armed: bool,
 }
 
+/// Follow the connected controllers that SDL has no button layout for. SDL
+/// reports every controller as a joystick first, then those it knows as
+/// gamepads.
+fn follow_unknown(sdl: &Sdl, unknown: &mut Vec<(JoystickId, String)>, event: &Event) {
+    match *event {
+        Event::JoyDeviceAdded { which, .. }
+            if !unknown.iter().any(|&(id, _)| id == which)
+                && !sdl.gamepad().is_ok_and(|pads| pads.is_gamepad(which)) =>
+        {
+            // Another program can keep the device from opening. It is still
+            // connected, only without a name.
+            let name = sdl
+                .joystick()
+                .ok()
+                .and_then(|joysticks| joysticks.open(which).ok())
+                .map_or_else(String::new, |device| device.name());
+            unknown.push((which, name));
+        }
+        // SDL can learn a layout while the controller is connected.
+        Event::JoyDeviceRemoved { which, .. } | Event::GamepadAdded { which, .. } => {
+            unknown.retain(|&(id, _)| id != which);
+        }
+        _ => {}
+    }
+}
+
 fn guest_button(button: Button) -> Option<u16> {
     gamepad::BUTTONS
         .iter()
@@ -3155,6 +3460,18 @@ fn guest_button(button: Button) -> Option<u16> {
 }
 
 impl DesktopIo {
+    /// Also use the controllers that the player set up, and the order that
+    /// the player gave the gamepads.
+    fn for_profile(
+        layouts: &pinch64_sdl::layouts::Layouts,
+        pad_order: &Order,
+    ) -> Result<Self, String> {
+        let mut io = Self::new()?;
+        io.learn(layouts.iter());
+        io.pad_order = pad_order.clone();
+        Ok(io)
+    }
+
     fn new() -> Result<Self, String> {
         let sdl = sdl3::init().map_err(|error| error.to_string())?;
         let events = sdl.event_pump().map_err(|error| error.to_string())?;
@@ -3166,10 +3483,14 @@ impl DesktopIo {
             audio: None,
             calibration: Default::default(),
             gamepads: gamepads.map(gamepad::Gamepads::new),
+            unknown: Vec::new(),
+            setup: None,
             events,
             quit_requested: false,
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
+            pad_order: Order::default(),
+            pad_kinds: None,
             missing: 0,
             unassigned: Vec::new(),
             reconnect_port: None,
@@ -3259,6 +3580,7 @@ impl DesktopIo {
     }
 
     fn pump_events(&mut self, menu: Option<ControllerMenu>, in_session: bool) -> Vec<MenuCommand> {
+        let revision = self.gamepad_revision;
         if !in_session {
             self.end_controller_session();
         }
@@ -3286,6 +3608,8 @@ impl DesktopIo {
             if let Some(audio) = &mut self.audio {
                 audio.event(&event);
             }
+            follow_unknown(&self.sdl, &mut self.unknown, &event);
+            controller_setup::follow(&mut self.setup, &event);
             if let Some(gamepads) = &mut self.gamepads {
                 match event {
                     Event::GamepadAdded { which, .. }
@@ -3508,6 +3832,9 @@ impl DesktopIo {
                 }
             }
         }
+        if let Some(setup) = &mut self.setup {
+            setup.settle();
+        }
         // The queue is drained, so the live state matches the last event.
         // This also follows a pad that was attached or swapped.
         let pads = self.gamepads.as_ref();
@@ -3540,6 +3867,12 @@ impl DesktopIo {
         if self.missing == 0 && !self.unassigned.is_empty() {
             self.assign_unclaimed();
         }
+        // An open game keeps its gamepads where they are, unless it is the
+        // first to see them.
+        if (!in_session || self.pad_kinds.is_none()) && self.gamepad_revision != revision {
+            self.arrange_pads();
+        }
+        self.pad_kinds = Some(self.pad_kinds());
         if let Some(audio) = &mut self.audio {
             audio.poll(&self.sdl, Instant::now());
         }
@@ -3623,7 +3956,11 @@ impl DesktopIo {
         rumble_tick: Option<(u64, [bool; gamepad::PORTS])>,
         in_session: bool,
     ) -> (Ports, Vec<MenuCommand>, bool) {
-        let commands = self.pump_events(menu, in_session);
+        let mut commands = self.pump_events(menu, in_session);
+        if self.sets_up_a_port() {
+            // Its buttons answer the setup.
+            commands.clear();
+        }
         self.update_rumble(rumble_tick);
         let Some(gamepads) = &self.gamepads else {
             return Default::default();
@@ -3668,24 +4005,89 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
 struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
+    game_ports_problem: Option<Unusable>,
     game_display: GameDisplay,
+    game_start: Option<GameStart>,
+    game_start_problem: Option<Unusable>,
     double_refused: bool,
     game_buttons: GameButtons,
     cheats: Option<Arc<GameCheats>>,
 }
 
+/// How long a game has to go on for, in its own time, before going on from
+/// where it ended counts as done.
+const SETTLED_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
+
+/// What came of [`Start::LeftOff`] or [`Start::Resume`].
+struct WentOn {
+    result: StateResult,
+    halted: bool,
+    undo_load: UndoLoad,
+    /// Of the cards in the game before it went on. They are checked when a
+    /// game opens, and the game is past that now.
+    card_risk: CardRisk,
+}
+
+impl WentOn {
+    fn publish(self, output: &mut Output) {
+        output.finish_state_action(self.result, self.halted);
+        output.undo_load = self.undo_load;
+        // Each look at the cards from here keeps it for as long as it stands.
+        output.card_risk = self.card_risk;
+    }
+}
+
 impl Opened {
+    /// Go on from where the game ended last, if it starts there.
+    fn go_on(&mut self, start: &Start) -> Option<WentOn> {
+        let active = &mut self.active;
+        let played = match start {
+            Start::LeftOff(played) => Some(*played),
+            Start::Resume(_) if active.state_files.ended() => None,
+            _ => return None,
+        };
+        let new = Output {
+            save_digest: active.session.cartridge_sha256(),
+            cards: active.progress.cards(),
+            ..Output::default()
+        };
+        let card_risk = new.card_at_risk(&active.session, None);
+        Some(WentOn {
+            result: match played {
+                Some(played) => active.go_on(played),
+                None => active.resume(),
+            },
+            halted: active.session.halted().is_some(),
+            undo_load: active.undo_load,
+            card_risk,
+        })
+    }
+
+    /// The player gave up on this game before it ran. A point that it went on
+    /// from by itself was not tried then.
+    fn cancel(&mut self, start: &Start) {
+        if matches!(start, Start::Resume(_)) {
+            self.active.settled();
+        }
+    }
+
     fn publish(self, output: &mut Output) -> Active {
         output.game_ports = self.game_ports;
+        output.game_ports_problem = self.game_ports_problem;
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
+        output.game_start = self.game_start;
+        output.game_start_problem = self.game_start_problem;
         output.double_refused = self.double_refused;
+        output.changed_boot_code = self.active.session.has_changed_boot_code();
+        output.may_be_cut_off = self.active.session.may_be_cut_off();
         output.game_buttons = self.game_buttons;
         output.cheats = self.cheats;
         output.states = self.active.state_files.found.clone();
         output.state_slot = self.active.state_files.newest;
         output.state_unkept = self.active.state_files.failed();
         output.state_pictures = self.active.state_files.pictures();
+        output.states_kept = self.active.state_files.kept();
         output.left_off = self.active.continues_from();
         self.active
     }
@@ -3694,36 +4096,72 @@ impl Opened {
 /// How the open game overrides the shared display settings.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GameDisplay {
-    /// False without a game, or if its file can't be read.
+    /// False without a game, or if its file can't be used.
     pub(crate) readable: bool,
-    pub(crate) own: Option<DisplaySettings>,
+    /// Why its file can't be used.
+    pub(crate) problem: Option<Unusable>,
+    pub(crate) saved: Option<GameDisplaySettings>,
 }
 
 impl GameDisplay {
     fn load(profile: &Path, digest: [u8; 32]) -> Self {
         match DisplaySettings::load_game(profile, digest) {
-            Ok(own) => Self {
+            Ok(saved) => Self {
                 readable: true,
-                own,
+                problem: None,
+                saved,
             },
             Err(error) => {
                 report_error!("read the game's display settings: {error}");
-                Self::default()
+                Self {
+                    problem: Some(DisplaySettings::unusable_game(profile, digest)),
+                    ..Self::default()
+                }
             }
         }
     }
 
-    /// The game's own settings, or else the shared ones.
+    pub(crate) fn uses_own(self) -> bool {
+        self.saved.is_some_and(|game| game.in_use)
+    }
+
+    /// The game's own settings if it uses them, or else the shared ones.
     pub(crate) fn in_use(self, shared: DisplaySettings) -> DisplaySettings {
-        self.own.unwrap_or(shared)
+        self.saved
+            .filter(|game| game.in_use)
+            .map_or(shared, |game| game.settings)
+    }
+}
+
+/// The connections and Paks saved for a game, or why they can't be used.
+fn load_game_ports(profile: &Path, digest: [u8; 32]) -> (Option<GamePorts>, Option<Unusable>) {
+    match GamePorts::load(profile, digest) {
+        Ok(ports) => (Some(ports), None),
+        Err(error) => {
+            report_error!("read the game's connections and Paks: {error}");
+            (None, Some(GamePorts::unusable(profile, digest)))
+        }
+    }
+}
+
+/// Where the player chose for a game to start, or why that can't be used.
+fn load_game_start(profile: &Path, digest: [u8; 32]) -> (Option<GameStart>, Option<Unusable>) {
+    match GameStart::load(profile, digest) {
+        Ok(start) => (Some(start), None),
+        Err(error) => {
+            report_error!("read where the game starts: {error}");
+            (None, Some(GameStart::unusable(profile, digest)))
+        }
     }
 }
 
 /// The gamepad buttons the open game has for itself.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GameButtons {
-    /// False without a game, or if its file can't be read.
+    /// False without a game, or if its file can't be used.
     pub(crate) readable: bool,
+    /// Why its file can't be used.
+    pub(crate) problem: Option<Unusable>,
     pub(crate) saved: Option<GameBindings>,
 }
 
@@ -3732,11 +4170,15 @@ impl GameButtons {
         match GameBindings::load(profile, digest) {
             Ok(saved) => Self {
                 readable: true,
+                problem: None,
                 saved,
             },
             Err(error) => {
                 report_error!("read the game's gamepad buttons: {error}");
-                Self::default()
+                Self {
+                    problem: Some(GameBindings::unusable(profile, digest)),
+                    ..Self::default()
+                }
             }
         }
     }
@@ -3762,7 +4204,9 @@ struct Active {
     /// none until the game runs.
     seen: Option<(u64, Arc<StatePicture>)>,
     /// Where this game ended last, and when, until it goes on from there.
-    left_off: Option<(Arc<str>, State, Option<Arc<StatePicture>>)>,
+    left_off: Option<LeftOff>,
+    /// The game's time by which going on from where it ended has worked.
+    settles_at: Option<u64>,
     rewind: rewind::Rewind,
     state_files: StateFiles,
     pacer: Pacer,
@@ -3881,9 +4325,10 @@ impl Active {
         if hardware.eeprom_mode != request.eeprom_mode {
             return Err(Problem::BufferedEepromUnavailable);
         }
-        let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
+        let (game_ports, game_ports_problem) = load_game_ports(&request.profile, image.sha256());
         let game_display = GameDisplay::load(&request.profile, image.sha256());
         let game_buttons = GameButtons::load(&request.profile, image.sha256());
+        let (game_start, game_start_problem) = load_game_start(&request.profile, image.sha256());
         let LaunchPorts {
             presence,
             paks,
@@ -3922,7 +4367,7 @@ impl Active {
             // Loader and device discovery precede RDRAM setup. A smaller
             // guest memory setting cannot make Vulkan available.
             match error {
-                RdpError::LoaderUnavailable | RdpError::NoDevice => Problem::Renderer,
+                RdpError::LoaderUnavailable | RdpError::NoDevice => Problem::NoGraphicsDriver,
                 RdpError::Capability(reason) => {
                     *renderer_refusal = Some(reason);
                     Problem::Renderer
@@ -3931,15 +4376,16 @@ impl Active {
             }
         })?;
         session.set_pending_pictures(true);
+        session.prepare_pipelines();
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
         #[cfg(feature = "hybrid")]
-        if let Some(requested) = pinch64_hybrid::Options::from_environment() {
+        if let Some(requested) = pinch64_flat::Options::from_environment() {
             session.set_flat_engine(
                 || {
-                    let options = pinch64_hybrid::Options::from_environment().expect("still set");
-                    Box::new(pinch64_hybrid::Hybrid::new(options))
+                    let options = pinch64_flat::Options::from_environment().expect("still set");
+                    Box::new(pinch64_flat::Hybrid::new(options))
                 },
                 requested.contract,
             );
@@ -3948,7 +4394,9 @@ impl Active {
         let guard = guard::Guard::from_environment(&session);
         let double_refused = double && session.render_scale() != Some(RenderScale::Double);
         let state_files = StateFiles::new(&progress, &session);
-        let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
+        let left_off = state_files
+            .left_off(&session, Mounted::new(&session, &progress))
+            .ok();
         Ok(Opened {
             active: Self {
                 presence,
@@ -3962,6 +4410,7 @@ impl Active {
                 went_on_from: SnapshotBuild::This,
                 seen: None,
                 left_off,
+                settles_at: None,
                 rewind: Default::default(),
                 state_files,
                 pacer: Pacer::new(60.0),
@@ -3980,7 +4429,10 @@ impl Active {
                 guard,
             },
             game_ports,
+            game_ports_problem,
             game_display,
+            game_start,
+            game_start_problem,
             double_refused,
             game_buttons,
             cheats,
@@ -4097,6 +4549,7 @@ impl Active {
 
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
+        self.settled();
         self.progress.restarted();
         #[cfg(feature = "measure")]
         self.measure.go_back(None);
@@ -4218,12 +4671,80 @@ impl Active {
         }
     }
 
+    /// Put back the state that this slot's newest one replaced, or take that
+    /// back. The game stays where it is.
+    fn undo_save(&mut self, slot: usize) -> StateResult {
+        let result = self.state_files.undo_save(slot);
+        if result.slot_moved() {
+            // Load what the file has now.
+            self.states[slot] = None;
+        }
+        result
+    }
+
     /// When the game ended last, if it can go on from there now or once
     /// controller 1's Pak is out. Auto may have put one in since.
     fn continues_from(&self) -> Option<Arc<str>> {
         let (at, state, _) = self.left_off.as_ref()?;
         let offered = matches!(self.refusal(state), None | Some(StateResult::TakePakOut));
         (!self.save_blocked && offered).then(|| at.clone())
+    }
+
+    /// Go on from where this game ended last, if it is the one that the
+    /// player chose, or say why not.
+    fn go_on(&mut self, played: [u8; 32]) -> StateResult {
+        if self.session.cartridge_sha256() != played {
+            return StateResult::OtherGame;
+        }
+        if let Err(refused) = self.find_left_off() {
+            return refused;
+        }
+        self.continue_game()
+    }
+
+    /// Where this game ended last, or why the game can't go on from there.
+    fn find_left_off(&mut self) -> Result<(), StateResult> {
+        if self.left_off.is_none() {
+            let now = Mounted::new(&self.session, &self.progress);
+            self.left_off = Some(self.state_files.left_off(&self.session, now)?);
+        }
+        let left_off = self.left_off.as_ref();
+        left_off
+            .and_then(|(_, state, _)| self.refusal(state))
+            .map_or(Ok(()), Err)
+    }
+
+    /// Go on from where this game ended last without being asked, unless that
+    /// went wrong the last time.
+    fn resume(&mut self) -> StateResult {
+        // A point that can't be used now was not tried.
+        let tried = self
+            .find_left_off()
+            .and_then(|()| self.state_files.try_end());
+        if let Err(refused) = tried {
+            return refused;
+        }
+        let result = self.continue_game();
+        // Losing the graphics card could happen each time too.
+        if !result.moved() && result != StateResult::RecoverRenderer {
+            self.state_files.end_works();
+        }
+        result
+    }
+
+    /// See whether going on from where the game ended last has worked.
+    fn settle(&mut self, ticks: u64) {
+        if self.settles_at.is_some_and(|at| ticks >= at) {
+            self.settled();
+        }
+    }
+
+    /// Going on from where the game ended last didn't bring it down, if it
+    /// did that. A game that stopped may do so because of the point.
+    fn settled(&mut self) {
+        if self.session.halted().is_none() && self.settles_at.take().is_some() {
+            self.state_files.end_works();
+        }
     }
 
     fn continue_game(&mut self) -> StateResult {
@@ -4236,6 +4757,8 @@ impl Active {
         match self.enter(&state, picture.clone()) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
+                let now = self.session.machine().observe_cpu().time.ticks();
+                self.settles_at = Some(now + SETTLED_TICKS);
                 state.loaded()
             }
             Err(refused) => {
@@ -4245,24 +4768,29 @@ impl Active {
         }
     }
 
-    /// Keep where the game ends, once its progress is written.
-    fn keep_left_off(&self) {
+    /// Keep where the game ends, once its progress is written. False if the
+    /// write failed, which can work later.
+    fn keep_left_off(&mut self) -> bool {
         let time = self.session.machine().observe_cpu().time;
-        // A game opened for a moment has nothing to come back to.
-        if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
-            self.keep_end();
+        let kept = time.ticks() < KEEPS_END_TICKS || self.keep_end();
+        if kept {
+            // The player could end it, so it didn't go wrong.
+            self.settled();
         }
+        kept
     }
 
     /// The point is only a convenience, so anything in the way leaves the
-    /// earlier one.
-    fn keep_end(&self) {
+    /// earlier one. Home says so if it was expected.
+    fn keep_end(&self) -> bool {
         if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
-            return;
+            return true;
         }
         if let Some(state) = self.point() {
-            self.state_files.keep_left_off(&state, self.picture_now());
+            return self.state_files.keep_left_off(&state, self.picture_now());
         }
+        self.state_files.lost_end();
+        true
     }
 
     fn keep_undo(&mut self, before: Option<Left>, next: UndoLoad) {
@@ -4317,6 +4845,7 @@ impl Active {
         self.go_to(state)?;
         #[cfg(feature = "hybrid")]
         self.forget_kept();
+        self.settled();
         self.went_on_from = state.build;
         self.rewind.clear();
         self.seen = None;
@@ -4361,6 +4890,29 @@ impl Active {
                     StateResult::LoadFailed
                 })
             }
+        }
+    }
+
+    /// Start playing, or wait on the pause menu if the player asked for that
+    /// or has something to see there first.
+    fn begin(&mut self, start: &Start, went_on: Option<WentOn>, output: &mut Output) {
+        // Publish the mounted media before the worker can run a field.
+        // A later pause request could race a save during startup.
+        if matches!(start, Start::Paused)
+            || went_on.is_some()
+            || output.card_at_risk(&self.session, None) != CardRisk::None
+        {
+            output.inspect_progress(&self.session, None);
+            output.retire_frame(&self.session);
+            output.phase = Phase::Paused;
+        } else {
+            // Time spent waiting for the device is not guest lag.
+            self.pacer = Pacer::new(60.0);
+            self.repaying = false;
+            output.phase = Phase::Playing;
+        }
+        if let Some(went_on) = went_on {
+            went_on.publish(output);
         }
     }
 
@@ -4445,6 +4997,7 @@ impl Active {
         // A way back takes no time of play.
         #[cfg(feature = "hybrid")]
         let before = before.min(ticks);
+        self.settle(ticks);
         self.progress.follow_game_card(&self.session);
         self.sync_save();
         let batches = self.session.take_audio();
@@ -4536,7 +5089,9 @@ impl Active {
                     output.pictures.submit(exchange, field, frame);
                 }
             }
-            CartridgeField::NoField => {}
+            CartridgeField::NoField => {
+                output.refused = !output.pictured && self.session.boot_refused();
+            }
         }
         // Publish the final step even if the guest halted. Keep the UI
         // notification outside the lock and charge it against any wait.
@@ -4687,7 +5242,7 @@ impl RecoveryChoice {
         };
         // Reopen the same member, patch it again and bind confirmation to
         // the canonical game.
-        let mut image = match (content::open(&request.game, cancel), row) {
+        let mut image = match (content::open_to_play(&request.game, cancel), row) {
             (Ok(Content::Ready(image)), None) => image,
             (Ok(Content::Choose(archive)), Some(row)) => archive
                 .select(row, cancel)
@@ -4884,7 +5439,7 @@ fn run(
                 let mut member = None;
                 let prepared = match action {
                     Action::Open(request) => {
-                        match content::open(&request.game, &exchange.cancel_open) {
+                        match content::open_to_play(&request.game, &exchange.cancel_open) {
                             Ok(Content::Ready(image)) => Ok((request, image)),
                             Ok(Content::Choose(archive)) => {
                                 let mut output = exchange.output.lock().unwrap();
@@ -4991,7 +5546,7 @@ fn run(
                 let mut board = None;
                 let mut auto_pak_game = AutoPakGame::default();
                 let mut renderer_refusal = None;
-                let result = prepared.and_then(|(request, image)| {
+                let mut result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
@@ -5005,10 +5560,18 @@ fn run(
                         request.eeprom_mode == EepromMode::Buffered,
                     );
                     board = plan.save_board;
-                    Active::open(image, &request, plan, &mut renderer_refusal)
-                        .map(|opened| (opened, plan.expansion_use, request.start))
+                    Active::open(image, &request, plan, &mut renderer_refusal).map(|opened| {
+                        let start = request.start.resolved(opened.game_start);
+                        (opened, plan.expansion_use, start)
+                    })
                 });
-                if let Ok((_, _, Start::AwaitWindow(ready))) = &result {
+                // Before a request runs, and before anyone sees the session.
+                let went_on = match &mut result {
+                    Ok((opened, _, start)) => opened.go_on(start),
+                    Err(_) => None,
+                };
+                if let Ok((_, _, Start::AwaitWindow(ready) | Start::Resume(Some(ready)))) = &result
+                {
                     // Preparation overlaps the first paint. Wait without the
                     // output lock so the UI can still observe and cancel
                     // Opening. A minimized window might never redraw. Bound
@@ -5019,12 +5582,17 @@ fn run(
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
                 if exchange.cancel_open.load(Ordering::Relaxed) {
+                    if let Ok((opened, _, start)) = &mut result {
+                        opened.cancel(start);
+                    }
                     continue;
                 }
                 output.source_digest = source;
                 match result {
                     Ok((opened, usage, start)) => {
                         let mut session = opened.publish(&mut output);
+                        // A patch checks what it makes, so that is complete.
+                        output.may_be_cut_off &= patch_digest.is_none();
                         output.input_digest = wanted_input_digest();
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());
@@ -5041,20 +5609,7 @@ fn run(
                         output.cards = session.progress.cards();
                         output.game_boy_saves = session.progress.game_boy_saves();
                         exchange.audio.begin_session();
-                        // Publish the mounted media before the worker can run a field.
-                        // A later pause request could race a save during startup.
-                        if matches!(start, Start::Paused)
-                            || output.card_at_risk(&session.session, None) != CardRisk::None
-                        {
-                            output.inspect_progress(&session.session, None);
-                            output.retire_frame(&session.session);
-                            output.phase = Phase::Paused;
-                        } else {
-                            // Time spent waiting for the device is not guest lag.
-                            session.pacer = Pacer::new(60.0);
-                            session.repaying = false;
-                            output.phase = Phase::Playing;
-                        }
+                        session.begin(&start, went_on, &mut output);
                         active = Some(session);
                         deadline = Instant::now();
                     }
@@ -5186,6 +5741,7 @@ fn run(
                 // Only this request's fresh, complete copy can release the
                 // stopped session. Never retry or acknowledge a profile write.
                 if end_after_copy && result.is_ok() {
+                    game.settled();
                     let state_unkept = Active::end(active.take());
                     *exchange.output.lock().unwrap() = Output {
                         state_unkept,
@@ -5273,6 +5829,19 @@ fn run(
                 }
                 output.pending = Pending::None;
             }
+            Action::UndoSave => {
+                if let Some(active) = &mut active {
+                    // The slot can't change while the request is pending.
+                    let slot = exchange.output.lock().unwrap().state_slot;
+                    let result = active.undo_save(slot);
+                    let mut output = exchange.output.lock().unwrap();
+                    if result.slot_moved() {
+                        output.states[slot] = active.state_files.saved(slot);
+                    }
+                    output.finish_state_action(result, false);
+                    output.pending = Pending::None;
+                }
+            }
             Action::CaptureState | Action::LoadState | Action::UndoLoad | Action::Continue => {
                 if let Some(active) = &mut active {
                     // A step can halt the game after a capture was admitted
@@ -5324,19 +5893,36 @@ fn run(
                     output.pending = Pending::None;
                 }
             }
-            Action::Return {
-                discard_programming,
-            } => {
+            Action::Return { .. } | Action::End { .. } => {
+                let discard_programming = matches!(
+                    action,
+                    Action::Return {
+                        discard_programming: true
+                    }
+                );
                 let shown = exchange.output.lock().unwrap().shown.take();
+                let mut unkept = false;
                 let finished = active.as_mut().is_none_or(|active| {
                     active.see(shown);
                     active.mixer.clear(&exchange.audio);
-                    active.prepare_return(discard_programming)
+                    if !active.prepare_return(discard_programming) {
+                        return false;
+                    }
+                    if active.keep_left_off() {
+                        return true;
+                    }
+                    match action {
+                        Action::End { lose_place: false } => {
+                            unkept = true;
+                            return false;
+                        }
+                        Action::End { lose_place: true } => {}
+                        _ => active.state_files.lost_end(),
+                    }
+                    active.settled();
+                    true
                 });
                 if finished {
-                    if let Some(active) = &active {
-                        active.keep_left_off();
-                    }
                     let state_unkept = Active::end(active.take());
                     *exchange.output.lock().unwrap() = Output {
                         state_unkept,
@@ -5349,6 +5935,7 @@ fn run(
                         output.state_result = StateResult::Idle;
                     }
                     output.hold = None;
+                    output.unkept_ends += u32::from(unkept);
                     let game = active.as_mut().unwrap();
                     game.end_rewind(&mut output);
                     output.left_off = game.continues_from();
@@ -5382,7 +5969,9 @@ fn run(
                 "Game progress may be incomplete after shutdown.",
             ));
         }
-        active.keep_left_off();
+        if !active.keep_left_off() {
+            active.settled();
+        }
     }
     Ok(())
 }
@@ -5465,6 +6054,8 @@ pub(crate) static DESKTOP_IO_TEST: Mutex<()> = Mutex::new(());
 mod center_tests;
 #[cfg(test)]
 mod observation_tests;
+#[cfg(test)]
+mod pad_order_tests;
 #[cfg(test)]
 mod presence_tests;
 #[cfg(test)]
@@ -5716,6 +6307,34 @@ mod tests {
         session.change_pak(0, PakChange::Remove).unwrap();
         output.inspect_progress(&session, None);
         assert_eq!(output.card_risk, CardRisk::None);
+    }
+
+    #[test]
+    fn a_card_at_risk_is_still_named_after_going_on() {
+        let damaged = [0x59; pinch64_core::CONTROLLER_PAK_BYTES];
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            Box::new(damaged),
+        )
+        .unwrap();
+        let mut output = Output {
+            save_digest: save_card_game(),
+            ..Output::default()
+        };
+        let card_risk = output.card_at_risk(&session, None);
+        assert_eq!(card_risk, CardRisk::Format(1));
+        WentOn {
+            result: StateResult::Loaded,
+            halted: false,
+            undo_load: UndoLoad::Undo,
+            card_risk,
+        }
+        .publish(&mut output);
+        session.run_field(ControllerState::default());
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::Format(1));
     }
 
     #[test]
@@ -6151,11 +6770,53 @@ mod tests {
         player.observe(true);
         player.set_pause_on_disconnect(false);
 
+        // Home names a gamepad and shows which one tilts its stick, but only
+        // while the window has the focus.
+        let tilting = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Pinch64 tilt test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::South])
+                    .with_axes([Axis::LeftX, Axis::LeftY]),
+            )
+            .unwrap();
+        let stick = joysticks.open(tilting.id()).unwrap();
+        player.set_keys(0, false, true);
+        assert_eq!(player.observe(true).moving_gamepad_sticks, 0);
+        assert!(player.gamepad_name(0).is_some());
+        stick.set_virtual_axis(0, i16::MAX).unwrap();
+        assert_eq!(player.observe(true).moving_gamepad_sticks, 1);
+        player.set_keys(0, false, false);
+        assert_eq!(player.observe(true).moving_gamepad_sticks, 0);
+        drop((stick, tilting));
+        player.observe(true);
+        assert!(player.gamepad_name(0).is_none());
+
         // A keyboard and one pad can play together without a second
         // physical pad to swap with. Keep reserved seats out of the move.
         let pad = attach();
         let buttons = joysticks.open(pad.id()).unwrap();
         let presence = [Auto, Auto, Empty, Connected];
+        // It can move on Home already, but not to a port that Game setup
+        // empties, and the next game starts with it there.
+        player.set_keys(0, false, true);
+        player.observe(true);
+        let home = player.sdl.as_ref().unwrap().gamepad_revision;
+        player.set_presence(3, Empty);
+        assert!(!player.swap_gamepads(0, 3, home, false));
+        player.set_presence(3, Auto);
+        assert!(!player.swap_gamepads(0, 1, home, true));
+        assert!(player.swap_gamepads(0, 1, home, false));
+        assert!(!player.swap_gamepads(1, 0, home, false));
+        player.exchange.output.lock().unwrap().phase = Phase::Playing;
+        player.observe(true);
+        assert!(player.gamepad_name(0).is_none());
+        assert!(player.gamepad_name(1).is_some());
+        player.exchange.output.lock().unwrap().phase = Phase::Home;
+        player.observe(true);
+        let back = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(player.swap_gamepads(1, 0, back, false));
         {
             let mut output = player.exchange.output.lock().unwrap();
             output.phase = Phase::Paused;
@@ -6236,6 +6897,7 @@ mod tests {
         for (in_use, pressed) in [(true, 0x4000), (false, 0x8000)] {
             player.exchange.output.lock().unwrap().game_buttons = GameButtons {
                 readable: true,
+                problem: None,
                 saved: Some(GameBindings {
                     in_use,
                     map: PadBindings::default().bind(0, 1, 0).unwrap(),
@@ -6512,7 +7174,7 @@ mod tests {
         // Rebound shortcuts follow their sources: the top face button saves,
         // the right bumper takes a screenshot and the left bumper holds
         // fast-forward until released.
-        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6]);
+        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6, 4]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_button(Y, true).unwrap();
@@ -6537,7 +7199,7 @@ mod tests {
 
         // The GameShark button is held like a speed, here on the top face
         // button, and lets go with its own button or with Back.
-        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6, 4]);
         let gameshark = PadHolds {
             gameshark: true,
             ..PadHolds::default()
@@ -6558,7 +7220,7 @@ mod tests {
             assert_eq!(play(io), (0, vec![]));
         }
         // So is rewind, here on the same button.
-        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15, 4]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         for held in [true, false] {
@@ -6572,19 +7234,25 @@ mod tests {
         }
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![]));
-        // The state slot shortcut gives its command once for each press.
-        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15, 6]);
-        pad.set_virtual_button(BACK, true).unwrap();
-        play(io);
-        for _ in 0..2 {
-            pad.set_virtual_button(Y, true).unwrap();
-            assert_eq!(play_y(io), (0, vec![MenuCommand::NextSlot]));
-            assert_eq!(play_y(io), (0, vec![]));
-            pad.set_virtual_button(Y, false).unwrap();
-            assert_eq!(play_y(io), (0, vec![]));
+        // The state slot and previous game shortcuts give their command
+        // once for each press.
+        for (shortcuts, command) in [
+            ([16, 2, 9, 8, 14, 1, 15, 6, 4], MenuCommand::NextSlot),
+            ([16, 2, 9, 8, 14, 1, 4, 6, 15], MenuCommand::PreviousGame),
+        ] {
+            io.set_shortcuts(shortcuts);
+            pad.set_virtual_button(BACK, true).unwrap();
+            play(io);
+            for _ in 0..2 {
+                pad.set_virtual_button(Y, true).unwrap();
+                assert_eq!(play_y(io), (0, vec![command]));
+                assert_eq!(play_y(io), (0, vec![]));
+                pad.set_virtual_button(Y, false).unwrap();
+                assert_eq!(play_y(io), (0, vec![]));
+            }
+            pad.set_virtual_button(BACK, false).unwrap();
+            assert_eq!(play(io), (0, vec![]));
         }
-        pad.set_virtual_button(BACK, false).unwrap();
-        assert_eq!(play(io), (0, vec![]));
         io.set_shortcuts(Shortcut::DEFAULTS);
 
         // A shortcut's button stays out of the game when its gamepad moves
@@ -6691,6 +7359,343 @@ mod tests {
         drop(second);
         drop(second_connection);
         io.pump(None, false, None, false);
+    }
+
+    fn check_unknown_controller(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let names = |io: &DesktopIo| -> Vec<String> {
+            io.unknown.iter().map(|(_, name)| name.clone()).collect()
+        };
+        assert_eq!(names(io), Vec::<String>::new());
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = |name, kind| {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .name(name)
+                        .joystick_type(kind)
+                        .with_buttons([Button::South]),
+                )
+                .unwrap()
+        };
+        let revision = io.gamepad_revision;
+        let adapter = attach("Plain adapter", JoystickType::Unknown);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter"]);
+        // It takes no port, and nothing about the ports has changed.
+        assert_eq!(io.gamepad_revision, revision);
+        assert!(io.gamepads.as_ref().unwrap().pad(0).is_none());
+
+        // A gamepad that SDL knows is never listed.
+        let pad = attach("Known gamepad", JoystickType::Gamepad);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter"]);
+        assert!(io.gamepads.as_ref().unwrap().pad(0).is_some());
+
+        // A layout learned while it is connected makes it a gamepad.
+        let late = attach("Late adapter", JoystickType::Unknown);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter", "Late adapter"]);
+        let guid = joysticks.open(late.id()).unwrap().guid().string();
+        let mapping = format!("{guid},Late adapter,a:b0,");
+        io.sdl.gamepad().unwrap().add_mapping(&mapping).unwrap();
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), ["Plain adapter"]);
+        assert!(io.gamepads.as_ref().unwrap().pad(1).is_some());
+        drop(late);
+        io.pump(None, false, None, false);
+
+        let revision = io.gamepad_revision;
+        drop(adapter);
+        io.pump(None, false, None, false);
+        assert_eq!(names(io), Vec::<String>::new());
+        assert_eq!(io.gamepad_revision, revision);
+        drop(pad);
+        io.pump(None, false, None, false);
+    }
+
+    fn check_controller_setup(io: &mut DesktopIo) {
+        use pinch64_sdl::layouts::{Control, Heard};
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = || {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .name("Set up by hand")
+                        .joystick_type(JoystickType::Unknown)
+                        .with_buttons([Button::South, Button::East, Button::Back]),
+                )
+                .unwrap()
+        };
+        let pump = |io: &mut DesktopIo| io.pump(Some(ControllerMenu::Home), false, None, false);
+        let connection = attach();
+        let raw = joysticks.open(connection.id()).unwrap();
+        pump(io);
+        let id = io.unknown[0].0;
+        let begin = |io: &mut DesktopIo| {
+            io.setup = controller_setup::Setup::open(&io.sdl, id, Path::new(""));
+            assert!(io.setup.is_some());
+            pump(io);
+        };
+        // Both edges can wait in one drain.
+        let press = |io: &mut DesktopIo, button| {
+            for down in [true, false] {
+                raw.set_virtual_button(button, down).unwrap();
+                joysticks.update();
+            }
+            assert_eq!(pump(io).1, []);
+        };
+        // Give A and B, and skip the rest.
+        let give = |io: &mut DesktopIo, a, b| {
+            press(io, a);
+            press(io, a);
+            let setup = io.setup.as_ref().unwrap();
+            assert_eq!(setup.heard(), Heard::Used(Control::A));
+            press(io, b);
+            let setup = io.setup.as_mut().unwrap();
+            while setup.skip() {}
+            let layout = setup.finish().unwrap();
+            io.setup = None;
+            io.learn([layout].iter());
+            pump(io);
+        };
+        let held = |io: &mut DesktopIo, button| {
+            raw.set_virtual_button(button, true).unwrap();
+            let buttons = pump(io).0[0].unwrap().buttons;
+            raw.set_virtual_button(button, false).unwrap();
+            pump(io);
+            buttons
+        };
+        begin(io);
+        assert!(!io.sets_up_a_port());
+        give(io, 1, 0);
+        assert!(io.unknown.is_empty());
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(id), Some(0));
+        assert_eq!([held(io, 0), held(io, 1)], [0x4000, 0x8000]);
+
+        // A mistake is corrected in place. Its buttons don't move through
+        // Home meanwhile, which `press` checks.
+        begin(io);
+        assert!(io.sets_up_a_port());
+        give(io, 0, 1);
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(id), Some(0));
+        assert_eq!([held(io, 0), held(io, 1)], [0x8000, 0x4000]);
+
+        // An axis can tell where it rests only after the setup began. SDL's
+        // word for it counts, so the whole travel of this trigger is used.
+        let trigger = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Late to tell its rest")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_axes([sdl3::gamepad::Axis::LeftX]),
+            )
+            .unwrap();
+        pump(io);
+        io.setup = controller_setup::Setup::open(&io.sdl, trigger.id(), Path::new(""));
+        pump(io);
+        let pull = joysticks.open(trigger.id()).unwrap();
+        for value in [i16::MIN, i16::MAX, i16::MIN] {
+            pull.set_virtual_axis(0, value).unwrap();
+            joysticks.update();
+        }
+        pump(io);
+        let setup = io.setup.as_mut().unwrap();
+        assert_eq!(setup.control(), Some(Control::B));
+        while setup.skip() {}
+        let mapping = setup.finish().unwrap().mapping();
+        assert!(mapping.contains(",*,a:a0,"), "{mapping}");
+        io.setup = None;
+        drop(pull);
+        drop(trigger);
+        pump(io);
+
+        // SDL takes two axes to rest at the center, and doesn't correct an
+        // end that they report until their first motion.
+        let stick = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Only a stick")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South])
+                    .with_axes([sdl3::gamepad::Axis::LeftX, sdl3::gamepad::Axis::LeftY]),
+            )
+            .unwrap();
+        pump(io);
+        io.setup = controller_setup::Setup::open(&io.sdl, stick.id(), Path::new(""));
+        let raw_stick = joysticks.open(stick.id()).unwrap();
+        let both = |x, y| {
+            raw_stick.set_virtual_axis(0, x).unwrap();
+            raw_stick.set_virtual_axis(1, y).unwrap();
+            joysticks.update();
+        };
+        both(i16::MIN, i16::MIN);
+        pump(io);
+        both(-32000, -32000);
+        pump(io);
+        let control = |io: &DesktopIo| io.setup.as_ref().unwrap().control();
+        // The first button brings the real center with it.
+        raw_stick.set_virtual_button(0, true).unwrap();
+        both(128, 128);
+        raw_stick.set_virtual_button(0, false).unwrap();
+        joysticks.update();
+        pump(io);
+        assert_eq!(control(io), Some(Control::B));
+        while control(io) != Some(Control::StickRight) {
+            io.setup.as_mut().unwrap().skip();
+        }
+        both(i16::MAX, 128);
+        both(128, 128);
+        both(128, i16::MIN);
+        both(128, 128);
+        pump(io);
+        assert_eq!(control(io), Some(Control::Back));
+        let setup = io.setup.as_mut().unwrap();
+        while setup.skip() {}
+        let mapping = setup.finish().unwrap().mapping();
+        assert!(mapping.contains(",*,a:b0,leftx:a0,lefty:a1,"), "{mapping}");
+        io.setup = None;
+        drop(raw_stick);
+        drop(stick);
+        pump(io);
+
+        begin(io);
+        drop(raw);
+        drop(connection);
+        pump(io);
+        assert!(io.setup.is_none(), "the controller is gone");
+        // The same kind is known from now on.
+        let again = attach();
+        pump(io);
+        assert!(io.unknown.is_empty());
+        assert!(io.gamepads.as_ref().unwrap().pad(0).is_some());
+        drop(again);
+        pump(io);
+    }
+
+    /// The service writes the layout, uses it, and has it after a restart.
+    fn check_setup_is_kept(io: DesktopIo) -> DesktopIo {
+        use pinch64_sdl::layouts::Control;
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let profile =
+            std::env::temp_dir().join(format!("pinch64-controller-setup-{}", std::process::id()));
+        assert!(!profile.exists());
+        let joysticks = io.sdl.joystick().unwrap();
+        // Another name makes it another kind than the one above.
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Kept by the profile")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South, Button::East]),
+            )
+            .unwrap();
+        let raw = joysticks.open(connection.id()).unwrap();
+        let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(settings.layouts);
+        player.sdl = Some(io);
+        let service = |player: &mut Player| {
+            player
+                .sdl
+                .as_mut()
+                .unwrap()
+                .pump(Some(ControllerMenu::Home), false, None, false);
+        };
+        service(&mut player);
+        assert!(!player.set_up_controller(&profile, 1));
+        assert!(player.set_up_controller(&profile, 0));
+        // Nothing learned leaves nothing to save.
+        assert!(!player.setup_learned());
+        player.cancel_setup();
+        assert_eq!(player.controller_setup(), None);
+
+        assert!(player.set_up_controller(&profile, 0));
+        service(&mut player);
+        for down in [true, false] {
+            raw.set_virtual_button(1, down).unwrap();
+            joysticks.update();
+            service(&mut player);
+            let step = player.controller_setup().unwrap();
+            assert_eq!(step.name, "Kept by the profile");
+            assert_eq!(step.held, down);
+            let asked = if down { Control::A } else { Control::B };
+            assert_eq!(step.control, Some(asked));
+        }
+        while player.controller_setup().unwrap().control.is_some() {
+            player.skip_control();
+        }
+        assert!(player.setup_learned());
+        assert!(player.finish_setup());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while player.observe(false).edit_result.is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        service(&mut player);
+        assert!(player.was_set_up(0));
+        assert!(player.set_up_again(&profile, 0));
+        player.cancel_setup();
+        let io = player.sdl.take().unwrap();
+        player.finish().unwrap();
+
+        let (player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(settings.layouts);
+        let old = player.layouts.clone();
+        assert_eq!(old.iter().count(), 1);
+        player.finish().unwrap();
+
+        // A game that opens before Home looked for gamepads has it too. SDL
+        // knows the one above by now, so this takes another.
+        let other = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Only in the profile")
+                    .joystick_type(JoystickType::Unknown)
+                    .with_buttons([Button::South, Button::East]),
+            )
+            .unwrap();
+        let mut capture = pinch64_sdl::layouts::Capture::new(Vec::new());
+        for down in [true, false] {
+            capture.hear(pinch64_sdl::layouts::Input::Button(0, down));
+        }
+        while capture.control().is_some() {
+            capture.skip();
+        }
+        let guid = joysticks.open(other.id()).unwrap().guid().raw().data;
+        old.with(capture.finish(guid).unwrap())
+            .save(&profile, &old)
+            .unwrap();
+        drop(io);
+        let (mut player, _) = Player::connect(&profile, || {}).unwrap();
+        let (send, requests) = std::sync::mpsc::channel();
+        let worker = player.requests.replace(send);
+        assert!(player.open(PathBuf::from("game.z64"), profile.clone(), false, false));
+        assert!(matches!(requests.try_recv(), Ok(Action::Open(_))));
+        let io = player.sdl.take().unwrap();
+        let port = |id| io.gamepads.as_ref().unwrap().port_of(id);
+        assert!(port(connection.id()).is_some());
+        assert!(
+            port(other.id()).is_some(),
+            "the launch didn't use the profile"
+        );
+        player.requests = worker;
+        drop(other);
+        drop(player);
+
+        std::fs::write(profile.join("controllers.bin"), b"damaged").unwrap();
+        let (player, settings) = Player::connect(&profile, || {}).unwrap();
+        assert!(!settings.layouts);
+        player.finish().unwrap();
+        std::fs::remove_dir_all(profile).unwrap();
+        drop(raw);
+        drop(connection);
+        let mut io = io;
+        io.pump(Some(ControllerMenu::Home), false, None, false);
+        io
     }
 
     fn check_menu_repeat(io: &mut DesktopIo) {
@@ -6847,7 +7852,7 @@ mod tests {
         // Rebound to commands and to the other trigger, triggers act once
         // per press: a held trigger that moves does not repeat, and one
         // held before Back, even if it moves, stays a game control.
-        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6]);
+        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6, 4]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
@@ -7560,6 +8565,10 @@ mod tests {
         check_speed_hotkeys(&mut io);
         check_home_activate(&mut io);
         check_menu_repeat(&mut io);
+        check_unknown_controller(&mut io);
+        check_controller_setup(&mut io);
+        let io = check_setup_is_kept(io);
+        let mut io = pad_order_tests::check_pad_order(io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
@@ -7652,6 +8661,9 @@ mod tests {
         // A restored state can hold an earlier guest time than the last run.
         output.guest_ticks = 0;
         assert_eq!(output.picture(), Picture::Starting);
+        // A refusal is final, so nothing waits for it.
+        output.refused = true;
+        assert_eq!(output.picture(), Picture::Refused);
     }
 
     #[test]

@@ -4,13 +4,13 @@ use std::path::Path;
 
 use pinch64_player::speed::Shortcut;
 use pinch64_player::{
-    ACTION_BUTTONS, EditResult, Observation, PORTS, Pending, Phase, Player, Presence, Problem,
-    Revision, SettingsStatus,
+    ACTION_BUTTONS, Control, EditResult, Heard, Observation, PORTS, Pending, Phase, Player,
+    Presence, Problem, Revision, SettingsStatus, SetupStep, Unusable,
 };
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
-    GamepadAction as Action, GamepadCommand, GamepadDevice, GamepadPage as Page,
+    ButtonsProblem, GamepadAction as Action, GamepadCommand, GamepadDevice, GamepadPage as Page,
     GamepadStatus as Status, GamepadView, PressMode,
 };
 
@@ -35,6 +35,8 @@ struct Observed {
     presence: [Presence; PORTS],
     pause: bool,
     own_buttons: Option<bool>,
+    own_buttons_kept: bool,
+    buttons_problem: Option<Unusable>,
 }
 
 impl Observed {
@@ -51,7 +53,36 @@ impl Observed {
                 presence: view.presence,
                 pause: view.pause_on_disconnect,
                 own_buttons: view.own_buttons,
+                own_buttons_kept: view.own_buttons_kept,
+                buttons_problem: view.buttons_problem,
             })
+    }
+
+    /// Whether the open game has buttons of its own, in use or kept.
+    fn has_own_buttons(self) -> bool {
+        self.own_buttons == Some(true) || self.own_buttons_kept
+    }
+}
+
+fn devices(player: &Player, now: Observed) -> [GamepadDevice; PORTS] {
+    std::array::from_fn(|index| {
+        let name = player.gamepad_name(index);
+        GamepadDevice {
+            connected: name.is_some(),
+            name: name.unwrap_or_default().into(),
+            missing: now.missing & (1 << index) != 0,
+            empty: now.presence[index] == Presence::Empty,
+            forced: now.presence[index] == Presence::Connected,
+        }
+    })
+}
+
+/// The page that lists every controller.
+fn overview(phase: Phase) -> Page {
+    if phase == Phase::Home {
+        Page::Home
+    } else {
+        Page::Assignments
     }
 }
 
@@ -87,6 +118,21 @@ fn assignment(
         .enumerate()
         .any(|(i, other)| i != index && (other.connected || !other.empty));
     (device.connected && destination).then_some(Action::Select)
+}
+
+/// What Home offers for each controller.
+fn home_rows(devices: &[GamepadDevice; PORTS], selected: Option<usize>) -> Vec<(Action, usize)> {
+    (0..PORTS)
+        .flat_map(|index| {
+            // Controller 1's toggles and repeats also apply to its keys.
+            let edit = (index == 0 || devices[index].connected).then_some(Action::Edit);
+            let assign = assignment(devices, index, selected, None);
+            [edit, assign]
+                .into_iter()
+                .flatten()
+                .map(move |action| (action, index))
+        })
+        .collect()
 }
 
 fn limits(action: Action, [dead, full]: [u8; 2]) -> Option<[u8; 2]> {
@@ -168,6 +214,10 @@ pub(super) struct Editor {
     // The Slint model is shared with the UI. Keep command authorization private.
     choices: Vec<(Action, usize)>,
     moved: u32,
+    unknown: std::sync::Arc<[String]>,
+    setup: Option<SetupStep>,
+    /// The page already shows a step of it.
+    asking: bool,
     view: GamepadView,
 }
 
@@ -184,11 +234,16 @@ impl Editor {
             focus: None,
             choices: Vec::new(),
             moved: 0,
+            unknown: Default::default(),
+            setup: None,
+            asking: false,
             view: GamepadView {
                 pad_warning: !settings.pads,
                 stick_warning: !settings.sticks,
                 speed_warning: !settings.speed,
                 toggle_warning: !settings.toggles,
+                layout_warning: !settings.layouts,
+                order_warning: !settings.pad_order,
                 ..GamepadView::default()
             },
         }
@@ -214,11 +269,7 @@ impl Editor {
         }
         self.observed = Some(observed);
         self.view.showing = true;
-        self.view.page = if observed.phase == Phase::Home {
-            Page::Home
-        } else {
-            Page::Assignments
-        };
+        self.view.page = overview(observed.phase);
         self.dirty = true;
         true
     }
@@ -227,6 +278,8 @@ impl Editor {
         let Some(previous) = self.observed.take() else {
             return;
         };
+        player.cancel_setup();
+        self.setup = None;
         if previous.phase == Phase::Paused {
             player.cancel_stick_travel();
             player.reconnect_gamepad(None, previous.assignments);
@@ -241,6 +294,8 @@ impl Editor {
             stick_warning: self.view.stick_warning,
             speed_warning: self.view.speed_warning,
             toggle_warning: self.view.toggle_warning,
+            layout_warning: self.view.layout_warning,
+            order_warning: self.view.order_warning,
             ..GamepadView::default()
         };
         self.dirty = true;
@@ -261,6 +316,9 @@ impl Editor {
                 return std::mem::take(&mut self.dirty).then(|| self.view.clone());
             }
             let completion = self.saving.take().zip(view.edit_result);
+            // The move itself changed the assignments before it was saved.
+            self.dirty |= completion
+                .is_some_and(|(saved, _)| matches!(saved, Status::Moved | Status::Swapped));
             if completion.is_some() {
                 previous.revision.request = view.revision.request;
                 self.observed = Some(previous);
@@ -270,7 +328,14 @@ impl Editor {
                 && now.revision == previous.revision
             {
                 if now != previous {
-                    if now.phase == Phase::Paused
+                    // Home keeps a setup's result, but not a move's.
+                    let moving = self.selected.is_some()
+                        || matches!(
+                            self.view.status,
+                            Status::Moved | Status::Swapped | Status::Changed
+                        );
+                    if (self.view.page != Page::Home || moving)
+                        && self.view.page != Page::Setup
                         && (now.assignments != previous.assignments
                             || now.missing != previous.missing
                             || now.presence != previous.presence)
@@ -279,6 +344,8 @@ impl Editor {
                             player.cancel_stick_travel();
                         }
                         self.assignments_changed(previous, now);
+                    } else if now.assignments != previous.assignments {
+                        self.forget_moved();
                     }
                     self.observed = Some(now);
                     self.dirty = true;
@@ -288,7 +355,13 @@ impl Editor {
                         match saved {
                             Status::RangeSaved => self.view.stick_warning = false,
                             Status::TogglesSaved => self.view.toggle_warning = false,
-                            Status::ShortcutSaved | Status::OwnButtons | Status::SharedButtons => {}
+                            Status::Moved | Status::Swapped => self.view.order_warning = false,
+                            Status::ShortcutSaved
+                            | Status::OwnButtons
+                            | Status::SharedButtons
+                            | Status::Repaired
+                            | Status::DeletedOwn
+                            | Status::SetUp => {}
                             // This says nothing about the shared buttons.
                             _ if view.own_buttons == Some(true) => {}
                             _ => self.view.pad_warning = false,
@@ -296,13 +369,18 @@ impl Editor {
                     }
                     // Hotplug can retire a control during the save. Stay
                     // at Assignments in that case, but still report errors.
-                    let changed = self.view.page == Page::Assignments;
-                    // These change in place.
+                    let changed = self.view.page == Page::Assignments
+                        || self.view.page == Page::Home && saved != Status::SetUp;
+                    // These change in place. A repair or deletion can't be
+                    // tried again once the file has its other name or none.
                     if !changed
-                        && result == EditResult::Saved
+                        && (result == EditResult::Saved
+                            || matches!(saved, Status::Repaired | Status::DeletedOwn)
+                                && result == EditResult::Unsynced)
                         && !matches!(
                             saved,
-                            Status::RangeSaved
+                            Status::SetUp
+                                | Status::RangeSaved
                                 | Status::TogglesSaved
                                 | Status::OwnButtons
                                 | Status::SharedButtons
@@ -311,9 +389,23 @@ impl Editor {
                         self.back(player);
                     }
                     if !changed || result != EditResult::Saved {
-                        self.view.status = edit_status(result, saved);
+                        self.view.status = match edit_status(result, saved) {
+                            Status::Unchanged if saved == Status::Repaired => Status::NotRepaired,
+                            Status::Unchanged
+                                if matches!(saved, Status::Moved | Status::Swapped) =>
+                            {
+                                Status::OrderUnsaved
+                            }
+                            status => status,
+                        };
                     }
                     self.dirty = true;
+                }
+                self.follow_setup(player);
+                // These have no port. A page that is about the ports goes on.
+                if self.unknown != view.unknown_controllers {
+                    self.unknown = view.unknown_controllers.clone();
+                    self.dirty |= matches!(self.view.page, Page::Home | Page::Assignments);
                 }
                 if self.dirty {
                     self.project(player, now);
@@ -321,7 +413,7 @@ impl Editor {
                 // A command can move a device between service ticks. The
                 // assignment revision is current immediately, but only a
                 // device poll replaces the cached stick mask.
-                if sampled && self.view.page == Page::Assignments {
+                if sampled && matches!(self.view.page, Page::Home | Page::Assignments) {
                     self.identify(view.moving_gamepad_sticks);
                 }
             } else {
@@ -331,24 +423,63 @@ impl Editor {
         std::mem::take(&mut self.dirty).then(|| self.view.clone())
     }
 
-    fn save_warning(&self) -> bool {
-        matches!(self.view.status, Status::Unchanged | Status::Unconfirmed)
+    /// Show what a controller's setup asks for, and save it at the end.
+    fn follow_setup(&mut self, player: &mut Player) {
+        if self.view.page != Page::Setup {
+            return;
+        }
+        let step = player.controller_setup();
+        if step.as_ref().is_some_and(|step| step.control.is_none()) {
+            let learned = player.setup_learned();
+            self.setup = None;
+            self.view.page = Page::Home;
+            self.dirty = true;
+            if player.finish_setup() {
+                self.submitted(true, Status::SetUp);
+            } else {
+                self.view.status = if learned {
+                    Status::Unchanged
+                } else {
+                    Status::SetupEmpty
+                };
+            }
+        } else if step.is_none() {
+            self.setup = None;
+            self.view.page = Page::Home;
+            self.view.status = Status::SetupLost;
+            self.dirty = true;
+        } else if step != self.setup {
+            self.setup = step;
+            self.dirty = true;
+        }
     }
 
-    fn assignments_changed(&mut self, previous: Observed, now: Observed) {
+    fn save_warning(&self) -> bool {
+        matches!(
+            self.view.status,
+            Status::Unchanged | Status::NotRepaired | Status::Unconfirmed | Status::OrderUnsaved
+        )
+    }
+
+    fn forget_moved(&mut self) {
         self.moved = 0;
         self.view.moved_ports = SharedString::default();
         self.view.moved_count = 0;
+    }
+
+    fn assignments_changed(&mut self, previous: Observed, now: Observed) {
+        self.forget_moved();
         if self.dirty && matches!(self.view.status, Status::Moved | Status::Swapped) {
             // A successful guarded move itself advances the SDL revision.
             return;
         }
+        let overview = overview(now.phase);
         let interrupted = self.selected.is_some()
-            || self.view.page != Page::Assignments
+            || self.view.page != overview
             || (self.dirty && self.view.status == Status::Changed);
         self.focus = None;
         self.selected = None;
-        self.view.page = Page::Assignments;
+        self.view.page = overview;
         // A worker wake and an SDL poll can both arrive before one paint.
         // Keep a save warning until the next accepted action.
         if self.save_warning() {
@@ -385,11 +516,36 @@ impl Editor {
 
     fn project(&mut self, player: &Player, now: Observed) {
         let ui = &mut self.view;
-        self.serial += 1;
+        // The steps of a setup are one page, so that each press on the
+        // controller doesn't move the focus from Cancel back to Skip.
+        if self.setup.is_none() || !self.asking {
+            self.serial += 1;
+        }
+        self.asking = self.setup.is_some();
         ui.key = self.serial.to_string().into();
+        let unknown = self.unknown.iter().map(SharedString::from);
+        ui.unknown = ModelRc::new(VecModel::from(unknown.collect::<Vec<_>>()));
+        if let Some(step) = &self.setup {
+            let place = |control| Control::ALL.iter().position(|&other| other == control);
+            let index = |control| place(control).map_or(-1, |index| index as i32);
+            ui.setup_name = step.name.as_str().into();
+            ui.setup_control = step.control.map_or(-1, index);
+            ui.setup_held = step.held;
+            ui.setup_used = match step.heard {
+                Heard::Used(control) => index(control),
+                _ => -1,
+            };
+            ui.setup_not_stick = step.heard == Heard::NotStick;
+        }
+        ui.home = now.phase == Phase::Home;
         ui.pause_on_disconnect = now.pause;
         ui.own_buttons = now.own_buttons == Some(true);
-        ui.own_buttons_unreadable = now.phase == Phase::Paused && now.own_buttons.is_none();
+        ui.buttons_problem = match now.buttons_problem {
+            None => ButtonsProblem::None,
+            Some(Unusable::Damaged) => ButtonsProblem::Damaged,
+            Some(Unusable::Newer) => ButtonsProblem::Newer,
+            Some(Unusable::Unread) => ButtonsProblem::Unreadable,
+        };
         ui.reconnect = now.reconnect.map_or(-1, |i| i as i32);
         ui.selected = self.selected.map_or(-1, |i| i as i32);
         ui.port = self.port as i32;
@@ -405,19 +561,26 @@ impl Editor {
             .count() as i32;
         ui.press_modes = ModelRc::new(VecModel::from(modes.to_vec()));
         match ui.page {
-            Page::Home => add(Action::TogglePause, 0),
-            Page::Assignments => {
-                let devices = std::array::from_fn(|index| {
-                    let name = player.gamepad_name(index);
-                    GamepadDevice {
-                        connected: name.is_some(),
-                        name: name.unwrap_or_default().into(),
-                        missing: now.missing & (1 << index) != 0,
-                        empty: now.presence[index] == Presence::Empty,
-                        forced: now.presence[index] == Presence::Connected,
+            Page::Home => {
+                let devices = devices(player, now);
+                let rows = home_rows(&devices, self.selected);
+                ui.can_select = rows.iter().any(|&(action, _)| action == Action::Select);
+                for (action, index) in rows {
+                    add(action, index);
+                }
+                ui.devices = devices.into();
+                if !ui.layout_warning {
+                    for index in 0..self.unknown.len() {
+                        add(Action::SetUp, index);
                     }
-                });
-                ui.connected = devices.iter().any(|device| device.connected);
+                    for index in (0..PORTS).filter(|&port| player.was_set_up(port)) {
+                        add(Action::SetUpAgain, index);
+                    }
+                }
+                add(Action::TogglePause, 0);
+            }
+            Page::Assignments => {
+                let devices = devices(player, now);
                 ui.missing = now.missing != 0;
                 ui.can_select = false;
                 for index in 0..PORTS {
@@ -446,7 +609,8 @@ impl Editor {
                     ui.has_stick = player.has_left_stick(port);
                     ui.centered = player.has_stick_center(port);
                     ui.measured = player.has_stick_travel(port);
-                    if ui.has_stick {
+                    // These corrections end with the game.
+                    if ui.has_stick && now.phase == Phase::Paused {
                         add(Action::CaptureCenter, port);
                         if ui.centered {
                             add(Action::ClearCenter, port);
@@ -466,11 +630,25 @@ impl Editor {
                     if now.own_buttons.is_some() {
                         add(Action::ButtonScope, port);
                     }
-                    for action in 0..sources.len() {
+                    if now.has_own_buttons() {
+                        add(Action::AskDelete, port);
+                    }
+                    if matches!(
+                        now.buttons_problem,
+                        Some(Unusable::Damaged | Unusable::Newer)
+                    ) {
+                        add(Action::AskRepair, port);
+                    }
+                    // A button meant for the game must not change in every
+                    // other one. The shortcuts are the same in all of them.
+                    let kept = now.buttons_problem.is_some();
+                    for action in if kept { ACTIONS } else { 0 }..sources.len() {
                         add(Action::Choose, action);
                     }
                     add(Action::OpenToggles, port);
-                    add(Action::AskReset, port);
+                    if !kept {
+                        add(Action::AskReset, port);
+                    }
                     ui.sources = ModelRc::new(VecModel::from(sources));
                 } else {
                     // A shortcut shows only the other shortcuts' sources.
@@ -494,6 +672,8 @@ impl Editor {
                 }
             }
             Page::Reset => add(Action::ConfirmReset, port),
+            Page::Repair => add(Action::ConfirmRepair, port),
+            Page::DeleteOwn => add(Action::ConfirmDelete, port),
             Page::Toggles => {
                 for action in 0..ACTIONS {
                     add(Action::Toggle, action);
@@ -503,6 +683,7 @@ impl Editor {
                 }
             }
             Page::Travel => add(Action::ApplyTravel, port),
+            Page::Setup => add(Action::SkipControl, 0),
         }
         ui.focus_row = self
             .focus
@@ -550,8 +731,14 @@ impl Editor {
                 self.view.return_focus = true;
             }
             Page::Controls => {
-                self.view.page = Page::Assignments;
+                self.view.page = self.observed.map_or(Page::Home, |now| overview(now.phase));
                 self.focus = Some((Action::Edit, port));
+            }
+            Page::Setup => {
+                player.cancel_setup();
+                self.setup = None;
+                self.view.page = Page::Home;
+                self.view.status = Status::SetupCanceled;
             }
             Page::Travel => {
                 player.cancel_stick_travel();
@@ -566,6 +753,28 @@ impl Editor {
             Page::Reset => {
                 self.view.page = Page::Controls;
                 self.focus = Some((Action::AskReset, port));
+            }
+            // Once repaired, the scope row has its place.
+            Page::Repair => {
+                self.view.page = Page::Controls;
+                let repaired = self
+                    .observed
+                    .is_some_and(|now| now.buttons_problem.is_none());
+                let row = if repaired {
+                    Action::ButtonScope
+                } else {
+                    Action::AskRepair
+                };
+                self.focus = Some((row, port));
+            }
+            Page::DeleteOwn => {
+                self.view.page = Page::Controls;
+                let row = if self.observed.is_some_and(Observed::has_own_buttons) {
+                    Action::AskDelete
+                } else {
+                    Action::ButtonScope
+                };
+                self.focus = Some((row, port));
             }
             Page::Toggles => {
                 self.view.page = Page::Controls;
@@ -607,6 +816,23 @@ impl Editor {
         }
         match cmd.action {
             Action::Back => self.back(player),
+            Action::SetUp | Action::SetUpAgain => {
+                self.selected = None;
+                let started = if cmd.action == Action::SetUp {
+                    // The row was drawn for the controllers known then.
+                    observation.unknown_controllers == self.unknown
+                        && player.set_up_controller(profile, index)
+                } else {
+                    player.set_up_again(profile, index)
+                };
+                if started {
+                    self.view.page = Page::Setup;
+                    self.focus = Some((Action::SkipControl, 0));
+                } else {
+                    self.view.status = Status::SetupLost;
+                }
+            }
+            Action::SkipControl => player.skip_control(),
             Action::TogglePause => player.set_pause_on_disconnect(!now.pause),
             // A room saves only picture settings in the profile.
             Action::Edit if observation.room.is_some() => {
@@ -617,7 +843,7 @@ impl Editor {
                 self.selected = None;
                 self.port = index;
                 self.view.page = Page::Controls;
-                let first = if player.has_left_stick(index) {
+                let first = if now.phase == Phase::Paused && player.has_left_stick(index) {
                     Action::CaptureCenter
                 } else {
                     Action::DeadZone
@@ -652,6 +878,16 @@ impl Editor {
                     Status::Moved
                 };
                 self.focus = Some((Action::Edit, index));
+                // A gamepad that takes a missing one's place says nothing
+                // about the order, and a room saves only picture settings.
+                if matches!(self.view.status, Status::Moved | Status::Swapped)
+                    && cmd.action != Action::Replace
+                    && observation.room.is_none()
+                    && player.keep_pad_order(profile)
+                {
+                    self.saving = Some(self.view.status);
+                    self.view.key = SharedString::default();
+                }
             }
             Action::Reconnect | Action::CancelReconnect => {
                 self.selected = None;
@@ -680,6 +916,22 @@ impl Editor {
             Action::AskReset => {
                 self.view.page = Page::Reset;
                 self.focus = None;
+            }
+            Action::AskRepair => {
+                self.view.page = Page::Repair;
+                // Cancel stands first.
+                self.focus = None;
+            }
+            Action::ConfirmRepair => {
+                self.submitted(player.repair_own_buttons(profile), Status::Repaired);
+            }
+            Action::AskDelete => {
+                self.view.page = Page::DeleteOwn;
+                // Cancel stands first.
+                self.focus = None;
+            }
+            Action::ConfirmDelete => {
+                self.submitted(player.delete_own_buttons(profile), Status::DeletedOwn);
             }
             Action::OpenToggles => {
                 self.view.page = Page::Toggles;

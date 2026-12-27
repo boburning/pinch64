@@ -25,8 +25,8 @@
 //!
 //! Model. When FREEZE sets with work outstanding, that work stands still
 //! from a hold point until FREEZE clears, then every later edge moves by the
-//! length of the hold. The hold point is the FREEZE write, except that an
-//! upload whose service began but whose TMEM_BUSY has not risen
+//! length of the hold. The hold point is the FREEZE write, except that a
+//! 16-bit upload whose service began but whose TMEM_BUSY has not risen
 //! ([`super::tmem`]) runs on until just before the rise. That exception is
 //! fitted to the +142..166 calibration: a hold at the write gives +192.
 //! Reads during the hold see CMD_BUSY, TMEM_BUSY, DPC_TMEM and the SyncFull
@@ -41,7 +41,8 @@
 //! early NoOp list's +16, and the active control's held gain 58.
 //!
 //! Not qualified, and extrapolated or stopped: the hold point of PipeSync,
-//! draw and SyncFull drain service other than TFR1's NoOp list (they
+//! SyncTile, draw and SyncFull drain service other than TFR1's NoOp list, and of
+//! palette, 8-bit and 32-bit loads, which have no TMEM_BUSY window (all
 //! stand still at the write as that drain does); FREEZE set in the window's
 //! 89-tick fall after the service ended (it stalls, as TMEM_BUSY reads set);
 //! START_GCLK during a stall's hold (TFR1 reads it only after the thaw); a
@@ -118,7 +119,13 @@ impl Dpc {
 
     /// Whether every held edge still fits in guest time after `thaw`.
     pub(super) fn thaw_fits(&self, thaw: Thaw) -> bool {
-        let last = [
+        let last = self.last_edge();
+        last <= thaw.at || last.checked_add(thaw.delay).is_some()
+    }
+
+    /// The latest edge of the scheduled work.
+    pub(super) fn last_edge(&self) -> u64 {
+        [
             self.load_through,
             self.syncs.back().copied().unwrap_or(0),
             self.intake_free,
@@ -127,8 +134,7 @@ impl Dpc {
         ]
         .into_iter()
         .max()
-        .unwrap_or(0);
-        last <= thaw.at || last.checked_add(thaw.delay).is_some()
+        .unwrap_or(0)
     }
 
     /// Moves every edge after the hold point and releases the hold.
@@ -140,8 +146,8 @@ impl Dpc {
         for due in &mut self.syncs {
             *due = thaw.shift(*due);
         }
-        self.shift_cmd(thaw);
-        self.shift_tmem(thaw);
+        self.shift_cmd(|tick| thaw.shift(tick));
+        self.shift_tmem(|tick| thaw.shift(tick));
         self.hold = Hold::None;
     }
 
@@ -155,6 +161,8 @@ impl Dpc {
             self.stall_cmd(now);
             self.syncs.clear();
             self.load_through = u64::MAX;
+            // Finished work may or may not have dropped its pictures yet.
+            self.scan = None;
             self.hold = Hold::Stalled;
         } else if self.load_through > now {
             let at = self.tmem_rise_after(now).map_or(now, |rise| rise - 1);
@@ -167,7 +175,9 @@ impl Dpc {
         match self.hold {
             Hold::None => true,
             Hold::Paused { .. } => self.freeze,
-            Hold::Stalled => self.syncs.is_empty() && self.load_through == u64::MAX,
+            Hold::Stalled => {
+                self.syncs.is_empty() && self.load_through == u64::MAX && self.scan.is_none()
+            }
         }
     }
 
@@ -488,6 +498,43 @@ mod tests {
         let expected = future(untouched);
         assert_eq!(future(advanced), expected);
         assert_eq!(future(restored), expected);
+    }
+
+    #[test]
+    fn a_stall_after_the_work_ended_forgets_its_pictures() {
+        // TMEM_BUSY outlasts the upload, the list's last work, by 89 ticks.
+        let list = [IMAGE, TILE, LOAD_SYNC, LOAD_BLOCK];
+        let vi = crate::vi::Vi::showing(0x1_3016, 0, 18, true);
+        let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+        let submit = |dpc: &mut Dpc, register, value, tick| {
+            let source = crate::dp::Source {
+                submitter: Submitter::Cpu,
+                vi: Some(&vi),
+            };
+            let time = GuestTime::from_ticks(tick);
+            assert!(dpc.write(register, value, time, fetch, source, None));
+            dpc.stage = crate::dp::OutputStage::Idle;
+        };
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        submit(&mut dpc, 0, 0, 100);
+        submit(&mut dpc, 4, 32, 100);
+        assert!(dpc.scan.is_some());
+        let ended = dpc.work_end() + 20;
+        let mut restored = dpc.snapshot(GuestTime::from_ticks(ended));
+        assert!(restored.scan.is_none());
+        let digests = [&mut dpc, &mut restored].map(|dpc| {
+            use sha2::Digest;
+            submit(dpc, 0x0c, SET_FREEZE, ended + 20);
+            assert!(dpc.stalled());
+            assert!(dpc.valid_completion(ended + 20));
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(ended + 20));
+            hash.finalize()
+        });
+        assert_eq!(digests[0], digests[1]);
     }
 
     #[test]

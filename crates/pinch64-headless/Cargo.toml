@@ -4,30 +4,42 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "pinch64"
 
 [[bin]]
 name = "pinch64"
 path = "src/main.rs"
+
+[[bin]]
+name = "pinch64-hybrid"
+path = "../../research/pinch64-hybrid/src/main.rs"
+required-features = ["hybrid"]
 
 [dependencies]
 clap.workspace = true
 pinch64-core = { path = "../pinch64-core" }
 # `cartridge run` uses the adapters' cartridge session.
 pinch64-host = { path = "../pinch64-host" }
-pinch64-hybrid = { path = "../../research/pinch64-hybrid", optional = true }
+pinch64-flat = { path = "../../research/pinch64-hybrid-runtime", optional = true }
 # `cartridge room` only.
 pinch64-room = { path = "../pinch64-room", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+pinch64-hybrid = { path = "../../research/pinch64-hybrid", optional = true }
+pinch64-hybrid-machine = { path = "../../research/pinch64-hybrid/machine", optional = true }
+
 [dev-dependencies]
 # Authored BPS patches in the `--patch` tests.
 crc32fast.workspace = true
 
 [features]
-# Research only: PINCH64_HYBRID selects the prototype in research/pinch64-hybrid.
-hybrid = ["dep:pinch64-hybrid", "pinch64-host/flat-runtime"]
+# Separate headless research command. The ordinary CLI stays unchanged.
+hybrid = ["dep:pinch64-hybrid", "dep:pinch64-hybrid-machine"]
+# Research only: PINCH64_HYBRID selects the runtime in research/pinch64-hybrid-runtime.
+flat = ["dep:pinch64-flat", "pinch64-host/flat-runtime"]
 native-cpu = ["pinch64-host/native-cpu"]
 # Compiled RSP blocks, as in the player frontends. Opt-in here so reference
 # builds need no Cranelift. With it, blocks run by default on x86-64;

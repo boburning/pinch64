@@ -147,11 +147,18 @@ impl InstructionCache {
             .then(|| Self::instruction(&line.data, PhysicalAddress(offset as u32)))
     }
 
-    pub(crate) fn hit_invalidate(&mut self, address: VirtualAddress, physical: PhysicalAddress) {
+    /// Whether the line was held.
+    pub(crate) fn hit_invalidate(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> bool {
         let line = self.line_mut(address);
-        if line.tag == Self::tag(physical) {
+        let held = line.valid && line.tag == Self::tag(physical);
+        if held {
             line.valid = false;
         }
+        held
     }
 
     pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {
