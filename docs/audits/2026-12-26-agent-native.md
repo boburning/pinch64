@@ -111,7 +111,9 @@ automatic telemetry or broader permission follows from tool discovery.
 ## Experiments and what they establish
 
 The delivery ran Rust 1.100.1 locked default headless builds on Linux x86-64.
-All inputs were repository-authored public diagnostics. These are procedural
+The procedural comparisons used repository-authored public diagnostics. The
+focused test suite also retained the existing redistributable libdragon IPL3
+fixture for the recognized-CIC case. These are procedural
 command comparisons, not controlled Claude/Codex agent trials. Provider tokens,
 model initialization, schema delivery and review costs were unavailable. The
 local timings below cannot establish complete-agent productivity or MCP savings.
