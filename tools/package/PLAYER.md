@@ -9,8 +9,8 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
 ## Quick start
 
 1. **Get it ready.**
-   - **Windows:** choose **Extract All** on the downloaded ZIP. Keep the
-     extracted files together and double-click `pinch64.exe`.
+   - **Windows:** choose **Extract All** on the downloaded ZIP, into a new folder.
+     Keep the extracted files together and double-click `pinch64.exe`.
    - **Linux AppImage:** allow the file to run as a program, usually in its
      properties in the file manager, and double-click it.
    - **Linux tar archive:** extract it into a new folder and run `./bin/pinch64`
@@ -31,6 +31,9 @@ If something doesn't start, see [what you need](#what-you-need) and
 
 ## Coming from an older version
 
+Save inside the game first: save states from Preview 16 and earlier don't load
+in the new version. [Keep progress safe](#keep-progress-safe) has the details.
+
 Your saves and settings are in a folder called the profile. Close the player
 and back up that whole folder before you start another version, and keep your
 old player.
@@ -45,8 +48,8 @@ old player.
 - **You use [portable mode](#keep-everything-in-one-folder):** follow the
   update steps there.
 
-To try the new version without touching either, start it with a profile folder
-that doesn't exist yet. Run the command for your download from its folder. You
+To try the new version without touching any of these, start it with a profile
+folder that doesn't exist yet. It begins without your saves. Run the command for your download from its folder. You
 can append the path to a game in quotes to launch it directly.
 
 **Windows PowerShell**
