@@ -1224,6 +1224,24 @@ fn enlarged_keyboard_rows_scroll_once_per_tab() {
     }
     keystroke(&ui, Key::Backtab);
     within_scroll(&ui, "KeyboardPanel", "Right-hand keys");
+    keystroke(&ui, Key::Tab);
+    // While listening, the user can scroll away. Cancel should reveal
+    // the original mapping, even though the instructions change height.
+    let mapping = button(&ui, "Stick left · F");
+    let mut editing = ui.get_keyboard();
+    editing.capture = 1;
+    ui.set_keyboard(editing.clone());
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, true, -100_000.);
+    assert!(mapping.absolute_position().y + mapping.size().height <= list.absolute_position().y);
+    editing.capture = 0;
+    editing.status = KeyboardStatus::Canceled;
+    ui.set_keyboard(editing);
+    draw(&ui);
+    within_scroll(&ui, "KeyboardPanel", "Stick left · F");
     ui.hide().unwrap();
 }
 

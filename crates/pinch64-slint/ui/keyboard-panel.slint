@@ -153,6 +153,14 @@ export component ControlsPanel inherits FocusScope {
     }
 }
 
+component MappingButton inherits Button {
+    min-height: 36px;
+    horizontal-stretch: 1;
+    // A gamepad can activate the new row immediately. Reveal it before
+    // Slint starts scrolling, so a deferred reveal cannot move it twice.
+    focus-gained => { self.request-view(); }
+}
+
 export component KeyboardPanel inherits Rectangle {
     in property <KeyboardView> keyboard;
     callback action(KeyboardAction, int, string);
@@ -163,6 +171,14 @@ export component KeyboardPanel inherits Rectangle {
     // keys no game control can.
     private property <bool> speed-row: root.keyboard.capture > 19 && root.keyboard.capture <= 21;
     private property <bool> hotkey-row: root.keyboard.capture > 21;
+
+    // Keep a neighboring key in each direction when three rows fit.
+    // At larger text sizes, prioritize the focused key itself.
+    function reveal(position: length, size: length) {
+        let step = size + rows.spacing;
+        let surround = scroll.visible-height >= size + 2 * step + 4px ? step : 0px;
+        scroll.reveal(position - surround, size + 2 * surround);
+    }
 
     pure function feedback(status: KeyboardStatus) -> string {
         return !root.keyboard.readable ? @tr("Couldn’t read the keyboard settings. Using defaults. Check the profile folder before editing.")
@@ -221,11 +237,9 @@ export component KeyboardPanel inherits Rectangle {
                 alignment: start;
                 // One-handed layouts replace every game key at once. Individual keys
                 // can change after.
-                for hand[index] in [@tr("Left-hand keys"), @tr("Right-hand keys")] : Button {
+                for hand[index] in [@tr("Left-hand keys"), @tr("Right-hand keys")] : MappingButton {
                     viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    min-height: 36px;
-                    horizontal-stretch: 1;
+                    reveal(position, size) => { root.reveal(position, size); }
                     text: hand;
                     // Once a result is shown, announce it here as on the key rows.
                     description: root.keyboard.status != KeyboardStatus.ready ? feedback-text.text
@@ -240,21 +254,14 @@ export component KeyboardPanel inherits Rectangle {
                         root.action(index == 0 ? KeyboardAction.left-hand : KeyboardAction.right-hand, 0, root.keyboard.key);
                     }
                 }
-                for name[index] in root.names : Button {
+                for name[index] in root.names : MappingButton {
                     viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    min-height: 36px;
-                    horizontal-stretch: 1;
+                    reveal(position, size) => { root.reveal(position, size); }
                     text: Bindings.row(name, root.keyboard.keys[index]);
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
                     description: feedback-text.text;
                     private property <bool> selected: root.keyboard.capture == index + 1;
-                    changed selected => {
-                        if (!self.selected && root.keyboard.showing) {
-                            self.focus();
-                            scroll.reveal(self.absolute-position.y, self.height);
-                        }
-                    }
+                    changed selected => { if (!self.selected && root.keyboard.showing) { self.focus(); } }
                     revision: root.keyboard.key;
                     clicked => { root.action(KeyboardAction.choose, index, root.keyboard.key); }
                 }
