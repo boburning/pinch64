@@ -14,8 +14,7 @@ fn draw(ui: &AppWindow, translated: bool) {
         .find_all();
     let mut named = 0;
     for element in elements {
-        // ButtonFace paints over a transparent, accessible Fluent button.
-        // Its label and bounds still have to obey the same layout rules.
+        // Keep checking named actions even if their paint changes.
         if element.computed_opacity() == 0.
             && element.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)
         {

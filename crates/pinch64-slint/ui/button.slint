@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button as Control, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 // One instance per window. A native focus loss and regain can arrive in
@@ -45,9 +45,9 @@ export component ActionList inherits ScrollView {
     }
 }
 
-// Intercept before Fluent dispatches on key-down. A dialog opened by a
-// held Enter could receive its repeats. Bind the release to one focused,
-// unchanged target, even if an external event replaces a row in place.
+// A dialog opened on key-down could receive repeats of a held Enter.
+// Bind release to one focused, unchanged target, even if an external
+// event replaces a row in place.
 export component ReleaseScope inherits FocusScope {
     in property <bool> active: root.has-focus;
     in property <string> revision;
@@ -168,72 +168,55 @@ export component ButtonFace inherits Rectangle {
     }
 }
 
-// Keep Fluent's intrinsic sizing, focus, pointer handling and single accessible
-// button. The same face stays in place as desktop colors arrive or change.
-export component Button inherits Rectangle {
+// The visible action owns both focus and accessibility. Painting a second
+// control at zero opacity can still allocate an offscreen layer in FemtoVG.
+export component Button inherits ReleaseScope {
     in property <string> text;
-    in property <string> revision: root.text;
     in property <string> description;
-    in property <bool> enabled: true;
     in property <bool> primary;
     in property <bool> quiet;
     in property <bool> wrap-label;
     // A tight action row may paint a shorter caption. Keep the full
     // accessible name and the same action across window resizes.
     in property <string> short-label;
-    out property <bool> has-focus: control.has-focus;
-    out property <bool> pressed: control.pressed;
+    out property <bool> pressed: pointer.pressed;
     out property <bool> hovered: pointer.inside;
-    in property <ActionViewport> viewport;
     callback reveal(length, length);
     callback clicked();
 
-    forward-focus: control;
-    min-width: wrap-label ? 0px : control.min-width;
-    // Single-line flex items must not depend on the width assigned by
-    // their own row. Only WrappedButton uses the measured label height.
-    min-height: control.min-height;
+    revision: root.text;
+    focus-on-click: false;
+    request-view => { root.reveal(root.absolute-position.y, root.height); }
+    activate => { root.clicked(); }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.cancel(); root.clicked(); } }
+
+    // A flex row needs the single-line minimum before it assigns a width.
+    // The painted label can wrap, so its height would feed back into the row.
+    single-line := Text {
+        visible: false;
+        text: root.wrap-label ? "" : root.text;
+        accessible-role: none;
+    }
+    min-width: root.wrap-label ? 0px : max(32px, root.unwrapped-width);
+    min-height: root.wrap-label ? 32px : max(32px, single-line.preferred-height + 10px);
     out property <length> wrapped-height: max(36px, label.preferred-height + 12px);
     // The width that keeps a wrapping label on one line.
     out property <length> unwrapped-width: label.preferred-width + 24px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    keys := ReleaseScope {
-        focus-on-click: false;
-        focus-on-tab-navigation: false;
-        active: control.has-focus;
-        viewport: root.viewport;
-        request-view => { root.reveal(root.absolute-position.y, root.height); }
-        enabled: root.enabled;
-        revision: root.revision;
-        activate => { root.clicked(); }
-        // Observe hover around the control, which still handles activation.
-        pointer := ButtonPointer {
-            enabled: root.enabled;
-            control := Control {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.enabled;
-                opacity: 0;
-                text: root.wrap-label ? "" : root.text;
-                accessible-label: root.text;
-                accessible-description: root.description;
-                changed pressed => { if (self.pressed) { keys.cancel(); } }
-                clicked => { keys.cancel(); root.clicked(); }
-            }
-        }
-    }
     face := ButtonFace {
         enabled: root.enabled;
         primary: root.primary;
         quiet: root.quiet;
         focused: root.has-focus;
         hovered: root.hovered;
-        down: keys.armed || (control.pressed && root.hovered);
+        down: root.armed || (root.pressed && root.hovered);
     }
     label := Text {
-        // This is a paint overlay. Only the control participates in
-        // intrinsic sizing while the row chooses a width.
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 + face.offset;
         width: max(1px, parent.width - (root.wrap-label && root.short-label == "" ? 24px : 8px));
@@ -247,6 +230,15 @@ export component Button inherits Rectangle {
         vertical-alignment: center;
         wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
         accessible-role: none;
+    }
+    pointer := ButtonPointer {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.cancel();
+            }
+        }
+        clicked => { if (root.enabled) { root.cancel(); root.clicked(); } }
     }
 }
 
