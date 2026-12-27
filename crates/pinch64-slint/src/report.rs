@@ -210,6 +210,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::Idle => "Idle",
         StateResult::Captured => "Captured",
         StateResult::Loaded => "Loaded",
+        StateResult::LoadedOtherVersion => "LoadedOtherVersion",
         StateResult::Undone => "Undone",
         StateResult::CaptureUnavailable => "CaptureUnavailable",
         StateResult::SavePending => "SavePending",
@@ -219,6 +220,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::Recovered => "Recovered",
         StateResult::ProtectControllerPak => "ProtectControllerPak",
         StateResult::DifferentPaks => "DifferentPaks",
+        StateResult::TakePakOut => "TakePakOut",
         StateResult::OtherVersion => "OtherVersion",
         StateResult::OtherMemory => "OtherMemory",
         StateResult::Unreadable => "Unreadable",
@@ -236,11 +238,15 @@ fn active_session(session: &mut Value, view: &Observation) {
         "mode": "fixed",
         "scale": scale,
         "reason": match scale {
+            Some(1) if view.double_refused => "double_resolution_refused",
             Some(1) => "only_qualified_setting",
-            Some(_) => "development_setting",
+            Some(_) => "player_setting",
             None => "unavailable",
         },
-        "limit": view.sustained_over_budget.then_some("no_picture_setting_helps"),
+        "limit": view.sustained_over_budget.then_some(match scale {
+            Some(2..) => "original_resolution_may_help",
+            _ => "no_picture_setting_helps",
+        }),
     });
 }
 
@@ -418,6 +424,7 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::UnreadableCardBinding => "unreadable_card_binding",
         Problem::BufferedEepromUnavailable => "buffered_eeprom_unavailable",
         Problem::GameCardUnavailable => "game_card_unavailable",
+        Problem::GameCardDriveFull => "game_card_drive_full",
         Problem::MissingSaveWithHistory => "missing_save_with_history",
         Problem::MissingCardWithHistory => "missing_card_with_history",
         Problem::ReadGameBoy => "read_game_boy",

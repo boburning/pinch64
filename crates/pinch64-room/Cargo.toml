@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Private rooms: two players' controllers over an encrypted link"
+description = "Private rooms: players' controllers over encrypted links"
 
 [dependencies]
 pinch64-core = { path = "../pinch64-core" }

@@ -146,6 +146,7 @@ mod tests {
         let game = |path: PathBuf| Played {
             path,
             digest: None,
+            patched: None,
             add_on: None,
         };
         let outside = folder.join("b.z64");

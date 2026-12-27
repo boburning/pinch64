@@ -16,6 +16,22 @@ The session worker owns the cartridge machine, render requests, progress
 and guest audio conversion. The SDL callback consumes the bounded audio
 queue. It can run while the worker or window is stalled.
 
+In solo play one [picture reader](src/player/readback.rs) waits for the
+renderer and wakes the desktop when pixels arrive. The handoff holds one
+picture being read or ready to show, plus the latest waiting picture.
+While the desktop is busy, new fields replace only the waiting work.
+Taking the completed picture lets the reader start on the latest one.
+`Frame::field` identifies the delivered picture in the observed
+session and timeline. `Revision::field` counts guest fields, which can be
+ahead of it. A skipped picture leaves the screen alone. A dark field clears
+it. End, restart and state load retire old results. Rewind keeps the last
+shown picture until the earlier point draws.
+
+Pause, End and close can be requested during readback. The renderer must
+still finish using guest memory before it can be reused or released.
+Shutdown joins both threads without waiting for the desktop to show a
+picture.
+
 Use the current phase and pending operation together. A request can be
 accepted while its result is still pending. A queued action, the latest
 displayed field and a completed write are different observations. Keep
@@ -82,12 +98,13 @@ in the same second gets a number.
 ### Rooms
 
 `Player::open_room` hosts or joins a
-[two-player room](../../docs/MULTIPLAYER.md#two-player-rooms) and plays the
-game in it, both with the same BPS patch if they name one and with the
+[room](../../docs/MULTIPLAYER.md#rooms-with-more-computers) for two to four
+computers and plays the game in it, all with the same BPS patch if they name one and with the
 host's cheats. The Slint player calls it for
 [Play with another player](../pinch64-slint/README.md#play-with-another-player).
 The open stays in
-`Opening` until both players have the same machine. Meanwhile
+`Opening` until every guest named in the host's plan (`RoomSeat::Guest`) is
+there with the same machine. `RoomView::guests` and `seated` say how many. Meanwhile
 `Observation::room` has the host's invitation, which admits its bearer, so
 keep it out of reports and logs, and the reason why the last guest was
 turned away. `cancel_open` gives up either side.
@@ -152,7 +169,12 @@ heard it does not come, and `Resume` takes it back. A player who gets to a
 pause that is already over plays on, and `RoomView::pauses` counts it. A
 lost gamepad pauses as in any game.
 Gamepads move and reconnect while a room is paused as in any
-paused game, and every change of the settings is refused.
+paused game. Each player's window draws with its own profile's settings, a
+game's own included, but always at the original resolution. `change_display` and
+`toggle_own_display` work while the room is paused, for this player alone. Like
+in any game they leave `SavingSettings` pending until `edit_result` is observed,
+and they are still saved if the game goes on, waits or stops meanwhile. Every
+other change of the settings is refused.
 
 `Restart` works in play and while paused, and also acts for both: it goes on
 from a pause, and after the same request a moment later both machines start
@@ -171,10 +193,14 @@ differed, and otherwise sees a player who left.
 wait for the other player's controllers is repaid like any other lag.
 `RoomView::waiting` reports a wait of a quarter second or more, with
 `RoomView::behind` if the other player is known to have all it needs, and
-`RoomView::departed` a player who is gone, after which the game goes on with
-that player's controllers at rest. `RoomView::away` reports a cut link.
+`RoomView::departed` that nobody else is left. `RoomView::gone_ports` names the
+ports of players who are gone. The game goes on with their controllers at rest.
+`RoomView::away` reports a cut link of this player's.
 The game stands still until the link is back, however long that takes, or
-until `Action::GoOnAlone` gives the other player up.
+until `Action::GoOnAlone` gives the player at its other end up. In a room with
+several guests, `RoomView::away_ports` tells everybody whose link it is, and
+only that guest and the host can go on. A guest there never sees
+`RoomView::behind`, because its host can itself wait for another one.
 
 ## Local profile
 
@@ -195,7 +221,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `saves/<digest>.sav` | Cartridge progress for a recognized save board. The expected length depends on the board. |
 | `saves/<digest>.rtc` | A separate 32-byte cartridge clock record on boards with a Joybus clock. |
 | `paks/controller-1.mpk` through `controller-4.mpk` | Numbered 32 KiB cards. A card can contain notes from several games. |
-| `paks/<digest>.mpk` and its owner record | A dedicated card for a supported game. The owner binds the game and card ID. Preserve both files together. |
+| `paks/<digest>.mpk` and its owner record | A game's own card, which Auto puts in controller 1 when the game has no save on its cartridge or is known to need a card. The owner binds the game and card ID. Preserve both files together: the game doesn't open on Auto with only one of them. |
 | `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256 (of the ROM itself, so a ZIP holding it shares the save), in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
 | `cheats/<digest>/` | The `saves/`, `paks/` and `gameboy/` files of that game when played with cheats, laid out as in the profile. Each starts as a copy of the profile's own file, which play with cheats never writes. Deleting the folder makes the next such start copy again. |
 | `together/<digest>.sav` and `together/<digest>-cheats.sav` | Cartridge progress of the last game with another player that this profile hosted, without and with cheats. The second starts as a copy of the first. A file of the wrong length, or lost with its backups still there, is moved with them into `<file>.damaged-<n>/` before new progress takes its place. |
@@ -206,11 +232,11 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
-| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, and television lines. |
+| `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
+| `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
 | `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |
@@ -350,12 +376,23 @@ with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
 written on a thread of its own, the newest one of a slot last, and ending the
 session waits for it. A failed write sets `state_unkept` and blocks nothing.
 The files take no lock: with the same game in two windows, the last capture of
-a slot stays. `Player::next_state_slot` changes the slot during play or in a
+a slot stays. `Player::next_state_slot` or `previous_state_slot` changes the slot during play or in a
 paused game, but not while a request is pending, and a session starts at the
 slot whose file is newest. A file is read at the first load from its slot in a
-session that has not captured one there. Only a core built from the same
-sources can restore it (D31), and every check for newer progress applies as
+session that has not captured one there. A core built from other
+sources can restore it only if it lays snapshots out in the same way (D31), and
+then the result is `StateResult::LoadedOtherVersion`. Every check for newer progress applies as
 for a state of this session.
+
+A [picture](src/state_picture.rs) of 320 by 240 pixels is stored after its
+state, as `.png` instead of `.state`. `Player::request_with` takes what the
+window shows; right after a load, a new state takes the picture of the state
+loaded. The state's digest follows the image in the file, so a picture beside
+any other state is not shown. It is read when the game opens and with its
+state. A failed picture never fails the state. The point where a game ended
+last has one too, taken with `Action::Return` and removed with its state.
+`left_off_picture` reads it while no game is open, by the digest of the game
+after any patch, and from the game's cheats folder if it was played with cheats.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
@@ -366,6 +403,13 @@ A failure before replacement leaves the old destination intact. If
 directory sync fails after replacement, the new file is visible but its
 durability is uncertain. Compare with that replacement on retry. Keep
 the source, active files, owner records and history.
+
+For a new card, owner record or import, the writer syncs a staging file
+before giving it the final name. On a drive without hard links, such as
+FAT32 or exFAT, the filesystem must support moving the file without
+replacing an existing name. Otherwise creation fails. An interrupted
+creation can leave a `.partial` file. The next attempt leaves it alone.
+An existing empty or damaged card still requires recovery.
 
 - **History.** Look beside each save or card for `<filename>.previous`.
   A retained generation is `pinch64-<sha256>.raw` named for its bytes.
@@ -701,10 +745,12 @@ reach this limit early. Check the failure category if execution stopped.
 An observed field alone says nothing about when a monitor showed it.
 
 `picture_quality.mode` is `fixed`. Scale 1 has reason
-`only_qualified_setting`. Other positive scales have reason
-`development_setting`. Missing device scale produces a null scale with
-reason `unavailable`. `limit` is `no_picture_setting_helps` while the
-worker reports sustained pressure and null otherwise. The flag changes
+`only_qualified_setting`, or `double_resolution_refused` when double
+resolution was chosen and could not start. Other positive scales have reason
+`player_setting`. Missing device scale produces a null scale with
+reason `unavailable`. While the worker reports sustained pressure, `limit` is
+`no_picture_setting_helps` at scale 1 and `original_resolution_may_help`
+above it. It is null otherwise. The flag changes
 neither the scale nor the guest clock.
 
 `input_sampling` counts changes to the mapped keyboard and gamepad states

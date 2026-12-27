@@ -88,6 +88,14 @@ pub(crate) enum Change {
 }
 
 impl SettingsWrite {
+    /// Whether it changes only how the window draws the picture.
+    pub(crate) fn is_display(&self) -> bool {
+        matches!(
+            self.change,
+            Change::Display { .. } | Change::GameDisplay { .. }
+        )
+    }
+
     pub(crate) fn save(self) -> (EditResult, Change) {
         let result = match &self.change {
             Change::Defaults { old, next } => next.save(&self.profile, old),
@@ -343,7 +351,7 @@ impl Player {
 
     /// The display settings in use, as in Observation::display.
     pub fn display(&self) -> display::Settings {
-        self.game_display().0.own.unwrap_or(self.display)
+        self.game_display().0.in_use(self.display)
     }
 
     /// Give the paused game its own display settings, starting from those in

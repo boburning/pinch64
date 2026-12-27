@@ -39,6 +39,20 @@ Feature: Save and load the exact point of a game
       When I press F3
       Then the current slot is 1
 
+    @implemented
+    Scenario: See what a slot has
+      Given I saved states in slots 1 and 2
+      When I open "Game progress…" and go through the slots
+      Then each shows a picture of the game when its state was saved
+      And the question before replacing a state shows that state's picture
+
+    @implemented @edge
+    Scenario: A state without a picture
+      Given a state's picture is missing, damaged or of another state
+      When I go to its slot in "Game progress…"
+      Then the page says "No picture"
+      And I can load the state
+
     @implemented @edge
     Scenario: Load an empty slot
       Given slot 2 is empty and current
@@ -72,6 +86,19 @@ Feature: Save and load the exact point of a game
         | the game was opened without the buffered mode it had |
         | Pinch64 was updated and has another emulation core   |
         | the state file was damaged                           |
+
+    @implemented @edge
+    Scenario Outline: Take the Pak out to go back to a point without one
+      Given I saved a state and ended the game with no Pak in controller 1
+      And controller 1 has a <pak> now
+      When I choose <way>
+      Then the player says to remove the Pak from controller 1
+      And <way> works once I have removed it
+
+      Examples:
+        | pak            | way                         |
+        | Rumble Pak     | "Load state"                |
+        | Controller Pak | "Continue where you left off" |
 
     @implemented @edge
     Scenario: A refused quick load stays paused

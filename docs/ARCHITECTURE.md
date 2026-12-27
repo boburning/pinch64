@@ -35,7 +35,7 @@ Windows and Linux remain the first complete standalone targets, alongside a firs
 
 ## Engineering tradeoffs
 
-D23 establishes one high-fidelity guest contract. [D32](DECISIONS.md#d32-delivery-boundaries) fixes the first PC beta at native 1× with no Auto quality mode, scale choice or learned hints; D22/D23 govern the later controller. Aim for sustained intended **1× guest speed at qualified native resolution** within the declared workload/host scope. Retain native RDP/VI appearance features by default; stylistic changes are explicit preferences. This is an engineering target, not a claim of complete accuracy, universal compatibility, or measured performance. The [development targets](TESTING.md#development-targets-and-release-qualification) identify the initial hosts and the separate evidence needed for public support claims.
+D23 establishes one high-fidelity guest contract. [D32](DECISIONS.md#d32-delivery-boundaries) fixes the first PC beta at native 1× by default, with one optional 2× launch choice in the standalone player and no Auto quality mode or learned hints; D22/D23 govern the later controller. Aim for sustained intended **1× guest speed at qualified native resolution** within the declared workload/host scope. Retain native RDP/VI appearance features by default; stylistic changes are explicit preferences. This is an engineering target, not a claim of complete accuracy, universal compatibility, or measured performance. The [development targets](TESTING.md#development-targets-and-release-qualification) identify the initial hosts and the separate evidence needed for public support claims.
 
 Preserving user data, safe execution/code lifetime, accepted guest behavior, canonical state/time/memory visibility, honest evidence, and the existing offline/privacy/zero-spending limits are constraints. Within them, prioritize sustained intended speed and healthy audio with stable delivery, bounded added latency, and reasonable resource/power costs. When the later controller is enabled, Auto may spend measured headroom on permitted optional quality within those budgets and user bounds; minimizing every resource cost is not a prerequisite to quality improvement. Favor the least complex, diagnosable implementation that meets those outcomes. Extra unpaced throughput matters when it buys usable headroom, efficiency, support for more modest hosts, enhancements, or deliberate fast-forward; a small benchmark gain alone does not justify large maintenance costs.
 
@@ -159,7 +159,8 @@ projects the active session onto the window. A worker owns emulation.
 Preserve SDL thread affinity. Keep physical gameplay keys separate from
 logical shortcuts and text. Enforce modal and held-input rules in Rust.
 Wait for required writes before quitting the event loop. A failed save
-can return the player to Pause. Finish the worker before exiting.
+can return the player to Pause. Finish the session worker and join the
+picture reader before exiting. Neither needs another event-loop turn.
 
 The [presenter](../crates/pinch64-slint/src/video.rs) copies the guest
 colors into an opaque RGBA image. See the
@@ -259,7 +260,10 @@ and supported handling of missing, unknown and incompatible data. Use explicit
 encodings and stable semantic identities rather than native object layout or
 incidental enum order. The one exception is build-bound pre-release machine
 snapshots (D31): they use the derived layout because a fingerprint refuses them
-in every other build. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
+in every build with another one. A core change that gives a stored value another
+meaning or valid range, or changes its Postcard encoding, has to
+[raise the version in the snapshot's tag](DECISIONS.md#d31-delivery-boundaries),
+because the layout fingerprint doesn't see it. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
 and [Cargo's compatibility guidance](https://doc.rust-lang.org/cargo/reference/semver.html)
 do not make an application's file or CLI contract automatic. Keep unpublished
 internal APIs easy to refactor; qualify only compatibility that is actually promised.
@@ -1555,7 +1559,8 @@ All of these work before a machine starts.
   television profile, save board and Joybus clock. Only the effective
   `LaunchHardware` goes to the session with that image. The core still
   derives and applies its own image settings. `AutoPak::for_cartridge`
-  supplies per-port accessory recommendations separately.
+  supplies verified per-port accessory recommendations separately, and
+  `AutoPak::at_launch` adds what the save and header ID call for.
 
 The [read-only inspector](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection)
 shows the plan with player defaults. A known CIC does not guarantee a boot.
@@ -4668,8 +4673,9 @@ an EBUS bit still stop as unsupported.
 #### Direct cartridge snapshot
 
 `Snapshot::to_bytes` and `Snapshot::from_bytes` persist a snapshot (D31). The
-bytes are tag `pinch64/snapshot/v2` plus a zero byte; the SHA-256 of the
+bytes are tag `pinch64/snapshot/v3` plus a zero byte; the SHA-256 of the
 core crate's Rust sources and enabled features, computed by its build script;
+the layout's SHA-256, also from the build script (below);
 the cartridge image and PIF ROM SHA-256s, each after a presence byte; the
 payload length (LE u64); the payload; and a CRC-32 (IEEE, LE) of all
 preceding bytes, which only has to detect damage and stays cheap enough to
@@ -4683,13 +4689,28 @@ and its hidden bits during encoding. It uses the same field list and yields
 the same bytes as an owned checkpoint. Small value types inside the state,
 such as addresses, CPU observations and controller state,
 expose their Serde derives. The layout follows
-the Rust types, so bytes from any other core build are refused as
-incompatible rather than reinterpreted; they are pre-release states, not a
-compatibility promise. Decoding requires a machine with the same image, PIF
+the Rust types, so `Snapshot::from_bytes` refuses bytes from any other core
+build as incompatible rather than reinterpreting them; they are pre-release
+states, not a compatibility promise. `Snapshot::from_any_build`, which only the
+standalone player uses, also accepts another build whose layout digest is the
+same, and reports which it was. The
+[build script](../crates/pinch64-core/build/layout.rs) computes that digest
+over the definitions that the snapshot reaches: serialized fields and variants
+in order, Serde attributes, type aliases, constants behind array lengths,
+adapters with the functions they call and hand-written implementations, each
+with its file and the imports that lead there. It writes them to
+`snapshot_layout.txt` in the crate's build output. Where a name could mean
+several definitions all of them count, so an unrelated one can change the
+digest. The build fails when the snapshot reaches something the script can't
+follow, such as a macro, a `cfg`, an associated constant, another Serde
+attribute or an unknown call in an adapter; the module documentation names the
+gaps that are left. The digest can't see what a stored value means or its
+valid range, nor Postcard's own format and how the payload is framed. Raise the
+version in the tag when one of those changes. Decoding requires a machine with the same image, PIF
 ROM, mounted Game Boy ROMs, RDRAM size, EEPROM mode and the same machine parts, buffer
 sizes and save board. It refuses truncated, extended or corrupt bytes, and
 builds the snapshot before anything is restored. Values inside the parts are
-trusted to come from this build's encoder: the trailer detects damage, not
+trusted to come from an encoder of the same layout: the trailer detects damage, not
 crafted bytes. The RI chip decode is derived again after decoding and the TLB's
 recent lookups start empty, so a state cannot carry a cache that disagrees with
 its source; an RI chain of another size than the restoring machine's is
@@ -6138,10 +6159,16 @@ and returns a new owned copy of the pixels in the synchronous staging buffer.
 Frontend Vulkan images always use ordinary scanout. No reuse state enters
 the session snapshot.
 
-The standalone player instead submits the scanout and leaves the wait and
-copy to its event thread (`CartridgeSession::set_pending_pictures`). The
-session frame then stays empty and `take_pending_frame` hands the picture
-over. The scanout still reads the renderer's RDRAM after the call returns,
+In solo play the session worker submits the scanout and leaves the wait
+and copy to one [picture reader](../crates/pinch64-player/src/player/readback.rs)
+(`CartridgeSession::set_pending_pictures`). The session frame then stays empty
+and `take_pending_frame` hands the picture over. The reader waits outside the
+observation lock. It can wake the UI even after play pauses. A dark field,
+rewind to an earlier point, timeline change or session end invalidates
+unfinished delivery. The UI takes only completed pixels. Room play still
+publishes already rendered pixels from the session worker.
+
+The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That
 wait also reports a lost device and halts the session. Image scanouts for a
 frontend and skipped ones are fenced the same way. A renderer reads back
@@ -6438,7 +6465,7 @@ publication. Safe preparation does not require persistent storage.
 Selection among equivalent implementations is distinct from switching into a
 runtime that cannot reconstruct ordinary guest continuation. D22 cannot select
 that runtime under performance pressure. Native services still obey D30, and
-persisted snapshots retain D31's current core-build compatibility boundary.
+persisted snapshots retain D31's current compatibility boundary.
 
 ### Research inputs and prepared code
 
@@ -6771,8 +6798,13 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    Preserve safe, explicitly assigned media and controls. Default to the
    backward-compatible Expansion Pak machine, as the owner decided on
    December 13, 2026 (the base machine where software declares the Pak
-   unused), the ordinary controller and empty unassigned slots where no
-   verified need applies. Allow manual selection and documented software-declared
+   unused) and the ordinary controller. If the game has no save on a
+   cartridge or disk, or is known not to keep its progress there, put its own
+   Controller Pak in port 1, since a game that keeps progress then has nowhere
+   else for it. Otherwise put a Rumble
+   Pak there only if the header ID is on the list of games that use one. Some
+   others stop at a Pak they don't know. Leave the other unassigned slots
+   empty where no verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 
@@ -6903,7 +6935,7 @@ Use only supported, qualified optional controls. Live scale changes must preserv
 
 Use comparable observation windows, sustained pressure, hysteresis and slower recovery. Preserve manual bounds; keep disposable local startup hints separate from session adjustments and saved preferences. Reset trials on lifecycle/state changes and freeze unqualified speculative/replay adaptation. Explain an unmet target once no safe control can help. Operation and learning remain offline without automatic telemetry.
 
-M0 defines the ownership seam only. M3 qualifies measurements and controls; the first beta renders at fixed native 1× under D32 and M6-27 supplies policy afterwards; M4-05/M4-06 integrate Android/libretro; M5-04 supplies sustained evidence. Optional caches/AOT and live internal-resolution changes do not become baseline prerequisites.
+M0 defines the ownership seam only. M3 qualifies measurements and controls; the first beta renders at fixed native 1× by default under D32 and M6-27 supplies policy afterwards; M4-05/M4-06 integrate Android/libretro; M5-04 supplies sustained evidence. Optional caches/AOT and live internal-resolution changes do not become baseline prerequisites.
 
 ## Automatic player decisions
 

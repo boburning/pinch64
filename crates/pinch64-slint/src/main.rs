@@ -8,6 +8,7 @@ mod contrast;
 #[cfg(all(test, slint_inspection))]
 mod contrast_tests;
 mod failure;
+mod flashing;
 #[cfg(all(test, feature = "player"))]
 #[path = "../../pinch64-desktop/tests/support/mod.rs"]
 mod guest;

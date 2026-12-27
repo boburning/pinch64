@@ -5,7 +5,7 @@
 
 use pinch64_core::{
     CartridgeImage, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest, Snapshot,
-    SnapshotError, VirtualAddress,
+    SnapshotBuild, SnapshotError, VirtualAddress,
 };
 
 const PAYLOAD_END: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2410);
@@ -121,7 +121,7 @@ fn unusable_bytes_are_refused_and_leave_the_machine_unchanged() {
         trailer,
         extended,
         bytes[..bytes.len() - 1].to_vec(),
-        bytes[..64].to_vec(),
+        bytes[..100].to_vec(),
     ] {
         assert_eq!(
             Snapshot::from_bytes(&wrong, &target).err(),
@@ -132,6 +132,52 @@ fn unusable_bytes_are_refused_and_leave_the_machine_unchanged() {
 
     target.restore(&Snapshot::from_bytes(&bytes, &target).unwrap());
     assert_eq!(target.state_digest(), machine.state_digest());
+}
+
+#[test]
+fn another_build_with_the_same_layout_is_accepted_only_on_request() {
+    let sealed = |mut bytes: Vec<u8>, at: usize| {
+        bytes[at] ^= 1;
+        let body = bytes.len() - 4;
+        let trailer = crc32fast::hash(&bytes[..body]);
+        bytes[body..].copy_from_slice(&trailer.to_le_bytes());
+        bytes
+    };
+    let mut machine = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
+    step(&mut machine);
+    let bytes = machine.snapshot().to_bytes();
+    let mut target = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
+    let (_, build) = Snapshot::from_any_build(&bytes, &target).unwrap();
+    assert_eq!(build, SnapshotBuild::This);
+
+    let other_build = sealed(bytes.clone(), 20);
+    assert_eq!(
+        Snapshot::from_bytes(&other_build, &target).err(),
+        Some(SnapshotError::Incompatible)
+    );
+    let (snapshot, build) = Snapshot::from_any_build(&other_build, &target).unwrap();
+    assert_eq!(build, SnapshotBuild::Other);
+    target.restore(&snapshot);
+    assert_eq!(target.state_digest(), machine.state_digest());
+
+    // Another layout, or the format before this one.
+    for refused in [
+        sealed(bytes.clone(), 52),
+        sealed(other_build.clone(), 52),
+        sealed(bytes.clone(), 18),
+    ] {
+        assert_eq!(
+            Snapshot::from_any_build(&refused, &target).err(),
+            Some(SnapshotError::Incompatible)
+        );
+    }
+    let mut damaged = other_build;
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    assert_eq!(
+        Snapshot::from_any_build(&damaged, &target).err(),
+        Some(SnapshotError::InvalidState)
+    );
 }
 
 /// The checkpoint bytes `checkpoints` takes, one run of `budget`

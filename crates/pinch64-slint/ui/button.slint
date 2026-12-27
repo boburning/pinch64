@@ -128,6 +128,9 @@ export component Button inherits Rectangle {
     in property <string> short-label;
     out property <bool> has-focus: control.has-focus;
     out property <bool> pressed: control.pressed;
+    // Ordinary buttons leave their hover to the control.
+    in property <bool> watch-hover;
+    out property <bool> hovered: pointer.has-hover;
     in property <ActionViewport> viewport;
     callback reveal(length, length);
     callback clicked();
@@ -153,7 +156,7 @@ export component Button inherits Rectangle {
         activate => { root.clicked(); }
         // Observe hover around the control, which still handles activation.
         pointer := TouchArea {
-            enabled: root.enabled && root.primary;
+            enabled: root.enabled && (root.primary || root.watch-hover);
             control := Control {
                 width: parent.width;
                 height: parent.height;

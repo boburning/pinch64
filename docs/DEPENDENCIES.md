@@ -215,7 +215,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host`; `pinch64-rdp` build and driver example | Renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
-| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.0 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/78604e5c0d89dbd6eabf7cf79b190cd653a470fd/cranelift) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 | `pinch64-slint` | Native file and folder choosers | `xdg-portal` only | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
@@ -230,7 +230,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop`, `pinch64-rdp` | Snapshot state types (D31), typed case manifests and results, desktop `--control` requests and bounded renderer profiles | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
-| `crc32fast` 1.5.6 | `pinch64-core`, `pinch64-host`; `pinch64-headless` tests | Snapshot trailer (D31); decoded ZIP entry CRCs; BPS patch checksums | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
+| `syn` 3.0.10, `quote` 1.0.47, `proc-macro2` 1.0.107 (build, and tests) | `pinch64-core` | Fingerprint of the snapshot's layout (D31) | `syn`: no defaults, `clone-impls`, `full`, `parsing`, `printing`, `visit`; the others default | MIT OR Apache-2.0 | [syn](https://github.com/dtolnay/syn), [quote](https://github.com/dtolnay/quote), [proc-macro2](https://github.com/dtolnay/proc-macro2) |
+| `crc32fast` 1.5.6 | `pinch64-core`, `pinch64-host`; `pinch64-headless` and `pinch64-player` tests | Snapshot trailer (D31); decoded ZIP entry CRCs; BPS patch checksums | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop`, `pinch64-rdp` tests and driver example | Driver qualification observations, `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, `pinch64-player` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
@@ -243,12 +244,17 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `tokio` 1.54.2 | `pinch64-room` | The one thread that runs a room's link | No defaults. `macros`, `rt`, `sync`, `time` | MIT | [tokio](https://github.com/tokio-rs/tokio) |
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
-| `rpkg-config` 0.1.2 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://github.com/maia-s/rpkg-config-rs) |
+| `rpkg-config` 0.1.4 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://codeberg.org/maia/rpkg-config-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
   `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the
-  snapshot schema fingerprint. The snapshot trailer is a CRC-32 rather than a
+  snapshot fingerprints. The one of the snapshot's layout reads the core's own
+  source with `syn`, `quote` and `proc-macro2`, in the versions that
+  `serde_derive` already builds. They run only in the build script and in the
+  test of its rules, and `syn` parses Rust's whole syntax with its `full`
+  feature. An update of them that prints code differently makes the player
+  refuse earlier states once. The snapshot trailer is a CRC-32 rather than a
   SHA-256 because it only detects damage and a state may be encoded every
   frame for rewind. `crc32fast` was already locked for ZIP loading and adds no
   crate to the core graph (`cfg-if` already comes with `sha2`); like `sha2`, it
@@ -286,8 +292,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   on Android it loads libc dynamically to read `persist.sys.timezone`.
   `Cargo.lock` also records `jiff-static`, a proc macro behind a never-true
   target condition, and jiff's optional `log` and `serde_core` edges, none
-  of which a build compiles. Required builds Linux. The optional Windows
-  session workflow also compiles the Windows path. The Android path
+  of which a build compiles. Required builds Linux and Windows. The Android path
   requires an Android build.
   A zone that cannot be read
   counts as UTC. The core does not depend on it: wall time enters only as a
@@ -300,6 +305,14 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   [libc](https://github.com/rust-lang/libc) crate (MIT or Apache-2.0)
   without default features for the target's `O_NONBLOCK` value. The standard
   library opens and locks the file. This adds no package or native library.
+- **New profile files.** When a hard link fails, `pinch64-host` uses
+  [tempfile](https://github.com/Stebalien/tempfile) (MIT or Apache-2.0)
+  to give a staged file its final name without overwriting another file.
+  The host needs only `TempPath::persist_noclobber` and disables default
+  features. The Slint player and player service tests keep the defaults.
+  Linux host tests use [rustix](https://github.com/bytecodealliance/rustix)
+  (MIT, Apache-2.0 or Apache-2.0 with the LLVM exception) to observe file
+  creation with inotify. The `fs` feature is already enabled by tempfile.
 - **Network rooms.** `pinch64-room` compiles the network graph for the
   player service, and so the Slint player, and for headless builds with the
   `room` feature. Other builds and libretro contain none of it. No room or
@@ -345,7 +358,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   pair. One 32-bit result carries earlier complete passes, the final prefix
   length and the sampled condition, including a refused slot.
   The direct Cranelift family uses published commit
-  `78604e5c0d89dbd6eabf7cf79b190cd653a470fd`. Native build and runtime inputs
+  `f2806c6e85233af950703a0b7df4a804458563ed`. Native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
   Keep the notices for linked crates in each player and libretro package.
@@ -430,7 +443,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `cpufeatures`, `libc`, `proc-macro2`, `quote`,
-  `serde`, `serde_core`, `serde_json`, `zmij` and `rustc_apfloat` have build scripts. Each was inspected:
+  `serde`, `serde_core`, `serde_json`, `zmij`, `rustix` and `rustc_apfloat` have build scripts. Each was inspected:
   - On AArch64, x86 and x86-64, `cpufeatures` queries the configured `rustc`
     with `--print target-features` for a built-in Linux triple of that
     architecture. It writes `feature_cfg.rs` in the build output directory
@@ -443,6 +456,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
     detect proc-macro features.
   - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
     for FreeBSD or Emscripten targets, which no adopted target selects.
+  - `rustix` checks target settings and compiler support for its system call
+    backends. It can compile small Rust probes.
   - `rustc_apfloat` validates the advertised LLVM source revision in its
     crate version against the source header. It runs no native build tools.
   - None compiles C, links a native library, or
@@ -489,6 +504,11 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   `CartridgeImage::has_joybus_clock` cites the one RTC board, `NAF`, from the same file. Boards marked Unknown
   for FlashRAM use the Matsushita model. An `ED` declaration takes
   precedence and selects Matsushita for FlashRAM.
+  `crates/pinch64-host/src/rumble_games.rs` holds the header IDs of games
+  with a save chip and a Rumble Pak from
+  [the same ares file at v134](https://github.com/ares-emulator/ares/blob/v134/mia/medium/nintendo-64.cpp)
+  (SHA-256 `37bd9096162e25f22ea6a88f8300cec57cd7cceb738c7d54b8dee7a370bab9f5`),
+  with its ISC notice.
   The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
   scan. See [paraLLEl-RDP integration](#parallel-rdp-integration).
 
@@ -579,7 +599,7 @@ execution.
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
 | GitHub-hosted `ubuntu-24.04` and `ubuntu-24.04-arm` runners, `actions/checkout`, `actions/setup-node` and `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI (the Arm64 runner is free for public repositories and takes Rust from Rustup like the others). The [native CI setup](../.github/actions/native-setup/action.yml) and the [Linux player checks](../.github/workflows/player.yml) save dependency caches only on `main`. Linux player candidates skip this cache. |
-| GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | Optional Windows checks with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. The Windows player ships that toolset's Visual C++ runtime DLLs app-locally (the newest `Microsoft.VC143.CRT` redistributable beside the developer shell's `VCToolsRedistDir`, which on the VS 2026 image holds only v145): each release copies them from the runner image's current v143 redistributable, and Windows Update does not service app-local copies. |
+| GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | The Windows Slint checks in `Required` and the path-selected Windows workflows, with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. The Windows player ships that toolset's Visual C++ runtime DLLs app-locally (the newest `Microsoft.VC143.CRT` redistributable beside the developer shell's `VCToolsRedistDir`, which on the VS 2026 image holds only v145): each release copies them from the runner image's current v143 redistributable, and Windows Update does not service app-local copies. |
 | LLVM (`clang-cl`, `lld-link`) | Installed tools on Windows, compiler and linker versions recorded in the archive | Windows runner image or local LLVM installation | Map build paths in native code, link the MSVC-target DLL with a reproducible timestamp. No LLVM tools are shipped. |
 | Git and ShellCheck | Runner packages | Runner image | Checkout and shell checks inside actionlint |
 | actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
@@ -907,6 +927,17 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
   memory modes on pin updates. Remove the patch when upstream covers
   full and longer GPU reads.
+- **Mirrored RDRAM upload order.** Where the host can map the renderer's
+  RDRAM but not import its own, the pinned renderer copies a page without
+  outstanding GPU writes on the CPU at once and clears its write mask. A
+  masked copy of that page can still be queued, with host memory from before a
+  readback that has ended since, and then writes that memory over the field
+  (#2071). The [upload patch](../crates/pinch64-rdp/native/queued-mirror-upload.patch)
+  uses the queued copies that the renderer already has for RDRAM the host
+  can't map, at the cost of one more copy of each such page. Imported RDRAM
+  never takes this path. `a_pending_scanout_shows_its_own_field_on_a_busy_host`
+  fails without the patch in the mirrored memory mode. Remove the patch when
+  upstream keeps the CPU from clearing a mask that a queued copy still needs.
 - **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)

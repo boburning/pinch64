@@ -233,6 +233,56 @@ fn libdragon_zero_code_notes_are_visible_without_claiming_free_space() {
     assert_eq!(pak_directory(&card), hidden);
 }
 
+// Retail games set bit 1 of the status once a note holds data and leave the
+// rest of the byte as they found it, so 0x82, 0x3f and 0x0a are all written.
+#[test]
+fn a_written_note_can_have_other_status_bits() {
+    use crate::AutoPak;
+    let hex = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+    let listed = std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
+    let mut card = empty_formatted();
+    note(&mut card, 0, &[5]);
+    card.copy_within(0x100..0x200, 0x200);
+    for status in [2, 0x82, 0x3f, 0x0a, 0xbf] {
+        entry(&mut card, 0)[8] = status;
+        let (space, notes) = pak_directory(&card);
+        assert_eq!(
+            space,
+            PakSpace::Formatted {
+                free_pages: 122,
+                free_notes: 15
+            },
+            "{status:#x}"
+        );
+        assert_eq!(notes[0].blocks, 1);
+        assert!(AutoPak::can_mount_card([0; 32], &card));
+        // The guards for listed games keep what they were measured with.
+        assert_eq!(AutoPak::can_mount_card(listed, &card), status == 2);
+    }
+    entry(&mut card, 0)[8] = 0x81;
+    assert_eq!(pak_space(&card), PakSpace::Unknown);
+}
+
+#[test]
+fn an_unlisted_game_keeps_a_card_that_an_interrupted_write_left() {
+    use crate::AutoPak;
+    let mount = |card: &Card| AutoPak::can_mount_card([0; 32], card);
+    let mut card = empty_formatted();
+    // The first table has a new note and the backup does not.
+    note(&mut card, 0, &[5]);
+    assert_eq!(pak_space(&card), PakSpace::Unknown);
+    assert!(mount(&card));
+    card[0x101] ^= 1;
+    assert!(mount(&card));
+    // With no table left, or a damaged ID, a game could format the card.
+    card[0x201] ^= 1;
+    assert!(!mount(&card));
+    let mut card = empty_formatted();
+    card[0x3c] ^= 1;
+    assert!(!mount(&card));
+    assert!(!mount(&[0; crate::CONTROLLER_PAK_BYTES]));
+}
+
 #[test]
 fn rejects_malformed_nonempty_directory_entries() {
     for (case, fields) in [

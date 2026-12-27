@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The twelfth step wraps to Resume. Give the two groups the same time
+    // The thirteenth step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 11, 12), (Next, 12, 11), (Previous, 1, 12)] {
+    for (command, first, second) in [(Next, 12, 13), (Next, 13, 12), (Previous, 1, 13)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -1745,7 +1745,7 @@ fn the_picture_says_how_far_back_rewind_is() {
 }
 
 #[test]
-fn repeated_speed_changes_stay_on_their_row() {
+fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
     ui.window().set_size(LogicalSize::new(1060., 690.));
@@ -1767,56 +1767,96 @@ fn repeated_speed_changes_stay_on_their_row() {
     ui.on_request(move |intent| seen.borrow_mut().push(intent));
     ui.show().unwrap();
     draw(&ui);
-    // Resume is first; the limit is the ninth row after it.
-    for _ in 0..8 {
-        keystroke(&ui, Key::Tab);
-    }
-    for row in [
-        Intent::FastLimit,
-        Intent::SlowSpeed,
-        Intent::FastAudio,
-        Intent::Rewind,
-        Intent::Background,
-        Intent::PictureScope,
-        Intent::PictureSize,
-        Intent::PictureCrop,
-        Intent::PictureScaling,
-        Intent::PictureLines,
+    let show = |settings, focus| {
+        ui.set_progress(ProgressView {
+            settings,
+            focus,
+            ready: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        // Scrolling to the focused row takes another frame.
+        draw(&ui);
+    };
+    use crate::SettingsPage as Page;
+    for (page, rows) in [
+        (
+            Page::Speed,
+            &[
+                Intent::FastLimit,
+                Intent::SlowSpeed,
+                Intent::FastAudio,
+                Intent::Rewind,
+            ][..],
+        ),
+        (
+            Page::Picture,
+            &[
+                Intent::PictureScope,
+                Intent::PictureSize,
+                Intent::PictureCrop,
+                Intent::PictureScaling,
+                Intent::PictureLines,
+                Intent::PictureFlashing,
+                Intent::PictureResolution,
+            ],
+        ),
     ] {
-        keystroke(&ui, Key::Tab);
-        for _ in 0..2 {
-            keystroke(&ui, Key::Space);
-            assert_eq!(requests.take(), [row]);
-            // Saving disables the whole menu, then returns it.
-            ui.set_progress(ProgressView {
-                focus: row,
-                ready: true,
-                ..Default::default()
-            });
-            ui.set_screen(Screen {
-                waiting: true,
-                speed_editable: false,
-                ..paused.clone()
-            });
-            draw(&ui);
-            ui.set_screen(paused.clone());
-            draw(&ui);
+        // A page starts on its first row.
+        show(page, rows[0]);
+        for &row in rows {
+            for _ in 0..2 {
+                keystroke(&ui, Key::Space);
+                assert_eq!(requests.take(), [row]);
+                // Saving disables the whole page, then returns it.
+                show(page, row);
+                ui.set_screen(Screen {
+                    waiting: true,
+                    speed_editable: false,
+                    ..paused.clone()
+                });
+                draw(&ui);
+                ui.set_screen(paused.clone());
+                draw(&ui);
+            }
+            keystroke(&ui, Key::Tab);
         }
+        // Back comes after the last row. It returns to the row that opened
+        // the page.
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::Back]);
+        let opener = if page == Page::Speed {
+            Intent::Speed
+        } else {
+            Intent::Picture
+        };
+        show(Page::None, opener);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [opener]);
     }
-    // The last rows in view say each choice.
+    show(Page::Picture, Intent::PictureScope);
+    // The rows say each choice.
     use crate::{PictureScope as Scope, PictureSize as Size, TelevisionLines as Lines};
     let choices = [
         (
-            (Lines::Strong, true, 4, Size::Whole, Scope::ThisGame),
-            ["Strong", "Sharp", "4%", "Whole multiple", "This game"],
+            (true, Lines::Strong, true, 4, Size::Whole, Scope::ThisGame),
+            ["On", "Strong", "Sharp", "4%", "Whole multiple", "This game"],
         ),
         (
-            (Lines::Off, false, 0, Size::Fit, Scope::EveryGame),
-            ["Off", "Smooth", "Off", "Fit", "Every game"],
+            (false, Lines::Off, false, 0, Size::Fit, Scope::EveryGame),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Every game"],
         ),
         (
-            (Lines::Light, false, 0, Size::Stretch, Scope::Unreadable),
+            (
+                false,
+                Lines::Light,
+                false,
+                0,
+                Size::Stretch,
+                Scope::Unreadable,
+            ),
             [
+                "Off",
                 "Light",
                 "Smooth",
                 "Off",
@@ -1825,8 +1865,9 @@ fn repeated_speed_changes_stay_on_their_row() {
             ],
         ),
     ];
-    for ((lines, sharp, crop, picture_size, picture_scope), values) in choices {
+    for ((soften_flashing, lines, sharp, crop, picture_size, picture_scope), values) in choices {
         ui.set_screen(Screen {
+            soften_flashing,
             lines,
             sharp,
             crop,
@@ -1836,6 +1877,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         });
         draw(&ui);
         let rows = [
+            "Soften flashing",
             "Television lines",
             "Picture scaling",
             "Crop edges",
@@ -1850,6 +1892,25 @@ fn repeated_speed_changes_stay_on_their_row() {
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
     }
+    use crate::GameResolution as Resolution;
+    for (resolution, value) in [
+        (Resolution::Original, "Original"),
+        (Resolution::Double, "Double"),
+        (Resolution::OriginalNext, "Original when reopened"),
+        (Resolution::DoubleNext, "Double when reopened"),
+        (Resolution::DoubleRefused, "Double couldn’t start"),
+    ] {
+        ui.set_screen(Screen {
+            resolution,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("Game resolution · {value}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap_or_else(|| panic!("no {label}"));
+        assert_eq!(row.accessible_enabled(), Some(true), "{label}");
+    }
+    show(Page::Speed, Intent::FastLimit);
     for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {
         ui.set_screen(Screen {
             rewind,
@@ -1863,6 +1924,21 @@ fn repeated_speed_changes_stay_on_their_row() {
             "{label}"
         );
     }
+    // On the first page a setting keeps its row too.
+    show(Page::None, Intent::Speed);
+    keystroke(&ui, Key::Tab);
+    for _ in 0..2 {
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::Background]);
+        ui.set_screen(Screen {
+            waiting: true,
+            speed_editable: false,
+            ..paused.clone()
+        });
+        show(Page::None, Intent::Background);
+        ui.set_screen(paused.clone());
+        draw(&ui);
+    }
     for (background, label) in [
         (false, "In another window · Pause"),
         (true, "In another window · Keep playing"),
@@ -1875,6 +1951,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         assert_eq!(row.unwrap().accessible_enabled(), Some(true), "{label}");
     }
+    show(Page::Picture, Intent::PictureScope);
     // Without a readable shared file a game can still get its own settings.
     ui.set_screen(Screen {
         display_editable: false,
@@ -1890,38 +1967,184 @@ fn repeated_speed_changes_stay_on_their_row() {
     }
     ui.set_screen(paused.clone());
     draw(&ui);
-    // A failed save explains itself at the top of the list, in view.
-    keystroke(&ui, Key::Space);
-    assert_eq!(requests.take(), [Intent::PictureLines]);
-    ui.set_screen(Screen {
-        waiting: true,
-        speed_editable: false,
-        ..paused.clone()
-    });
-    draw(&ui);
-    ui.set_progress(ProgressView {
-        focus: Intent::Resume,
-        ready: true,
-        ..Default::default()
-    });
+    // A failed save returns to the first page and explains itself at the top
+    // of the list, in view, even from a page that was scrolled to its end.
     let reason = "Couldn’t save the setting.";
-    ui.set_screen(Screen {
-        status: reason.into(),
-        ..paused
-    });
-    // Resume takes focus after the first pass, and the list follows it.
+    for (width, height, text, save_alert) in [
+        // A save problem's row takes the focus.
+        (1060., 690., 35., true),
+        (420., 400., 14., true),
+        (1060., 690., 14., false),
+        (1060., 690., 35., false),
+        (640., 480., 21., false),
+        (420., 400., 14., false),
+        (420., 400., 24., false),
+    ] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_text_size(text);
+        let paused = Screen {
+            save_alert,
+            ..paused.clone()
+        };
+        ui.set_screen(paused.clone());
+        show(Page::Picture, Intent::PictureScope);
+        for _ in 0..5 {
+            keystroke(&ui, Key::Tab);
+        }
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::PictureFlashing]);
+        ui.set_screen(Screen {
+            waiting: true,
+            speed_editable: false,
+            display_editable: false,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let focus = if save_alert {
+            Intent::SaveDetails
+        } else {
+            Intent::Resume
+        };
+        ui.set_progress(ProgressView {
+            focus,
+            ready: true,
+            ..Default::default()
+        });
+        ui.set_screen(Screen {
+            status: reason.into(),
+            ..paused.clone()
+        });
+        // Resume takes focus after the first pass, and the list follows it.
+        draw(&ui);
+        draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let message = ElementHandle::find_by_accessible_label(&ui, reason)
+            .next()
+            .unwrap_or_else(|| panic!("the reason is shown at {width}x{height}, {text}"));
+        let top = message.absolute_position().y - list.absolute_position().y;
+        assert!(
+            top >= -1. && top + message.size().height <= list.size().height + 1.,
+            "{width}x{height}, {text}: {top}"
+        );
+    }
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(14.);
     draw(&ui);
     draw(&ui);
-    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
-        .next()
-        .unwrap();
-    let message = ElementHandle::find_by_accessible_label(&ui, reason)
-        .next()
-        .expect("the reason is shown");
-    let top = message.absolute_position().y - list.absolute_position().y;
-    assert!(top >= -1. && top + message.size().height <= list.size().height + 1.);
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::Resume]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn the_page_shows_the_picture_of_the_current_state() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    let page = ProgressView {
+        showing: true,
+        slot: 2,
+        slots: 5,
+        ready: true,
+        ..Default::default()
+    };
+    let picture = || {
+        let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 240);
+        buffer.make_mut_bytes().fill(200);
+        slint::Image::from_rgba8(buffer)
+    };
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    let list = || {
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll");
+        let list = list.into_iter().next().unwrap();
+        (list.absolute_position().y, list.size().height)
+    };
+    let show = |has_state, question, image| {
+        ui.set_state_picture(image);
+        ui.set_progress(ProgressView {
+            has_state,
+            question,
+            key: "1".into(),
+            ..page.clone()
+        });
+        draw(&ui);
+        draw(&ui);
+    };
+    ui.show().unwrap();
+    // The desktop's own text size and some that a person can choose.
+    for text in [0., 20., 35., 56.] {
+        ui.set_text_size(text);
+        // Too small for the picture, but not for the rest of the panel.
+        ui.window().set_size(LogicalSize::new(1060., 550.));
+        let label = "Picture of the state in slot 2";
+        let pages = [
+            (
+                false,
+                Question::None,
+                slint::Image::default(),
+                Some("Empty"),
+            ),
+            (
+                true,
+                Question::None,
+                slint::Image::default(),
+                Some("No picture"),
+            ),
+            (true, Question::None, picture(), Some(label)),
+            (true, Question::Replace, picture(), Some(label)),
+            (true, Question::Restart, picture(), None),
+        ];
+        let without = pages.clone().map(|(has_state, question, image, shown)| {
+            show(has_state, question, image);
+            assert!(shown.is_none_or(|shown| named(shown).is_none()));
+            list().1
+        });
+        // The picture is above the list and takes nothing from it.
+        for size in [(1060., 690.), (700., 620.)] {
+            ui.window().set_size(LogicalSize::new(size.0, size.1));
+            for (page, before) in pages.iter().zip(without) {
+                let (has_state, question, image, shown) = page.clone();
+                show(has_state, question, image);
+                let (top, height) = list();
+                assert!(height >= before, "{height} {before} {text}");
+                let Some(shown) = shown else {
+                    assert!(named(label).is_none());
+                    continue;
+                };
+                let shown = named(shown).unwrap_or_else(|| panic!("missing {shown}"));
+                assert!(shown.absolute_position().y + shown.size().height <= top);
+                inside(
+                    &ui,
+                    match question {
+                        Question::None => "Back to pause menu",
+                        _ => "Cancel",
+                    },
+                );
+            }
+        }
+    }
+    // A narrow window has no picture, and all of the title's line.
+    ui.set_text_size(0.);
+    for height in [400., 700.] {
+        ui.window().set_size(LogicalSize::new(420., height));
+        for (question, title) in [
+            (Question::None, "Game progress"),
+            (Question::Replace, "Replace state?"),
+        ] {
+            show(true, question, picture());
+            assert!(named("Picture of the state in slot 2").is_none());
+            let title = named(title).unwrap();
+            let bounds = (title.size().width, list().0 - title.absolute_position().y);
+            // One line and its gap: 40 with Linux's fonts, 42 with Windows's.
+            assert!(bounds.0 >= 350. && bounds.1 < 60., "{bounds:?}");
+        }
+    }
     ui.hide().unwrap();
 }
 
@@ -2019,6 +2242,9 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         (Whole, (1920., 1080.), (640, 240), [320, 60, 1280, 960]),
         // Two fields give the same size as one.
         (Whole, (1920., 1080.), (640, 480), [320, 60, 1280, 960]),
+        // So does a game drawn at double resolution.
+        (Whole, (1920., 1080.), (1280, 480), [320, 60, 1280, 960]),
+        (Whole, (1920., 1080.), (1280, 576), [384, 108, 1152, 864]),
         // The width can be the limit, and PAL has more lines.
         (Whole, (900., 1000.), (640, 240), [130, 260, 640, 480]),
         (Whole, (1920., 1080.), (640, 288), [384, 108, 1152, 864]),
@@ -2058,6 +2284,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         // Four times 220 lines, also with two fields.
         (Whole, 4, (1920., 1080.), (640, 240), [372, 100, 1176, 880]),
         (Whole, 4, (1920., 1080.), (640, 480), [372, 100, 1176, 880]),
+        (Whole, 4, (1920., 1080.), (1280, 480), [371, 100, 1178, 880]),
         (Whole, 4, (1920., 1080.), (640, 474), [379, 102, 1161, 876]),
     ] {
         assert_eq!(

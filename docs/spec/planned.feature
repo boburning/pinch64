@@ -29,12 +29,6 @@ Feature: Reserve room for approved later work
   @planned
   Rule: Visual options never change the baseline by themselves
 
-    Scenario: Render at a higher resolution
-      Given a higher internal resolution was qualified for a backend
-      When I turn it on
-      Then the picture is sharper and the guest's behavior is the same
-      And "Original" stays the default
-
     Scenario: Let Pinch64 choose the resolution
       Given automatic quality was qualified after the first beta
       When a game can't keep its speed because of rendering

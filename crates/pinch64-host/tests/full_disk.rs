@@ -4,7 +4,7 @@
 //! CI mounts a small tmpfs for this test; see docs/TESTING.md.
 #![cfg(target_os = "linux")]
 
-use pinch64_host::{SaveHistory, WriteStateError, previous_save_name};
+use pinch64_host::{SaveHistory, WriteStateError, create_owned_state, previous_save_name};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -103,6 +103,10 @@ fn a_full_disk_keeps_the_committed_save_and_its_recovery_copy() {
 
     // No room to stage the new save: ENOSPC while writing the stage.
     leave_free(&filler, 16 * 1024);
+    let card = directory.join("new.mpk");
+    assert_out_of_space(create_owned_state(&card, &third));
+    assert!(!card.try_exists().unwrap());
+    assert_eq!(staging_files(&directory), Vec::<PathBuf>::new());
     assert_out_of_space(history.write(&path, &third, Some(&second)));
     assert_eq!(fs::read(&path).unwrap(), second);
     assert_eq!(fs::read(&first_copy).unwrap(), first);
@@ -119,6 +123,8 @@ fn a_full_disk_keeps_the_committed_save_and_its_recovery_copy() {
 
     // Once space is freed, the same history commits and retains a copy.
     fs::remove_file(&filler).unwrap();
+    create_owned_state(&card, &third).unwrap();
+    assert_eq!(fs::read(&card).unwrap(), third);
     history.write(&path, &third, Some(&second)).unwrap();
     assert_eq!(fs::read(&path).unwrap(), third);
     assert_eq!(

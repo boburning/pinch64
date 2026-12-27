@@ -1044,16 +1044,19 @@ workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
 advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
 runners: check selection, repository checks, lint (with the core and libretro
-checks to balance the jobs), tests, rendered checks and Arm64 native checks.
-The x86-64 native jobs run the shared [native
+checks to balance the jobs), tests, rendered checks, Arm64 native checks and
+Windows Slint checks.
+The Linux x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
 core's generated CPU and RSP code comparisons, their long ignored sweeps at
 default sizes, and the native backend's tests on GitHub's standard
 `ubuntu-24.04-arm` runner, which is free for public repositories; it needs no
 system packages. This is unit-level execution of AArch64 generated code on a
 cloud server CPU, not Arm64 or Android qualification. The long-sweep step fails
-unless both sweeps run, and it keeps their reach counts in the log. Each native
-job keeps its own dependency cache, which only `main` saves. The `Required` job
+unless both sweeps run, and it keeps their reach counts in the log. The Windows
+job runs the whole interface suite, because a change to any screen can fail
+with the Windows fonts alone. Each other native job keeps its own dependency
+cache, which only `main` saves. The `Required` job
 passes only when every job passed, or when the selection skipped the native
 jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
 long job well under its 20-minute timeout: when one grows near it, move steps
@@ -1144,14 +1147,21 @@ Use the local default for inspecting variables in a debugger. CI optimizes the
 native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
 The [Windows session workflow](../.github/workflows/windows-session.yml)
-lists the PR paths for a native Windows x64 MSVC development check. They
-cover the launcher and Windows adapters, compact controls and selected
-save writers and recovery cases. The workflow itself also triggers the job.
-Require a successful session on each matching PR. Mixed changes still need
+lists the PR paths for a native Windows x64 MSVC development check of
+save writers and recovery cases.
+The [Windows service workflow](../.github/workflows/windows-service.yml) runs
+on the same paths beside it, because the two no longer fit one 30-minute job
+on a slow runner. Keep their paths equal. Each lists both workflow files, so a
+change to either runs both.
+Neither supplies `Required`. Require both to succeed on each matching PR,
+and let the [wait command](#wait-for-ci) confirm it before the merge. A canceled
+or unfinished run is a missing check. Mixed changes still need
 every matching package workflow. For a separate diagnostic on main use
-`gh workflow run windows-session.yml --ref main`.
+`gh workflow run windows-session.yml --ref main`, and the same for
+`windows-service.yml`.
 
-The session tests the generated Slint UI first. The semantic control test
+The Windows Slint checks in CI count toward `Required` on every PR that runs
+native checks. They test the generated Slint UI first. The semantic control test
 uses fixed text metrics without rendering. Separate cases check compact
 controls, Windows file drops and closing a room with pending saves. The
 software renderer checks pixels on the primary action, ZIP list and report
@@ -1160,11 +1170,11 @@ profile and report a misspelled shortcut in a window with exit status 2.
 This uses a development build in the checkout. The packaged player still
 needs its own profile-guided build, offline rebuild and installed checks.
 
-The same session exercises generated core code, headless cartridge replay,
+The session workflow exercises generated core code, headless cartridge replay,
 libretro writes and offscreen SDL control with virtual pads, including stick
 center, disconnect pause and seat reconnect. It checks Windows file sharing
-and overlapping writes. The standalone service tests
-without Slint cover profile conflicts and numbered card recovery.
+and overlapping writes. The service workflow tests the player without
+Slint, with profile conflicts and numbered card recovery.
 Verify the run's SHA, toolchain, named passes and outcome. Rendered
 native CPU sessions, physical controls and audio need separate evidence.
 
@@ -1410,13 +1420,14 @@ target. For a PR, the waiter expects CI and the workflows selected by that
 checkout's [PR triggers](../.github/workflows). It reads the PR files,
 including old names, across all pages. It also waits for **every** additional
 pull-request workflow attached to this PR, head and main base. The Linux
-player, Windows player, Windows session and Windows libretro results count
-when applicable, even if `Required` has already passed. Missing, ambiguous,
-canceled or unsuccessful evidence cannot complete the watch. If a path
+player, Windows player, Windows session, Windows service and Windows
+libretro results count when applicable, even if `Required` has already
+passed. Missing, ambiguous, canceled or unsuccessful evidence cannot
+complete the watch. If a path
 filter missed a change, investigate and obtain the applicable verification.
 A separate manual run never becomes an automatic PR result.
 
-The four platform workflows each have a single job. The waiter requires that
+The five platform workflows each have a single job. The waiter requires that
 job and its named, unconditional commands to pass, including the Linux
 player's PR development commands. Each workflow owns verification inside
 conditional routes. A renamed step or a change in job layout needs explicit

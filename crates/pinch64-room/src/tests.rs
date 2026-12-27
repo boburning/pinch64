@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Two players over real loopback sockets.
+//! Players over real loopback sockets.
 
 use std::cell::Cell;
 use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
@@ -36,7 +36,7 @@ fn agreed(delay: u32) -> Contract {
 const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 pub fn offer() -> Offer {
-    Offer::new(agreed(2), GUEST).unwrap()
+    Offer::new(agreed(2), &[GUEST]).unwrap()
 }
 
 fn host(contract: Contract) -> (Host, Invite) {
@@ -44,7 +44,7 @@ fn host(contract: Contract) -> (Host, Invite) {
 }
 
 fn host_behind(contract: Contract, door: Door) -> (Host, Invite) {
-    let offer = Offer::new(contract, GUEST).unwrap();
+    let offer = Offer::new(contract, &[GUEST]).unwrap();
     let host = Host::open(&[HERE], 0, offer, door).unwrap();
     let invite = host.invite();
     (host, invite)
@@ -56,6 +56,7 @@ fn joined(host: &mut Host) -> Room {
         Arrival::Refused(error) => panic!("{error}"),
         Arrival::Nobody => panic!("nobody came"),
         Arrival::Knock(_) | Arrival::Withdrawn => panic!("without the invitation"),
+        Arrival::Seated(_) => panic!("somebody is missing"),
     }
 }
 
@@ -64,7 +65,7 @@ fn room(delay: u32) -> (Room, Room) {
     let (mut host, invite) = host(agreed(delay));
     let guest = Guest::join(&invite, SOON).unwrap();
     assert_eq!(guest.offer().contract(), &agreed(delay));
-    assert_eq!(guest.offer().guest_ports(), GUEST);
+    assert_eq!(guest.offer().ports(), GUEST);
     assert_eq!(guest.offer().delay(), delay);
     let theirs = guest.accept(&agreed(delay)).unwrap();
     (joined(&mut host), theirs)
@@ -581,9 +582,9 @@ fn mute_host() -> (Invite, std::thread::JoinHandle<()>) {
         let connection = endpoint.accept().await.unwrap().await.unwrap();
         let (mut send, _receive) = connection.accept_bi().await.unwrap();
         let text = agreed(2).to_text();
-        let length = (text.len() as u32 + 1).to_le_bytes();
+        let length = (text.len() as u32 + 5).to_le_bytes();
         send.write_all(&length).await.unwrap();
-        send.write_all(&[0b10]).await.unwrap();
+        send.write_all(&[1, 0, 1, 255, 255]).await.unwrap();
         send.write_all(text.as_bytes()).await.unwrap();
         connection.closed().await;
     });
@@ -617,7 +618,7 @@ fn a_guest_can_give_up_on_a_mute_host() {
     };
     assert!(
         guest
-            .accept_unless(&agreed(2), |_| false, stop)
+            .accept_unless(&agreed(2), |_| false, || {}, stop)
             .unwrap()
             .is_none()
     );
@@ -686,7 +687,7 @@ fn a_host_that_closed_or_never_was_does_not_answer() {
 #[test]
 fn a_taken_port_is_reported() {
     let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let offer = Offer::new(agreed(2), GUEST).unwrap();
+    let offer = Offer::new(agreed(2), &[GUEST]).unwrap();
     let port = taken.local_addr().unwrap().port();
     let error = refusal(Host::open(&[HERE], port, offer, Door::Invited));
     assert_eq!(error, Error::Port(port));
@@ -694,26 +695,38 @@ fn a_taken_port_is_reported() {
 
 #[test]
 fn an_offer_needs_two_players_and_a_delay_a_room_can_run() {
-    let refused = |ports, timeline, guest| {
-        let Err(Error::Terms(why)) = Offer::new(contract("cd", ports, timeline), guest) else {
-            panic!("{ports} {timeline} {guest:?}");
+    let refused = |ports, timeline, guests: &[[bool; 4]]| {
+        let Err(Error::Terms(why)) = Offer::new(contract("cd", ports, timeline), guests) else {
+            panic!("{ports} {timeline} {guests:?}");
         };
         why
     };
-    assert!(refused("1 2", "predict", GUEST).contains("delay"));
-    assert!(refused("1 2", "delay 16", GUEST).contains("delay"));
-    assert!(refused("1 2", "delay x", GUEST).contains("delay"));
-    assert!(refused("2 1", "delay 2", GUEST).contains("not readable"));
-    assert!(refused("1", "delay 2", GUEST).contains("no controller"));
-    assert!(refused("1 2", "delay 2", [false; 4]).contains("the guest has no port"));
-    assert!(refused("2", "delay 2", GUEST).contains("the host has no port"));
+    assert!(refused("1 2", "predict", &[GUEST]).contains("delay"));
+    assert!(refused("1 2", "delay 16", &[GUEST]).contains("delay"));
+    assert!(refused("1 2", "delay x", &[GUEST]).contains("delay"));
+    assert!(refused("2 1", "delay 2", &[GUEST]).contains("not readable"));
+    assert!(refused("1", "delay 2", &[GUEST]).contains("no controller"));
+    assert!(refused("1 2", "delay 2", &[[false; 4]]).contains("a guest has no port"));
+    assert!(refused("2", "delay 2", &[GUEST]).contains("the host has no port"));
     assert!(
         Offer::new(
             contract("cd", "1 2 3 4", "delay 15"),
-            [false, true, true, true]
+            &[[false, true, true, true]]
         )
         .is_ok()
     );
+    let ports = |ports: [u8; 4]| ports.map(|port| port == 1);
+    let [second, third, fourth] = [[0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]].map(ports);
+    let four = |guests: &[[bool; 4]]| refused("1 2 3 4", "delay 2", guests);
+    assert!(four(&[]).contains("no guest"));
+    assert!(four(&[second, second]).contains("the same port"));
+    assert!(four(&[second, [false; 4]]).contains("a guest has no port"));
+    let first = ports([1, 0, 0, 0]);
+    assert!(four(&[first, second, third, fourth]).contains("the host has no port"));
+    let offer = Offer::new(contract("cd", "1 2 3 4", "delay 2"), &[fourth, third]).unwrap();
+    assert_eq!((offer.guests(), offer.ports()), (2, ports([1, 1, 0, 0])));
+    assert_eq!(offer.to(1).ports(), fourth);
+    assert_eq!(offer.to(2).ports(), third);
 }
 
 #[test]
@@ -723,7 +736,7 @@ fn a_host_opens_with_the_longest_terms_that_a_guest_reads() {
         let patches = format!("patches none{}", "0".repeat(more));
         let text = agreed(delay).to_text().replace("patches none", &patches);
         let contract = Contract::parse(&text).unwrap();
-        let offer = Offer::new(contract.clone(), GUEST).unwrap();
+        let offer = Offer::new(contract.clone(), &[GUEST]).unwrap();
         Host::open(&[HERE], 0, offer, Door::Invited).map(|host| (host, contract))
     };
     let (mut host, contract) = open(MAX_DELAY, longest).unwrap();
@@ -769,7 +782,7 @@ fn saved() -> Contract {
 
 #[test]
 fn a_guest_gets_exactly_what_the_contract_names() {
-    let offer = |named: usize| Offer::new(naming(&saves(named)), GUEST).unwrap();
+    let offer = |named: usize| Offer::new(naming(&saves(named)), &[GUEST]).unwrap();
     for named in 0..4 {
         for given in 0..4 {
             let offered = offer(named).with_saves(saves(given));
@@ -784,7 +797,7 @@ fn a_guest_gets_exactly_what_the_contract_names() {
                 got = Some(saves);
                 true
             };
-            let room = guest.accept_unless(&naming(&saves(named)), insert, || false);
+            let room = guest.accept_unless(&naming(&saves(named)), insert, || {}, || false);
             (room.unwrap().unwrap(), got)
         });
         let _ours = joined(&mut host);
@@ -804,7 +817,7 @@ fn a_guest_gets_exactly_what_the_contract_names() {
 
 #[test]
 fn the_room_opens_once_the_guest_has_loaded_the_saves() {
-    let offer = |contract| Offer::new(contract, GUEST).unwrap();
+    let offer = |contract| Offer::new(contract, &[GUEST]).unwrap();
     let mut other = saves(3);
     other.pak.as_mut().unwrap()[0] = 0;
     let refused = offer(saved()).with_saves(other.clone());
@@ -830,7 +843,9 @@ fn the_room_opens_once_the_guest_has_loaded_the_saves() {
             loads.send(saves).unwrap();
             gone_on.recv().unwrap()
         };
-        guest.accept_unless(&contract, insert, || false).unwrap()
+        guest
+            .accept_unless(&contract, insert, || {}, || false)
+            .unwrap()
     });
     assert_eq!(loading.recv_timeout(SOON).unwrap(), saves(3));
     // The host does not start before the guest can.
@@ -843,7 +858,7 @@ fn the_room_opens_once_the_guest_has_loaded_the_saves() {
     // One that can't load it leaves, and the host waits on.
     let mut host = Host::open(&[HERE], 0, given(), Door::Invited).unwrap();
     let guest = Guest::join(&host.invite(), SOON).unwrap();
-    let left = guest.accept_unless(&saved(), |_| false, || false);
+    let left = guest.accept_unless(&saved(), |_| false, || {}, || false);
     assert!(left.unwrap().is_none());
     let refused = host.wait(SOON).unwrap();
     assert!(matches!(
@@ -851,7 +866,7 @@ fn the_room_opens_once_the_guest_has_loaded_the_saves() {
         Arrival::Refused(Error::Gone(Reason::Left))
     ));
     let guest = Guest::join(&host.invite(), SOON).unwrap();
-    let theirs = std::thread::spawn(|| guest.accept_unless(&saved(), |_| true, || false));
+    let theirs = std::thread::spawn(|| guest.accept_unless(&saved(), |_| true, || {}, || false));
     let _ours = joined(&mut host);
     assert!(theirs.join().unwrap().unwrap().is_some());
 
@@ -867,7 +882,7 @@ fn the_room_opens_once_the_guest_has_loaded_the_saves() {
 /// As told apart by a guest that does not close the connection itself.
 #[test]
 fn a_guest_that_differs_gets_no_byte_of_the_saves() {
-    let offer = Offer::new(saved(), GUEST).unwrap();
+    let offer = Offer::new(saved(), &[GUEST]).unwrap();
     let offer = offer.with_saves(saves(3)).unwrap();
     let host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
     let invite = host.invite();
@@ -875,7 +890,7 @@ fn a_guest_that_differs_gets_no_byte_of_the_saves() {
         let (_connection, mut stream) = meddle(invite.addresses[0]).await;
         say(&mut stream, &invite.secret).await;
         let proposal = hear(&mut stream).await.unwrap();
-        assert_eq!(proposal[1..], *saved().to_text().as_bytes());
+        assert_eq!(proposal[5..], *saved().to_text().as_bytes());
         say(&mut stream, agreed(2).to_text().as_bytes()).await;
         assert!(stream.1.read(&mut [0]).await.is_err());
     });
@@ -906,11 +921,11 @@ fn a_datagram_no_player_sends_ends_the_link() {
                 send.write_all(&length).await.unwrap();
                 send.write_all(message).await.unwrap();
             }
-            // The offer, then the opening byte.
-            let mut answers = vec![0; 4 + 1 + text.len() + 4 + 1];
+            // The offer, then the guest's place, then the opening.
+            let mut answers = vec![0; 4 + 5 + text.len() + 4 + 1 + 4 + 2];
             receive.read_exact(&mut answers).await.unwrap();
             // A head and one byte more.
-            connection.send_datagram(vec![1; 12].into()).unwrap();
+            connection.send_datagram(vec![0; 17].into()).unwrap();
             connection.closed().await
         })
     });
@@ -1324,7 +1339,7 @@ fn slow_way(inside: SocketAddr, late: Duration) -> (SocketAddr, impl Drop) {
 fn a_host_fits_the_delay_to_the_way() {
     // Requests that a round trip takes: none, 3.6 and 30.
     for (late, least, most) in [(0, 2, 6), (30, 5, 10), (250, MAX_DELAY, MAX_DELAY)] {
-        let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
+        let offer = Offer::new(agreed(2), &[GUEST]).unwrap().fitting();
         let mut host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
         let mut invite = host.invite();
         let (address, _way) = slow_way(invite.addresses[0], Duration::from_millis(late));
@@ -1354,7 +1369,7 @@ fn a_host_fits_the_delay_to_the_way() {
 /// guest does.
 #[test]
 fn a_guest_who_spoils_the_measurement_is_refused_and_the_host_waits_on() {
-    let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
+    let offer = Offer::new(agreed(2), &[GUEST]).unwrap().fitting();
     let mut host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
     let invite = host.invite();
     let (at, secret) = (invite.addresses[0], invite.secret);
@@ -1400,7 +1415,7 @@ fn a_guest_who_spoils_the_measurement_is_refused_and_the_host_waits_on() {
 /// The host's player gives up while the way to the guest is measured.
 #[test]
 fn a_guest_hears_that_the_host_left_during_the_measurement() {
-    let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
+    let offer = Offer::new(agreed(2), &[GUEST]).unwrap().fitting();
     let host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
     let mut invite = host.invite();
     // Ten round trips take five seconds, and the first ends after about one.
@@ -1628,4 +1643,305 @@ fn a_guest_can_stop_before_any_address_answers() {
     let stop = || begun.elapsed() > Duration::from_millis(600);
     assert!(Guest::join_unless(&invite, SOON, stop).unwrap().is_none());
     assert!(begun.elapsed() < Duration::from_secs(3));
+}
+
+/// An open room with this many guests, who play a port each, and their cables.
+/// The host comes first.
+fn party(guests: usize, delay: u32) -> (Vec<Cable>, Vec<Room>) {
+    let ports = &"1 2 3 4"[..guests * 2 + 1];
+    let contract = contract("cd", ports, &format!("delay {delay}"));
+    let of = |guest: usize| std::array::from_fn(|port| port == guest);
+    let seats: Vec<_> = (1..=guests).map(of).collect();
+    let offer = Offer::new(contract.clone(), &seats).unwrap();
+    let mut host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
+    let mut cables = Vec::new();
+    let mut coming = Vec::new();
+    for guest in 1..=guests {
+        let mut invite = host.invite();
+        let cable = Cable::new(invite.addresses[0]);
+        invite.addresses[0] = cable.front;
+        cables.push(cable);
+        let contract = contract.clone();
+        let joins = Guest::join(&invite, SOON).unwrap();
+        assert_eq!(joins.offer().guests(), guests);
+        assert_eq!(joins.offer().ports(), of(guest));
+        coming.push(std::thread::spawn(move || joins.accept(&contract).unwrap()));
+        if guest < guests {
+            assert!(matches!(host.wait(SOON).unwrap(), Arrival::Seated(there) if there == guest));
+        }
+    }
+    let mut rooms = vec![joined(&mut host)];
+    rooms.extend(coming.into_iter().map(|room| room.join().unwrap()));
+    (cables, rooms)
+}
+
+/// What everybody runs request `request` with, once the ports in `rests` do so
+/// from the entry given there.
+fn shared(
+    ports: usize,
+    request: u32,
+    delay: u32,
+    rests: &[(usize, u32)],
+) -> [Option<ControllerState>; 4] {
+    std::array::from_fn(|port| {
+        let rested = |entry| rests.iter().any(|&(at, from)| at == port && entry >= from);
+        (port < ports).then(|| match request.checked_sub(delay) {
+            Some(entry) if !rested(entry) => pad(port, entry),
+            _ => ControllerState::default(),
+        })
+    })
+}
+
+#[test]
+fn up_to_four_players_run_the_same_controllers_over_a_bad_link() {
+    for guests in 1..=MAX_GUESTS {
+        for (delay, loses) in [
+            (0, (|_| false) as fn(u64) -> bool),
+            (1, |number| number % 3 != 0),
+            (4, |number| number % 2 == 0),
+        ] {
+            LOSES.set(loses);
+            let (_cables, rooms) = party(guests, delay);
+            let players = rooms.into_iter().map(|mut room| {
+                std::thread::spawn(move || {
+                    for request in 0..200 {
+                        let ports = shared(guests + 1, request, delay, &[]);
+                        assert_eq!(step(&mut room, request), ports);
+                    }
+                    assert_eq!((room.rests_from(), room.parted()), (None, None));
+                    room.leave();
+                })
+            });
+            for player in players.collect::<Vec<_>>() {
+                player.join().unwrap();
+            }
+        }
+    }
+}
+
+fn news(room: &Room, is: impl Fn(&Room) -> bool) {
+    let begun = Instant::now();
+    while !is(room) {
+        assert!(begun.elapsed() < SOON, "never heard");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Run a request in all of these rooms.
+fn all(rooms: &mut [Room], request: u32, ports: [Option<ControllerState>; 4]) {
+    for room in rooms.iter_mut() {
+        room.submit(std::array::from_fn(|port| pad(port, request)));
+    }
+    for (at, room) in rooms.iter_mut().enumerate() {
+        assert_eq!(
+            room.take(SOON),
+            Some(ports),
+            "player {at}, request {request}"
+        );
+    }
+}
+
+#[test]
+fn the_others_play_on_alike_when_a_guest_leaves() {
+    let (_cables, mut rooms) = party(3, 2);
+    for request in 0..5 {
+        all(&mut rooms, request, shared(4, request, 2, &[]));
+    }
+    // It has given entries 0 to 4.
+    rooms.remove(2).leave();
+    for request in 5..12 {
+        all(&mut rooms, request, shared(4, request, 2, &[(2, 5)]));
+    }
+    let gone = [false, false, true, false];
+    for room in &rooms {
+        news(room, |room| room.gone_ports() == gone);
+        assert_eq!(room.departed(), None);
+        assert_eq!(room.away_ports(), [false; 4]);
+    }
+    assert_eq!(rooms[0].rests_from(), Some(7));
+    rooms.remove(1).leave();
+    let rests = [(1, 12), (2, 5)];
+    for request in 12..18 {
+        all(&mut rooms, request, shared(4, request, 2, &rests));
+    }
+    // Without its host the last guest is alone.
+    let mut last = rooms.pop().unwrap();
+    rooms.pop().unwrap().leave();
+    news(&last, |room| room.departed() == Some(Reason::Left));
+    assert_eq!(last.gone_ports(), [true, true, true, false]);
+    for request in 18..24 {
+        step(&mut last, request);
+    }
+    let alone = step(&mut last, 24);
+    assert_eq!(
+        alone,
+        [0, 1, 2, 3].map(|port| match port {
+            3 => Some(pad(3, 22)),
+            _ => Some(ControllerState::default()),
+        })
+    );
+}
+
+/// The link of one guest is cut. Everybody waits for it, and hears of it, and
+/// the game goes on alike when it is back or the host goes on without it.
+#[test]
+fn everybody_waits_for_a_guest_whose_link_is_cut() {
+    let (cables, mut rooms) = party(3, 2);
+    all(&mut rooms, 0, shared(4, 0, 2, &[]));
+    let third = [false, false, true, false];
+    let cut = |rooms: &[Room]| {
+        cables[1].cut(true);
+        for at in [0, 1, 3] {
+            news(&rooms[at], |room| room.away_ports() == third);
+        }
+        news(&rooms[2], Room::away);
+        assert_eq!(rooms[2].away_ports(), [true, true, false, true]);
+        assert!(rooms[0].away() && !rooms[1].away() && !rooms[3].away());
+    };
+    cut(&rooms);
+    // A guest can't go on without another one.
+    rooms[1].go_on();
+    cables[1].cut(false);
+    for room in &rooms {
+        news(room, |room| room.away_ports() == [false; 4]);
+    }
+    for request in 1..5 {
+        all(&mut rooms, request, shared(4, request, 2, &[]));
+    }
+    rooms[2].settle();
+    cut(&rooms);
+    rooms[0].go_on();
+    let mut lost = rooms.remove(2);
+    for request in 5..12 {
+        all(&mut rooms, request, shared(4, request, 2, &[(2, 5)]));
+    }
+    for room in &rooms {
+        news(room, |room| room.gone_ports() == third);
+        assert_eq!((room.away_ports(), room.departed()), ([false; 4], None));
+    }
+    cables[1].cut(false);
+    news(&lost, |room| room.departed() == Some(Reason::Left));
+    lost.submit(Default::default());
+    lost.take(SOON).unwrap();
+}
+
+#[test]
+fn everybody_pauses_restarts_and_parts_at_the_same_request() {
+    let (_cables, mut rooms) = party(3, 1);
+    // A guest asks, and another one goes on.
+    rooms[2].ask_pause(true);
+    rooms[3].ask_restart();
+    all(&mut rooms, 0, shared(4, 0, 1, &[]));
+    all(&mut rooms, 1, shared(4, 1, 1, &[]));
+    for (at, room) in rooms.iter().enumerate() {
+        let asked = |by| if at == by { Asked::Here } else { Asked::There };
+        assert_eq!(room.paused(), Some(asked(2)));
+        assert_eq!(room.restarting(), Some(asked(3)));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(rooms.iter().all(|room| room.paused().is_some()));
+    rooms[1].submit(std::array::from_fn(|port| pad(port, 2)));
+    news(&rooms[0], |room| room.paused().is_none());
+    rooms[0].submit(std::array::from_fn(|port| pad(port, 2)));
+    for room in &mut rooms[2..] {
+        news(room, |room| room.paused().is_none());
+        room.submit(std::array::from_fn(|port| pad(port, 2)));
+    }
+    for room in &mut rooms {
+        assert_eq!(room.take(SOON), Some(shared(4, 2, 1, &[])));
+        assert_eq!(room.pauses(), 1);
+    }
+    // One of the guests' machines does something else before entry 4.
+    let machine = pinch64_core::Machine::new(pinch64_core::VirtualAddress(0));
+    for (at, room) in rooms.iter_mut().enumerate() {
+        room.ran(
+            &machine.observe_cpu(),
+            &[AudioBatch {
+                clock_hz: 1,
+                clocks_per_sample: 1,
+                samples: vec![[i16::from(at == 3); 2]],
+                incomplete: false,
+            }],
+        );
+    }
+    all(&mut rooms, 3, shared(4, 3, 1, &[]));
+    assert!(rooms.iter().all(|room| room.parted().is_none()));
+    all(&mut rooms, 4, shared(4, 4, 1, &[]));
+    for room in &rooms {
+        assert_eq!((room.parted(), room.agreed()), (Some(3), 2));
+    }
+}
+
+/// Guests who come at once all get a place, one who goes leaves it to the
+/// next, and one more than there are places is turned away.
+#[test]
+fn a_host_fills_every_place() {
+    let contract = contract("cd", "1 2 3", "delay 2");
+    let of = |guest: usize| std::array::from_fn(|port| port == guest);
+    let offer = Offer::new(contract.clone(), &[of(1), of(2)]).unwrap();
+    let mut host = Host::open(&[HERE], 0, offer.fitting(), Door::Invited).unwrap();
+    let invite = host.invite();
+    let first = Guest::join(&invite, SOON).unwrap();
+    let terms = first.offer().contract().clone();
+    let (sits, sat) = std::sync::mpsc::channel();
+    let leaves = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = leaves.clone();
+    let gone = std::thread::spawn(move || {
+        let seated = || sits.send(()).unwrap();
+        let stop = || stop.load(Ordering::Relaxed);
+        first
+            .accept_unless(&terms, |_| false, seated, stop)
+            .unwrap()
+    });
+    assert!(matches!(host.wait(SOON).unwrap(), Arrival::Seated(1)));
+    sat.recv_timeout(SOON).unwrap();
+    // A guest who waits for the others does so for longer than the host may
+    // take to answer.
+    std::thread::sleep(Duration::from_secs(6));
+    leaves.store(true, Ordering::Relaxed);
+    assert!(gone.join().unwrap().is_none());
+    assert!(matches!(host.wait(SOON).unwrap(), Arrival::Seated(0)));
+
+    let guests = [(); 2].map(|()| {
+        let invite = invite.clone();
+        std::thread::spawn(move || {
+            let guest = Guest::join(&invite, SOON).unwrap();
+            let terms = guest.offer().contract().clone();
+            let ports = guest.offer().ports();
+            (ports, guest.accept(&terms).unwrap())
+        })
+    });
+    assert!(matches!(host.wait(SOON).unwrap(), Arrival::Seated(1)));
+    let ours = joined(&mut host);
+    let guests = guests.map(|guest| guest.join().unwrap());
+    assert_ne!(guests[0].0, guests[1].0);
+    for (_, room) in &guests {
+        assert_eq!(room.delay(), ours.delay());
+    }
+    assert!(Guest::join(&invite, Duration::from_secs(1)).is_err());
+}
+
+/// The delay fits the longest link, also for those with a short one.
+#[test]
+fn a_room_has_the_delay_of_its_farthest_guest() {
+    let contract = contract("cd", "1 2 3", "delay 2");
+    let of = |guest: usize| std::array::from_fn(|port| port == guest);
+    let offer = Offer::new(contract, &[of(1), of(2)]).unwrap();
+    let mut host = Host::open(&[HERE], 0, offer.fitting(), Door::Invited).unwrap();
+    let near = host.invite();
+    let mut far = near.clone();
+    let (address, _way) = slow_way(far.addresses[0], Duration::from_millis(30));
+    far.addresses[0] = address;
+    let guests = [near, far].map(|invite| {
+        std::thread::spawn(move || {
+            let guest = Guest::join(&invite, SOON).unwrap();
+            let terms = guest.offer().contract().clone();
+            (guest.offer().delay(), guest.accept(&terms).unwrap())
+        })
+    });
+    assert!(matches!(host.wait(SOON).unwrap(), Arrival::Seated(1)));
+    let ours = joined(&mut host);
+    let [(short, near), (long, far)] = guests.map(|guest| guest.join().unwrap());
+    assert!(short < long, "{short} {long}");
+    assert_eq!([ours, near, far].map(|room| room.delay()), [long; 3]);
 }

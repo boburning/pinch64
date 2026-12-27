@@ -297,7 +297,7 @@ Port the meaningful Qt workflow assertions, not every QtTest line. Preserve inde
 | `tools/package/release.py` | Update candidate schema, player names, notes, source closure, assembly mapping and expected assets |
 | `tools/package/libretro.py` | Update shared `SOURCE.md` and source-archive player instructions without breaking libretro packaging |
 | `qt-player.yml`, `windows-qt.yml` | Replace with Windows/Linux player workflows; remove Qt SDK/plugin/source acquisition |
-| `ci.yml`, `windows-session.yml` | Preserve service checks and explicitly compile/test generated Slint UI for frontend changes |
+| `ci.yml` | Preserve service checks and explicitly compile/test generated Slint UI for frontend changes |
 | `release.yml` | Update workflow/artifact references and counts; remove new-release Qt-source staging |
 | Package `PLAYER.md`, manifests/notices | Document actual launch, profile, UI/guest backend, platform libraries, features, source and licenses |
 | Website/release generation and tests | Update current player artifact/link expectations; retain historical source-release recognition |

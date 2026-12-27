@@ -161,6 +161,9 @@ impl Active {
         view.seconds = (from.saturating_sub(now) / GUEST_TICKS_PER_SECOND) as u32;
         let mut output = exchange.observation();
         output.rewind = Some(view);
+        if view.stopped.is_none() {
+            output.pictures.rewind();
+        }
         if self.session.halted().is_some() {
             // The renderer is lost with the point. The pause menu recovers it.
             output.vulkan = VulkanDevice::attached(&self.session);
@@ -198,6 +201,10 @@ impl Active {
             rewind.clear();
         }
         self.rewind = rewind;
+        #[cfg(feature = "hybrid")]
+        if entered.is_ok() {
+            self.forget_kept();
+        }
         entered
     }
 

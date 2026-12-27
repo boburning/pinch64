@@ -417,6 +417,10 @@ impl Rsp {
                     };
                     if let Some(tasks) = tasks {
                         tasks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if std::ptr::eq(tasks, &crate::flat::GRAPHICS_TASKS) {
+                            crate::flat::OWN_GRAPHICS_TASKS
+                                .set(crate::flat::OWN_GRAPHICS_TASKS.get() + 1);
+                        }
                     }
                 }
                 self.halted = false;

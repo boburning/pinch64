@@ -130,25 +130,39 @@ reaches it: from every word of it, because a clock window can end at any. `PINCH
 as the ordinary machine does by itself.
 
 `PINCH64_HYBRID_SWITCH=auto` moves without being told when. The ordinary machine
-starts the game. Once the game draws steadily, the runtime takes over, and hands
-it back after 90 fields in which it has drawn nothing. Should it then draw again at once,
-the runtime may have been at fault, or a loading screen just ended. A game is tried
-again soon after the first few such pauses. If they come close together, or soon after
-it moved, the next try waits longer each time, up to a limit, until the game has
-drawn for long enough on the runtime. So a game that the runtime stops only after
-1,800 fields or more is tried again soon each time. `src/auto.rs` has the numbers. It does
-not notice a game that goes on drawing something wrong.
+starts the game. Once the game draws steadily, 10 graphics tasks in 60 fields, the runtime takes over, and hands
+it back after 300 fields in which it has drawn nothing. That is longer than nearly
+all pauses between scenes, because the ordinary machine can be too slow for one and
+the sound would break up. After a longer pause the runtime takes over again right
+after the second graphics task, if the game had drawn there for 300 fields. Should
+the game draw again within 120 fields of the move back, the runtime may have been at
+fault, or a pause just ended. The second time, or the first if the runtime had only
+just taken over, the next try waits 600 fields, then twice as long each time up to a
+limit. Each 1,800 fields of one stay on the runtime take such a doubt away, so pauses
+further apart than that never add up, and a game that the runtime stops only after
+that long is tried again soon each time. `src/auto.rs` has the
+numbers. It does not notice a game that goes on drawing something wrong.
 Headless runs report moves on standard error.
 
 The test player (`cargo build --release -p pinch64-slint --features hybrid`,
 which must be given its own `--profile`) takes the same setting. A state saved in
 the session brings back where the game was running and what the rule had seen, so
-the same moves follow after a load, an undo or a pause. After a restart, or a
+the same moves follow after a load, an undo, a rewind or a pause. After a restart, or a
 state read from a file, the ordinary machine starts again. Two-player rooms never
 use the runtime. `PINCH64_STEP_LOG=FILE` has one line for each step, with the
 machine that was to run it, the sound, and every `PINCH64_STEP_STATE` steps the
 machine's digest. The player's `play_script` example plays from a schedule
 without a window.
+
+`PINCH64_HYBRID_GUARD=1` in the test player lets a second session, on a thread
+that runs only when nothing else wants its CPU, repeat up to 12 of every 300 fields that the
+runtime plays, with each interpreted CPU instruction and RSP stretch done again by the
+core's own step. When they differ, when the runtime halts, or when the ordinary machine
+draws where the runtime stood still for 300 fields, the game goes back 5 seconds and on
+from there on the ordinary machine until it closes, further back if it stands still
+again. A state from before the game last saved is never entered. It needs a second machine in memory and
+about 31 kept states, sees about 4% of the play, and can't prove a kept state
+clean. `crates/pinch64-player/src/player/guard.rs` has the numbers.
 
 ## Retire record
 

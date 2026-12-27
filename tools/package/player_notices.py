@@ -125,8 +125,13 @@ def slint_components():
 
 def core_notices(source, put):
     """Retain the actual permission notices from code in workspace crates."""
-    for name in ("ipl2_checksum", "rsp_divider", "save_boards"):
-        file = source / f"crates/pinch64-core/src/{name}.rs"
+    for crate, name in (
+        ("pinch64-core", "ipl2_checksum"),
+        ("pinch64-core", "rsp_divider"),
+        ("pinch64-core", "save_boards"),
+        ("pinch64-host", "rumble_games"),
+    ):
+        file = source / f"crates/{crate}/src/{name}.rs"
         header = []
         for line in file.read_text(encoding="utf-8").splitlines():
             if line and (not line.startswith("//") or line.startswith("//!")):
@@ -135,7 +140,7 @@ def core_notices(source, put):
         notice = "\n".join(header).strip() + "\n"
         if "Copyright" not in notice or "Permission" not in notice:
             raise Failure(f"review the third-party notice in {file.name}")
-        put(f"licenses/pinch64-core/{name}.txt", notice.encode())
+        put(f"licenses/{crate}/{name}.txt", notice.encode())
 
 
 def linux_notices(packages, supplements, components, rows, put):
@@ -256,7 +261,7 @@ def notices(source, env, info, packages, linked, microsoft, player_sha256, put):
         "The renderer patches are in crates/pinch64-rdp/native. The shader bank",
         "record and patches, including the SPIRV-Tools optimizer patch, are in",
         "crates/pinch64-rdp/generated. The ares ISC and PifChecksum MIT notices",
-        "are in licenses/pinch64-core/.",
+        "are in licenses/pinch64-core/ and licenses/pinch64-host/.",
         "",
         "The release's corresponding source archive includes the pinned renderer",
         "and crates.io sources under vendor/ at the versions in Cargo.lock.",

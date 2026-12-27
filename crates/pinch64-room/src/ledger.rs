@@ -1,24 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One player's record of both players' controllers, and the datagrams that
+//! One player's record of everybody's controllers, and the datagrams that
 //! keep it filled. It knows nothing of sockets, and reads no clock.
 //!
 //! Entry `e` is what a player's controllers held when request `e` was about
-//! to run. It applies at request `e + delay`, on both sides, so a request
-//! waits only for an entry the other player took `delay` requests earlier.
+//! to run. It applies at request `e + delay`, on every side, so a request
+//! waits only for entries the other players took `delay` requests earlier.
 //! The first `delay` requests run with every controller at rest.
+//!
+//! A guest has a link to the host alone. The host puts entry `e` of all the
+//! others into one for each guest, once it has them all. So to a guest the
+//! host is one other player with everybody else's ports, and all of them
+//! meet what an entry asks or tells at the same request.
 //!
 //! ```text
 //! 0..4  held (u32): the sender holds every entry of the receiver's before this
 //! 4..8  first (u32): index of the first entry carried
 //! 8     load (u8): how much of the time that its game has the sender's
-//!       computer lately needed to run it, in percent, or 0 if it can't say
+//!       computer lately needed to run it, in percent, or 0 if it can't say.
+//!       A host gives the most of its own and the other guests'
 //! 9..11 margin (i16): how many ms the receiver's entries lately arrived
 //!       before the sender needed them, negative if it waited, or the least
-//!       value if it can't say
+//!       value if it can't say. A host gives the least of its own and the
+//!       other guests', if all can say
+//! 11    others (u8): which ports are of guests whose link to the host is
+//!       cut (bit 0 is port 1), and in the higher four bits of guests who
+//!       are gone. A guest sends 0
+//! 12..16 begun (u32): the most entries that the sender knows a player to have
+//!       taken, itself included
 //! then, per entry:
 //!       asks (u8): 1 if the sender asks for a pause here, plus 2 if it asks
-//!             for a restart
+//!             for a restart, plus 4 if the host knows here that another
+//!             guest's machine did something else than its own
 //!       check (u32): what the sender's machine did before this request
 //!       for each of the sender's ports in order:
 //!             buttons (u16), stick x (i8), stick y (i8)
@@ -26,24 +39,31 @@
 //!
 //! # Pauses
 //!
-//! A pause travels in an entry, so both sides meet it at the same request
-//! without another message: after the request that entry applies at, neither
+//! A pause travels in an entry, so all sides meet it at the same request
+//! without another message: after the request that entry applies at, nobody
 //! takes the next one. A player resumes by submitting its next entry, and
-//! that entry tells the other to go on. Entries up to the paused request
+//! which tells the others to go on. The host can pass that entry on only with
+//! those of all the others, who may still stand still. So a datagram also
+//! says how far the first player has got. Entries up to the paused request
 //! were taken before their player could know of the pause, so a pause asked
 //! for in one of them is the same pause, and is not made again.
 //!
 //! # Restarts
 //!
 //! A restart travels and counts in the same way. After the request that its
-//! entry applies at, both sides start their machine again and go on with the
+//! entry applies at, all sides start their machine again and go on with the
 //! next request. The entries on the way then are for the new start.
 //!
 //! # Checks
 //!
-//! Each entry says in short what its player's machine did up to then. Both
-//! sides apply the same two entries at the same request, so both notice
-//! there that their machines differ.
+//! Each entry says in short what its player's machine did up to then. All
+//! sides apply the same entries at the same request, so all notice there
+//! that their machines differ.
+//!
+//! # A guest that is gone
+//!
+//! From the first entry that the host does not have of it, the host puts its
+//! controllers at rest into the others' entries, and does so itself.
 //!
 //! Integers are little-endian. Every datagram carries all entries the
 //! receiver is not known to hold, so a later one makes up for a lost one,
@@ -64,8 +84,9 @@ pub const MAX_DELAY: u32 = 15;
 /// taken request `e - 1`, so it held the other's entry `e - 1 - delay`. The
 /// other had then taken request `e - 2 - delay`, so the first entry it still
 /// needed was at least `e - 1 - 2 * delay`: up to `e`, `2 * delay + 2` of them.
+/// What a host puts together for a guest is never ahead of its own entries.
 const WINDOW: u32 = 2 * MAX_DELAY + 2;
-const HEADER: usize = 11;
+const HEADER: usize = 16;
 /// The margin of a player that can't say.
 const NO_MARGIN: i16 = i16::MIN;
 const PAD: usize = 4;
@@ -73,6 +94,7 @@ const PAD: usize = 4;
 const HEAD: usize = 1 + 4;
 
 type Pads = [ControllerState; 4];
+type Ports = [bool; 4];
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -80,12 +102,52 @@ struct Entry {
     pause: bool,
     restart: bool,
     check: u32,
+    /// From a host: another guest's check is not the host's.
+    differs: bool,
+}
+
+/// The player at the other end of a link. For a guest that is the host, with
+/// everybody else behind it.
+pub struct Peer {
+    /// The ports whose controllers come from there.
+    ports: Ports,
+    /// Entries put together for it.
+    given: u32,
+    /// Those it is not known to hold, up to the last.
+    unacked: VecDeque<Entry>,
+    /// Its entries from the first not yet applied.
+    remote: VecDeque<Entry>,
+    /// When each of `remote` arrived.
+    arrivals: VecDeque<Instant>,
+    /// Entries arrived since the last datagram told what is held.
+    ack_owed: bool,
+    /// Entries were put together since the last datagram.
+    fresh: bool,
+    /// How busy its computer said it is, and how early it gets entries. See
+    /// the datagram.
+    load: u8,
+    margin: Option<i16>,
+    /// What a host said of the other guests' ports.
+    others_away: Ports,
+    others_gone: Ports,
+    /// The most entries that it knows a player to have taken.
+    begun: u32,
+    /// The link is cut, and can come back until this player goes on without it.
+    pub away: bool,
+    /// Why it is gone.
+    pub gone: Option<Reason>,
+}
+
+impl Peer {
+    /// Its entry for a request can still come.
+    fn owes(&self) -> bool {
+        self.remote.is_empty() && self.gone.is_none()
+    }
 }
 
 pub struct Ledger {
-    connected: [bool; 4],
-    /// The other player's ports; the other connected ones are this player's.
-    theirs: [bool; 4],
+    connected: Ports,
+    pub peers: Vec<Peer>,
     pub delay: u32,
     /// Entries this player took.
     submitted: u32,
@@ -93,14 +155,7 @@ pub struct Ledger {
     taken: u32,
     /// This player's entries not yet applied, up to the last submitted.
     local: VecDeque<Entry>,
-    /// This player's entries the other is not known to hold, up to the last
-    /// submitted.
-    unacked: VecDeque<Entry>,
-    /// The other player's entries from the first not yet applied.
-    remote: VecDeque<Entry>,
-    /// When each of `remote` arrived.
-    arrivals: VecDeque<Instant>,
-    /// When the other player's entry of the last taken request arrived.
+    /// When the last of the others' entries of the last taken request arrived.
     pub arrival: Option<Instant>,
     /// The next entry asks for a pause.
     pub pause: bool,
@@ -112,57 +167,61 @@ pub struct Ledger {
     restarted: Option<(u32, Asked)>,
     /// How many requests they paused after.
     pub pauses: u32,
-    /// Entries arrived since the last datagram told what is held.
-    pub ack_owed: bool,
-    /// How busy each player's computer said it is. See the datagram.
+    /// How busy this player's computer is, and how early it gets the others'
+    /// entries. See the datagram.
     pub load: u8,
-    pub their_load: u8,
-    /// How early each player gets the other's entries. See the datagram.
     pub margin: Option<i16>,
-    pub their_margin: Option<i16>,
-    /// The link is cut, and can come back until this player goes on alone.
-    pub away: bool,
-    /// Why the other player is gone.
-    pub gone: Option<Reason>,
-    /// The first request that ran without the other player's controllers.
+    /// The first request that ran without the controllers of a player at the
+    /// other end of a link.
     pub rests_from: Option<u32>,
-    /// The first request before which the two machines differed.
+    /// The first request before which two machines differed.
     pub parted: Option<u32>,
 }
 
 impl Ledger {
-    pub fn new(connected: [bool; 4], theirs: [bool; 4], delay: u32) -> Self {
+    /// The record of a player with a link to each of `peers`, given by the
+    /// ports that come from there. The other connected ports are its own.
+    /// Only a host has more than one.
+    pub fn new(connected: Ports, peers: &[Ports], delay: u32) -> Self {
         assert!(delay <= MAX_DELAY, "a delay a datagram can cover");
+        let peer = |&ports: &Ports| Peer {
+            ports,
+            given: 0,
+            unacked: VecDeque::new(),
+            remote: VecDeque::new(),
+            arrivals: VecDeque::new(),
+            ack_owed: false,
+            fresh: false,
+            load: 0,
+            margin: None,
+            others_away: [false; 4],
+            others_gone: [false; 4],
+            begun: 0,
+            away: false,
+            gone: None,
+        };
         Self {
             connected,
-            theirs,
+            peers: peers.iter().map(peer).collect(),
             delay,
             submitted: 0,
             taken: 0,
             local: VecDeque::new(),
-            unacked: VecDeque::new(),
-            remote: VecDeque::new(),
-            arrivals: VecDeque::new(),
             arrival: None,
             pause: false,
             paused: None,
             restart: false,
             restarted: None,
             pauses: 0,
-            ack_owed: false,
             load: 0,
-            their_load: 0,
             margin: None,
-            their_margin: None,
-            away: false,
-            gone: None,
             rests_from: None,
             parted: None,
         }
     }
 
     fn ours(&self, port: usize) -> bool {
-        self.connected[port] && !self.theirs[port]
+        self.connected[port] && !self.peers.iter().any(|peer| peer.ports[port])
     }
 
     /// The first entry not yet applied.
@@ -170,9 +229,9 @@ impl Ledger {
         self.taken.saturating_sub(self.delay)
     }
 
-    /// Every entry of the other player's before this has arrived.
-    fn held(&self) -> u32 {
-        self.needed() + self.remote.len() as u32
+    /// Every entry of this peer's before this has arrived.
+    fn held(&self, peer: usize) -> u32 {
+        self.needed() + self.peers[peer].remote.len() as u32
     }
 
     /// Record this player's controllers for the next request, and what its
@@ -182,25 +241,87 @@ impl Ledger {
             self.submitted, self.taken,
             "one entry per request, before its controllers are taken"
         );
+        let stood = self.paused().is_some();
         self.submitted += 1;
-        let entry = Entry {
+        self.local.push_back(Entry {
             pads,
             pause: std::mem::take(&mut self.pause),
             restart: std::mem::take(&mut self.restart),
             check,
-        };
-        self.local.push_back(entry);
-        if self.gone.is_none() {
-            self.unacked.push_back(entry);
+            differs: false,
+        });
+        self.give();
+        self.resumed(stood);
+    }
+
+    /// Let the others know at once if a pause is over that this player `stood`
+    /// in.
+    fn resumed(&mut self, stood: bool) {
+        if stood && self.paused().is_none() {
+            for peer in self.peers.iter_mut().filter(|peer| peer.gone.is_none()) {
+                peer.fresh = true;
+            }
         }
     }
 
-    /// Who asked for the pause the players stand in, until either submits
-    /// its next entry.
+    /// The most entries that a player is known to have taken.
+    fn begun(&self) -> u32 {
+        let known = |peer: usize| self.held(peer).max(self.peers[peer].begun);
+        let others = (0..self.peers.len()).map(known).max();
+        others.unwrap_or(0).max(self.submitted)
+    }
+
+    /// Put together every entry for the others that is complete by now. All
+    /// of them are before this player applies them itself.
+    fn give(&mut self) {
+        let needed = self.needed();
+        for to in 0..self.peers.len() {
+            while self.peers[to].gone.is_none() && self.peers[to].given < self.submitted {
+                let at = (self.peers[to].given - needed) as usize;
+                let mut entry = self.local[at];
+                let mut others = self
+                    .peers
+                    .iter()
+                    .enumerate()
+                    .filter(|&(from, _)| from != to);
+                let complete = others.all(|(_, from)| match from.remote.get(at) {
+                    Some(theirs) => {
+                        for (pad, port) in entry.pads.iter_mut().zip(0..) {
+                            if from.ports[port] {
+                                *pad = theirs.pads[port];
+                            }
+                        }
+                        entry.pause |= theirs.pause;
+                        entry.restart |= theirs.restart;
+                        entry.differs |= theirs.check != entry.check;
+                        true
+                    }
+                    None => {
+                        for (pad, port) in entry.pads.iter_mut().zip(0..) {
+                            if from.ports[port] {
+                                *pad = ControllerState::default();
+                            }
+                        }
+                        from.gone.is_some()
+                    }
+                });
+                if !complete {
+                    break;
+                }
+                let to = &mut self.peers[to];
+                to.unacked.push_back(entry);
+                to.given += 1;
+                to.fresh = true;
+            }
+        }
+    }
+
+    /// Who asked for the pause the players stand in, until one submits its
+    /// next entry.
     pub fn paused(&self) -> Option<Asked> {
         let (request, asked) = self.paused?;
         let next = request + 1;
-        (self.taken == next && self.submitted == next && self.held() <= next).then_some(asked)
+        (self.taken == next && self.begun() <= next).then_some(asked)
     }
 
     /// Who asked for the machines to start again after the last request that
@@ -210,8 +331,8 @@ impl Ledger {
         (self.taken == request + 1).then_some(asked)
     }
 
-    /// The controllers of the next request, or `None` until the other
-    /// player's entry arrives. Without that player its ports rest once its
+    /// The controllers of the next request, or `None` until the entry of
+    /// every other player arrives. The ports of one who is gone rest once its
     /// entries run out.
     pub fn take(&mut self) -> Option<[Option<ControllerState>; 4]> {
         assert_eq!(
@@ -221,38 +342,47 @@ impl Ledger {
         );
         let mut ports = self.connected.map(|on| on.then(ControllerState::default));
         if self.taken >= self.delay {
-            let remote = self.remote.pop_front();
-            self.arrival = self.arrivals.pop_front();
-            if remote.is_none() {
-                self.gone?;
-                self.rests_from.get_or_insert(self.taken);
+            if self.peers.iter().any(Peer::owes) {
+                return None;
             }
             let local = self.local.pop_front().expect("submitted before");
             for (port, state) in ports.iter_mut().enumerate() {
                 if self.ours(port) {
                     *state = Some(local.pads[port]);
-                } else if let Some(remote) = remote.filter(|_| self.theirs[port]) {
-                    *state = Some(remote.pads[port]);
                 }
             }
             let entry = self.taken - self.delay;
-            if remote.is_some_and(|remote| remote.check != local.check) {
-                self.parted.get_or_insert(entry);
+            let (mut pause, mut restart) = (false, false);
+            self.arrival = None;
+            for peer in &mut self.peers {
+                self.arrival = self.arrival.max(peer.arrivals.pop_front());
+                let Some(remote) = peer.remote.pop_front() else {
+                    self.rests_from.get_or_insert(self.taken);
+                    continue;
+                };
+                for (port, state) in ports.iter_mut().enumerate() {
+                    if peer.ports[port] {
+                        *state = Some(remote.pads[port]);
+                    }
+                }
+                if remote.check != local.check || remote.differs {
+                    self.parted.get_or_insert(entry);
+                }
+                pause |= remote.pause;
+                restart |= remote.restart;
             }
             // An entry up to the last time one came asked for that one.
-            let comes = |asks: fn(&Entry) -> bool, last: Option<(u32, Asked)>| {
-                let asked = if asks(&local) {
-                    Asked::Here
-                } else if remote.as_ref().is_some_and(asks) {
-                    Asked::There
-                } else {
-                    return None;
+            let comes = |here: bool, there: bool, last: Option<(u32, Asked)>| {
+                let asked = match (here, there) {
+                    (true, _) => Asked::Here,
+                    (false, true) => Asked::There,
+                    (false, false) => return None,
                 };
                 last.is_none_or(|(request, _)| entry > request)
                     .then_some((self.taken, asked))
             };
-            let pause = comes(|entry| entry.pause, self.paused);
-            let restart = comes(|entry| entry.restart, self.restarted);
+            let pause = comes(local.pause, pause, self.paused);
+            let restart = comes(local.restart, restart, self.restarted);
             // Each is also the one that was still to be asked for.
             if pause.is_some() {
                 self.paused = pause;
@@ -268,67 +398,176 @@ impl Ledger {
         Some(ports)
     }
 
-    /// After how many requests, counted from the start, both machines were
+    /// After how many requests, counted from the start, all machines were
     /// still the same as far as this one knows. Each has said so. Once the
-    /// other player is gone, this machine is the only one that goes on.
+    /// other players are gone, this machine is the only one that goes on.
     pub fn agreed(&self) -> u32 {
         // An entry that matches speaks for the requests before its own.
         if let Some(entry) = self.parted {
             return entry.saturating_sub(1);
         }
-        let mut both = self.local.iter().zip(&self.remote);
-        match both.position(|(local, remote)| local.check != remote.check) {
-            Some(same) => (self.needed() + same as u32).saturating_sub(1),
-            // It was ahead, and its next entry still has to be compared.
-            None if self.gone.is_some() && self.remote.len() <= self.local.len() => self.taken,
-            None => {
-                let same = self.local.len().min(self.remote.len()) as u32;
-                (self.needed() + same).saturating_sub(1)
-            }
-        }
-    }
-
-    /// Whether the other player may lack an entry or an answer.
-    pub fn outstanding(&self) -> bool {
-        self.ack_owed || !self.unacked.is_empty()
-    }
-
-    pub fn flushed(&self) -> bool {
-        self.unacked.is_empty()
-    }
-
-    /// What the other player needs to know now.
-    pub fn datagram(&mut self) -> Vec<u8> {
-        self.ack_owed = false;
-        let mut datagram = Vec::with_capacity(HEADER + self.unacked.len() * (HEAD + PAD * 4));
-        datagram.extend(self.held().to_le_bytes());
-        datagram.extend((self.submitted - self.unacked.len() as u32).to_le_bytes());
-        datagram.push(self.load);
-        datagram.extend(self.margin.unwrap_or(NO_MARGIN).to_le_bytes());
-        for entry in &self.unacked {
-            datagram.push(u8::from(entry.pause) | u8::from(entry.restart) << 1);
-            datagram.extend(entry.check.to_le_bytes());
-            for (port, pad) in entry.pads.iter().enumerate() {
-                if self.ours(port) {
-                    datagram.extend(pad.buttons.to_le_bytes());
-                    datagram.extend([pad.x as u8, pad.y as u8]);
+        let with = |peer: &Peer| {
+            let mut both = self.local.iter().zip(&peer.remote);
+            match both.position(|(local, remote)| local.check != remote.check || remote.differs) {
+                Some(same) => (self.needed() + same as u32).saturating_sub(1),
+                // It was ahead, and its next entry still has to be compared.
+                None if peer.gone.is_some() && peer.remote.len() <= self.local.len() => self.taken,
+                None => {
+                    let same = self.local.len().min(peer.remote.len()) as u32;
+                    (self.needed() + same).saturating_sub(1)
                 }
+            }
+        };
+        self.peers.iter().map(with).min().unwrap_or(self.taken)
+    }
+
+    /// Whether this peer may lack an entry or an answer.
+    pub fn outstanding(&self, peer: usize) -> bool {
+        // It can still stand in the last pause, and not know that it is over.
+        let stands = self.paused.is_some_and(|(request, _)| {
+            self.held(peer) <= request + 1 && self.begun() > request + 1
+        });
+        let peer = &self.peers[peer];
+        peer.gone.is_none() && (stands || peer.ack_owed || !peer.unacked.is_empty())
+    }
+
+    /// Whether this peer has not been sent an entry yet, or that a pause is
+    /// over.
+    pub fn fresh(&self, peer: usize) -> bool {
+        self.peers[peer].fresh
+    }
+
+    /// Whether every player whose entry the next request still lacks has all
+    /// that this one can give it. The way to it is then not what is late.
+    pub fn flushed(&self) -> bool {
+        let late = |peer: &&Peer| peer.owes() || self.peers.len() == 1;
+        self.peers
+            .iter()
+            .filter(late)
+            .all(|peer| peer.unacked.is_empty())
+    }
+
+    /// Whether nobody waits for something that this player still can give it.
+    pub fn settled(&self) -> bool {
+        // Without the entries of one whose link is cut, the others' stay
+        // incomplete.
+        let cut = self.away();
+        self.peers.iter().all(|peer| {
+            peer.away
+                || peer.gone.is_some()
+                || peer.unacked.is_empty() && (cut || peer.given == self.submitted)
+        })
+    }
+
+    /// Whether this player's link to another one is cut.
+    pub fn away(&self) -> bool {
+        self.peers.iter().any(|peer| peer.away)
+    }
+
+    /// Why the other players are gone, once nobody is left.
+    pub fn gone(&self) -> Option<Reason> {
+        let mut reasons = self.peers.iter().map(|peer| peer.gone);
+        let last = reasons.clone().next_back()?;
+        reasons.all(|reason| reason.is_some()).then_some(last?)
+    }
+
+    /// The ports of every player for whom `own` holds at this end of its link,
+    /// and what the host says of the `others`.
+    fn ports_where(&self, own: fn(&Peer) -> bool, others: fn(&Peer) -> &Ports) -> Ports {
+        std::array::from_fn(|port| {
+            self.peers
+                .iter()
+                .any(|peer| own(peer) && peer.ports[port] || others(peer)[port])
+        })
+    }
+
+    /// The ports of the players whose link is cut.
+    pub fn away_ports(&self) -> Ports {
+        self.ports_where(|peer| peer.away, |peer| &peer.others_away)
+    }
+
+    /// The ports of the players who are gone.
+    pub fn gone_ports(&self) -> Ports {
+        self.ports_where(|peer| peer.gone.is_some(), |peer| &peer.others_gone)
+    }
+
+    /// The players at the other ends who are not gone, without `but`.
+    fn present(&self, but: Option<usize>) -> impl Iterator<Item = &Peer> {
+        self.peers
+            .iter()
+            .enumerate()
+            .filter(move |&(at, peer)| Some(at) != but && peer.gone.is_none())
+            .map(|(_, peer)| peer)
+    }
+
+    /// How busy the busiest of the other computers is, or 0 if none can say.
+    pub fn their_load(&self) -> u8 {
+        self.present(None).map(|peer| peer.load).max().unwrap_or(0)
+    }
+
+    /// How early the others get the entries they wait for longest: the least of
+    /// them, if all can say.
+    pub fn their_margin(&self) -> Option<i16> {
+        self.present(None).map(|peer| peer.margin).min().flatten()
+    }
+
+    /// What this peer needs to know now.
+    pub fn datagram(&mut self, to: usize) -> Vec<u8> {
+        let load = self.present(Some(to)).map(|peer| peer.load);
+        let load = load.fold(self.load, u8::max);
+        // `None` is the least.
+        let margin = self.present(Some(to)).map(|peer| peer.margin);
+        let margin = margin.fold(self.margin, Option::min);
+        let mask = |ports: Ports| (0..4).map(|port| u8::from(ports[port]) << port).sum::<u8>();
+        let others = if self.peers.len() > 1 {
+            mask(self.away_ports()) | mask(self.gone_ports()) << 4
+        } else {
+            0
+        };
+        let (held, begun) = (self.held(to), self.begun());
+        let sent: [bool; 4] =
+            std::array::from_fn(|port| self.connected[port] && !self.peers[to].ports[port]);
+        let peer = &mut self.peers[to];
+        peer.ack_owed = false;
+        peer.fresh = false;
+        let mut datagram = Vec::with_capacity(HEADER + peer.unacked.len() * (HEAD + PAD * 4));
+        datagram.extend(held.to_le_bytes());
+        datagram.extend((peer.given - peer.unacked.len() as u32).to_le_bytes());
+        datagram.push(load);
+        datagram.extend(margin.unwrap_or(NO_MARGIN).to_le_bytes());
+        datagram.push(others);
+        datagram.extend(begun.to_le_bytes());
+        for entry in &peer.unacked {
+            datagram.push(
+                u8::from(entry.pause) | u8::from(entry.restart) << 1 | u8::from(entry.differs) << 2,
+            );
+            datagram.extend(entry.check.to_le_bytes());
+            for (pad, _) in entry.pads.iter().zip(sent).filter(|&(_, sent)| sent) {
+                datagram.extend(pad.buttons.to_le_bytes());
+                datagram.extend([pad.x as u8, pad.y as u8]);
             }
         }
         datagram
     }
 
-    /// Read what the other player sent, which arrived at `now`. An error is
+    /// Read what this peer sent, which arrived at `now`. An error is
     /// something no player running this protocol sends, and changes nothing.
-    pub fn receive(&mut self, datagram: &[u8], now: Instant) -> Result<(), &'static str> {
+    pub fn receive(
+        &mut self,
+        from: usize,
+        datagram: &[u8],
+        now: Instant,
+    ) -> Result<(), &'static str> {
         let word = |at: usize| {
             let bytes = datagram.get(at..at + 4).ok_or("a short datagram")?;
             Ok::<_, &'static str>(u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
         };
         let (acknowledged, first) = (word(0)?, word(4)?);
-        let entry = HEAD + PAD * self.theirs.iter().filter(|&&theirs| theirs).count();
-        let &[load, low, high] = datagram
-            .get(8..HEADER)
+        let theirs = self.peers[from].ports;
+        let entry = HEAD + PAD * theirs.iter().filter(|&&theirs| theirs).count();
+        let begun = word(12)?;
+        let &[load, low, high, others] = datagram
+            .get(8..12)
             .and_then(|bytes| bytes.as_array())
             .ok_or("a short datagram")?;
         let entries = &datagram[HEADER..];
@@ -339,33 +578,59 @@ impl Ledger {
         if count > WINDOW as usize {
             return Err("more entries than a room can owe");
         }
-        if acknowledged > self.submitted {
+        if acknowledged > self.peers[from].given {
             return Err("an answer to entries that were never sent");
         }
-        let held = self.held();
+        let held = self.held(from);
         if first > held {
             return Err("a gap between entries");
         }
-        if entries.iter().step_by(entry).any(|&asks| asks > 3) {
+        // Only a host has news of others.
+        let relays = self.peers.len() > 1;
+        let known = if relays { 3 } else { 7 };
+        if entries.iter().step_by(entry).any(|&asks| asks > known) {
             return Err("an entry that asks for something unknown");
+        }
+        let of = |bits: u8| std::array::from_fn(|port| bits >> port & 1 == 1);
+        let (away, gone): (Ports, Ports) = (of(others), of(others >> 4));
+        if (0..4).any(|port| (away[port] || gone[port]) && (relays || !theirs[port])) {
+            return Err("news of a port that is not the sender's");
         }
         // `first` is at most `held` and `count` at most `WINDOW`.
         let end = first.saturating_add(count as u32);
-        if end > self.needed() + WINDOW {
+        if end.max(begun) > self.needed() + WINDOW {
             return Err("entries further ahead than a room can run");
         }
-        // An older datagram that arrives late acknowledges less.
-        while self.submitted - (self.unacked.len() as u32) < acknowledged {
-            self.unacked.pop_front();
+        // Whoever submits an entry had taken the request before it, so it held
+        // this player's entry `delay` before that one. This also bounds what a
+        // host tells the others, and what it keeps for this peer.
+        if end > acknowledged + self.delay + 1 {
+            return Err("entries that were taken without this player's");
         }
-        self.their_load = load;
-        self.their_margin = Some(i16::from_le_bytes([low, high])).filter(|&it| it != NO_MARGIN);
-        self.ack_owed |= count > 0;
+        // A guest knows of the others only what this host told it.
+        if relays && begun > end.max(self.begun()) {
+            return Err("news of an entry that nobody took");
+        }
+        let stood = self.paused().is_some();
+        let peer = &mut self.peers[from];
+        peer.begun = peer.begun.max(begun);
+        // An older datagram that arrives late acknowledges less.
+        while peer.given - (peer.unacked.len() as u32) < acknowledged {
+            peer.unacked.pop_front();
+        }
+        peer.load = load;
+        peer.margin = Some(i16::from_le_bytes([low, high])).filter(|&it| it != NO_MARGIN);
+        peer.others_away = away;
+        // Nobody who is gone comes back, but an older datagram can.
+        for (known, gone) in peer.others_gone.iter_mut().zip(gone) {
+            *known |= gone;
+        }
+        peer.ack_owed |= count > 0;
         for index in held.max(first)..end {
             let at = (index - first) as usize * entry;
             let mut words = entries[at + 1..at + entry].as_chunks::<4>().0.iter();
             let check = words.next().expect("the head of an entry");
-            let pads = std::array::from_fn(|port| match self.theirs[port] {
+            let pads = std::array::from_fn(|port| match theirs[port] {
                 true => {
                     let pad = words.next().expect("one state per port");
                     ControllerState {
@@ -376,23 +641,31 @@ impl Ledger {
                 }
                 false => ControllerState::default(),
             });
-            self.remote.push_back(Entry {
+            peer.remote.push_back(Entry {
                 pads,
                 pause: entries[at] & 1 != 0,
                 restart: entries[at] & 2 != 0,
                 check: u32::from_le_bytes(*check),
+                differs: entries[at] & 4 != 0,
             });
-            self.arrivals.push_back(now);
+            peer.arrivals.push_back(now);
         }
+        self.give();
+        self.resumed(stood);
         Ok(())
     }
 
-    /// The other player is gone. The entries that arrived still apply.
-    pub fn part(&mut self, reason: Reason) {
-        self.away = false;
-        self.gone.get_or_insert(reason);
-        self.unacked.clear();
-        self.ack_owed = false;
+    /// This peer is gone. The entries that arrived still apply.
+    pub fn part(&mut self, peer: usize, reason: Reason) {
+        let gone = &mut self.peers[peer];
+        gone.away = false;
+        // Nobody is left to say that they are back.
+        gone.others_away = [false; 4];
+        gone.gone.get_or_insert(reason);
+        gone.unacked.clear();
+        gone.ack_owed = false;
+        gone.fresh = false;
+        self.give();
     }
 }
 
@@ -403,6 +676,10 @@ mod tests {
     const ALL: [bool; 4] = [true; 4];
     const SECOND_AND_FOURTH: [bool; 4] = [false, true, false, true];
     const FIRST_AND_THIRD: [bool; 4] = [true, false, true, false];
+
+    /// The controllers of a request, whether a pause or a restart follows it,
+    /// and from where on two machines are known to differ.
+    type Seen = ([Option<ControllerState>; 4], bool, bool, Option<u32>);
 
     /// A state that names its player, port and entry.
     fn pads(player: u16, entry: u32) -> Pads {
@@ -415,8 +692,8 @@ mod tests {
 
     fn pair(delay: u32) -> [Ledger; 2] {
         [
-            Ledger::new(ALL, SECOND_AND_FOURTH, delay),
-            Ledger::new(ALL, FIRST_AND_THIRD, delay),
+            Ledger::new(ALL, &[SECOND_AND_FOURTH], delay),
+            Ledger::new(ALL, &[FIRST_AND_THIRD], delay),
         ]
     }
 
@@ -466,7 +743,7 @@ mod tests {
                                 assert_eq!(ports, expected(ran[me], delay));
                                 ran[me] += 1;
                             }
-                            let datagram = players[me].datagram();
+                            let datagram = players[me].datagram(0);
                             // Two of five are lost.
                             if (choice >> 16) % 5 > 1 {
                                 way[1 - me].push(datagram);
@@ -481,7 +758,7 @@ mod tests {
                             } else {
                                 way[me].swap_remove(at)
                             };
-                            players[me].receive(&datagram, Instant::now()).unwrap();
+                            players[me].receive(0, &datagram, Instant::now()).unwrap();
                         }
                     }
                     assert!(step & 0xffff_ffff < 1_000_000, "stuck at {ran:?}");
@@ -533,7 +810,7 @@ mod tests {
                                     stops[me].push(request);
                                 }
                             }
-                            let datagram = player.datagram();
+                            let datagram = player.datagram(0);
                             if (choice >> 16) % 5 > 1 {
                                 way[1 - me].push(datagram);
                             }
@@ -542,7 +819,7 @@ mod tests {
                         _ => {
                             let at = (choice >> 8) as usize % way[me].len();
                             let datagram = way[me].swap_remove(at);
-                            player.receive(&datagram, Instant::now()).unwrap();
+                            player.receive(0, &datagram, Instant::now()).unwrap();
                         }
                     }
                     assert!(step & 0x7fff_ffff < 1_000_000, "stuck");
@@ -588,8 +865,10 @@ mod tests {
                     assert_eq!(player.agreed(), known);
                 }
                 for me in 0..2 {
-                    let datagram = players[me].datagram();
-                    players[1 - me].receive(&datagram, Instant::now()).unwrap();
+                    let datagram = players[me].datagram(0);
+                    players[1 - me]
+                        .receive(0, &datagram, Instant::now())
+                        .unwrap();
                 }
                 for player in &mut players {
                     assert_eq!(player.take(), Some(expected(request, delay)));
@@ -614,8 +893,12 @@ mod tests {
                 for request in 0..20 {
                     stays.submit(pads(0, request), request);
                     leaves.submit(pads(1, request), request);
-                    leaves.receive(&stays.datagram(), Instant::now()).unwrap();
-                    stays.receive(&leaves.datagram(), Instant::now()).unwrap();
+                    leaves
+                        .receive(0, &stays.datagram(0), Instant::now())
+                        .unwrap();
+                    stays
+                        .receive(0, &leaves.datagram(0), Instant::now())
+                        .unwrap();
                     stays.take().unwrap();
                     leaves.take().unwrap();
                 }
@@ -632,8 +915,10 @@ mod tests {
                         break;
                     }
                 }
-                stays.receive(&leaves.datagram(), Instant::now()).unwrap();
-                stays.part(Reason::Left);
+                stays
+                    .receive(0, &leaves.datagram(0), Instant::now())
+                    .unwrap();
+                stays.part(0, Reason::Left);
                 let mut before = 0;
                 for request in 20..60 {
                     stays.submit(pads(0, request), request);
@@ -662,8 +947,10 @@ mod tests {
                 let mut players = pair(delay);
                 let exchange = |players: &mut [Ledger; 2]| {
                     for me in 0..2 {
-                        let datagram = players[me].datagram();
-                        players[1 - me].receive(&datagram, Instant::now()).unwrap();
+                        let datagram = players[me].datagram(0);
+                        players[1 - me]
+                            .receive(0, &datagram, Instant::now())
+                            .unwrap();
                     }
                 };
                 let submit = |players: &mut [Ledger; 2], me: usize| {
@@ -732,8 +1019,10 @@ mod tests {
                     player.submit(pads(me as u16, request), request);
                 }
                 for me in 0..2 {
-                    let datagram = players[me].datagram();
-                    players[1 - me].receive(&datagram, Instant::now()).unwrap();
+                    let datagram = players[me].datagram(0);
+                    players[1 - me]
+                        .receive(0, &datagram, Instant::now())
+                        .unwrap();
                 }
                 let now = comes.iter().find(|&&(at, _)| at == request);
                 for (me, player) in players.iter_mut().enumerate() {
@@ -753,8 +1042,10 @@ mod tests {
             for me in 0..2 {
                 players[me].restart |= (me, request) == (0, 1);
                 players[me].submit(pads(me as u16, request), request);
-                let datagram = players[me].datagram();
-                players[1 - me].receive(&datagram, Instant::now()).unwrap();
+                let datagram = players[me].datagram(0);
+                players[1 - me]
+                    .receive(0, &datagram, Instant::now())
+                    .unwrap();
             }
             // Not sent yet, and before this player can see the one that comes.
             players[1].restart |= request == 2;
@@ -781,15 +1072,15 @@ mod tests {
             }
         };
         run(&mut host, 0);
-        guest.receive(&host.datagram(), Instant::now()).unwrap();
+        guest.receive(0, &host.datagram(0), Instant::now()).unwrap();
         run(&mut guest, 1);
         // The host now holds the guest's entries, and gets as far as it can
         // while the guest hears nothing.
-        host.receive(&guest.datagram(), Instant::now()).unwrap();
+        host.receive(0, &guest.datagram(0), Instant::now()).unwrap();
         run(&mut host, 0);
-        let datagram = host.datagram();
+        let datagram = host.datagram(0);
         assert_eq!(guest.taken, 2 * MAX_DELAY + 1);
-        guest.receive(&datagram, Instant::now()).unwrap();
+        guest.receive(0, &datagram, Instant::now()).unwrap();
         run(&mut guest, 1);
         assert!(guest.taken > 2 * MAX_DELAY + 1);
     }
@@ -805,9 +1096,9 @@ mod tests {
                 assert_eq!(host.take(), Some(expected(entry, 2)));
             }
         }
-        host.receive(&guest.datagram(), Instant::now()).unwrap();
-        host.part(Reason::Left);
-        assert!(!host.outstanding());
+        host.receive(0, &guest.datagram(0), Instant::now()).unwrap();
+        host.part(0, Reason::Left);
+        assert!(!host.outstanding(0));
         // The guest's entries 0 to 2 apply at requests 2 to 4.
         for request in 2..8 {
             if request > 2 {
@@ -821,19 +1112,20 @@ mod tests {
             assert_eq!(host.take(), Some(ports), "{request}");
             assert_eq!(host.rests_from, (request > 4).then_some(5));
         }
-        assert!(!host.outstanding());
+        assert!(!host.outstanding(0));
     }
 
     #[test]
     fn an_empty_port_stays_empty() {
         let connected = [true, true, false, false];
-        let mut host = Ledger::new(connected, [false, true, false, false], 1);
+        let mut host = Ledger::new(connected, &[[false, true, false, false]], 1);
         host.submit(pads(0, 0), 0);
         let ports = host.take().unwrap();
         assert_eq!(ports.map(|port| port.is_some()), connected);
         // One port per entry travels each way.
-        assert_eq!(host.datagram().len(), HEADER + HEAD + PAD);
+        assert_eq!(host.datagram(0).len(), HEADER + HEAD + PAD);
         host.receive(
+            0,
             &[&[0; HEADER][..], &[0, 9, 0, 0, 0, 1, 0, 2, 3]].concat(),
             Instant::now(),
         )
@@ -860,7 +1152,7 @@ mod tests {
             guest.take().unwrap();
         }
         guest.load = 70;
-        let good = guest.datagram();
+        let good = guest.datagram(0);
         let with = |at: usize, value: u32| {
             let mut bytes = good.clone();
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -878,7 +1170,7 @@ mod tests {
             (good[..good.len() - 1].to_vec(), "within an entry"),
             // One port's state where the guest has two ports.
             (good[..HEADER + HEAD + PAD].to_vec(), "within an entry"),
-            (with(HEADER, 4), "something unknown"),
+            (with(HEADER, 8), "something unknown"),
             (with(HEADER + HEAD + 2 * PAD, 0xff), "something unknown"),
             (with(0, 2), "never sent"),
             (with(0, u32::MAX), "never sent"),
@@ -886,22 +1178,303 @@ mod tests {
             (with(4, u32::MAX), "a gap"),
             (entries(0, WINDOW as usize + 1), "more entries"),
         ] {
-            let error = host.receive(&bad, Instant::now()).unwrap_err();
+            let error = host.receive(0, &bad, Instant::now()).unwrap_err();
             assert!(error.contains(why), "{error}: expected {why}");
-            assert_eq!((host.held(), host.unacked.len()), (0, 1));
-            assert!(!host.ack_owed);
+            assert_eq!((host.held(0), host.peers[0].unacked.len()), (0, 1));
+            assert!(!host.peers[0].ack_owed);
         }
-        host.receive(&good, Instant::now()).unwrap();
-        assert_eq!(host.held(), 2);
+        host.receive(0, &good, Instant::now()).unwrap();
+        assert_eq!(host.held(0), 2);
         let error = host
-            .receive(&entries(2, WINDOW as usize), Instant::now())
+            .receive(0, &entries(2, WINDOW as usize), Instant::now())
             .unwrap_err();
         assert!(error.contains("further ahead"), "{error}");
-        assert_eq!(host.held(), 2);
+        assert_eq!(host.held(0), 2);
         // The same entries again only ask for the answer again.
-        host.ack_owed = false;
-        host.receive(&good, Instant::now()).unwrap();
-        assert!(host.ack_owed);
-        assert_eq!(host.held(), 2);
+        host.peers[0].ack_owed = false;
+        host.receive(0, &good, Instant::now()).unwrap();
+        assert!(host.peers[0].ack_owed);
+        assert_eq!(host.held(0), 2);
+    }
+
+    /// What a guest says of its entries and of others is bounded by what the
+    /// host gave it.
+    #[test]
+    fn a_host_refuses_what_a_guest_cannot_know() {
+        let mut host = star(2, 1).remove(0);
+        host.submit(pads(0, 0), 0);
+        let says = |held: u32, begun: u32, entries: usize| {
+            let mut bytes = vec![0; HEADER + entries * (HEAD + PAD)];
+            bytes[..4].copy_from_slice(&held.to_le_bytes());
+            bytes[12..16].copy_from_slice(&begun.to_le_bytes());
+            bytes
+        };
+        // With a delay of one, two entries need nothing from the host.
+        for (bad, why) in [
+            (says(0, 0, 3), "without this player's"),
+            (says(0, 3, 2), "nobody took"),
+            (says(0, 2, 0), "nobody took"),
+        ] {
+            let error = host.receive(0, &bad, Instant::now()).unwrap_err();
+            assert!(error.contains(why), "{error}: expected {why}");
+            assert_eq!((host.held(0), host.begun()), (0, 1));
+        }
+        host.receive(0, &says(0, 2, 2), Instant::now()).unwrap();
+        assert_eq!((host.held(0), host.begun()), (2, 2));
+    }
+
+    /// A guest whose host is gone hears no more of the others' links.
+    #[test]
+    fn nobody_is_away_once_the_host_is_gone() {
+        let [mut host, mut guest, _] = <[Ledger; 3]>::try_from(star(2, 1)).ok().unwrap();
+        host.peers[1].away = true;
+        let news = host.datagram(0);
+        guest.receive(0, &news, Instant::now()).unwrap();
+        assert_eq!(guest.away_ports(), [false, false, true, false]);
+        guest.part(0, Reason::Left);
+        assert_eq!(guest.away_ports(), [false; 4]);
+        assert_eq!(guest.gone_ports(), [true, false, true, false]);
+    }
+
+    /// A host with this many guests and one port each. The host comes first.
+    fn star(guests: usize, delay: u32) -> Vec<Ledger> {
+        let connected = std::array::from_fn(|port| port <= guests);
+        let only = |of: usize| std::array::from_fn(|port| port == of);
+        let but = |of: usize| std::array::from_fn(|port| connected[port] && port != of);
+        let peers: Vec<_> = (1..=guests).map(only).collect();
+        let guest = |of| Ledger::new(connected, &[but(of)], delay);
+        std::iter::once(Ledger::new(connected, &peers, delay))
+            .chain((1..=guests).map(guest))
+            .collect()
+    }
+
+    /// One guest is behind, and another lies about how far it or anybody is.
+    /// The host does not pass on what the honest one would refuse.
+    #[test]
+    fn a_guest_that_lies_does_not_part_another() {
+        for (delay, lies_with_entries) in [2, MAX_DELAY]
+            .into_iter()
+            .flat_map(|delay| [(delay, false), (delay, true)])
+        {
+            let mut players = star(2, delay);
+            let mut round = |behind: bool| {
+                for (me, player) in players.iter_mut().enumerate() {
+                    if me == 2 && behind {
+                        continue;
+                    }
+                    if player.submitted == player.taken {
+                        player.submit(pads(me as u16, player.submitted), player.submitted);
+                    }
+                }
+                for guest in 1..3 {
+                    let to_host = players[guest].datagram(0);
+                    players[0]
+                        .receive(guest - 1, &to_host, Instant::now())
+                        .unwrap();
+                }
+                for guest in 1..3 {
+                    let from_host = players[0].datagram(guest - 1);
+                    players[guest]
+                        .receive(0, &from_host, Instant::now())
+                        .unwrap();
+                }
+                for player in &mut players {
+                    if player.submitted > player.taken {
+                        player.take();
+                    }
+                }
+            };
+            for _ in 0..40 {
+                round(false);
+            }
+            for _ in 0..40 {
+                round(true);
+            }
+            let held = players[1].held(0);
+            let end = players[0].needed() + WINDOW;
+            let first = players[0].held(0);
+            let mut accepted = 0;
+            for to in (first..=end).rev() {
+                let mut lie = players[1].datagram(0);
+                lie.truncate(HEADER);
+                lie[..4].copy_from_slice(&held.to_le_bytes());
+                lie[4..8].copy_from_slice(&first.to_le_bytes());
+                if lies_with_entries {
+                    lie.resize(HEADER + (to - first) as usize * (HEAD + PAD), 0);
+                }
+                lie[12..16].copy_from_slice(&to.to_le_bytes());
+                accepted += u32::from(players[0].receive(0, &lie, Instant::now()).is_ok());
+                let news = players[0].datagram(1);
+                players[2].receive(0, &news, Instant::now()).unwrap();
+            }
+            assert!(accepted > 0, "the bound itself is allowed, delay {delay}");
+        }
+    }
+
+    /// Players run ahead as far as they can, over links that lose, repeat and
+    /// reorder. One guest can leave on the way. Whoever stays runs the same
+    /// controllers, pauses and restarts, and hears of the first difference
+    /// at the same request.
+    #[test]
+    fn everybody_who_stays_plays_the_same_game() {
+        const LAST: u32 = 150;
+        for (guests, delay, seed) in (1..=3)
+            .flat_map(|guests| [0, 1, 4, MAX_DELAY].map(|delay| (guests, delay)))
+            .flat_map(|(guests, delay)| (0..24).map(move |seed| (guests, delay, seed)))
+        {
+            let what = format!("{guests} guests, delay {delay}, seed {seed}");
+            let mut players = star(guests, delay);
+            let leaver = (seed % 3 == 1).then(|| 1 + seed as usize % guests);
+            // From this request on one machine did something else.
+            let odd = (seed % 4 == 3).then(|| (seed as usize % (guests + 1), 90));
+            let mut gone = false;
+            // How many requests the host had taken when that guest left.
+            let mut left_at = 0;
+            // What each player saw of each request.
+            let mut seen: Vec<Vec<Seen>> = vec![Vec::new(); guests + 1];
+            // Datagrams on the way, from and to whom.
+            let mut way: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+            let mut step = seed << 40 | (guests as u64) << 38 | u64::from(delay) << 32;
+            let begun = step;
+            let stays = |me: usize| Some(me) != leaver;
+            while (0..=guests).any(|me| stays(me) && players[me].taken < LAST) {
+                step += 1;
+                assert!(step - begun < 2_000_000, "stuck: {what}");
+                let choice = mix(step);
+                let me = (choice >> 8) as usize % (guests + 1);
+                if gone && !stays(me) {
+                    continue;
+                }
+                match choice % 4 {
+                    0 | 1 => {
+                        let player = &mut players[me];
+                        for _ in 0..(choice >> 16) % 12 {
+                            if player.paused().is_some() && !(choice >> 20).is_multiple_of(3) {
+                                break;
+                            }
+                            if player.submitted == player.taken {
+                                let entry = player.submitted;
+                                let asks = mix(u64::from(entry) << 8 | me as u64);
+                                player.pause |= asks.is_multiple_of(31);
+                                player.restart |= asks.is_multiple_of(43);
+                                let differs =
+                                    odd.is_some_and(|(at, from)| at == me && entry >= from);
+                                player.submit(
+                                    pads(me as u16, entry),
+                                    entry + u32::from(differs) * 1000,
+                                );
+                            }
+                            let Some(ports) = player.take() else {
+                                break;
+                            };
+                            let request = player.taken - 1;
+                            let stops = player.paused.is_some_and(|(at, _)| at == request);
+                            seen[me].push((
+                                ports,
+                                stops,
+                                player.restarted().is_some(),
+                                player.parted,
+                            ));
+                            if let Some((_, from)) = odd.filter(|&(at, _)| stays(at)) {
+                                assert!(player.agreed() < from, "{what}");
+                            }
+                        }
+                        for peer in 0..players[me].peers.len() {
+                            let to = if me == 0 { peer + 1 } else { 0 };
+                            // As the link does.
+                            if !players[me].fresh(peer) && !players[me].outstanding(peer) {
+                                continue;
+                            }
+                            let datagram = players[me].datagram(peer);
+                            if !(choice >> 24 >> peer).is_multiple_of(3) {
+                                way.push((me, to, datagram));
+                            }
+                        }
+                    }
+                    _ if way.is_empty() => {}
+                    _ => {
+                        let at = (choice >> 16) as usize % way.len();
+                        let (from, to, datagram) = if (choice >> 40).is_multiple_of(5) {
+                            way[at].clone()
+                        } else {
+                            way.swap_remove(at)
+                        };
+                        if gone && !(stays(from) && stays(to)) {
+                            continue;
+                        }
+                        let peer = if to == 0 { from - 1 } else { 0 };
+                        players[to]
+                            .receive(peer, &datagram, Instant::now())
+                            .unwrap();
+                    }
+                }
+                if let Some(leaver) = leaver
+                    && !gone
+                    && players[leaver].taken > 60
+                {
+                    gone = true;
+                    left_at = players[0].taken;
+                    players[0].part(leaver - 1, Reason::Left);
+                }
+            }
+            for me in (1..=guests).filter(|&me| stays(me)) {
+                for (request, (ours, host)) in seen[me].iter().zip(&seen[0]).enumerate() {
+                    assert_eq!(ours, host, "player {me}, request {request}: {what}");
+                }
+            }
+            // Nobody rests while everybody is there. After that the leaver
+            // does, from one request on.
+            let rests_from = leaver.map(|leaver| {
+                let own = |(request, seen): (u32, &Seen)| {
+                    let entry = request.checked_sub(delay)?;
+                    (seen.0[leaver] != Some(pads(leaver as u16, entry)[leaver])).then_some(request)
+                };
+                let from = (0u32..).zip(&seen[0]).find_map(own).expect("it left");
+                assert!(from >= left_at, "{what}");
+                from
+            });
+            let there = |player: usize, request: u32| {
+                Some(player) != leaver || rests_from.is_none_or(|from| request < from)
+            };
+            // An entry asks for a pause or restart, unless one came since it
+            // was taken.
+            let plan = |every: u64| {
+                let mut last = None;
+                (0..seen[0].len() as u32).map(move |request| {
+                    let entry = request.checked_sub(delay);
+                    let comes = entry.is_some_and(|entry| {
+                        last.is_none_or(|last| entry > last)
+                            && (0..=guests).any(|player| {
+                                let asks = mix(u64::from(entry) << 8 | player as u64);
+                                there(player, request) && asks.is_multiple_of(every)
+                            })
+                    });
+                    if comes {
+                        last = Some(request);
+                    }
+                    comes
+                })
+            };
+            let pauses = seen[0].iter().map(|seen| seen.1);
+            assert!(pauses.eq(plan(31)), "{what}");
+            let restarts = seen[0].iter().map(|seen| seen.2);
+            assert!(restarts.eq(plan(43)), "{what}");
+            for (request, (ports, ..)) in (0u32..).zip(&seen[0]) {
+                for (port, state) in ports.iter().enumerate() {
+                    let given = request
+                        .checked_sub(delay)
+                        .map(|entry| pads(port as u16, entry)[port]);
+                    let rests = Some(ControllerState::default());
+                    let is = (port <= guests).then(|| given.or(rests).unwrap());
+                    let is = if there(port, request) { is } else { rests };
+                    assert_eq!(*state, is, "port {port}, request {request}: {what}");
+                }
+            }
+            let parts = odd.filter(|&(at, _)| stays(at)).map(|(_, from)| from);
+            if parts.is_some() {
+                assert_eq!(players[0].parted, parts, "{what}");
+            }
+            assert!(seen[0].iter().filter(|seen| seen.1).count() > 2, "{what}");
+        }
     }
 }

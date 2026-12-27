@@ -221,7 +221,7 @@ fn meet(args: &RoomArgs, booted: &Booted) -> Result<(Room, Offer, [bool; 4]), St
             .map_err(|error| format!("{label}: {error}"))?;
         let guest = Guest::join(&invite, wait).map_err(|error| format!("{label}: {error}"))?;
         let offer = guest.offer().clone();
-        let ours = offer.guest_ports();
+        let ours = offer.ports();
         check_ports(args, &booted.script, ours)?;
         let room = guest
             .accept(&(booted.parts)(offer.connected(), offer.delay()))
@@ -237,7 +237,7 @@ fn meet(args: &RoomArgs, booted: &Booted) -> Result<(Room, Offer, [bool; 4]), St
     let ours = std::array::from_fn(|port| connected[port] && !theirs[port]);
     check_ports(args, &booted.script, ours)?;
     let contract = (booted.parts)(connected, args.delay.expect("--host requires --delay"));
-    let offer = Offer::new(contract, theirs).map_err(|error| error.to_string())?;
+    let offer = Offer::new(contract, &[theirs]).map_err(|error| error.to_string())?;
     let mut host = Host::open(
         &[address.ip()],
         address.port(),
@@ -254,7 +254,7 @@ fn meet(args: &RoomArgs, booted: &Booted) -> Result<(Room, Offer, [bool; 4]), St
     match host.wait(wait).map_err(|error| error.to_string())? {
         Arrival::Joined(room) => Ok((room, offer, ours)),
         Arrival::Refused(error) => Err(error.to_string()),
-        Arrival::Nobody | Arrival::Knock(_) | Arrival::Withdrawn => {
+        Arrival::Nobody | Arrival::Knock(_) | Arrival::Withdrawn | Arrival::Seated(_) => {
             Err(format!("nobody joined within {} seconds", args.wait))
         }
     }

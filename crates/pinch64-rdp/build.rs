@@ -109,6 +109,7 @@ fn main() {
             "native/upscaled-allocation.patch",
             "native/scratch-reuse.patch",
             "native/instance-reuse.patch",
+            "native/queued-mirror-upload.patch",
         ],
     );
 

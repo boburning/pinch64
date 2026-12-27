@@ -386,9 +386,16 @@ pub fn moves_by_itself() -> bool {
     std::env::var_os("PINCH64_HYBRID_SWITCH").is_some_and(|value| value == "auto")
 }
 
-/// Graphics tasks that any machine in this process has started.
+/// Let this thread run only when nothing else wants its CPU.
+pub fn stay_behind() {
+    // SAFETY: changes only the calling thread's own scheduling, and a refusal
+    // leaves it as it is.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as _, 19) };
+}
+
+/// Graphics tasks that the machines on this thread have started.
 pub fn graphics_tasks() -> u64 {
-    flat::GRAPHICS_TASKS.load(std::sync::atomic::Ordering::Relaxed)
+    flat::OWN_GRAPHICS_TASKS.get()
 }
 
 /// Whether the ordinary machine runs the guest in this field, for

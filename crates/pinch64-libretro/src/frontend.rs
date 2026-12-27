@@ -633,14 +633,14 @@ enum PakRequest {
 }
 
 impl PakRequest {
-    fn resolve(requests: [Self; PORTS], digest: [u8; 32]) -> [PakChoice; PORTS] {
-        let automatic = host::AutoPak::for_cartridge(digest);
+    fn resolve(requests: [Self; PORTS], game: host::AutoPakGame) -> [PakChoice; PORTS] {
+        let automatic = host::AutoPak::at_launch(game);
         std::array::from_fn(|port| match requests[port] {
             Self::Manual(choice) => choice,
             Self::LegacyMemory => PakChoice::Memory,
             Self::Auto => match automatic[port] {
                 host::AutoPak::Empty => PakChoice::Empty,
-                host::AutoPak::ControllerSave => PakChoice::Memory,
+                host::AutoPak::ControllerSave | host::AutoPak::PossibleSave => PakChoice::Memory,
                 host::AutoPak::OptionalRumble => PakChoice::Rumble,
             },
         })
@@ -662,12 +662,13 @@ impl PakRequest {
                 continue;
             }
             let reason = match choices[port] {
-                PakChoice::Rumble => "optional Rumble Pak verified for this revision",
+                PakChoice::Rumble => "the game can use a Rumble Pak",
                 PakChoice::Empty if auto_cards[port] => {
                     "unverified Controller Pak, leaving slot empty"
                 }
-                PakChoice::Empty => "no verified Pak recommendation, leaving slot empty",
-                PakChoice::Memory => "Controller Pak verified for saving on this revision",
+                PakChoice::Empty => "no recommendation, leaving slot empty",
+                // At load the frontend has not supplied the save file yet.
+                PakChoice::Memory => "Controller Pak recommended for saving",
                 PakChoice::Transfer | PakChoice::EmptyTransfer | PakChoice::Bio(_) => continue,
             };
             let message = std::ffi::CString::new(format!(
@@ -902,10 +903,12 @@ fn auto_card_warning(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Option<&'static CStr> {
+    // Plain RetroArch messages can clip below line one. At 320x240 the
+    // two spaces keep the next sentence off the right edge on Windows.
     if !host::AutoPak::can_mount_card(digest, card) {
-        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may erase saves or format the card.")
+        Some(c"Pak slot empty.  Back up your save.\nAuto skipped an unverified Controller Pak. The game may erase saves or format the card.")
     } else if host::AutoPak::has_save_note_collision(digest, card) {
-        Some(c"Auto left the controller 1 Pak slot empty. Saving could replace another FREEDOOM note. Back up your save before selecting memory.")
+        Some(c"Pak slot empty.  Back up your save.\nAuto skipped controller 1's card. Saving with memory selected could replace another FREEDOOM note.")
     } else {
         None
     }
@@ -945,13 +948,13 @@ fn check_auto_state_card(
     if !usable {
         return Err(StateRefusal {
             detail: "Auto blocked a state with an unverified Controller Pak ID, allocation or game note".into(),
-            notice: c"State not loaded. The game could erase saves or format this Controller Pak. Back up your save before choosing memory and resetting.",
+            notice: c"No load (Pak)\nThe game could erase saves or format this Controller Pak. Back up your save before choosing memory and resetting.",
         });
     }
     if host::AutoPak::has_save_note_collision(digest, card) {
         return Err(StateRefusal {
             detail: "Auto blocked a state whose Controller Pak contains a conflicting FREEDOOM note".into(),
-            notice: c"State not loaded. Saving could replace another FREEDOOM note. Back up your save before choosing memory and resetting.",
+            notice: c"No load (Pak)\nSaving could replace another FREEDOOM note. Back up your save before choosing memory and resetting.",
         });
     }
     Ok(())
@@ -993,6 +996,8 @@ pub(crate) struct Cartridge {
     // Keep the boot recommendation separate from effective slots. The
     // frontend can finish loading SRAM after a pre-run reset or snapshot.
     auto_cards: [bool; PORTS],
+    /// What Auto chooses from, at load and at every reset.
+    auto_pak_game: host::AutoPakGame,
     card_warning: Option<(usize, &'static CStr)>,
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
@@ -1078,7 +1083,7 @@ impl StateRefusal {
     fn other(detail: impl ToString) -> Self {
         Self {
             detail: detail.to_string(),
-            notice: c"Pinch64: a save state was not loaded.",
+            notice: c"No load (state)\nCheck the log for the reason.",
         }
     }
 }
@@ -1121,6 +1126,7 @@ impl Cartridge {
             protect_saves,
             started: false,
             auto_cards: [false; PORTS],
+            auto_pak_game: Default::default(),
             card_warning: None,
             busy_at_restore: (0, 0),
             pak,
@@ -1662,7 +1668,7 @@ impl Cartridge {
                 (PakChoice::Empty, None) => return Some(warning),
                 (PakChoice::Memory, _) => {
                     return Some(
-                        c"Controller Pak inserted manually. The game may erase saves on this card.",
+                        c"Saves at risk\nController Pak inserted manually. The game may erase saves on this card.",
                     );
                 }
                 _ => {}
@@ -2373,7 +2379,7 @@ pub unsafe extern "C" fn retro_reset() {
                 // Autosave may read frontend memory here. Any restored
                 // progress still awaiting publication must wait for retro_run.
                 // A new Pak choice applies here, as with the console off.
-                let choices = PakRequest::resolve(requests, cartridge.session.cartridge_sha256());
+                let choices = PakRequest::resolve(requests, cartridge.auto_pak_game);
                 cartridge.select_auto_cards(requests, choices);
                 cartridge.reset(choices);
                 cartridge.refresh_system_memory();
@@ -3814,7 +3820,13 @@ fn load(
             (None, Some((_, _, media))) => media.names().image().sha256(),
             (None, None) => unreachable!("a disk-only load has a disk"),
         };
-        let mut choice = PakRequest::resolve(requests, identity);
+        let mut auto_pak_game = image
+            .as_ref()
+            .map_or_else(Default::default, host::AutoPakGame::from);
+        auto_pak_game.sha256 = identity;
+        // A 64DD game can save on its disk.
+        auto_pak_game.has_save |= drive.is_some();
+        let mut choice = PakRequest::resolve(requests, auto_pak_game);
         for (choice, game_boy) in choice.iter_mut().zip(&game_boy) {
             if game_boy.is_some() {
                 *choice = PakChoice::Transfer;
@@ -4008,6 +4020,7 @@ fn load(
                 }
                 cartridge.gameshark = gameshark;
                 cartridge.stick_deadzone = StickDeadZone::current();
+                cartridge.auto_pak_game = auto_pak_game;
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
                 // at its context reset.
@@ -4393,6 +4406,14 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    fn saving_game(sha256: [u8; 32]) -> host::AutoPakGame {
+        host::AutoPakGame {
+            sha256,
+            has_save: true,
+            uses_rumble: false,
+        }
+    }
+
     #[test]
     fn auto_resolves_each_port_without_replacing_manual_choices() {
         use PakChoice::{Empty, Memory, Rumble};
@@ -4402,13 +4423,40 @@ mod tests {
             std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
         let requests = [Manual(Memory), Auto, Manual(Empty), Auto];
         assert_eq!(
-            PakRequest::resolve(requests, sha256),
+            PakRequest::resolve(requests, saving_game(sha256)),
             [Memory, Rumble, Empty, Rumble]
         );
         assert_eq!(
-            PakRequest::resolve(requests, [0; 32]),
+            PakRequest::resolve(requests, saving_game([0; 32])),
             [Memory, Empty, Empty, Empty]
         );
+    }
+
+    #[test]
+    fn auto_gives_an_unlisted_game_the_pak_it_can_use_in_port_one() {
+        use PakChoice::{Empty, Memory, Rumble};
+        use PakRequest::{Auto, Manual};
+        let rumble = host::AutoPakGame {
+            uses_rumble: true,
+            ..saving_game([0; 32])
+        };
+        let games = [
+            (host::AutoPakGame::default(), Memory),
+            (saving_game([0; 32]), Empty),
+            (rumble, Rumble),
+        ];
+        for (game, automatic) in games {
+            assert_eq!(
+                PakRequest::resolve([Auto; PORTS], game),
+                [automatic, Empty, Empty, Empty]
+            );
+            for choice in [Empty, Memory, Rumble] {
+                assert_eq!(
+                    PakRequest::resolve([Manual(choice), Auto, Auto, Auto], game),
+                    [choice, Empty, Empty, Empty]
+                );
+            }
+        }
     }
 
     #[test]
@@ -4419,17 +4467,23 @@ mod tests {
         let mut sha256 =
             std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
         assert_eq!(
-            PakRequest::resolve([Auto; PORTS], sha256),
+            PakRequest::resolve([Auto; PORTS], saving_game(sha256)),
             [Memory, Empty, Empty, Empty]
         );
         for choice in [Empty, Rumble] {
             assert_eq!(
-                PakRequest::resolve([Manual(choice), Auto, Manual(Memory), Auto], sha256),
+                PakRequest::resolve(
+                    [Manual(choice), Auto, Manual(Memory), Auto],
+                    saving_game(sha256)
+                ),
                 [choice, Empty, Memory, Empty]
             );
         }
         sha256[31] ^= 1;
-        assert_eq!(PakRequest::resolve([Auto; PORTS], sha256), [Empty; PORTS]);
+        assert_eq!(
+            PakRequest::resolve([Auto; PORTS], saving_game(sha256)),
+            [Empty; PORTS]
+        );
     }
 
     #[test]
@@ -4444,14 +4498,14 @@ mod tests {
         unsafe { retro_set_environment(Some(plain_environment)) };
         let legacy = std::array::from_fn(PakRequest::current);
         assert_eq!(
-            PakRequest::resolve(legacy, sha256),
+            PakRequest::resolve(legacy, saving_game(sha256)),
             [Memory, Empty, Empty, Empty]
         );
         assert!(legacy[0].protects_card(sha256));
         assert!(!Manual(Memory).protects_card(sha256));
         sha256[31] ^= 1;
         assert_eq!(
-            PakRequest::resolve(legacy, sha256),
+            PakRequest::resolve(legacy, saving_game(sha256)),
             [Memory, Empty, Empty, Empty]
         );
         assert!(!legacy[0].protects_card(sha256));
@@ -4466,7 +4520,13 @@ mod tests {
             std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
         for request in [Auto, LegacyMemory] {
             assert_eq!(
-                PakRequest::resolve([request, Auto, Auto, Auto], digest),
+                PakRequest::resolve(
+                    [request, Auto, Auto, Auto],
+                    host::AutoPakGame {
+                        sha256: digest,
+                        ..Default::default()
+                    }
+                ),
                 [Memory, Empty, Empty, Empty]
             );
             assert!(request.protects_card(digest));
@@ -4474,7 +4534,13 @@ mod tests {
         for choice in [Memory, Empty, Rumble] {
             let manual = Manual(choice);
             assert_eq!(
-                PakRequest::resolve([manual, Auto, Auto, Auto], digest),
+                PakRequest::resolve(
+                    [manual, Auto, Auto, Auto],
+                    host::AutoPakGame {
+                        sha256: digest,
+                        ..Default::default()
+                    }
+                ),
                 [choice, Empty, Empty, Empty]
             );
             assert!(!manual.protects_card(digest));
@@ -4537,10 +4603,13 @@ mod tests {
         let warning = |card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES]| {
             auto_card_warning(sha256, card).unwrap().to_str().unwrap()
         };
+        assert!(warning(&card).starts_with("Pak slot empty.  Back up your save."));
         assert!(warning(&card).contains("FREEDOOM"));
         assert!(check_auto_state_card([0; 32], &card, false).is_ok());
         let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
-        assert!(refusal.notice.to_bytes().starts_with(b"State not loaded"));
+        let text = refusal.notice.to_str().unwrap();
+        assert_eq!(text.lines().next(), Some("No load (Pak)"));
+        assert!(text.contains("FREEDOOM") && text.contains("Back up"));
         card[0x318] = 0;
         card[0x300..0x304].copy_from_slice(b"\0\0\0A");
         assert_eq!(auto_card_warning(sha256, &card), None);
@@ -4554,7 +4623,9 @@ mod tests {
         card[0x201] ^= 1;
         assert!(check_auto_state_card([0; 32], &card, false).is_ok());
         let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
-        assert!(refusal.notice.to_str().unwrap().contains("format"));
+        let text = refusal.notice.to_str().unwrap();
+        assert_eq!(text.lines().next(), Some("No load (Pak)"));
+        assert!(text.contains("format") && text.contains("Back up"));
     }
 
     #[test]
@@ -4577,13 +4648,9 @@ mod tests {
             assert_eq!(cart.pak[0], choice);
             assert!(!cart.auto_cards[0]);
             if choice == Memory {
-                assert!(
-                    notice
-                        .unwrap()
-                        .to_str()
-                        .unwrap()
-                        .contains("inserted manually")
-                );
+                let warning = notice.unwrap().to_str().unwrap();
+                assert_eq!(warning.lines().next(), Some("Saves at risk"));
+                assert!(warning.contains("inserted manually"));
                 assert_eq!(cart.session.controller_pak(), Some(damaged.as_ref()));
             } else {
                 assert_eq!(notice, None);

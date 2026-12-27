@@ -167,7 +167,7 @@ export component PakPanel inherits FocusScope {
                     clicked(token) => { root.action(SetupAction.next-note, 0, SetupChoice.auto, token); }
                 }
                 if root.detail && root.active.active-pak == SetupChoice.game-card : Detail {
-                    text: @tr("To use saves from a numbered card, remove this Pak and insert that card.");
+                    text: @tr("This card keeps the game’s saves. Remove it to insert a Rumble Pak or a numbered card.");
                 }
                 if root.detail && root.active.active-pak == SetupChoice.transfer : Detail {
                     text: @tr("A Transfer Pak stays inserted until the game ends. Game setup on Home chooses its cartridge.");

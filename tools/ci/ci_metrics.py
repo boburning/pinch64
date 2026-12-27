@@ -118,7 +118,8 @@ def classify(row, jobs, steps, contract):
         elif row["state"] == "success":
             row["limit"] = "unclear Windows player mode"
     elif row["path"] == ".github/workflows/windows-session.yml":
-        # Separate the launch check from older sessions and the paired build.
+        # Older sessions also tested the interface, some with a launch check or
+        # the paired build. CI owns the interface tests now.
         launch = [s["conclusion"] for _, s in steps
                   if s["name"] == "Open and close the Windows development player and reject a bad shortcut"]
         labels = {s["name"] for _, s in steps if s["conclusion"] == "success"}
@@ -130,6 +131,9 @@ def classify(row, jobs, steps, contract):
             row["scope"] = "session with development comparison"
         elif "No Windows session changes" in labels:
             row["scope"] = "no session work"
+        elif (row["state"] == "success"
+              and "Test the generated Slint UI and real control callbacks" not in labels):
+            row["scope"] = "session without the interface"
         else:
             row["scope"] = "session"
     else:
