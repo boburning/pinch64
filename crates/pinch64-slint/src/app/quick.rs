@@ -849,11 +849,20 @@ mod tests {
             assert_eq!(see(2, 1000, 1000), "", "a graphics card");
             let told = "The game runs slowly because your graphics card isn’t in use. \
                         Install or update its driver.";
+            desktop.view.vulkan = device(4);
             desktop.first_keys = true;
             desktop.warn_software(&ui);
-            assert_eq!(desktop.notice(), "");
+            assert_eq!(desktop.notice(), "", "after the first keys");
             desktop.first_keys = false;
-            desktop.view.vulkan = device(4);
+            desktop.view.room = Some(pinch64_player::RoomView::default());
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "", "with another player");
+            desktop.view.room = None;
+            desktop.view.phase = Phase::Paused;
+            desktop.warn_software(&ui);
+            assert_eq!(desktop.notice(), "", "on the pause menu");
+            assert!(!desktop.told_software);
+            desktop.view.phase = Phase::Playing;
             desktop.tell("Something else".into());
             desktop.warn_software(&ui);
             assert_eq!(desktop.notice(), "Something else");

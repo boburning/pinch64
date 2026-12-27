@@ -3460,7 +3460,7 @@ mod tests {
             room.step != RoomStep::Hosting || !room.invitation.is_empty()
         });
         if !cfg!(windows)
-            && host.app.borrow().view.problem == Problem::Renderer
+            && host.app.borrow().view.problem == Problem::NoGraphicsDriver
             && std::env::var_os("CI").is_none()
         {
             eprintln!("skipped: no Vulkan device");
@@ -3839,7 +3839,9 @@ mod tests {
         host.app.borrow_mut().rooms.use_cheats(Some((codes, None)));
         offer(Some(scene.clone()));
         until(&invited);
-        if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+        if host.app.borrow().view.problem == Problem::NoGraphicsDriver
+            && std::env::var_os("CI").is_none()
+        {
             eprintln!("skipped: no Vulkan device");
             host.finish();
             guest.finish();

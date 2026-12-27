@@ -252,7 +252,7 @@ pub enum Problem {
     ArchiveLimit,
     ArchiveNoGame,
     ArchiveChanged,
-    /// No Vulkan driver was found.
+    /// No Vulkan driver was found, or none whose device can be used at all.
     NoGraphicsDriver,
     OptionalExpansionRenderer,
     UnmatchedSave,

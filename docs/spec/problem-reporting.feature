@@ -54,7 +54,7 @@ Feature: Understand and report a problem
 
       Examples:
         | cause                                                  | advice                                                                |
-        | no graphics driver with Vulkan is found                | install or update the driver for the graphics card                    |
+        | no working graphics driver with Vulkan is found        | install or update the driver for the graphics card                    |
         | the graphics card doesn't meet the renderer's needs    | update the driver and check that the graphics card supports Vulkan    |
 
     @implemented @edge

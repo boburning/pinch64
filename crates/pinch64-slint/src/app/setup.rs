@@ -770,7 +770,7 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
         let view = &app.borrow().view;
         view.phase == Phase::Paused || view.problem != Problem::None
     });
-    if app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+    if app.borrow().view.problem == Problem::NoGraphicsDriver && std::env::var_os("CI").is_none() {
         eprintln!("skipped: no Vulkan device");
         app.borrow_mut().closing = true;
         drop(super::Desktop::finish(app));
