@@ -211,9 +211,10 @@ Feature: Change speed, picture and capture without changing the game
       And Escape or the gamepad's Back returns to "<page>" in the pause menu
 
       Examples:
-        | page              |
-        | Picture…          |
-        | Speed and rewind… |
+        | page                  |
+        | Picture…              |
+        | Speed and rewind…     |
+        | Starting and pausing… |
 
     @implemented @edge
     Scenario: A choice can't be saved

@@ -58,6 +58,7 @@ export component SessionPanel inherits FocusScope {
     private property <bool> menu: !root.asking && !root.progress.showing && root.progress.settings == SettingsPage.none;
     private property <bool> picture-page: !root.asking && root.progress.settings == SettingsPage.picture;
     private property <bool> speed-page: !root.asking && root.progress.settings == SettingsPage.speed;
+    private property <bool> starting-page: !root.asking && root.progress.settings == SettingsPage.starting;
     private property <bool> switch-page: !root.asking && root.progress.settings == SettingsPage.switch;
     // The game that had the focus is gone.
     private property <bool> focus-back;
@@ -216,6 +217,7 @@ export component SessionPanel inherits FocusScope {
                     : root.progress.showing ? @tr("Game progress")
                     : root.picture-page ? @tr("Picture")
                     : root.speed-page ? @tr("Speed and rewind")
+                    : root.starting-page ? @tr("Starting and pausing")
                     : root.switch-page ? @tr("Switch games")
                     : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
                     : root.alert ? @tr("{} · Check clock", root.session-title)
@@ -443,6 +445,14 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.keyboard); }
                 }
                 if root.menu && root.screen.paused : MenuButton {
+                    caption: @tr("Gamepads…");
+                    enabled: root.idle;
+                    preferred: root.return-to-gamepads;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.gamepads); }
+                }
+                if root.menu && root.screen.paused : MenuButton {
                     caption: VolumeText.row(root.screen.volume, root.screen.muted);
                     enabled: root.idle;
                     viewport: scroll.bounds;
@@ -465,20 +475,13 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.speed); }
                 }
-                if root.menu && root.screen.paused : PlayRows {
-                    screen: root.screen;
-                    enabled: root.idle;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    request(intent) => { root.request(intent); }
-                }
                 if root.menu && root.screen.paused : MenuButton {
-                    caption: @tr("Gamepads…");
+                    caption: @tr("Starting and pausing…");
                     enabled: root.idle;
-                    preferred: root.return-to-gamepads;
+                    preferred: !root.returning && root.progress.focus == Intent.starting;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.gamepads); }
+                    clicked => { root.request(Intent.starting); }
                 }
                 if root.menu : MenuButton {
                     caption: @tr("Diagnostics…");
@@ -531,6 +534,14 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.switch-game(other.row); }
                 }
                 if root.speed-page : SpeedRows {
+                    screen: root.screen;
+                    enabled: root.idle;
+                    preferred: root.progress.focus;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+                if root.starting-page : PlayRows {
                     screen: root.screen;
                     enabled: root.idle;
                     preferred: root.progress.focus;

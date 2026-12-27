@@ -407,9 +407,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The thirteenth step wraps to Resume. Give the two groups the same time
+    // The fourteenth step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 12, 13), (Next, 13, 12), (Previous, 1, 13)] {
+    for (command, first, second) in [(Next, 13, 14), (Next, 14, 13), (Previous, 1, 14)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -1868,7 +1868,7 @@ fn moving_down_to_a_reset_shows_what_it_does() {
     testing_backend();
     for game_start in [GameStart::Damaged, GameStart::Newer] {
         let ui = AppWindow::new().unwrap();
-        ui.window().set_size(LogicalSize::new(1060., 690.));
+        ui.window().set_size(LogicalSize::new(420., 400.));
         ui.set_screen(Screen {
             paused: true,
             can_resume: true,
@@ -1878,7 +1878,8 @@ fn moving_down_to_a_reset_shows_what_it_does() {
             ..Default::default()
         });
         ui.set_progress(ProgressView {
-            focus: Intent::Resume,
+            settings: crate::SettingsPage::Starting,
+            focus: Intent::ResumeGames,
             ready: true,
             ..Default::default()
         });
@@ -1887,18 +1888,12 @@ fn moving_down_to_a_reset_shows_what_it_does() {
         ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
         ui.show().unwrap();
         draw(&ui);
-        // To the shared choice, then one row on.
+        // From the shared choice, one row on.
         let presses = |intent: Intent| {
             keystroke(&ui, Key::Space);
             asked.take() == Some(intent)
         };
-        for _ in 0..30 {
-            if presses(Intent::ResumeGames) {
-                break;
-            }
-            keystroke(&ui, Key::Tab);
-            draw(&ui);
-        }
+        assert!(presses(Intent::ResumeGames));
         keystroke(&ui, Key::Tab);
         draw(&ui);
         draw(&ui);
@@ -1928,6 +1923,8 @@ fn repeated_setting_changes_stay_on_their_row() {
         can_resume: true,
         speed_editable: true,
         display_editable: true,
+        launch_editable: true,
+        game_start_editable: true,
         picture_scope: crate::PictureScope::ThisGame,
         ..Default::default()
     };
@@ -1977,6 +1974,15 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Intent::PictureResolution,
             ],
         ),
+        (
+            Page::Starting,
+            &[
+                Intent::Background,
+                Intent::ResumeGames,
+                Intent::GameStart,
+                Intent::ReopenLast,
+            ],
+        ),
     ] {
         // A page starts on its first row.
         show(page, rows[0]);
@@ -2001,10 +2007,10 @@ fn repeated_setting_changes_stay_on_their_row() {
         // the page.
         keystroke(&ui, Key::Space);
         assert_eq!(requests.take(), [Intent::Back]);
-        let opener = if page == Page::Speed {
-            Intent::Speed
-        } else {
-            Intent::Picture
+        let opener = match page {
+            Page::Speed => Intent::Speed,
+            Page::Starting => Intent::Starting,
+            _ => Intent::Picture,
         };
         show(Page::None, opener);
         keystroke(&ui, Key::Space);
@@ -2163,21 +2169,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             "{label}"
         );
     }
-    // On the first page a setting keeps its row too.
-    show(Page::None, Intent::Speed);
-    keystroke(&ui, Key::Tab);
-    for _ in 0..2 {
-        keystroke(&ui, Key::Space);
-        assert_eq!(requests.take(), [Intent::Background]);
-        ui.set_screen(Screen {
-            waiting: true,
-            speed_editable: false,
-            ..paused.clone()
-        });
-        show(Page::None, Intent::Background);
-        ui.set_screen(paused.clone());
-        draw(&ui);
-    }
+    show(Page::Starting, Intent::Background);
     for (background, label) in [
         (false, "In another window · Pause"),
         (true, "In another window · Keep playing"),
@@ -2190,10 +2182,7 @@ fn repeated_setting_changes_stay_on_their_row() {
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         assert_eq!(row.unwrap().accessible_enabled(), Some(true), "{label}");
     }
-    // So does what a game does when it opens, if its file can be read.
-    show(Page::None, Intent::Speed);
-    keystroke(&ui, Key::Tab);
-    keystroke(&ui, Key::Tab);
+    // What a game does when it opens can change if its file can be read.
     for (resumes, reopens, launch_editable, intent, label) in [
         (
             false,
@@ -2275,7 +2264,7 @@ fn repeated_setting_changes_stay_on_their_row() {
         let row = row.unwrap();
         assert_eq!(row.accessible_enabled(), Some(editable));
         let told = row.accessible_description().unwrap_or_default();
-        // What is wrong also stands in the menu.
+        // What is wrong also stands on the page.
         let cause = match game_start {
             GameStart::Damaged => "is damaged",
             GameStart::Newer => "A newer version",

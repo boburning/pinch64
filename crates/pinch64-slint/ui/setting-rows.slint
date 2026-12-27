@@ -11,6 +11,8 @@ export component PlayRows inherits VerticalLayout {
     in property <bool> enabled;
     // Whether a game is open, which can have its own start.
     in property <bool> scoped: true;
+    // The row that gets the focus.
+    in property <Intent> preferred;
     in property <ActionViewport> viewport;
     callback reveal(length, length);
     callback request(Intent);
@@ -27,6 +29,7 @@ export component PlayRows inherits VerticalLayout {
         caption: root.screen.background ? @tr("In another window · Keep playing")
             : @tr("In another window · Pause");
         enabled: root.enabled && root.screen.speed-editable;
+        preferred: root.preferred == Intent.background;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.background); }
@@ -35,6 +38,7 @@ export component PlayRows inherits VerticalLayout {
         caption: root.screen.resumes ? @tr("When a game opens · Continue where you left off")
             : @tr("When a game opens · Start from the beginning");
         enabled: root.enabled && root.screen.launch-editable;
+        preferred: root.preferred == Intent.resume-games;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.resume-games); }
@@ -58,6 +62,7 @@ export component PlayRows inherits VerticalLayout {
             : @tr("When this game opens · Reset its damaged setting");
         description: root.start-problem;
         enabled: root.enabled && root.screen.game-start-editable;
+        preferred: root.preferred == Intent.game-start;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.game-start); }
@@ -66,6 +71,7 @@ export component PlayRows inherits VerticalLayout {
         caption: root.screen.reopens ? @tr("When Pinch64 starts · Continue in your last game")
             : @tr("When Pinch64 starts · Show Home");
         enabled: root.enabled && root.screen.launch-editable;
+        preferred: root.preferred == Intent.reopen-last;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.reopen-last); }

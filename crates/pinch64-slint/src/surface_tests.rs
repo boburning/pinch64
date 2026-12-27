@@ -2777,6 +2777,18 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F3), []);
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    // The row is below the start of the list. The one after it brings it in.
+    ui.set_progress(ProgressView {
+        focus: Intent::Picture,
+        ..Default::default()
+    });
+    for waiting in [true, false] {
+        ui.set_screen(Screen {
+            waiting,
+            ..paused.clone()
+        });
+        settle();
+    }
     for (level, muted, caption) in [
         (100, false, "Volume · 100%"),
         (0, false, "Volume · 0%"),
