@@ -191,6 +191,36 @@ fn secondary_actions_show_hover_focus_and_held_input() {
     }
     theme.set_high_contrast(true);
     capture(&ui, "home-contrast");
+    // Highlight, Window and Button can all be the same in Windows contrast
+    // themes. The pointer must leave the keyboard focus cue intact.
+    let paper = Color::from_rgb_u8(255, 255, 255);
+    let ink = Color::from_rgb_u8(0, 0, 0);
+    theme.set_system_colors(SystemColors {
+        active: true,
+        window: paper,
+        text: ink,
+        button: paper,
+        button_text: ink,
+        disabled: ink,
+        highlight: paper,
+        highlighted_text: ink,
+    });
+    for (key, border) in [(Key::Tab, 1), (Key::Backtab, 3)] {
+        for (label, extra) in [("Open game", 0), (name, border)] {
+            let mut expected = button_outline(&ui, label);
+            assert_eq!(expected[extra], [255; 3]);
+            let p = find(&ui, label).absolute_position();
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(p.x + 20., p.y + 12.),
+            });
+            expected[extra] = [0; 3];
+            assert_eq!(button_outline(&ui, label), expected);
+            ui.window().dispatch_event(WindowEvent::PointerExited);
+            expected[extra] = [255; 3];
+            assert_eq!(button_outline(&ui, label), expected);
+        }
+        tap(&ui, key);
+    }
     ui.hide().unwrap();
 }
 

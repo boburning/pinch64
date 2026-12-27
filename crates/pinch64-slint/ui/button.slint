@@ -140,6 +140,9 @@ export component ButtonFace inherits Rectangle {
     private property <bool> understated: quiet && !Theme.high-contrast && !focused && !hovered && !down;
     private property <bool> selected: down && (!primary || Theme.high-contrast);
     private property <bool> filled: enabled && (primary || selected);
+    // System button and highlight colors can coincide. Add a stroke on
+    // hover without replacing focus or mixing the system color pairs.
+    private property <bool> contrast-hover: Theme.high-contrast && enabled && hovered && !down;
     out property <color> ink: !enabled ? Theme.disabled-text
         : selected ? Theme.selection-text : primary ? Theme.action-text : understated ? Theme.secondary : Theme.control-text;
     out property <color> detail: filled || Theme.high-contrast ? ink : Theme.secondary;
@@ -150,9 +153,10 @@ export component ButtonFace inherits Rectangle {
     background: !enabled || understated ? Theme.surface : selected ? Theme.selection
         : primary ? (hovered && !down ? Theme.action-hover : Theme.action)
         : hovered ? Theme.hover : Theme.raised;
-    border-color: !enabled ? Theme.divider : filled ? self.background
+    border-color: !enabled ? Theme.divider : contrast-hover ? ink : filled ? self.background
         : focused ? Theme.control-focus : hovered ? Theme.control-text : Theme.control-line;
-    border-width: focused && !filled ? 3px : understated ? 0px : 1px;
+    border-width: filled ? 1px : understated ? 0px
+        : (focused ? 3px : 1px) + (contrast-hover ? 1px : 0px);
     if focused && filled : Rectangle {
         x: 2px;
         y: 2px;
