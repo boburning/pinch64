@@ -647,7 +647,8 @@ gamepad's Back returns to Home. A dropped file opens only on Home itself.
 **Text size** makes the text of Pinch64's own pages, menus and notices up to
 twice as large as the desktop's, in steps, and after 200% goes back to 100%. The
 game's picture and the text in the game stay as they are. It is in **Settings…**
-and in the pause menu, but not in the menu of a game with other players.
+and in the pause menu. While you play with others, it changes only your computer,
+and the game must be paused.
 
 **Speed and rewind…** in the pause menu holds the choices for the controls
 below, and **Starting and pausing…** the ones for another window, opening a game

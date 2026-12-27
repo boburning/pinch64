@@ -598,6 +598,10 @@ impl Desktop {
             RoomAction::Volume if desktop.rooms.menu() => {
                 desktop.change_volume(ui, Intent::Volume);
             }
+            RoomAction::TextSize if desktop.rooms.menu() && desktop.text_size_editable() => {
+                desktop.message = SharedString::default();
+                desktop.change_text_size();
+            }
             RoomAction::Copy if desktop.rooms.menu() && desktop.rooms.view.keeps => {
                 // One at a time: the menu shows the one that runs.
                 let room = desktop.view.room.as_ref();
@@ -2578,6 +2582,8 @@ mod tests {
         assert!(rig.find("Restart game…").is_some());
         rig.press("Volume · 100%");
         assert_eq!(seen.take(), [RoomAction::Volume]);
+        rig.press("Text size · 100%");
+        assert_eq!(seen.take(), [RoomAction::TextSize]);
 
         // Rows go away with the link and come with it, also the one with
         // the focus. The keys still work.
@@ -4040,6 +4046,12 @@ mod tests {
         let theirs_now = "The other player paused the game. Anyone can resume it.";
         assert!(guest.find(theirs_now).is_some() && guest.find(&failed).is_none());
         ours.save(&profile, theirs).unwrap();
+        // The text size is this computer's own too, and the menu stays.
+        guest.press("Text size · 100%");
+        until(&|| guest.ui.get_screen().text_size == 125);
+        assert_eq!(guest.ui.get_text_size(), 15.);
+        assert_eq!(host.ui.get_text_size(), 0.);
+        assert!(paused(&guest) && guest.ui.get_room().menu);
         guest.press("Picture…");
         host.press("Resume");
         until(&|| playing(&host) && playing(&guest));
@@ -4141,15 +4153,18 @@ mod tests {
         for (rig, chose) in [(host, false), (guest, true)] {
             assert!(!rig.ui.get_room().menu);
             Desktop::finish(rig.app).unwrap();
-            // No save, state or recent game, and no setting but the picture.
+            // No save, state or recent game, and no setting but these.
             let kept = std::fs::read_dir(rig.root.path().join("profile"));
             let kept: Vec<_> = kept.map_or(Vec::new(), |kept| {
                 let name = |file: std::io::Result<std::fs::DirEntry>| file.unwrap().file_name();
                 kept.map(name).collect()
             });
             assert_eq!(!kept.is_empty(), chose);
-            let picture = |name: &std::ffi::OsString| name.to_string_lossy().contains("display");
-            assert!(kept.iter().all(picture), "{kept:?}");
+            let setting = |name: &std::ffi::OsString| {
+                let name = name.to_string_lossy();
+                name.contains("display") || name.contains("text")
+            };
+            assert!(kept.iter().all(setting), "{kept:?}");
         }
     }
 }

@@ -227,4 +227,9 @@ export component WrappedButton inherits Button {
     wrap-label: true;
     height: root.wrapped-height;
     horizontal-stretch: 1;
+    // Larger text moves every row of a list.
+    private property <length> text-size: 1rem;
+    changed text-size => {
+        if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+    }
 }

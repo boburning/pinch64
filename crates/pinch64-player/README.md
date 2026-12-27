@@ -171,10 +171,11 @@ lost gamepad pauses as in any game.
 Gamepads move and reconnect while a room is paused as in any
 paused game. Each player's window draws with its own profile's settings, a
 game's own included, but always at the original resolution. The changes of
-these settings (`change_display` and the `*_own_display` calls) work while the
-room is paused, for this player alone. Like in any game they leave `SavingSettings` pending until `edit_result` is observed,
-and they are still saved if the game goes on, waits or stops meanwhile. Every
-other change of the settings is refused.
+these settings (`change_display` and the `*_own_display` calls) and of the text
+size work while the room is paused, for this player alone. Like in any game they
+leave `SavingSettings` pending until `edit_result` is observed, and they are
+still saved if the game goes on, waits or stops meanwhile. Every other change of
+the settings is refused.
 
 `Restart` works in play and while paused, and also acts for both: it goes on
 from a pause, and after the same request a moment later both machines start

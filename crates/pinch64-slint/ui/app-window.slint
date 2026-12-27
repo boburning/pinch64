@@ -1004,6 +1004,8 @@ export component AppWindow inherits Window {
                         enabled: !root.busy;
                         volume: root.screen.volume;
                         muted: root.screen.muted;
+                        text-size: root.screen.text-size;
+                        text-size-editable: root.screen.text-size-editable;
                         action(kind, text) => { root.room-action(kind, text); }
                     }
                 }
@@ -1172,7 +1174,10 @@ export component AppWindow inherits Window {
                                     flex-wrap: no-wrap;
                                     alignment: stretch;
                                     spacing: root.height < 500px ? 8px : 14px;
-                                    WrappedButton {
+                                    // The layout itself allows for one line of normal text.
+                                    height: root.width < 510px ? open-game.height + game-setup.height + self.spacing
+                                        : max(open-game.height, game-setup.height);
+                                    open-game := WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
@@ -1202,7 +1207,7 @@ export component AppWindow inherits Window {
                                         }
                                         clicked => { root.request(Intent.open-game); }
                                     }
-                                    WrappedButton {
+                                    game-setup := WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         width: root.width < 510px ? parent.width : (parent.width - parent.spacing) / 2;
