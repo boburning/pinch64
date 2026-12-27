@@ -7,7 +7,7 @@ This guide owns setup and delivery. Start at the step you need.
 | Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
-| Deliver a PR | [Independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
+| Deliver a PR | [Titles and messages](#pr-titles-and-commit-messages), [independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
 
 [Architecture](ARCHITECTURE.md) owns machine and host contracts.
 [Testing](TESTING.md) owns qualification and evidence. The
@@ -946,6 +946,117 @@ candidate an exemption. Legitimate policy and test corrections are allowed throu
 the existing independent review route; explain their effect and preserve the
 [validation integrity contract](TESTING.md#validation-integrity).
 
+## PR titles and commit messages
+
+Use a descriptive title such as `Keep newer saves when restoring a slot`.
+An optional subsystem prefix can add useful context:
+`RDP: Check device requirements before creating the renderer`.
+This section owns the convention for humans, bots and local/cloud agents.
+
+**Required before merge:** describe the actual change in one nonempty line,
+without surrounding whitespace, control characters or unfinished placeholders.
+Keep the title accurate when scope changes. Do not use a runner name, issue
+number, milestone or work-package ID as a substitute for the change. Put
+ownership and issue/work-package links in the body; use `Refs #…` while
+acceptance remains open. Do not manually append the PR's own number to its
+title. GitHub's squash subject includes that reference.
+
+**Recommended:** start with an imperative verb (`Add`, `Fix`, `Keep`, `Measure`),
+use sentence case and omit a final full stop. Preserve identifiers' actual
+spelling. Aim for about 72 characters before the PR-number suffix, but prefer
+an accurate longer title to an abbreviation that obscures the change. There
+is no hard length limit or grammar, capitalization or punctuation gate.
+
+**Optional:** use one recognizable subsystem prefix when it improves searching
+or distinguishes similar work. Use the shared behavior for a change spanning
+several subsystems; do not list every crate. There is no mandatory scope or
+closed type taxonomy. Conventional Commit prefixes are not required and do
+not carry release semantics here. Avoid adding one just to classify a change
+already explained by its words. Existing readable bot titles need no rewrite.
+
+| Work | Suitable title and required context |
+| --- | --- |
+| Defect or feature | `Keep controller assignments after reconnecting`; explain the observed problem and resulting behavior in the body. |
+| Documentation or roadmap | `Clarify the native runtime adoption criteria`; link the owning decision or issue. A plan is not completed implementation. |
+| Research | `Measure native runtime dispatch overhead`; state the hypothesis, limits and result without implying an unproved speedup. |
+| Dependency update | `Update Rust crate libc to v0.2.192`; preserve ordinary Renovate titles, grouped updates and lockfile-maintenance titles. Apply the existing `dependencies` label and dependency policy. |
+| Security fix | Describe the repair at the disclosure level permitted by [SECURITY.md](../SECURITY.md). The title alone establishes neither the vulnerability nor its resolution. |
+| Revert | `Revert "Keep controller assignments after reconnecting"`; identify the original commit and reason in the body. Git's generated revert form is acceptable. |
+| Breaking change | Name the changed behavior. Explain the affected contract, incompatibility and migration/recovery in the body and the [release note](../tools/package/README.md#release-changes-and-notes) when user-visible. A `!` or type prefix cannot replace that explanation or authorize the change. |
+| Draft or emergency work | Drafts may use provisional wording; use GitHub's draft state for readiness. Finalize the message before merge. Urgent repairs use the same descriptive form without an extra naming check or bot exception. Existing review and verification rules still apply. |
+
+`WIP`, `M4-03`, `Codex runner update` and `Fix stuff` do not describe a mergeable
+change. A title containing a newline is not a commit subject. A clear longer
+title or a version/identifier with unusual capitalization is not a defect.
+Review meaning in the normal PR review; do not implement an English-verb
+allowlist, scope registry or model-based title judge.
+
+### Squash message and release authority
+
+Keep GitHub configured for squash-only merges with
+`squash_merge_commit_title=PR_TITLE` and `squash_merge_commit_message=PR_BODY`.
+These defaults use the PR message for both one-commit and multi-commit PRs.
+Before merging, review the current title and body as the permanent history:
+retain the problem, reason for the approach, issue references, compatibility
+consequences and useful verification links. Remove obsolete template prompts
+and temporary progress chatter. Preserve attribution and any reviewed
+`Release-note: ` lines. A deliberately edited squash body must preserve those
+facts too. Useful branch commit messages help review, but do not rewrite or
+lint every intermediate commit solely for text that squash discards.
+
+A head SHA does not freeze PR metadata. When using the merge API, pass the
+reviewed `commit_title` (title plus ` (#PR)`), `commit_message` and expected
+head `sha` explicitly. The existing [CI waiter](#wait-for-ci) can capture that
+request from its final live PR read without another API call:
+
+```sh
+# Choose a new temporary path outside the checkout; the file must not exist.
+python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head" --merge-message "$message"
+# Inspect the JSON title and body and finish the ordinary review/merge checks.
+gh api -X PUT "repos/boburning/pinch64/pulls/$number/merge" --input "$message"
+```
+
+The optional file is a proposed request, not merge permission. It is written
+only after the wait succeeds, refuses overwrite and retains the body verbatim.
+The waiter performs only mechanical title/message checks for this export; it
+does not decide whether the wording is accurate. A connector can instead read
+the current PR and send the same explicit fields. In GitHub's merge dialog,
+inspect the displayed final message. If metadata changes after capture,
+reassess any relevant change before using the saved values. The explicit
+request keeps later title/body edits from silently changing the chosen message;
+the expected head separately protects source changes. Confirm the actual
+merged subject and required body content during post-merge verification.
+
+Title-only edits need no source push or new CI run. Existing source checks do
+not certify the current title; the final message review does. No separate title
+workflow, required check, local hook installation or routine API polling is
+needed. Do not rename historical commits/PRs or other runners' open drafts for
+cosmetic consistency.
+
+[Release changes and notes](../tools/package/README.md#release-changes-and-notes)
+owns user-facing highlights: reviewed `Release-note: ` body lines, with actual
+commit subjects as fallback. Titles and labels do not select versions, channels
+or breaking-change bumps. The [preview release contract](#preview-releases)
+and workspace version retain that authority; stable-release automation is not
+introduced by this convention. Do not add release-category labels as a second
+source of truth.
+
+**Decision and reconsideration.** The [December 26 investigation](https://github.com/boburning/pinch64/issues/2138)
+found descriptive titles in all 160 recent and 20 older sampled squash commits,
+correct native squash defaults, and no title-driven version consumer or observed
+naming-related automation failure. A hard 72-character limit would reject 12 of
+the recent titles. This follows the descriptive-subject principles in
+[Git](https://git-scm.com/docs/SubmittingPatches#_describe_your_changes_well)
+and [LLVM](https://www.llvm.org/docs/DeveloperPolicy.html#commit-messages),
+without importing another project's taxonomy.
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+is a valid alternative when its semantics have a consumer;
+[SemVer](https://semver.org/) defines versions, not PR grammar.
+Reconsider stronger validation or semantic titles only after repeated defects,
+a measured release-note classification burden or adoption of a release tool
+that needs them. Keep the investigation and delivery evidence in the issue/PR,
+not another maintained research document.
+
 ## Independent review
 
 Substantive changes require independent, non-writing technical review before
@@ -1224,8 +1335,9 @@ verification across unrelated base advances. Keep the candidate steady through
 `Required` and squash-merge against its exact head (for example,
 `gh api -X PUT repos/boburning/pinch64/pulls/<number>/merge -f merge_method=squash -f sha=<sha>`
 or `gh pr merge <number> --squash --match-head-commit <sha>`).
-The PR title and description become the default squash message. Confirm the actual
-merge and apply the [post-merge checks and cleanup](#complete-a-merged-pr).
+Use the [reviewed title and body](#squash-message-and-release-authority) for the
+squash message. Confirm the actual merge and apply the
+[post-merge checks and cleanup](#complete-a-merged-pr).
 Merged head branches are deleted automatically. Merge readiness, feature acceptance,
 and release qualification each require their own evidence. Keep outstanding
 native/gameplay acceptance on the issue in Verification.
@@ -1540,6 +1652,8 @@ private since redirect errors can contain signed URLs.
 1. Use the expected-head constraint when merging. Confirm GitHub reports the
    reviewed candidate merged into the intended repository/base. Record its head
    and merge commit, refresh the target, and confirm it contains the merge result.
+   Check the actual subject and required body content against the reviewed
+   [squash message](#squash-message-and-release-authority).
    Preserve resources if the outcome is uncertain.
 2. Record actual verification and outstanding acceptance. Preserve useful logs or
    reproductions before removing their directory, with private content excluded
