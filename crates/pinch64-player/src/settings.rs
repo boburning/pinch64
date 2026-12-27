@@ -141,14 +141,15 @@ pub(crate) enum Change {
 }
 
 impl SettingsWrite {
-    /// Whether it changes only how the window draws the picture.
-    pub(crate) fn is_display(&self) -> bool {
+    /// Whether it changes only what this player's window shows, never the game.
+    pub(crate) fn is_window(&self) -> bool {
         matches!(
             self.change,
             Change::Display { .. }
                 | Change::GameDisplay { .. }
                 | Change::DeleteDisplay { .. }
                 | Change::RepairDisplay { .. }
+                | Change::TextSize { .. }
         )
     }
 

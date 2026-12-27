@@ -1034,6 +1034,16 @@ impl Desktop {
         }
     }
 
+    fn text_size_editable(&self) -> bool {
+        self.text_size_readable && self.row_saving.is_none()
+    }
+
+    fn change_text_size(&mut self) -> bool {
+        let next = self.player.text_size().next();
+        let accepted = self.player.change_text_size(&self.profile, next);
+        self.save_row(Intent::TextSize, accepted)
+    }
+
     /// The menu waits for the save of a setting row. Leave focus on the row
     /// instead of returning it to Resume.
     fn save_row(&mut self, row: Intent, accepted: bool) -> bool {
@@ -1165,11 +1175,7 @@ impl Desktop {
                 let accepted = self.player.change_launch(&self.profile, next);
                 self.save_row(intent, accepted)
             }
-            Intent::TextSize if self.text_size_readable && self.row_saving.is_none() => {
-                let next = self.player.text_size().next();
-                let accepted = self.player.change_text_size(&self.profile, next);
-                self.save_row(intent, accepted)
-            }
+            Intent::TextSize if self.text_size_editable() => self.change_text_size(),
             Intent::GameStart if self.row_saving.is_none() => {
                 let accepted = self.player.change_game_start(&self.profile);
                 self.save_row(intent, accepted)
@@ -1848,7 +1854,7 @@ impl Desktop {
             volume: view.volume.level().into(),
             muted: view.volume.muted(),
             text_size: self.player.text_size().percent().into(),
-            text_size_editable: self.text_size_readable && self.row_saving.is_none(),
+            text_size_editable: self.text_size_editable(),
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,

@@ -464,6 +464,21 @@ fn each_player_draws_the_game_with_its_own_settings() {
     for player in [&mut host, &mut guest] {
         until(player, playing);
     }
+    // So is the size of this player's text.
+    let larger = guest.text_size().next();
+    assert!(!guest.change_text_size(&folder, larger));
+    assert!(host.request(Action::Pause));
+    until(&mut host, paused);
+    until(&mut guest, paused);
+    assert!(guest.change_text_size(&folder, larger));
+    let view = until(&mut guest, saved);
+    assert_eq!(view.edit_result, Some(EditResult::Saved));
+    assert_eq!(guest.text_size(), larger);
+    assert_ne!(host.text_size(), larger);
+    assert!(host.request(Action::Resume));
+    for player in [&mut host, &mut guest] {
+        until(player, playing);
+    }
     let view = host.observe(false);
     assert_eq!((view.display, view.own_display), (shared, Some(false)));
 
@@ -483,7 +498,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     host.exchange.tamper.store(true, Ordering::Relaxed);
     until(&mut guest, |view| view.phase == Phase::Interrupted);
     late(&mut guest, Phase::Interrupted);
-    // Only what draws the picture.
+    // Only what this player's window shows.
     guest.exchange.observation().phase = Phase::Paused;
     let speed = guest.speed().toggle_background();
     assert!(!guest.change_speed(&folder, speed));

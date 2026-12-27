@@ -4,10 +4,10 @@ import { Announcement } from "announcement.slint";
 import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { SearchField } from "search-field.slint";
-import { Intent, Screen, VolumeText } from "screen.slint";
+import { Intent, Screen, TextSizeText, VolumeText } from "screen.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, computers, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, picture, volume, copy, end, stay }
+export enum RoomAction { show, back, host, here, computers, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, picture, volume, text-size, copy, end, stay }
 export enum RoomBegin { together, save, beginning }
 // What slows a game with another player down.
 export enum RoomSlow { here, there, both, link, unknown }
@@ -867,6 +867,8 @@ export component RoomMenu inherits Frame {
     // Only for this computer.
     in property <int> volume;
     in property <bool> muted;
+    in property <int> text-size;
+    in property <bool> text-size-editable;
     callback action(RoomAction, string);
     out property <length> content-height: rows.preferred-height;
 
@@ -937,8 +939,15 @@ export component RoomMenu inherits Frame {
         }
     }
     changed news => {
-        root.told = "";
+        // The timer can come first, and has told it then.
+        if (root.told != root.news) { root.told = ""; }
         root.held = "";
+    }
+    // A failure shows above the rows, and is news again if it comes back.
+    private property <string> failure: root.status;
+    changed failure => {
+        if (self.failure != "") { scroll.content-y = 0px; }
+        if (root.known != root.news) { root.known = ""; }
     }
     Timer {
         interval: 200ms;
@@ -1151,6 +1160,18 @@ export component RoomMenu inherits Frame {
                 description: @tr("Only on this computer.");
                 enabled: root.enabled;
                 clicked => { root.action(RoomAction.volume, ""); }
+            }
+            if !root.stopped && !root.question && !root.away : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: TextSizeText.row(root.text-size);
+                description: @tr("Only on this computer.");
+                enabled: root.enabled && root.room.paused && root.text-size-editable;
+                clicked => {
+                    // The list follows the focus, which a mouse leaves where it was.
+                    self.focus();
+                    root.action(RoomAction.text-size, "");
+                }
             }
             if root.room.keeps && root.room.copied != "" && !root.question : Line {
                 text: root.room.copied;

@@ -598,6 +598,10 @@ impl Desktop {
             RoomAction::Volume if desktop.rooms.menu() => {
                 desktop.change_volume(ui, Intent::Volume);
             }
+            RoomAction::TextSize if desktop.rooms.menu() && desktop.text_size_editable() => {
+                desktop.message = SharedString::default();
+                desktop.change_text_size();
+            }
             RoomAction::Copy if desktop.rooms.menu() && desktop.rooms.view.keeps => {
                 // One at a time: the menu shows the one that runs.
                 let room = desktop.view.room.as_ref();
@@ -2578,6 +2582,8 @@ mod tests {
         assert!(rig.find("Restart game…").is_some());
         rig.press("Volume · 100%");
         assert_eq!(seen.take(), [RoomAction::Volume]);
+        rig.press("Text size · 100%");
+        assert_eq!(seen.take(), [RoomAction::TextSize]);
 
         // Rows go away with the link and come with it, also the one with
         // the focus. The keys still work.
@@ -2894,7 +2900,14 @@ mod tests {
             rig.app.borrow_mut().told.0 = SharedString::default();
             stood.departed = departed;
             let room = Some(stood.clone());
-            rig.see(Phase::Paused, Pending::None, Problem::None, room);
+            rig.see(Phase::Paused, Pending::None, Problem::None, room.clone());
+            if departed.is_none() {
+                // Nor when a failure goes away for it.
+                settle();
+                rig.app.borrow_mut().message = "Not saved.".into();
+                rig.see(Phase::Paused, Pending::None, Problem::None, room);
+                assert!(rig.find("Not saved.").is_some());
+            }
             // The menu is there, and what it says by itself is said.
             settle();
             settle();
@@ -4040,6 +4053,81 @@ mod tests {
         let theirs_now = "The other player paused the game. Anyone can resume it.";
         assert!(guest.find(theirs_now).is_some() && guest.find(&failed).is_none());
         ours.save(&profile, theirs).unwrap();
+        // The text size is this computer's own too, and the menu stays.
+        guest
+            .ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 400.));
+        settle();
+        let position = slint::LogicalPosition::new(210., 300.);
+        let shown = |label: &str| {
+            guest
+                .find(label)
+                .is_some_and(|row| row.absolute_position().y + row.size().height <= 400.)
+        };
+        for _ in 0..50 {
+            if shown("Text size · 100%") {
+                break;
+            }
+            guest
+                .ui
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.,
+                    delta_y: -40.,
+                });
+            settle();
+        }
+        let row = guest.find("Text size · 100%").unwrap();
+        let (corner, size) = (row.absolute_position(), row.size());
+        let position =
+            slint::LogicalPosition::new(corner.x + size.width / 2., corner.y + size.height / 2.);
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            guest.ui.window().dispatch_event(event);
+        }
+        // It stays in view, and has the focus.
+        until(&|| guest.find("Text size · 125%").is_some());
+        assert_eq!(guest.ui.get_text_size(), 15.);
+        assert_eq!(host.ui.get_text_size(), 0.);
+        settle();
+        guest.tap(Key::Return);
+        until(&|| guest.find("Text size · 150%").is_some());
+        assert!(paused(&guest) && guest.ui.get_room().menu);
+        // One that can't be saved is said at the top, every time.
+        let ours = guest.app.borrow().player.text_size();
+        ours.next().save(&profile, ours).unwrap();
+        let failed = guest.ui.global::<PlayerMessages>().get_speed_not_saved();
+        for _ in 0..2 {
+            guest
+                .ui
+                .invoke_room_action(RoomAction::TextSize, SharedString::default());
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+            assert_eq!(guest.announced(&failed), 0);
+            // It comes back sooner than a message takes to be announced.
+            let begun = std::time::Instant::now();
+            while guest.ui.get_screen().status != failed {
+                assert!(begun.elapsed().as_secs() < 60);
+                guest.app.borrow_mut().observe(&guest.ui, false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+            assert_eq!(guest.announced(&failed), 0);
+            settle();
+            assert!(guest.find("Paused").is_some());
+            assert_eq!(guest.announced(&failed), 1);
+        }
+        ours.save(&profile, ours.next()).unwrap();
+        guest
+            .ui
+            .window()
+            .set_size(slint::LogicalSize::new(700., 720.));
+        settle();
         guest.press("Picture…");
         host.press("Resume");
         until(&|| playing(&host) && playing(&guest));
@@ -4141,15 +4229,18 @@ mod tests {
         for (rig, chose) in [(host, false), (guest, true)] {
             assert!(!rig.ui.get_room().menu);
             Desktop::finish(rig.app).unwrap();
-            // No save, state or recent game, and no setting but the picture.
+            // No save, state or recent game, and no setting but these.
             let kept = std::fs::read_dir(rig.root.path().join("profile"));
             let kept: Vec<_> = kept.map_or(Vec::new(), |kept| {
                 let name = |file: std::io::Result<std::fs::DirEntry>| file.unwrap().file_name();
                 kept.map(name).collect()
             });
             assert_eq!(!kept.is_empty(), chose);
-            let picture = |name: &std::ffi::OsString| name.to_string_lossy().contains("display");
-            assert!(kept.iter().all(picture), "{kept:?}");
+            let setting = |name: &std::ffi::OsString| {
+                let name = name.to_string_lossy();
+                name.contains("display") || name.contains("text")
+            };
+            assert!(kept.iter().all(setting), "{kept:?}");
         }
     }
 }
