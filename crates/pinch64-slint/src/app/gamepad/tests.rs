@@ -1047,6 +1047,49 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
 }
 
 #[test]
+fn a_move_stays_on_screen_while_its_order_is_saved() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-moved-{}", std::process::id()));
+    let (mut player, settings) = Player::connect(&profile, || {}).unwrap();
+    for (result, expected) in [
+        (EditResult::Saved, Status::Swapped),
+        (EditResult::Unsynced, Status::Unconfirmed),
+        (EditResult::Failed, Status::OrderUnsaved),
+    ] {
+        let mut view = player.observe(false);
+        let mut editor = Editor::new(&settings);
+        editor.view.pad_warning = true;
+        editor.view.order_warning = true;
+        assert!(editor.open(&view));
+        editor.observe(&mut player, &view, true).unwrap();
+        // What an accepted swap leaves behind.
+        editor.view.status = Status::Swapped;
+        editor.saving = Some(Status::Swapped);
+        editor.dirty = true;
+        view.gamepad_revision += 1;
+        view.revision.request += 1;
+        view.pending = Pending::SavingSettings;
+        let page = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(page.status, Status::Swapped);
+        view.pending = Pending::None;
+        view.edit_result = Some(result);
+        let page = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!((page.page, page.status), (Page::Home, expected));
+        assert!(page.pad_warning, "that is about another file");
+        assert_eq!(page.order_warning, result == EditResult::Failed);
+        view.edit_result = None;
+        view.gamepad_revision += 1;
+        let page = editor.observe(&mut player, &view, true).unwrap();
+        let after = if result == EditResult::Saved {
+            Status::Idle
+        } else {
+            expected
+        };
+        assert_eq!(page.status, after);
+    }
+    player.finish().unwrap();
+}
+
+#[test]
 fn a_button_goes_from_hold_to_toggle_to_repeat_and_back() {
     let a = |masks| next_presses(masks, Action::Toggle, 0);
     // L stays a toggle and C-right stays a repeat all along.

@@ -350,6 +350,19 @@ class Rebuild(TemporaryFiles):
                 with self.assertRaisesRegex(player.Failure, "passing result"):
                     player.test_candidate(self.root, env)
 
+    def test_required_cases_exist_in_the_sources(self):
+        # A renamed test otherwise fails only at the end of the Windows build.
+        crates = Path(__file__).resolve().parents[2] / "crates"
+        sources = "".join(
+            path.read_text(encoding="utf-8")
+            for crate in ("pinch64-player", "pinch64-slint")
+            for path in sorted((crates / crate / "src").rglob("*.rs"))
+        )
+        for case in player.TESTS:
+            with self.subTest(case=case):
+                name = case.rpartition("::")[2]
+                self.assertRegex(sources, rf"#\[test\]\n *fn {name}\(")
+
     def test_source_rebuild_uses_unpacked_sources_and_the_pinned_renderer(self):
         repo = self.root / "repo"
         self.write(repo / libretro.SUBMODULE / ".git")
