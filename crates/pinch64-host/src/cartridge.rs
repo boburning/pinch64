@@ -1229,7 +1229,7 @@ impl CartridgeSession {
     }
 
     /// Whether the image can be the start of a longer one. Cartridges hold
-    /// whole MiB, but so need no homebrew, which plays at any size.
+    /// whole MiB. Homebrew need not, and plays at any size.
     pub fn may_be_cut_off(&self) -> bool {
         self.machine
             .cartridge_image()

@@ -928,7 +928,9 @@ fn both_players_patch_the_game_they_play() {
     let join = RoomPlan::Join(invite);
     assert!(enter_patched(&mut guest, &game, Some(&patch), join));
     for player in [&mut host, &mut guest] {
-        until(player, |view| view.phase == Phase::Playing);
+        let view = until(player, |view| view.phase == Phase::Playing);
+        // Smaller than any cartridge, but the patch checked it.
+        assert!(!view.may_be_cut_off);
     }
     hold(&mut host, A, 20);
     hold(&mut guest, START, 20);

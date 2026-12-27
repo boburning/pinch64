@@ -556,7 +556,7 @@ pub struct Observation {
     pub expansion_conflict: bool,
     /// See [`CartridgeSession::has_changed_boot_code`].
     pub changed_boot_code: bool,
-    /// See [`CartridgeSession::may_be_cut_off`].
+    /// See [`CartridgeSession::may_be_cut_off`]. Never for a patched game.
     pub may_be_cut_off: bool,
     pub save_board: Option<SaveBoard>,
     pub presence: [Presence; gamepad::PORTS],
@@ -5303,6 +5303,8 @@ fn run(
                 match result {
                     Ok((opened, usage, start)) => {
                         let mut session = opened.publish(&mut output);
+                        // A patch checks what it makes, so that is complete.
+                        output.may_be_cut_off &= patch_digest.is_none();
                         output.input_digest = wanted_input_digest();
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());

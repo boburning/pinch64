@@ -2032,6 +2032,8 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         assert!(desktop.message.starts_with("This game’s start-up code"));
         desktop.message = SharedString::default();
     }
+    const CHANGED: &str =
+        "The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.";
     for (changed, cut_off, status) in [
         (false, false, "The game stopped unexpectedly."),
         (
@@ -2039,11 +2041,8 @@ fn a_game_that_opens_says_where_it_can_go_on() {
             true,
             "The game stopped unexpectedly. Its file may be incomplete. Try another copy of it.",
         ),
-        (
-            true,
-            true,
-            "The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.",
-        ),
+        (true, false, CHANGED),
+        (true, true, CHANGED),
     ] {
         let desktop = &mut *app.borrow_mut();
         desktop.message = SharedString::default();

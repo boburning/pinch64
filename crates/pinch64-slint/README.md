@@ -172,8 +172,9 @@ a tool that didn't correct the checksum. End the game and try another copy.
 
 If a game stops and Pinch64 says **Its file may be incomplete**, its size isn't
 that of a cartridge, which holds whole megabytes. A download that ended early
-is the usual reason, so try another copy. Homebrew often has such a size and
-is complete: it plays as usual, and only a stop shows the message.
+can be the reason, so try another copy. Homebrew often has such a size and is
+complete: it plays as usual, and only a stop shows the message. A patched game
+never shows it, because the patch has checked it.
 
 Some hacks and translations change that boot code itself, usually to turn the
 check off. A console refuses their cartridge, because its boot chip doesn't
