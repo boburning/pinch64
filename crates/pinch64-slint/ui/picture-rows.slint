@@ -111,15 +111,7 @@ export component PictureRows inherits VerticalLayout {
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-lines); }
     }
-    MenuButton {
-        caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
-            : @tr("Soften flashing · Off");
-        description: root.flashing-note;
-        enabled: root.enabled && root.screen.display-editable;
-        viewport: root.viewport;
-        reveal(position, size) => { root.reveal(position, size); }
-        clicked => { root.request(Intent.picture-flashing); }
-    }
+    // Above its row, so that moving down to the row shows both.
     Text {
         text: root.flashing-note;
         color: Theme.secondary;
@@ -128,6 +120,15 @@ export component PictureRows inherits VerticalLayout {
         min-width: 0px;
         accessible-role: text;
         accessible-label: self.text;
+    }
+    MenuButton {
+        caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
+            : @tr("Soften flashing · Off");
+        description: root.flashing-note;
+        enabled: root.enabled && root.screen.display-editable;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.picture-flashing); }
     }
     if root.resolution : MenuButton {
         caption: root.screen.resolution == GameResolution.original ? @tr("Game resolution · Original")
