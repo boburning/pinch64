@@ -417,3 +417,36 @@ fn a_full_slice_can_owe_more_than_one_rsp_request() {
         });
     }
 }
+
+#[test]
+fn ending_early_keeps_the_fraction_and_outstanding_rsp_work() {
+    let mut clock = Clock::new(Timing {
+        cpu_quarter_ticks: 5,
+        fill_instructions: 0,
+        ..Timing::default()
+    })
+    .unwrap();
+    assert!(clock.begin_slice(13));
+    ordinary(|cpu, b| {
+        let first = clock.run_cpu(cpu, b, 3).unwrap();
+        assert_eq!((first.ticks, clock.remaining_ticks()), (3, 10));
+        clock.end_slice();
+        assert_eq!(
+            (
+                clock.remaining_ticks(),
+                clock.cpu_quarters(),
+                clock.rsp_due()
+            ),
+            (0, 3, 6)
+        );
+        assert!(clock.run_cpu(cpu, b, 1).is_none());
+        assert!(!clock.begin_slice(10));
+        clock.halt_rsp();
+        assert!(clock.begin_slice(10));
+        let next = clock.run_cpu(cpu, b, 1).unwrap();
+        assert_eq!(
+            (next.ticks, clock.cpu_quarters(), clock.rsp_due()),
+            (2, 0, 4)
+        );
+    });
+}

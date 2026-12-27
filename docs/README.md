@@ -109,6 +109,7 @@ the linked guides and tests own verification details.
 | Check the research CPU interpreter | [Word execution and limits](../tools/bench/README.md#check-the-headless-cpu-interpreter) | [Headless cases](../research/pinch64-hybrid/src/cpu_tests.rs) |
 | Check the research RSP interpreter | [Live IMEM, word budgets and limits](../tools/bench/README.md#check-the-headless-rsp-interpreter) | [Headless cases](../research/pinch64-hybrid/src/rsp_tests.rs) |
 | Check guest time in the research interpreters | [CPU and RSP burst timing](../tools/bench/README.md#check-guest-time-for-interpreted-bursts) | [Request cuts and clock tests](../research/pinch64-hybrid/src/cpu_tests/timing.rs) |
+| Check a live CPU handoff in a diagnostic kernel | [Entry, reference steps and limits](../tools/bench/README.md#check-the-research-cpu-handoff) | [Headless handoff cases](../research/pinch64-hybrid/src/kernel_tests.rs) |
 | Reproduce gameplay with an archived TAS | [Inspect and replay a pinned M64](../tools/bench/m64.py) or check the [SM64 opening and castle approach](../tools/bench/sm64_m64.py). [Poll input](../crates/pinch64-headless/src/run/poll_input.rs) verifies replies per request | [Find a recording, run a control and compare builds](../tools/bench/README.md#test-gameplay-with-a-tas-recording), [offline tests](../tools/bench/test_m64.py) |
 
 [AGENTS.md](../AGENTS.md) is the shared agent entry point.

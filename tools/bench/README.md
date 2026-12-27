@@ -1343,9 +1343,42 @@ apply here. Leave the ordinary machine on its own clock.
   RSP catches up without retaining credit.
 
 These calls account for interpreter work only. The caller supplies the
-edge, chooses when to synchronize and handles exits. Cartridge takeover,
-reference steps, idle skips, device ordering, DMA, compiled RSP execution,
-replay, continuation and the public trial remain open under
+edge, chooses when to synchronize and handles exits. Ending a slice early
+for a reference action preserves fractional time and any RSP work due.
+
+### Check the research CPU handoff
+
+On Linux x86-64 with Clang and SSE4.1, run the
+[authored kernel tests](../../research/pinch64-hybrid/src/kernel_tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid kernel_tests::
+```
+
+The [research machine](../../research/pinch64-hybrid/machine/src/kernel.rs)
+builds the core modules separately so the interpreter can borrow private live
+state. The tests also run an ordinary machine as a control. Each build refuses
+the other's snapshot bytes, even with cross-build restore enabled.
+
+- Call `Kernel::take_over` at a word boundary in a direct, 16 KiB kernel
+  test. Entry checks all valid data tags before writing back cached bytes.
+  A refused handoff returns the input machine unchanged. After entry the
+  kernel owns the machine and uses coherent RAM with separate timing tags.
+- `turn` runs one burst with the default clock costs or gives the reference
+  one step. A burst can stop with a pending delay slot. The next turn can
+  deliver an exception or retire the refused word. The reference charges
+  one tick per retirement in this profile and publishes dirty data before
+  observations. Fills and stalls advance time, while Random advances by
+  retirements. An unaligned direct jump target reaches the reference fetch
+  fault after the slot. A ready timer interrupt precedes that fetch.
+- Both paths omit newly raised disabled Inexact, preserving an earlier sticky
+  flag. Only a reference calculation can report a known omission to the
+  interpreter's FCSR read counter. Enabled Inexact takes the reference path.
+
+This is a test interface with no cartridge command or return to ordinary
+play. Cartridge takeover and release, mapped bursts, idle skips, device
+ordering, DMA, compiled RSP execution, replay, continuation and the public
+trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 
