@@ -237,7 +237,7 @@ enum ChipRegister {
     RasInterval,
     DeviceManufacturer,
     /// RefInterval, MinInterval, AddressSelect and the six reserved words.
-    /// The model accepts no store to them, so they hold their reset zero.
+    /// No store the model accepts changes them, so they hold their reset zero.
     Unwritten,
 }
 

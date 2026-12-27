@@ -4666,6 +4666,9 @@ impl Machine {
         }
         let layout = self.rdram_map();
         let repeating = self.mi_repeat_active();
+        if repeating && layout.unanswered(line_start, dcache::LINE_BYTES) {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
         if self.rdp_output_deferred() {
             if repeating {
                 self.publish_before_any()?;

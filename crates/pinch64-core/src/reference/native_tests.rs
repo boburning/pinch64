@@ -4397,6 +4397,60 @@ fn deferred_draw_allows_resident_updates_but_stops_before_backing_access() {
 }
 
 #[test]
+fn a_repeat_that_wraps_into_deferred_output_waits_for_it() {
+    // The accessed line is outside the draw. Its 64-byte repeat wraps to
+    // the start of the 2 KiB row, where the draw writes.
+    const COLOR: usize = 0x10_0000;
+    for access in [
+        0xadaf_0000u32, // sw t7, 0(t5), uncached
+        0xb1af_0000,    // sdl t7, 0(t5)
+        0xbd99_0000,    // cache Hit_Writeback_D, 0(t4)
+        0xbd81_0000,    // cache Index_Writeback_Invalidate_D, 0(t4)
+        0x8d90_2000,    // lw s0, $2000(t4) evicts the line
+    ] {
+        let make = || {
+            let mut machine = deferred_draw(&[
+                0xad8f_0000, // sw t7, 0(t4) dirties the line
+                0xad8f_0008, // sw t7, 8(t4)
+                0xad0a_0000, // sw t2, DPC_START(t0)
+                0xad0b_0004, // sw t3, DPC_END(t0)
+                0xae32_0000, // sw s2, MI_MODE arms Repeat
+                access,
+            ]);
+            machine.cpu.gpr[12] = 0xffff_ffff_8010_07f0;
+            machine.cpu.gpr[13] = 0xffff_ffff_a010_07f0;
+            machine.cpu.gpr[15] = 0x89ab_cdef_89ab_cdef;
+            machine.cpu.gpr[17] = 0xffff_ffff_a430_0000;
+            machine.cpu.gpr[18] = 0x13f; // set Repeat with count 63
+            machine
+        };
+        let mut guest = make();
+        let mut control = make();
+        let mut native = NativeCpu::default();
+        let stop = RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 5,
+        };
+        assert_eq!(guest.run_native(budget(6), &mut native), stop);
+        assert_eq!(control.run_integer_ir(budget(6)).run, stop);
+        assert_eq!(guest.state_digest(), control.state_digest());
+        assert_eq!(guest.ram[COLOR..COLOR + 4], [0; 4], "{access:08x}");
+        for m in [&mut guest, &mut control] {
+            m.complete_rdp(&[crate::RdpWrite {
+                address: COLOR as u32,
+                bytes: &[1; 4],
+            }])
+            .unwrap();
+        }
+        assert_eq!(guest.run_native(budget(1), &mut native).retired, 1);
+        assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+        assert_eq!(guest.state_digest(), control.state_digest());
+        // The repeat lands after the draw, not under it.
+        assert_eq!(guest.ram[COLOR..COLOR + 4], [0x89, 0xab, 0xcd, 0xef]);
+    }
+}
+
+#[test]
 fn posted_store_follows_the_live_chip_selection() {
     let mut guest = boot_payload_at(
         &[

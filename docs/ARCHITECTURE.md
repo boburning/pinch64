@@ -1507,8 +1507,8 @@ zeroes external RAM, clears the checksum command before the waiting phase
 and clears the command at termination. The pinned ares comparator leaves
 earlier checksum command bits until termination. The reference follows
 the SM5 reconstruction for the initial word. The words below offset `0x24`
-read as zero before the guest writes them, because boot uses PIF RAM only
-from the CIC seeds there on. Later unwritten words stop the load. The boot watchdog and live
+read as zero before the guest writes them. This is inferred: the PIF zeroes
+its RAM, and boot uses it only from the CIC seeds there on. Later unwritten words stop the load. The boot watchdog and live
 CIC exchanges remain outside this profile.
 
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
@@ -2089,7 +2089,8 @@ to another ID. Cached accesses, including LL/SC and reverse-endian ones,
 use these lines like any other, and MI Upper does not gate them, as for
 answered RAM. Create Dirty Exclusive for such a line, instruction cache
 fills, instruction fetch, uncached reverse-endian accesses, uncached
-accesses during MI Upper, and any access during MI Repeat stay uncovered
+accesses during MI Upper, and cached fills, writebacks and uncached
+accesses during MI Repeat stay uncovered
 and stop with an unsupported exit.
 The reference always reads zero; the page's unverified report of stray
 nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
@@ -2229,8 +2230,9 @@ bits of its AckWinDelay, ReadDelay, AckDelay and WriteDelay fields fixed
 at 3, 3, 2 and 3, as in pinned ares: 0x2b3b1a0b after the IPL3
 broadcast, which the pinned Nemu probe records on hardware. RefInterval,
 MinInterval, AddressSelect and the six reserved words read zero. The
-model accepts no store to them or to a directed Delay, so they keep the
-reset value; those stores stop as unsupported.
+model accepts no store that changes them or a directed Delay, so they keep
+the reset value. Those stores stop as unsupported, except a store that MI
+Repeat spends on the reserved words.
 
 Without MI Upper or Repeat, CPU loads of any width see the same bus
 words: LB, LH and LWL take lanes of the addressed word, and LD reads
@@ -4127,12 +4129,14 @@ SD. A failed one leaves Repeat armed, as do uncached RAM loads, data-cache
 fills and cache hits. A store to the read-only DeviceManufacturer or the
 reserved registers after it consumes Repeat and changes nothing else.
 
-Two boundaries stop before any effect: a repeated store that reaches other
-RDRAM registers, except the Delay broadcast, and an instruction fetch, fill
-or writeback through RDRAM. The probes found fills inconsistent on hardware.
+These stop before any effect: a repeated store that reaches other RDRAM
+registers, except the Delay broadcast; SC, SCD or a two-word SDL or SDR to
+any RDRAM register; and an instruction fetch, fill or writeback through
+RDRAM. The probes found fills inconsistent on hardware.
 They also leave open whether DMA consumes Repeat. Pinch64 leaves it armed.
 Loads other than LW follow LW by inference, and Create Dirty Exclusive
-follows the measured evictions. A repeated writeback takes the time of an ordinary
+follows the measured evictions. MI Upper does not change a repeated
+writeback, also by inference. A repeated writeback takes the time of an ordinary
 one, which nothing measures. The store uses the existing guest instruction
 boundary. EBus mode and physical burst timing remain open. See the
 [Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs),

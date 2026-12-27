@@ -105,7 +105,7 @@ impl HiddenRdram {
 pub(crate) struct Rdram<'a> {
     pub(crate) data: &'a mut [u8],
     pub(crate) hidden: Option<&'a mut HiddenRdram>,
-    /// The MI, while Repeat is armed for the next data-cache writeback.
+    /// The MI, where a data-cache writeback may use up an armed Repeat.
     pub(crate) repeat: Option<&'a mut crate::mi::MipsInterface>,
 }
 
