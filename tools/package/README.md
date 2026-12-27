@@ -406,8 +406,9 @@ as having no source changes.
 For a short player-facing summary, include a plain-text line such as
 `Release-note: Find the player and Linux fallback more easily.` in the normal
 reviewed PR description and retain it in the squash message. The publisher uses
-only lines from commits in this release's interval. Without such lines it lists
-the actual merged commit subjects, with a full comparison link. This optional
+only lines from commits in this release's interval, and all of them. A line can
+wrap; it ends at the next blank line, so keep one after it. Without such lines
+it lists the last merged commit subjects, with a full comparison link. This optional
 handoff requires no new owner approval during an authorized nightly run. Describe
 observed effects; do not turn package checks into gameplay or performance claims.
 
