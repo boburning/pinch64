@@ -237,7 +237,7 @@ enum ChipRegister {
     RasInterval,
     DeviceManufacturer,
     /// RefInterval, MinInterval, AddressSelect and the six reserved words.
-    /// The model accepts no store to them, so they hold their reset zero.
+    /// No store the model accepts changes them, so they hold their reset zero.
     Unwritten,
 }
 
@@ -745,6 +745,14 @@ impl RdramInterface {
         self.forget_read_rows();
         self.refresh_decode();
         true
+    }
+
+    /// Whether an MI Repeat of `length` bytes from `physical` reaches only
+    /// DeviceManufacturer and the reserved words after it. The chips
+    /// ignore those writes, so only Repeat changes.
+    pub(crate) fn repeat_changes_nothing(&self, physical: PhysicalAddress, length: u32) -> bool {
+        let group = physical.0 & 0x3f;
+        self.chip_register(physical).is_some() && group >= 0x24 && (group & !7) + length <= 0x40
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {

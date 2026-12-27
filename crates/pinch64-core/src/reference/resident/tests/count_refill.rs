@@ -119,28 +119,22 @@ fn a_load_after_sw_uses_the_retained_count_for_the_data_port_wait() {
 }
 
 #[test]
-fn mi_repeat_keeps_the_rejected_store_out_of_count_lookahead() {
-    let mut m = warm(&[READ, 0xad09_0000]);
-    m.mi = Some(Default::default());
-    assert!(
-        m.mi.as_mut()
-            .unwrap()
-            .write_word(PhysicalAddress(0x0430_0000), 0x100)
-    );
-    m.cpu.time = GuestTime::from_ticks(1);
-    m.advance_tick(m.cpu.time, false);
-    assert_eq!(m.run(budget(1)).retired, 1);
-    let stall = m.cpu_stall.unwrap();
-    assert_eq!(stall.pending, 0);
-    assert_eq!(stall.count_writeback, None);
-    assert_eq!(
-        m.run(budget(1)).exit,
-        ExecutionExit::UnsupportedAddress {
-            address: DATA,
-            access: Access::Store
+fn mi_repeat_leaves_a_hot_store_and_its_count_lookahead_alone() {
+    let run = |armed: bool| {
+        let mut m = warm(&[READ, 0xad09_0000]);
+        m.mi = Some(Default::default());
+        if armed {
+            let mi = m.mi.as_mut().unwrap();
+            assert!(mi.write_word(PhysicalAddress(0x0430_0000), 0x100));
         }
-    );
-    assert_eq!(m.cpu.time.ticks(), 2);
+        m.cpu.time = GuestTime::from_ticks(1);
+        m.advance_tick(m.cpu.time, false);
+        assert_eq!(m.run(budget(2)).retired, 2);
+        assert_eq!(m.mi_repeat_active(), armed);
+        let line = m.dcache.as_ref().unwrap().hit(DATA, WORD).unwrap();
+        (m.cpu.time, u32::from_be_bytes(line.read(WORD)))
+    };
+    assert_eq!(run(true), run(false));
 }
 
 #[test]
