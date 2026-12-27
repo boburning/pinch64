@@ -950,7 +950,8 @@ markers. BC1T and BC1F share the conditional path without direct evidence.
 A likely inner branch in a taken transfer's slot follows the same rule
 when it is taken. Untaken, it annuls the outer target's first word and
 continues after it. The [newer BEQL probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/conditionals.rs)
-check both under J and a taken BEQL. The [jump matrix](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jump_delay_matrix.rs)
+check both under J and a taken BEQL. Other likely forms, their links and
+other outer transfers are inferred. The annulled word is not fetched. The [jump matrix](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/jumps/jump_delay_matrix.rs)
 there repeats the taken jump cases with distinguishable targets.
 
 The displaced word runs with the inner transfer as its pending branch.
@@ -974,8 +975,8 @@ target is the next word, so a likely branch there acts as in a taken
 transfer's slot. That case is inferred.
 
 ERET in the slot of a J or a BEQ, taken or untaken, continues at EPC and
-clears EXL. The outer transfer has no further effect
-([probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/exception_instructions/mod.rs)).
+clears EXL. Other outer transfers are inferred. The outer transfer has no
+further effect ([probes](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/exception_instructions/mod.rs)).
 
 A non-likely relative branch can also execute in a full-profile delay slot
 when the prior branch's recorded successor is the sequential next PC.

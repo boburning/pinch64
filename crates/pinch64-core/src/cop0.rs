@@ -559,8 +559,8 @@ impl Cop0 {
     /// Where the CPU stood when the exception that `vector` began was
     /// taken: the PC that EPC saved, or the delay slot after a saved branch.
     /// The cache-error vectors save ErrorEPC, which has no branch-delay
-    /// indication, so Cause.BD does not apply to it. A slot displaced to an
-    /// outer transfer's target can't be told apart here.
+    /// indication, so Cause.BD does not apply to it. The caller must handle a
+    /// slot displaced to an outer transfer's target.
     pub(crate) fn exception_pc(&self, vector: u32) -> u64 {
         if matches!(vector, 0xa000_0100 | 0xbfc0_0300) {
             return self.error_epc.0;

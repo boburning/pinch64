@@ -52,7 +52,8 @@
 //! instructions as the capture did. A call or departure must then leave at
 //! the captured PC. The replay cannot take a captured exception, so it must
 //! stop where the CPU stood when it was taken: the PC that EPC (ErrorEPC
-//! for a cache error) saved, or the delay slot after a saved branch. The
+//! for a cache error) saved, or the delay slot after a saved branch. For
+//! an inner transfer in another's slot, that is the outer target. The
 //! next segment then supplies the PC. Replay also compares the SHA-256 of
 //! the ordered retired PCs and instructions in each segment (big-endian
 //! u64, u32 pairs). This checks the actual producer even if a data input
@@ -251,6 +252,9 @@ pub(crate) struct Capture {
     /// PI has since changed the backing RAM under a dirty cache line.
     inputs: Vec<Input>,
     last_pc: u32,
+    /// An inner transfer's slot word at an outer transfer's target, until
+    /// it retires. EPC and BD can't name it.
+    displaced: Option<u32>,
     /// Inside the range while the segment list is full.
     skipping: bool,
     dropped: u64,
@@ -280,6 +284,7 @@ impl Capture {
             sp_seen: std::collections::HashMap::new(),
             inputs: vec![Input::External; ram],
             last_pc: 0,
+            displaced: None,
             skipping: false,
             dropped: 0,
         }
@@ -333,16 +338,22 @@ impl Capture {
             (segment.exit, segment.to) = (exit, to);
             segment.instructions = self.active.take().map(Instructions::finish);
             if exit == Exit::Exception {
-                segment.resume = cpu.exception_pc as u32;
+                segment.resume = self.displaced.unwrap_or(cpu.exception_pc as u32);
             }
         }
+        self.displaced = None;
         if inside {
             self.last_pc = cpu.pc as u32;
+            self.displaced = cpu
+                .delay_slot
+                .is_some_and(|slot| slot.branch_pc.0.wrapping_add(4) != cpu.pc)
+                .then_some(cpu.pc as u32);
         }
     }
 
     /// The stepped CPU retired the instruction at `pc`.
     pub(crate) fn retired(&mut self, pc: u64, instruction: u32) {
+        self.displaced = None;
         if self.inside(pc)
             && let Some(segment) = self.segments.last_mut().filter(|s| s.exit == Exit::Open)
         {
@@ -2217,6 +2228,48 @@ mod tests {
         // The replay retires the branch and stands in its slot.
         let mut line = [0; LINE_BYTES];
         line[..16].copy_from_slice(&bytes);
+        let lines = [CodeLine {
+            at: GuestTime::default(),
+            physical: PhysicalAddress(0x1000),
+            bytes: line,
+            stores: [None; 8],
+            rom: [None; 8],
+        }];
+        let report = replay(capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!((report.exception_exits, report.exit_mismatches), (1, 0));
+    }
+
+    #[test]
+    fn a_fault_in_a_displaced_slot_resumes_the_replay_at_the_outer_target() {
+        // j +16; j +24; nop; nop; syscall at the outer target
+        let code: [u32; 5] = [0x0800_0404, 0x0800_0406, 0, 0, 0x0000_000c];
+        let mut machine = Machine::with_ram(VirtualAddress(0xffff_ffff_8000_1000), 0x4000);
+        machine.cop0 = Some(crate::cop0::Cop0::default());
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_be_bytes()).collect();
+        machine.ram[0x1000..0x1014].copy_from_slice(&bytes);
+        machine.enable_code_capture(CODE..CODE + 0x20);
+        let mut run = |instruction_budget| {
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget,
+                event_at: None,
+            })
+        };
+        let report = run(3);
+        assert_eq!(report.retired, 2);
+        assert!(matches!(
+            report.exit,
+            ExecutionExit::SoftwareExceptionDelivered { .. }
+        ));
+        assert_eq!(run(1).retired, 1); // the handler's first word
+        let observer = machine.code_observer.as_ref().unwrap();
+        let capture = observer.capture.as_deref().unwrap();
+        assert_eq!(
+            (capture.segments[0].exit, capture.segments[0].resume),
+            (Exit::Exception, CODE + 16)
+        );
+        let mut line = [0; LINE_BYTES];
+        line[..20].copy_from_slice(&bytes);
         let lines = [CodeLine {
             at: GuestTime::default(),
             physical: PhysicalAddress(0x1000),

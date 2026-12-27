@@ -2321,9 +2321,9 @@ impl Machine {
         &mut self,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        // In a transfer's slot ERET wins: nemu64-test 2084333 continues at
-        // EPC, whether or not that transfer is taken. No evidence covers a
-        // displaced slot.
+        // In the slot of a BEQ, taken or not, or a J, nemu64-test 2084333
+        // continues at EPC. Other transfers there are inferred. No evidence
+        // covers a displaced slot.
         if self.displaced_slot() {
             return Err(unsupported);
         }
