@@ -734,7 +734,9 @@ choices for one game, set **Picture settings** to **This game** first. The
 first time, it starts from what you see. The rows below it then change only
 that game. A changed or patched copy counts as another game. **Every game**
 returns to the shared choices and keeps the game's own for later. A line below
-the row says so, and **This game** brings them back. If this game's own settings
+the row says so, and **This game** brings them back. To start them over, or keep
+none, choose **Delete this game's own picture settings…**, the next row. It asks
+first, and the game returns to the shared choices. If this game's own settings
 are damaged, or a newer version of Pinch64 saved them, the game has the shared
 ones and the row says **Repair this game's…**. The rows below then change
 nothing, so a change you meant for this game can't reach every other one.
@@ -800,7 +802,8 @@ controller's controls while it is paused and set **Buttons** to **This game**.
 They start as the ones you use now, and what you change from then on stays with
 this game, on all four controllers and also when you play it with another
 player. **Every game** returns to the shared buttons and keeps the game's own
-for later. A changed or patched copy counts as another game. The stick, toggle
+for later. **Delete this game's own buttons…**, the next row, asks first and
+then deletes them for all four controllers. A changed or patched copy counts as another game. The stick, toggle
 and repeat buttons, Back shortcuts and keyboard keys are the same in every
 game. If this game's own buttons are damaged, or a newer version of Pinch64
 saved them, the page says so and offers **Repair this game's own buttons…**. It

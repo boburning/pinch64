@@ -994,14 +994,38 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     assert!(!player.observe(false).own_display_kept);
     assert_eq!(shown(&mut player), (Some(true), own));
     assert_eq!(crate::DisplaySettings::load(profile).unwrap(), other);
+
+    // Deleting them, in use or kept, leaves the shared ones and other games.
+    let path = profile.join(format!("display-{}.bin", "07".repeat(32)));
+    let kept = crate::DisplaySettings::load_game(profile, digest).unwrap();
+    crate::DisplaySettings::save_game(kept.unwrap(), profile, [8; 32], None).unwrap();
+    for in_use in [true, false] {
+        if !in_use {
+            for _ in 0..2 {
+                let accepted = player.toggle_own_display(profile);
+                settle(&mut player, accepted);
+            }
+            // The new ones started from the shared ones.
+            assert!(player.observe(false).own_display_kept);
+        }
+        let accepted = player.delete_own_display(profile);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(false), other));
+        assert!(!player.observe(false).own_display_kept && !path.exists());
+        assert!(!player.delete_own_display(profile), "only once");
+    }
+    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), other);
+    assert_eq!(GameDisplay::load(profile, [8; 32]).saved, kept);
     let accepted = player.toggle_own_display(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), other));
+    let accepted = player.delete_own_display(profile);
     settle(&mut player, accepted);
     let accepted = player.change_display(profile, shared);
     settle(&mut player, accepted);
 
     // With an unusable file the game has the shared settings. A change was
     // meant for the game, so it must not reach every other one instead.
-    let path = profile.join(format!("display-{}.bin", "07".repeat(32)));
     for (bytes, problem, kept) in [
         (&b"damaged"[..], Unusable::Damaged, "unusable"),
         (b"P64DSG\xff and more", Unusable::Newer, "unusable-2"),
@@ -1012,6 +1036,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
         assert_eq!(player.observe(false).display_problem, Some(problem));
         assert!(!player.toggle_own_display(profile));
         assert!(!player.change_display(profile, own));
+        assert!(!player.delete_own_display(profile));
 
         // The repair keeps the file and lets the game have its own again.
         assert!(!player.repair_own_buttons(profile), "nothing to repair");
@@ -1232,9 +1257,28 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), [0, 15]));
 
+    // Deleting them, in use or kept, leaves the shared ones on every port.
+    let path = profile.join(format!("gamepads-{}.bin", "07".repeat(32)));
+    let shared = PadBindings::load(profile).unwrap();
+    for in_use in [true, false] {
+        if !in_use {
+            for own in [[16, 0]; 2] {
+                let accepted = player.toggle_own_buttons(profile);
+                settle(&mut player, accepted);
+                assert_eq!(shown(&mut player).1, own);
+            }
+        }
+        assert_eq!(player.observe(false).own_buttons_kept, !in_use);
+        let accepted = player.delete_own_buttons(profile);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(false), [16, 0]));
+        assert!(!player.observe(false).own_buttons_kept && !path.exists());
+        assert!(!player.delete_own_buttons(profile), "only once");
+    }
+    assert_eq!(PadBindings::load(profile).unwrap(), shared);
+
     // With an unusable file the game has the shared buttons, and a change
     // must not reach every other game instead.
-    let path = profile.join(format!("gamepads-{}.bin", "07".repeat(32)));
     fs::write(&path, b"damaged").unwrap();
     play(&mut player);
     assert_eq!(shown(&mut player), (None, [16, 0]));
@@ -1243,6 +1287,7 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
         Some(Unusable::Damaged)
     );
     assert!(!player.toggle_own_buttons(profile));
+    assert!(!player.delete_own_buttons(profile));
     assert!(!player.change_pad(profile, 3, Some((0, 14))));
     assert!(!player.change_pad(profile, 3, None));
     let shared = PadBindings::load(profile).unwrap();

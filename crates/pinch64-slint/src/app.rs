@@ -1142,6 +1142,9 @@ impl Desktop {
             Intent::PictureScope if self.row_saving.is_none() => {
                 self.progress.ask_repair(&self.view)
             }
+            Intent::PictureDelete if self.row_saving.is_none() => {
+                self.progress.ask(Question::PictureDelete, &self.view)
+            }
             Intent::PictureSize
             | Intent::PictureCrop
             | Intent::PictureScaling
@@ -1254,9 +1257,16 @@ impl Desktop {
         {
             return;
         }
-        if self.progress.repair(&self.view, key, Instant::now()) {
+        let now = Instant::now();
+        let accepted = if self.progress.repair(&self.view, key, now) {
+            Some(self.player.repair_own_display(&self.profile))
+        } else if self.progress.delete_picture(&self.view, key, now) {
+            Some(self.player.delete_own_display(&self.profile))
+        } else {
+            None
+        };
+        if let Some(accepted) = accepted {
             self.message = SharedString::default();
-            let accepted = self.player.repair_own_display(&self.profile);
             if !self.save_row(Intent::PictureScope, accepted) {
                 self.message = ui
                     .global::<crate::PlayerMessages>()
@@ -1265,7 +1275,7 @@ impl Desktop {
             self.observe(ui, false);
             return;
         }
-        if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
+        if let Some(action) = self.progress.review_action(&self.view, key, now) {
             self.message = SharedString::default();
             let copying = matches!(action, Action::CopySaves { .. });
             if self.request_shown(action) {

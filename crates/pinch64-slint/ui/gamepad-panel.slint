@@ -3,18 +3,19 @@
 import { ActionList, ActionViewport, ReleaseScope } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum GamepadPage { home, assignments, controls, source, reset, travel, toggles, repair }
+export enum GamepadPage { home, assignments, controls, source, reset, travel, toggles, repair, delete-own }
 export enum GamepadAction {
     back, toggle-pause, edit, select, deselect, move, swap, replace, reconnect, cancel-reconnect,
     choose, bind, ask-reset, confirm-reset, dead-zone, full-travel, reset-stick,
     capture-center, clear-center, begin-travel, apply-travel, clear-travel,
     open-toggles, toggle, clear-toggles, button-scope, ask-repair, confirm-repair,
+    ask-delete, confirm-delete,
 }
 export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
     incomplete, canceled, saving, shortcut-saved, toggles-saved, not-together,
-    own-buttons, shared-buttons, repaired, not-repaired,
+    own-buttons, shared-buttons, repaired, not-repaired, deleted-own,
 }
 // Why the buttons that the open game has for itself can't be used.
 export enum ButtonsProblem { none, damaged, newer, unreadable }
@@ -288,6 +289,8 @@ export component GamepadPanel inherits Rectangle {
                 ? (root.gamepads.own-buttons ? @tr("Buttons · This game") : @tr("Buttons · Every game"))
             : action == GamepadAction.ask-repair ? @tr("Repair this game’s own buttons…")
             : action == GamepadAction.confirm-repair ? @tr("Use the buttons for every game")
+            : action == GamepadAction.ask-delete ? @tr("Delete this game’s own buttons…")
+            : action == GamepadAction.confirm-delete ? @tr("Delete this game’s own buttons")
             : action == GamepadAction.clear-toggles ? @tr("Make every button ordinary again")
             : @tr("Apply measurement");
     }
@@ -322,6 +325,8 @@ export component GamepadPanel inherits Rectangle {
             ? (root.gamepads.buttons-problem == ButtonsProblem.newer
                 ? @tr("A newer version of Pinch64 saved this game’s own buttons. To keep using them, cancel and update Pinch64. Otherwise the game will have the buttons for every game here and in the newer version. The file stays in the profile folder under another name. Saves and other games don’t change.")
                 : @tr("This game’s own buttons are damaged. The game will have the buttons for every game, on every controller, and you can give it its own again. The damaged file stays in the profile folder under another name. Saves and other games don’t change."))
+            : root.page == GamepadPage.delete-own
+            ? @tr("Delete this game’s own buttons, for every controller? The game will have the buttons for every game. You can’t undo this. Saves and other games don’t change.")
             : root.page == GamepadPage.toggles
             ? (root.gamepads.port == 0
                 ? @tr("Choose a button to change how it works. This applies to the keyboard and gamepad on controller 1. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.")
@@ -360,6 +365,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.own-buttons ? @tr("This game now has its own buttons, on every controller.")
             : result == GamepadStatus.shared-buttons ? @tr("This game uses the buttons for every game. Its own are kept.")
             : result == GamepadStatus.repaired ? @tr("Repaired. This game uses the buttons for every game.")
+            : result == GamepadStatus.deleted-own ? @tr("Deleted. This game uses the buttons for every game.")
             : result == GamepadStatus.not-repaired ? @tr("Couldn’t repair the buttons, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.")
             : result == GamepadStatus.not-together ? @tr("You can’t edit controls while you play with another player.")
             : result == GamepadStatus.toggles-saved ? @tr("Toggle and repeat buttons saved.")
@@ -531,7 +537,7 @@ export component GamepadPanel inherits Rectangle {
                                 ? @tr("Switch the N64 buttons of every controller between those for every game and this game’s own.")
                             : cmd.action == GamepadAction.capture-center ? @tr("Release the left stick before capturing its center.")
                             : cmd.action == GamepadAction.cancel-reconnect ? root.reconnect-hint()
-                            : cmd.action == GamepadAction.confirm-reset || cmd.action == GamepadAction.confirm-repair || cmd.action == GamepadAction.apply-travel
+                            : cmd.action == GamepadAction.confirm-reset || cmd.action == GamepadAction.confirm-repair || cmd.action == GamepadAction.confirm-delete || cmd.action == GamepadAction.apply-travel
                                 || cmd.action == GamepadAction.toggle-pause ? root.help() : self.detail;
                         primary: cmd.action == GamepadAction.deselect || cmd.action == GamepadAction.cancel-reconnect
                             || cmd.action == GamepadAction.apply-travel
@@ -564,7 +570,7 @@ export component GamepadPanel inherits Rectangle {
                     key: root.gamepads.key;
                     current: root.gamepads.showing && root.current == -1;
                     label: root.overview || root.page == GamepadPage.home ? @tr("Close")
-                        : root.page == GamepadPage.reset || root.page == GamepadPage.repair || root.page == GamepadPage.travel ? @tr("Cancel") : @tr("Back");
+                        : root.page == GamepadPage.reset || root.page == GamepadPage.repair || root.page == GamepadPage.delete-own || root.page == GamepadPage.travel ? @tr("Cancel") : @tr("Back");
                     pointer-generation: root.pointer-generation;
                     cancel-press => { root.pointer-generation += 1; }
                     activate => { root.pointer-generation += 1; root.activate(-1); }

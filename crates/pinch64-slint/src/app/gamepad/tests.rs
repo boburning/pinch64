@@ -522,10 +522,15 @@ fn a_game_can_have_its_own_buttons() {
         editor.submitted(true, saved);
         view.revision.request += 1;
         view.own_buttons = Some(own);
+        view.own_buttons_kept = !own;
         view.edit_result = Some(EditResult::Saved);
         let done = editor.observe(&mut player, &view, true).unwrap();
         assert_eq!((done.page, done.status), (page, saved));
         assert_eq!(done.own_buttons, own);
+        // The row after the scope deletes its own, in use or kept.
+        let rows = done.commands.iter().map(|cmd| cmd.action);
+        let mut rows = rows.skip_while(|&action| action != Action::ButtonScope);
+        assert_eq!(rows.nth(1), Some(Action::AskDelete));
         assert!(done.pad_warning, "{saved:?}");
         let row = done.commands.row_data(done.focus_row as usize).unwrap();
         let expected = if saved == Status::Bound {
@@ -540,6 +545,7 @@ fn a_game_can_have_its_own_buttons() {
     // game. The rest of the page still works.
     view.edit_result = None;
     view.own_buttons = None;
+    view.own_buttons_kept = false;
     for (problem, shown, repairs) in [
         (Unusable::Unread, ButtonsProblem::Unreadable, false),
         (Unusable::Newer, ButtonsProblem::Newer, true),
@@ -552,7 +558,12 @@ fn a_game_can_have_its_own_buttons() {
             (false, shown)
         );
         let offered = |action| without.commands.iter().any(|cmd| cmd.action == action);
-        for gone in [Action::ButtonScope, Action::Choose, Action::AskReset] {
+        for gone in [
+            Action::ButtonScope,
+            Action::Choose,
+            Action::AskReset,
+            Action::AskDelete,
+        ] {
             assert!(!offered(gone), "{gone:?}");
         }
         assert!(offered(Action::DeadZone) && offered(Action::OpenToggles));
@@ -612,6 +623,50 @@ fn a_game_can_have_its_own_buttons() {
             assert_eq!(row.action, Action::ButtonScope);
         }
         assert!(done.pad_warning, "{result:?}");
+    }
+
+    // The deletion asks the same way. Its row goes once there is nothing to
+    // delete.
+    for (result, status) in [
+        (EditResult::Failed, Status::Unchanged),
+        (EditResult::Unsynced, Status::Unconfirmed),
+        (EditResult::Saved, Status::DeletedOwn),
+    ] {
+        view.edit_result = None;
+        view.own_buttons = Some(false);
+        view.own_buttons_kept = true;
+        editor.view.page = Page::Controls;
+        editor.dirty = true;
+        editor.observe(&mut player, &view, true).unwrap();
+        let mut press = |editor: &mut Editor, action, index| {
+            let shown = editor.view.clone();
+            let cmd = GamepadCommand {
+                action,
+                index,
+                key: shown.key.clone(),
+            };
+            editor.request(&mut player, &view, &profile, cmd);
+            editor.observe(&mut player, &view, true).unwrap()
+        };
+        let asked = press(&mut editor, Action::AskDelete, 2);
+        assert_eq!((asked.page, asked.focus_row), (Page::DeleteOwn, -1));
+        let canceled = press(&mut editor, Action::Back, 0);
+        let row = canceled.commands.row_data(canceled.focus_row as usize);
+        assert_eq!(row.unwrap().action, Action::AskDelete);
+        press(&mut editor, Action::AskDelete, 2);
+        editor.submitted(true, Status::DeletedOwn);
+        view.revision.request += 1;
+        view.edit_result = Some(result);
+        view.own_buttons_kept = result == EditResult::Failed;
+        let done = editor.observe(&mut player, &view, true).unwrap();
+        if view.own_buttons_kept {
+            assert_eq!((done.page, done.status), (Page::DeleteOwn, status));
+            continue;
+        }
+        assert_eq!((done.page, done.status), (Page::Controls, status));
+        let row = done.commands.row_data(done.focus_row as usize).unwrap();
+        assert_eq!(row.action, Action::ButtonScope);
+        assert!(done.commands.iter().all(|c| c.action != Action::AskDelete));
     }
     player.finish().unwrap();
     assert!(!profile.exists());

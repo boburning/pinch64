@@ -124,6 +124,12 @@ impl GameBindings {
             Ok(Self::load(profile, digest)? == previous)
         })
     }
+
+    /// Delete the game's record if it is still this one, so that it has none.
+    pub fn delete(self, profile: &Path, digest: [u8; 32]) -> Result<(), WriteStateError> {
+        game_file(&game_name("gamepads", digest))
+            .delete(profile, || Ok(Self::load(profile, digest)? == Some(self)))
+    }
 }
 
 impl GameBindings {
