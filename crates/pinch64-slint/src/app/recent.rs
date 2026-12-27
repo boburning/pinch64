@@ -51,6 +51,12 @@ fn update<T: Clone + PartialEq + 'static>(shown: &VecModel<T>, rows: Vec<T>) {
     }
 }
 
+/// Whether the game is known by its content, which finds where it ended. One
+/// of several games in an archive isn't.
+pub(super) fn goes_by_content(game: &Played) -> bool {
+    look(game).played.is_some()
+}
+
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// Looks for files without waiting for them. A dead network drive can hold

@@ -60,6 +60,7 @@ export component SessionPanel inherits FocusScope {
     private property <bool> switch-page: !root.asking && root.progress.settings == SettingsPage.switch;
     private property <string> switch-note: root.screen.keeps-place
         ? @tr("This game ends first. You can continue it from here later.")
+        : root.progress.programming ? @tr("This game ends first, and Pinch64 doesn’t keep this point of it.")
         : @tr("This game ends first, and Pinch64 doesn’t keep this point of it. Its saves are kept.");
     private property <image> shown-picture: root.switch-page ? root.recent-picture.picture : root.state-picture;
     private property <bool> alert: root.menu && root.screen.save-alert;

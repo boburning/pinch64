@@ -9,7 +9,8 @@ use slint::ComponentHandle;
 use super::Desktop;
 use super::launch::{GameOpen, StartFullscreen};
 use super::progress::Page;
-use crate::{AppWindow, Intent};
+use super::recent::goes_by_content;
+use crate::{AppWindow, Intent, PlayerMessages};
 
 /// The game to open once the open one has ended.
 pub(super) struct Next {
@@ -37,8 +38,8 @@ impl Desktop {
     pub(super) fn keeps_place(&self) -> bool {
         self.view.guest_ticks >= KEEPS_END_TICKS
             && !self.view.save_programming
-            && !self.view.buffered_eeprom
             && self.view.game_boy_saves.iter().all(Option::is_none)
+            && self.recents.playing().is_some_and(goes_by_content)
     }
 
     pub(super) fn show_switch(&mut self) -> bool {
@@ -79,6 +80,8 @@ impl Desktop {
                 left_off,
                 fullscreen,
             });
+        } else if !self.progress.confirming() {
+            self.message = ui.global::<PlayerMessages>().get_action_unavailable();
         }
         self.observe(ui, false);
     }
@@ -273,6 +276,13 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     app.borrow_mut().view.game_boy_saves[1] = Some("".into());
     assert!(!app.borrow().keeps_place());
     app.borrow_mut().view.game_boy_saves[1] = None;
+    // The page opens on Back, too, if every other game goes missing just then.
+    app.borrow_mut().show_switch();
+    std::fs::rename(&b, b.with_extension("away")).unwrap();
+    until(&|app| app.recents.first_other().is_none());
+    assert_eq!(ui.get_progress().focus, Intent::Back);
+    std::fs::rename(b.with_extension("away"), &b).unwrap();
+    ui.invoke_request(Intent::Back);
 
     // What Home has to say is not lost behind the next game.
     pause();
