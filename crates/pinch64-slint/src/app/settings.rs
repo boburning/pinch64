@@ -150,19 +150,20 @@ fn the_settings_for_every_game_change_on_home() {
     };
     assert_ne!(volume.level(), 100);
 
-    // A file where the profile's folder was. The page says what is wrong, and
-    // the row keeps its value.
+    // A folder where the file was. The page says what is wrong, and the row
+    // keeps its value.
+    let file = profile.join("speed.bin");
     let away = folder.path().join("away");
-    std::fs::rename(&profile, &away).unwrap();
-    std::fs::write(&profile, b"").unwrap();
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
     ui.invoke_request(Intent::Rewind);
     saved();
     assert!(ui.get_settings().showing);
     let messages = ui.global::<crate::PlayerMessages>();
     assert_eq!(ui.get_screen().status, messages.get_speed_not_saved());
     assert_eq!(app.borrow().player.speed(), speed);
-    std::fs::remove_file(&profile).unwrap();
-    std::fs::rename(&away, &profile).unwrap();
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::rename(&away, &file).unwrap();
 
     press(&ui, "Back");
     assert!(!ui.get_settings().showing && ui.get_settings().return_focus);
