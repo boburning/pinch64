@@ -45,6 +45,7 @@ export component PictureRows inherits VerticalLayout {
         : "";
     private property <string> note: root.scoped && root.screen.picture-scope == PictureScope.own-kept
         ? @tr("The settings below are for every game. This game’s own are kept: choose Picture settings to use them again.") : root.problem;
+    private property <string> flashing-note: @tr("The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you.");
     spacing: 8px;
 
     if root.scoped : MenuButton {
@@ -110,9 +111,20 @@ export component PictureRows inherits VerticalLayout {
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-lines); }
     }
+    // Above its row, so that moving down to the row shows both.
+    Text {
+        text: root.flashing-note;
+        color: Theme.secondary;
+        horizontal-alignment: Theme.reading;
+        wrap: word-wrap;
+        min-width: 0px;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
     MenuButton {
         caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
             : @tr("Soften flashing · Off");
+        description: root.flashing-note;
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }

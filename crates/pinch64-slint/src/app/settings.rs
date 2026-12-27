@@ -77,6 +77,7 @@ impl Settings {
 #[test]
 fn the_settings_for_every_game_change_on_home() {
     use super::setup::folder::tests::{connect, press};
+    use i_slint_backend_testing::ElementHandle;
     use slint::ComponentHandle;
     i_slint_backend_testing::init_no_event_loop();
     let folder = tempfile::tempdir().unwrap();
@@ -101,6 +102,19 @@ fn the_settings_for_every_game_change_on_home() {
     ui.invoke_request(Intent::Setup);
     ui.invoke_request(Intent::PictureScope);
     assert!(!app.borrow().setup.showing() && ui.get_settings().showing);
+    let scroll = |delta_y| {
+        let list = ElementHandle::find_by_element_id(&ui, "SettingsPanel::scroll")
+            .next()
+            .unwrap();
+        let pos = list.absolute_position();
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(pos.x + 22., pos.y + 20.),
+                delta_x: 0.,
+                delta_y,
+            });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(380));
+    };
     // The desktop's own size until the player chooses another.
     assert_eq!(ui.get_text_size(), 0.);
     for (before, after) in [
@@ -121,14 +135,32 @@ fn the_settings_for_every_game_change_on_home() {
         ("Picture scaling · Smooth", "Picture scaling · Sharp"),
         ("Television lines · Off", "Television lines · Light"),
         ("Soften flashing · Off", "Soften flashing · On"),
+        ("Game resolution · Original", "Game resolution · Double"),
         // Last, because it moves rows out of sight.
         ("Text size · 100%", "Text size · 125%"),
     ] {
+        // The warning and text-size row can move picture choices out of sight.
+        // Find the real row rather than bypassing its action.
+        if ElementHandle::find_by_accessible_label(&ui, before)
+            .next()
+            .is_none()
+        {
+            scroll(100_000.);
+            for _ in 0..30 {
+                if ElementHandle::find_by_accessible_label(&ui, before)
+                    .next()
+                    .is_some()
+                {
+                    break;
+                }
+                scroll(-100.);
+            }
+        }
         press(&ui, before);
         saved();
         assert!(ui.get_settings().showing, "{before}");
         assert_eq!(ui.get_screen().status, "", "{before}");
-        let mut row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, after);
+        let mut row = ElementHandle::find_by_accessible_label(&ui, after);
         assert!(row.next().is_some(), "{after}");
     }
     assert_eq!(ui.get_text_size(), 15.);
@@ -144,7 +176,6 @@ fn the_settings_for_every_game_change_on_home() {
     // The rows out of sight, which the page's own test presses.
     let speed = app.borrow().player.speed();
     for intent in [
-        Intent::PictureResolution,
         Intent::FastLimit,
         Intent::SlowSpeed,
         Intent::FastAudio,
@@ -157,6 +188,7 @@ fn the_settings_for_every_game_change_on_home() {
     let speed = speed.next_fast_limit().next_slow_speed();
     let speed = speed.toggle_fast_audio().toggle_rewind();
     assert_eq!(app.borrow().player.speed(), speed);
+    scroll(100_000.);
     press(&ui, "Volume · 100%");
     let volume = app.borrow().player.volume();
     let (display, launch) = {

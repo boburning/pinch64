@@ -1914,6 +1914,128 @@ fn moving_down_to_a_reset_shows_what_it_does() {
 }
 
 #[test]
+fn moving_down_to_softer_flashing_shows_its_limits() {
+    testing_backend();
+    for (width, height) in [(420., 400.), (640., 480.)] {
+        for soften_flashing in [false, true] {
+            let ui = AppWindow::new().unwrap();
+            ui.window().set_size(LogicalSize::new(width, height));
+            ui.set_screen(Screen {
+                paused: true,
+                can_resume: true,
+                display_editable: true,
+                soften_flashing,
+                picture_scope: crate::PictureScope::EveryGame,
+                ..Default::default()
+            });
+            ui.set_progress(ProgressView {
+                settings: crate::SettingsPage::Picture,
+                focus: Intent::PictureSize,
+                ready: true,
+                ..Default::default()
+            });
+            let asked = Rc::new(RefCell::new(None));
+            let seen = asked.clone();
+            ui.on_request(move |intent| *seen.borrow_mut() = Some(intent));
+            ui.show().unwrap();
+            draw(&ui);
+            // From Picture size, move past Crop, Scaling and Television lines.
+            for _ in 0..4 {
+                keystroke(&ui, Key::Tab);
+                draw(&ui);
+                draw(&ui);
+            }
+            let label = if soften_flashing {
+                "Soften flashing · On"
+            } else {
+                "Soften flashing · Off"
+            };
+            let row = button(&ui, label);
+            let why = row.accessible_description().unwrap();
+            let note = ElementHandle::find_by_accessible_label(&ui, &why)
+                .next()
+                .unwrap();
+            let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                .next()
+                .unwrap();
+            for element in [note, row] {
+                let y = element.absolute_position().y - list.absolute_position().y;
+                assert!(y >= -1. && y + element.size().height <= list.size().height + 1.);
+            }
+            keystroke(&ui, Key::Space);
+            assert_eq!(asked.take(), Some(Intent::PictureFlashing));
+            ui.hide().unwrap();
+        }
+    }
+}
+
+#[test]
+fn larger_text_can_read_the_flashing_warning_and_act() {
+    testing_backend();
+    for text_size in [35., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.set_text_size(text_size);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            display_editable: true,
+            picture_scope: crate::PictureScope::EveryGame,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings: crate::SettingsPage::Picture,
+            focus: Intent::PictureSize,
+            ready: true,
+            ..Default::default()
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        for _ in 0..4 {
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+            draw(&ui);
+        }
+        let row = button(&ui, "Soften flashing · Off");
+        let why = row.accessible_description().unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        // At very large text sizes the note can be taller than the list.
+        // Its first and last lines must each be reachable without changing
+        // the setting. The wheel keeps the actual button's keyboard focus.
+        let height = list.size().height;
+        assert!(height > 0.);
+        let (mut start, mut end) = (false, false);
+        for _ in 0..80 {
+            // Slint's search excludes completely clipped elements.
+            if let Some(note) = ElementHandle::find_by_accessible_label(&ui, &why).next() {
+                let y = note.absolute_position().y - list.absolute_position().y;
+                start |= y >= -1. && y < height;
+                end |= y + note.size().height > 0. && y + note.size().height <= height + 1.;
+            }
+            if start && end {
+                break;
+            }
+            wheel(&ui, &list, false, height / 3.);
+        }
+        assert!(start && end, "warning cannot be scrolled at {text_size}px");
+        assert!(asked.borrow().is_empty());
+        keystroke(&ui, Key::Space);
+        draw(&ui);
+        // A first press on a scrolled-off button only brings it into view.
+        if asked.borrow().is_empty() {
+            keystroke(&ui, Key::Space);
+        }
+        assert_eq!(asked.take(), [Intent::PictureFlashing]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -2074,6 +2196,9 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
         let rows = [
             "Soften flashing",
             "Television lines",
@@ -2084,7 +2209,19 @@ fn repeated_setting_changes_stay_on_their_row() {
         ];
         for (row, value) in rows.into_iter().zip(values) {
             let label = format!("{row} · {value}");
-            let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            // Accessibility queries omit scrolled-off rows. The longer
+            // warning can put the last picture choices below the viewport.
+            let direction = if row == "Soften flashing" {
+                -100_000.
+            } else {
+                100_000.
+            };
+            wheel(&ui, &list, false, direction);
+            let mut row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            if row.is_none() {
+                wheel(&ui, &list, false, -direction);
+                row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            }
             let row = row.unwrap_or_else(|| panic!("no {label}"));
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
@@ -2097,6 +2234,17 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Scope::Unreadable => "couldn’t open",
                 _ => "",
             };
+            if label.starts_with("Soften flashing") {
+                assert_eq!(
+                    why,
+                    "The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you."
+                );
+                assert!(
+                    ElementHandle::find_by_accessible_label(&ui, &why)
+                        .next()
+                        .is_some()
+                );
+            }
             if label.starts_with("Picture settings") {
                 assert!(why.contains(expected) && why.is_empty() == expected.is_empty());
                 if !why.is_empty() {
