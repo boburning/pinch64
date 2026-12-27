@@ -1188,6 +1188,31 @@ unlinked. The test derives the counts from the listing and scores eight
 maps. One has the right relocation. Others omit it, use a full-word
 relocation, or claim the wrong overlay under full-word relocations.
 
+### Write a native function plan
+
+[`native_plan.py`](../../research/pinch64-hybrid/tools/native_plan.py)
+uses the [same map reader](#measure-the-share-of-a-run-inside-a-code-map).
+Give it the big-endian image the map's `rom` offsets refer to, including
+any [derived segments](#derive-an-image-from-guest-memory). Use Python 3.11
+or later and a new output path in a private work directory.
+
+```sh
+python3 -I research/pinch64-hybrid/tools/native_plan.py MAP.toml IMAGE.z64 "$work/plan"
+python3 -I -B -m unittest discover -v -s research/pinch64-hybrid/tools
+```
+
+Each line gives a hexadecimal function address, a space and comma-separated
+words. A suffix marks bits a relocation may change. `h` allows the low 16
+bits, `j` the low 26 and `x` the whole word. An instruction without the
+required field keeps its exact word. Identical lines appear once. Different
+versions at the same address keep separate lines.
+
+The JSON counts `functions` and `words` written, plus `outside_image` for
+nonempty functions missing any bytes. Empty functions are skipped. Keep
+the plan private because it contains game code. This step only writes a
+plan. The compiler and public trial are separate [#2127](https://github.com/boburning/pinch64/issues/2127)
+deliveries.
+
 ### Build a code map from retire records
 
 `map_build.py` builds the map that `map_share.py` scores. It reads the
