@@ -212,6 +212,8 @@ jobs:
           cargo clippy --locked -p pinch64-headless --features native-rsp --all-targets -- -D warnings
       - name: Lint the opt-in network room command
         run: cargo clippy --locked -p pinch64-headless --features room --all-targets -- -D warnings
+      - name: Lint the opt-in whole-function compiler
+        run: cargo clippy --locked -p pinch64-headless --features hybrid --all-targets -- -D warnings
 
       - name: Execute the opt-in native CPU path
         # The library and IPL3 integration target must each run tests.
@@ -264,6 +266,14 @@ jobs:
           grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/headless-room.log"
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
+      - name: Check ordinary headless selection and compile a synthetic plan without loading it
+        shell: bash
+        run: |
+          cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
+          cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid | tee "$RUNNER_TEMP/hybrid.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/hybrid.log"
+          cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+          python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
       - name: Run the workspace tests
         # Keep the player in the workspace graph. Ask Cargo whether selecting
         # just its library reuses the test executable we ran, without Slint.

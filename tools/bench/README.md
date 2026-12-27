@@ -1209,9 +1209,53 @@ versions at the same address keep separate lines.
 
 The JSON counts `functions` and `words` written, plus `outside_image` for
 nonempty functions missing any bytes. Empty functions are skipped. Keep
-the plan private because it contains game code. This step only writes a
-plan. The compiler and public trial are separate [#2127](https://github.com/boburning/pinch64/issues/2127)
-deliveries.
+the plan private because it contains game code.
+
+### Compile a native function plan
+
+On Linux x86-64 with Clang on `PATH`, use the separate
+[`pinch64-hybrid` binary](../../research/pinch64-hybrid/src/main.rs) to
+compile the plan. Run from the checkout root. Supply a **new** directory
+inside an existing private work area. Keep it private along with the plan.
+Both the manifests and the generated libraries contain game code.
+
+```sh
+cargo run --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- \
+  cartridge native-build "$work/plan" "$work/functions"
+```
+
+The compiler accepts eight-digit hexadecimal addresses and words, aligned
+functions and the relocation fields above. It counts only functions wholly
+inside KSEG0 (`80000000` through `9fffffff`) in the JSON `functions` and
+`words` totals. `mapped_memory` counts functions left out. A malformed
+line or a plan without any KSEG0 function fails before creating output.
+`libraries` counts batches compiled for x86-64-v2. A long function can span
+several entries. Two variants count separately in the input totals but share
+an entry when the entire part has the same address, words and relocation masks.
+
+The version subdirectory identifies the generator, flags, headers and
+Clang version output. Its `index` lists the SHA-256 of the complete plan
+and then the library names without extensions. Each `.functions` file
+records the version, the words for each exported function in order
+(`F0`, `F1`, …) and the SHA-256 of its `.so`. A failed build may leave
+intermediate files. Only a complete build publishes the index. Use a new
+directory for each attempt, even after a failure.
+
+The command never loads the output. These are local research files and
+the hashes establish no trust in outside code. Ordinary
+`cargo run -p pinch64-headless` still selects `pinch64`. The runtime,
+execution checks and public trial remain separate
+[#2127](https://github.com/boburning/pinch64/issues/2127) work under
+[D33](../../docs/DECISIONS.md#december-26-committed-direction).
+
+To run the compiler checks with the authored test image, install
+`readelf` (GNU binutils) and use the same Clang environment.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
+```
 
 ### Build a code map from retire records
 
