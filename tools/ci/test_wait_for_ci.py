@@ -706,7 +706,7 @@ class Transport(unittest.TestCase):
     def test_export_recovery_preserves_options_and_arbitrary_path_as_data(self):
         for failure in (KeyboardInterrupt(), RuntimeError("CI failed"), OSError("write failed")):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / 'a spaced \'quoted\' "message" Pokémon.json'
+                path = Path(directory) / "a spaced 'quoted' message Pokémon.json"
                 argv = ["wait_for_ci.py", "--pr", "5", HEAD, "--public", "--timeout", "42",
                         "--merge-message", str(path)]
 
