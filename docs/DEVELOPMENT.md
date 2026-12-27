@@ -1403,6 +1403,9 @@ and [#370](https://github.com/boburning/pinch64/issues/370) before resuming.
 Record a handoff for old Qt work and preserve the parts that still apply.
 Use the [player build instructions](../tools/package/README.md#build-the-desktop-player)
 for current checks. Keep published Qt and ICU sources available for prior releases.
+On a shared Windows PC, both native and WSL runners check declared
+[benchmark quiet intervals](#shared-host-quiet-intervals) before starting
+competing builds, tests or players.
 
 1. Inspect current issue/PR state, applicable instructions, repository/remote,
    branch, local changes, and `git worktree list --porcelain`. Establish task
@@ -1427,6 +1430,41 @@ for current checks. Keep published Qt and ICU sources available for prior releas
    the next evidence-producing authorized action. Link actual results rather than
    copying a success claim. Keep private operational details private and safe
    delivery evidence in the existing issue/PR.
+
+### Shared-host quiet intervals
+
+The existing [Windows benchmark lease](../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host)
+coordinates cooperating launchers, not every process on the machine. Native
+Windows and WSL builds, tests, rendering and a second player share the same
+physical CPU, GPU, memory and storage even in independent checkouts.
+
+For a timing batch that needs a shared PC quiet, record its owner, bounded
+start and end in UTC, required idle lead time and non-sensitive host alias in
+the owning issue or existing runner coordination thread. The interval includes
+the idle lead before the first measurement and any preparation and cleanup
+that require the host. Keep private inputs local. Coordinate with active
+runners before the interval. Before starting competing work, check the
+reservation. Finish owned work before the interval starts, or
+defer or move it to other authorized capacity. If an existing job cannot
+finish in time, tell the reservation owner and agree another interval.
+Do not stop someone else's work. Outside the reservation, independent
+development does not need general serialization.
+
+The measurement owner holds the existing synchronous lease across the
+required continuous idle check, all paired visits and child-process exit;
+do not leave an unreserved gap between visits. Observe actual host contention
+during the batch as well. Keep the attempt and deviation evidence; exclude
+demonstrably contaminated measurements according to the declared pair or
+batch invalidation and rerun rules rather than counting or selectively
+replacing observations. An unexplained failure is not evidence of contention.
+If the lease or host is busy, defer
+and continue independent work; do not poll or stack retries.
+
+Release the quiet interval in the same coordination record when the batch
+finishes or is deferred, with remaining work and next check. Coordinate a
+new bounded interval if more time is needed rather than silently extending
+it. This changes neither benchmark acceptance nor the verification scope
+of an isolated or cloud run.
 
 ### Build output cleanup
 
