@@ -37,6 +37,10 @@ export component SessionPanel inherits FocusScope {
         && (root.switch-page || (root.progress.showing && (!root.asking || root.progress.question == Question.replace)))
         && root.room >= 440px + 48px && root.width >= 440px;
     out property <length> picture-room: root.pictured ? min(root.room - 440px, 98px) : 0px;
+    // With enlarged text a temporary slot can take three lines. In a
+    // short panel reclaim space above and below the list, keeping the
+    // full warning, action targets and horizontal insets.
+    private property <bool> compact-progress: root.progress.showing && !root.pictured && root.height < 14rem;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
@@ -201,7 +205,9 @@ export component SessionPanel inherits FocusScope {
         y: root.picture-room;
         height: root.height - root.picture-room;
         padding: 18px;
-        spacing: 12px;
+        padding-top: root.compact-progress ? 8px : 18px;
+        padding-bottom: self.padding-top;
+        spacing: root.compact-progress ? 8px : 12px;
         HorizontalLayout {
             padding-right: root.pictured ? 178px : 0px;
             Text {
