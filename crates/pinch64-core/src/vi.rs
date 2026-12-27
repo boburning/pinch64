@@ -134,7 +134,7 @@ impl PictureScan {
 
     /// The extra time of a draw to `image` at `tick`, now or later, that
     /// takes `ticks` with the VI off. A `light` draw loses 25/64 as much as
-    /// others in anti-aliasing modes 0 and 1. The other modes were not measured.
+    /// others in anti-aliasing modes 0 and 1. It was measured in mode 0 only.
     pub(crate) fn draw_ticks(&self, tick: u64, ticks: u64, image: u32, light: bool) -> u64 {
         if !self.reads(tick) {
             return 0;
@@ -709,6 +709,13 @@ mod tests {
             let ratio = 1.0 + extra as f64 / 1e7;
             let error = if light { 0.005 } else { 0.02 };
             assert!((ratio - console).abs() < error, "{control:x}: {ratio}");
+        }
+        // Without a measurement, modes 2 and 3 treat all draws alike.
+        for control in [0x3242, 0x3302] {
+            let scan = Vi::showing(control, 0x20_0000, 18, true).scan().unwrap();
+            let [light, other] =
+                [true, false].map(|light| scan.draw_ticks(scan.start, 10_000, 0x20_0000, light));
+            assert_eq!(light, other);
         }
     }
 

@@ -46,8 +46,8 @@ const TRIANGLE_LINE: [[[u64; 2]; 3]; 2] = [
 /// Whether a triangle loses less than other draws while the VI reads the
 /// picture: in two cycles without depth. The 25 such triangles of a game's
 /// list, most of them large and opaque, take 69,468 ticks alone and 73,060 with
-/// the VI on (N64Research ac4def44, `hw/task_timing_v88_ntsc_001.txt`). One
-/// cycle was not measured.
+/// the VI on (N64Research ac4def44, `hw/task_timing_v88_ntsc_001.txt`). In one
+/// cycle, small triangles without depth lose 5 to 16% (`hw/v45_ntsc_001.txt`).
 pub(super) fn light_triangle(modes: [u32; 2]) -> bool {
     modes[0] >> 20 & 3 == 1 && modes[1] & 0x30 == 0
 }

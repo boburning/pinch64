@@ -4611,7 +4611,7 @@ these 64ths more:
 
 | VI_CTRL anti-aliasing mode | 640 bytes shown per line | 1,280 bytes | Console, VI on over VI off |
 | --- | ---: | ---: | --- |
-| 0 or 1 | 8 | 24 | 1.10 to 1.14 at 640 ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)), 1.32 to 1.34 at 1,280 ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
+| 0 or 1 | 8 | 24 | 1.10 to 1.14 at 640, skies apart ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)), 1.32 to 1.34 at 1,280 ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
 | 2, resampling only | 2 | 2 | 1.02 to 1.04 at 1,280 ([v45](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v45_ntsc_001.txt)) |
 | 3, replicated | 0 | 2 | 1.003 to 1.007 at 640 ([v43](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v43_ntsc_001.txt)), 1.034 to 1.038 at 1,280 (v15) |
 
@@ -4629,13 +4629,17 @@ these 64ths more:
   modes 0 and 1. In v88 the 25 of one list lose 5.2% on the console (69,468 and
   73,060 ticks), and 5 to 6% here inside a picture. The study's [section on
   v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)
-  takes the same share. Nine of the 25 are not large and opaque, so small and
-  blended ones rest on less. One cycle was not measured alone and keeps the
-  whole share: with the smaller one, the study's drawing time for another game
-  falls from 0.3% above the console's to 1.7% below.
+  takes the same share. Sixteen of the 25 are large and opaque and take nearly
+  all of that time, so the number says little about small or blended ones. Mode
+  1, wider pictures and 32-bit color take the same part without a measurement.
+  In one cycle, small triangles without depth lose 5 to 16% in v45, so they keep
+  the whole share. So do rectangles that read the image without depth: the study
+  gives them 0.37 of it, but charges the loads between them more than is done
+  here.
 - Otherwise the kind of draw matters on the console and not here. In v45, with
-  mode 0 at 640 bytes, fills and opaque texture take 15% longer in a color image
-  320 pixels wide and 5% in one 640 wide. Depth and blended draws take 9 to 11%.
+  mode 0 at 640 bytes, one-cycle triangles with opaque texture and fills take 15%
+  longer in a color image 320 pixels wide and 5% in one 640 wide. Those with
+  depth or blending take 9 to 11%.
   Draws that fail the depth test lose about a third of what passing ones do
   (`rdp_timing_005`, mode 2).
 - `rdp_timing_005` also has mode 2 at 640 bytes inside a picture. Most
@@ -4702,7 +4706,7 @@ part below, 0.053.
   of a game's intro that gives no number here, matched frame by frame, drawing
   ends 2 to 9% too early in means of 20 frames over the first 160. Without the
   picture's part it was 7 to 15%. Both were with triangle widths from the
-  middle of the line and the earlier extras. With the widths and extras above, five of those lists
+  middle of the line, the earlier extras and the whole share for skies. With the widths and extras above, five of those lists
   alone with the VI off end between 3% too early and 3% too late in
   [rdp_timing v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt).
   Texture loads agree within 1% and fills within 2%.

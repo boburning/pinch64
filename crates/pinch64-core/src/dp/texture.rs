@@ -574,12 +574,10 @@ mod tests {
     fn a_two_cycle_triangle_without_depth_loses_less_to_the_picture() {
         // Lines 18 to 255 of a field that began at tick 0.
         let vi = crate::vi::Vi::showing(0x1_3016, 0x30_0000, 18, true);
-        let end = |modes: u64, vi| {
-            // Upright edges 128 pixels apart for 128 lines, drawn four times.
-            let triangle = [0x0880_0200_0200_0000, 0, 0, 128 << 48];
+        let end = |draw: [u64; 4], modes: u64, vi| {
             let list = [
                 &[0xff10_013f_0010_0000, 0xed00_0000_0050_03c0, modes][..],
-                &triangle.repeat(4),
+                &draw.repeat(4),
                 &[0x2900_0000_0000_0000],
             ]
             .concat();
@@ -598,15 +596,22 @@ mod tests {
             assert!(dpc.write(4, bytes, time, fetch, source, None));
             dpc.next_due().unwrap() - time.ticks()
         };
-        // One cycle, two cycles, and two cycles with depth compare and update.
-        // The console's sky takes 1.052 times as long, whole lists 1.10 to 1.14.
-        for (modes, low, high) in [
-            (0xef00_0000_0000_0000, 1.10, 1.14),
-            (0xef10_0000_0000_0000, 1.04, 1.06),
-            (0xef10_0000_0000_0030, 1.10, 1.14),
+        // Both draw 128 pixels on 128 lines.
+        let triangle = [0x0880_0200_0200_0000, 0, 0, 128 << 48];
+        let rectangle = [0xf620_0200_0000_0000, 0, 0, 0];
+        // The console's sky takes 1.052 times as long, other rows of the study
+        // 1.10 to 1.14.
+        let (sky, others) = (1.04..1.06, 1.10..1.14);
+        for (draw, modes, expected) in [
+            (triangle, 0xef10_0000_0000_0000, &sky),
+            (triangle, 0xef00_0000_0000_0000, &others),
+            (triangle, 0xef10_0000_0000_0010, &others),
+            (triangle, 0xef10_0000_0000_0020, &others),
+            (triangle, 0xef10_0000_0000_0030, &others),
+            (rectangle, 0xef10_0000_0000_0000, &others),
         ] {
-            let ratio = end(modes, Some(&vi)) as f64 / end(modes, None) as f64;
-            assert!((low..high).contains(&ratio), "{modes:x}: {ratio}");
+            let ratio = end(draw, modes, Some(&vi)) as f64 / end(draw, modes, None) as f64;
+            assert!(expected.contains(&ratio), "{draw:x?} {modes:x}: {ratio}");
         }
     }
 
