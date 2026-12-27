@@ -55,6 +55,12 @@
       "enabled": false
     },
     {
+      "description": "Keep the zbus backport pinned. Update its dependencies through the workspace lockfile.",
+      "matchManagers": ["cargo"],
+      "matchFileNames": ["third_party/zbus-5.19.0/Cargo.toml"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["github-actions"],
       "pinDigests": true
     },

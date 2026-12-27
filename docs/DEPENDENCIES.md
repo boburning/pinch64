@@ -2006,6 +2006,14 @@ release archive. CI verifies both archives before executing them.
 Confirm coverage and artifact updates in the live dashboard and actual diffs when
 coverage changes.
 
+Renovate scans the [zbus backport](../third_party/zbus-5.19.0/PINCH64.md)
+but skips routine proposals from its manifest. CI pins the copied declarations,
+and Cargo treats this excluded crate as a separate workspace. Even an in-range
+update there targets a different lockfile. Use Monday workspace maintenance or
+a targeted update from the repository root for compatible versions. Keep
+vulnerability alerts enabled and check fixes against the full workspace graph.
+Remove the file-specific rule with the backport in [#2200](https://github.com/boburning/pinch64/pull/2200).
+
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler
 family and its Wasmtime helpers, and check that each crate in the family still
