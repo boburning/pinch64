@@ -242,7 +242,7 @@ export component GamepadPanel inherits Rectangle {
             : control == 14 ? @tr("Push the stick all the way right.")
             : control == 15 ? @tr("Push the stick all the way up.")
             : control == 16 ? @tr("Press a button that should open the pause menu.")
-            : @tr("Press N64 {}.", root.setup-controls[control]);
+            : @tr("Press the button for {}.", root.setup-controls[control]);
     }
 
     pure function controller-name(name: string) -> string {
@@ -568,16 +568,15 @@ export component GamepadPanel inherits Rectangle {
                             font-size: 18px;
                             accessible-live-region: AccessibleLiveness.assertive;
                         }
-                        if root.gamepads.setup-used >= 0 : Explanation {
-                            text: @tr("That already gives {}. Use another one or skip this.", root.setup-controls[root.gamepads.setup-used]);
-                            color: Theme.error;
-                        }
-                        if root.gamepads.setup-not-stick : Explanation {
-                            text: @tr("That isn’t a stick. Push the stick or skip this.");
-                            color: Theme.error;
-                        }
+                        // One line for both, so Skip stays under the pointer.
                         Explanation {
-                            text: @tr("{} of {}", root.gamepads.setup-control + 1, root.setup-controls.length);
+                            text: root.gamepads.setup-used >= 0
+                                ? @tr("That already gives {}. Use another one or skip this.", root.setup-controls[root.gamepads.setup-used])
+                                : root.gamepads.setup-not-stick
+                                ? @tr("That isn’t a stick. Push the stick or skip this.")
+                                : @tr("{} of {}", root.gamepads.setup-control + 1, root.setup-controls.length);
+                            color: root.gamepads.setup-used >= 0 || root.gamepads.setup-not-stick ? Theme.error : Theme.secondary;
+                            accessible-live-region: AccessibleLiveness.polite;
                         }
                     }
                     if root.page == GamepadPage.home : VerticalLayout {

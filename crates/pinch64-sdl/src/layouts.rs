@@ -246,16 +246,18 @@ impl Layouts {
     }
 
     fn decode(payload: &[u8]) -> Option<Self> {
-        let records = payload.chunks_exact(Self::RECORD);
-        if !records.remainder().is_empty() || records.len() > Self::MOST {
+        let (records, []) = payload.as_chunks::<{ Self::RECORD }>() else {
+            return None;
+        };
+        if records.len() > Self::MOST {
             return None;
         }
         let mut layouts = Vec::new();
         for record in records {
             let (guid, bytes) = record.split_at(16);
             let mut sources = [None; CONTROLS];
-            for (source, bytes) in sources.iter_mut().zip(bytes.chunks_exact(3)) {
-                *source = Source::decode(bytes.try_into().ok()?)?;
+            for (source, bytes) in sources.iter_mut().zip(bytes.as_chunks::<3>().0) {
+                *source = Source::decode(*bytes)?;
             }
             let layout = Layout {
                 guid: guid.try_into().ok()?,

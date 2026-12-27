@@ -454,12 +454,12 @@ fn home_gamepads(ui: &AppWindow) {
     };
     asks(6, false, 0, false);
     assert!(shown("Set up Plain adapter"));
-    assert!(shown("Press N64 C up."));
+    assert!(shown("Press the button for C up."));
     assert!(shown("That already gives A. Use another one or skip this."));
-    assert!(shown("7 of 17"));
     inside(ui, "Cancel");
     asks(6, true, -1, false);
     assert!(shown("Now let go."));
+    assert!(shown("7 of 17"));
     asks(15, false, -1, true);
     assert!(shown("Push the stick all the way up."));
     assert!(shown("That isn’t a stick. Push the stick or skip this."));
