@@ -106,6 +106,8 @@ pub(super) fn card_warning(view: &Observation) -> Option<CardWarning> {
 
 struct Review {
     warning: Option<CardWarning>,
+    slot: usize,
+    unkept: bool,
     question: Question,
     revision: Revision,
     issued: Instant,
@@ -118,6 +120,10 @@ impl Review {
         self.revision == view.revision
             && available(self.question, view)
             && self.warning == card_warning(view)
+            // Cycling slots and a failed background write need not
+            // change the game revision. Either can change what is lost.
+            && (self.question != Question::Replace
+                || (self.slot == view.state_slot && self.unkept == view.slot_unkept))
     }
 
     fn ready(&self, now: Instant) -> bool {
@@ -369,6 +375,8 @@ impl Progress {
         self.review = Some(Review {
             question,
             warning: card_warning(view),
+            slot: view.state_slot,
+            unkept: view.slot_unkept,
             revision: view.revision,
             issued: Instant::now(),
             delay,
@@ -1013,6 +1021,8 @@ mod tests {
             review: Some(Review {
                 question,
                 warning: card_warning(view),
+                slot: view.state_slot,
+                unkept: view.slot_unkept,
                 revision: view.revision,
                 issued: at,
                 delay: Duration::from_millis(760),
@@ -1292,6 +1302,26 @@ mod tests {
         ));
         assert!(progress.review_action(&view, key, after).is_none());
         assert_eq!(progress.focus, Intent::EndGame);
+    }
+
+    #[test]
+    fn replacement_needs_the_same_slot_and_ability_to_undo() {
+        let now = Instant::now();
+        let ready = now + Duration::from_secs(1);
+        for failed_write in [true, false] {
+            let mut view = paused();
+            let mut progress = reviewing(&view, Question::Replace, now);
+            let key = progress.serial;
+            if failed_write {
+                view.slot_unkept = true;
+            } else {
+                view.state_slot += 1;
+            }
+            assert!(progress.review_action(&view, key, ready).is_none());
+            progress.reconcile(&view, false);
+            assert!(!progress.confirming());
+            assert_eq!(progress.project(&view).focus, Intent::Capture);
+        }
     }
 
     #[test]

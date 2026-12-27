@@ -626,7 +626,11 @@ impl Desktop {
             if let (Some(state), Some(ui), Ok(key)) =
                 (state.upgrade(), window.upgrade(), token.parse::<u64>())
             {
-                state.borrow_mut().confirm(&ui, key);
+                // An expired delay alone cannot approve a still disabled action.
+                let shown = ui.get_progress();
+                if shown.ready && shown.key == token {
+                    state.borrow_mut().confirm(&ui, key);
+                }
             }
         });
         let state = Rc::downgrade(&desktop);
@@ -1720,7 +1724,7 @@ impl Desktop {
             self.ensure_timer(ui);
         }
         self.ask_unkept_end(ui);
-        self.project(ui);
+        self.project_sample(ui, devices);
         self.menu.sample(
             devices,
             self.focused && !self.native_picker() && !self.closing,
@@ -1770,6 +1774,10 @@ impl Desktop {
     }
 
     fn project(&mut self, ui: &AppWindow) {
+        self.project_sample(ui, false);
+    }
+
+    fn project_sample(&mut self, ui: &AppWindow, devices: bool) {
         // The list covers a question about lost progress, the game that the
         // other player of a room went on with, and a player that stopped.
         let covers = self.losing()
@@ -1997,7 +2005,8 @@ impl Desktop {
             if self.progress.page == progress::Page::SaveDetails {
                 progress.details = feedback::details(ui, &self.profile, view);
             }
-            self.menu.project(ui, progress);
+            self.menu
+                .project(ui, progress, devices.then_some(&view.menu_commands));
             if self.state_picture != view.state_picture {
                 self.state_picture.clone_from(&view.state_picture);
                 ui.set_state_picture(self.state_picture.as_ref().map_or_else(

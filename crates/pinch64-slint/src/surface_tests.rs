@@ -1823,7 +1823,10 @@ fn copy_controls(ui: &AppWindow) {
 
 fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     use app::menu::{Menu, navigate};
-    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    use pinch64_player::{
+        MenuCommand::{Activate, Next, Previous, ScrollDown, ScrollUp},
+        Pending, Phase,
+    };
     use slint::platform::{Key, WindowEvent};
     use slint::winit_030::winit::keyboard::ModifiersState;
 
@@ -1845,9 +1848,9 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     requested.set(Intent::Quit);
     // Instantiate each real control tree between page changes. There is
     // no rendering step on the semantic test platform.
-    menu.project(ui, page.clone());
+    menu.project(ui, page.clone(), None);
     inside(ui, "Back to pause menu");
-    menu.project(ui, pause);
+    menu.project(ui, pause, None);
     inside(ui, "Game progress…");
     sample(&mut menu, true, plain, vec![]);
     // On Pause a reversed move from Game progress could select End.
@@ -1866,7 +1869,7 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         assert_eq!(requested.get(), Intent::Quit);
     }
 
-    menu.project(ui, page.clone());
+    menu.project(ui, page.clone(), None);
     inside(ui, "Back to pause menu");
     sample(&mut menu, true, plain, vec![]);
     // A keyboard Back, then a worker wakeup without SDL service. The
@@ -1877,6 +1880,7 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
             focus: Intent::Progress,
             ..Default::default()
         },
+        None,
     );
     inside(ui, "Game progress…");
     sample(&mut menu, false, plain, vec![]);
@@ -1885,7 +1889,7 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     sample(&mut menu, true, plain, vec![Activate]);
     assert_eq!(requested.get(), Intent::Progress);
 
-    menu.project(ui, page);
+    menu.project(ui, page, None);
     inside(ui, "State slot 0 of 0 · Empty");
     sample(&mut menu, true, plain, vec![Activate]);
     assert_eq!(requested.get(), Intent::Progress);
@@ -1911,6 +1915,7 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
             key: "123".into(),
             ..Default::default()
         },
+        None,
     );
     inside(ui, "Cancel");
     sample(&mut menu, true, plain, vec![Activate]);
@@ -2053,6 +2058,75 @@ fn arrow_keys_move_through_home_and_the_pause_menu() {
     press(Key::DownArrow);
     release(Key::DownArrow);
     assert_eq!(moves.get(), 1);
+}
+
+#[test]
+fn cancel_stays_available_as_confirmation_becomes_ready() {
+    use app::menu::{Menu, navigate};
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    use slint::winit_030::winit::keyboard::ModifiersState;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |intent| log.borrow_mut().push(intent));
+    let approvals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = approvals.clone();
+    ui.on_confirm(move |token| log.borrow_mut().push(token.to_string()));
+    ui.show().unwrap();
+    let mut menu = Menu::default();
+    let mut visit = |key: &str, ready, devices: bool, mut batch: Vec<_>| {
+        let prompt = ProgressView {
+            showing: true,
+            has_state: true,
+            focus: Intent::Capture,
+            question: Question::Replace,
+            key: key.into(),
+            ready,
+            ..Default::default()
+        };
+        menu.project(&ui, prompt, devices.then_some(batch.as_slice()));
+        inside(&ui, "Cancel");
+        menu.sample(devices, true, ModifiersState::empty(), &mut batch);
+        navigate(&ui, Phase::Paused, Pending::None, batch);
+    };
+    for (key, command, wake) in [
+        ("10", Activate, false),
+        ("11", TogglePause, false),
+        ("12", Activate, true),
+        ("13", TogglePause, true),
+    ] {
+        visit(key, false, true, vec![Activate]); // old page
+        assert!(requests.take().is_empty());
+        if wake {
+            visit(key, true, false, vec![]);
+            assert!(!ui.get_progress().ready);
+        }
+        visit(key, true, true, vec![command]);
+        assert_eq!(requests.take(), [Intent::Back], "{key}");
+        assert!(!ui.get_progress().ready);
+    }
+    // No new consent across another question or a mixed batch, even
+    // if the delay expires on a wake before the next device poll.
+    visit("14", false, true, vec![]);
+    visit("15", true, true, vec![Activate]);
+    visit("16", false, true, vec![]);
+    visit("16", true, false, vec![]);
+    visit("16", true, true, vec![Next, Activate]);
+    assert!(requests.take().is_empty() && approvals.borrow().is_empty());
+    assert_eq!(
+        button(&ui, "Replace state").accessible_enabled(),
+        Some(true)
+    );
+    visit("16", true, true, vec![Next, Activate]);
+    assert_eq!(approvals.take(), ["16"]);
+    assert!(requests.take().is_empty());
+    ui.hide().unwrap();
 }
 
 #[test]

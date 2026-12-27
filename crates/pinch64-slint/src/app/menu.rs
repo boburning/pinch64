@@ -21,11 +21,37 @@ impl Menu {
         self.settled = false;
     }
 
-    pub fn project(&mut self, ui: &AppWindow, progress: ProgressView) {
-        if ui.get_progress() != progress {
-            self.invalidate();
-            ui.set_progress(progress);
+    pub fn project(
+        &mut self,
+        ui: &AppWindow,
+        progress: ProgressView,
+        polled: Option<&[MenuCommand]>,
+    ) {
+        let mut shown = ui.get_progress();
+        if shown == progress {
+            return;
         }
+        // The timer can expire between the press on Cancel and its SDL
+        // sample. Dispatch a lone press against the displayed question, with
+        // approval still disabled. A worker wake without a poll must wait
+        // for that sample too. Any other change or batch uses the guard.
+        if self.settled
+            && !shown.ready
+            && progress.ready
+            && shown.question != crate::Question::None
+            && !shown.key.is_empty()
+            && matches!(
+                polled,
+                None | Some([MenuCommand::Activate | MenuCommand::TogglePause])
+            )
+        {
+            shown.ready = true;
+            if shown == progress {
+                return;
+            }
+        }
+        self.invalidate();
+        ui.set_progress(progress);
     }
 
     pub fn sample(
