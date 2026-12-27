@@ -42,8 +42,8 @@ Recheck content before publication. The [recovery code](src/progress.rs)
 also has to handle a change outside the application during review.
 
 A positional launch can start preparing a cartridge before the window
-requests its first redraw. In that case `open_during_startup` keeps the
-operation in `Opening` after preparation. The adapter calls `window_ready`
+requests its first redraw. In that case `open_as_chosen` with `startup` keeps
+the operation in `Opening` after preparation. The adapter calls `window_ready`
 on the first redraw request. Cancellation and shutdown also release the
 wait. If no redraw arrives, the worker times out this wait after three
 seconds. The prepared session can hold its save locks while waiting.

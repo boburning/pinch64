@@ -2163,9 +2163,9 @@ fn repeated_setting_changes_stay_on_their_row() {
         (GameStart::LikeOthers, true, "Like every game"),
         (GameStart::LeftOff, true, "Continue where you left off"),
         (GameStart::Beginning, true, "Start from the beginning"),
-        (GameStart::Damaged, true, "Reset its unusable setting"),
-        (GameStart::Newer, true, "Reset its unusable setting"),
-        (GameStart::Unreadable, false, "Can’t be read"),
+        (GameStart::Damaged, true, "Reset"),
+        (GameStart::Newer, true, "Reset"),
+        (GameStart::Unreadable, false, "Couldn’t use its setting"),
     ] {
         ui.set_screen(Screen {
             game_start,
@@ -2178,8 +2178,19 @@ fn repeated_setting_changes_stay_on_their_row() {
         let row = row.unwrap();
         assert_eq!(row.accessible_enabled(), Some(editable));
         let told = row.accessible_description().unwrap_or_default();
-        let unusable = matches!(game_start, GameStart::Damaged | GameStart::Newer);
-        assert_eq!(told.contains("under another name"), unusable, "{told}");
+        // What is wrong also stands in the menu.
+        let cause = match game_start {
+            GameStart::Damaged => "is damaged",
+            GameStart::Newer => "A newer version",
+            GameStart::Unreadable => "couldn’t open",
+            _ => "",
+        };
+        assert!(told.contains(cause), "{told}");
+        assert_eq!(told.is_empty(), cause.is_empty());
+        if !told.is_empty() {
+            let mut note = ElementHandle::find_by_accessible_label(&ui, &told);
+            assert!(note.next().is_some(), "{told}");
+        }
         row.invoke_accessible_default_action();
         assert_eq!(
             requests.take(),

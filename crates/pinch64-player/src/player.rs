@@ -1919,8 +1919,9 @@ impl Player {
     /// Open a game as the player chose for it, or for every game: from its
     /// beginning, or where it ended last, as [`Self::open_left_off`] does with
     /// whatever game the file has now. Without such a point it plays from its
-    /// beginning. With `startup`, that waits for the window, as in
-    /// [`Self::open_during_startup`].
+    /// beginning. `startup` prepares a positional launch while the desktop is
+    /// still coming up: only that waits for [`Self::window_ready`] before
+    /// playing.
     ///
     /// If the game or this process stopped soon after it last went on this
     /// way, it stays paused at its beginning with
@@ -1939,23 +1940,6 @@ impl Player {
             self.startup = ready;
         }
         accepted
-    }
-
-    /// Prepare a positional launch while the desktop is still coming up.
-    /// Only this request needs a signal before playing. Normal opens and
-    /// paused starts do not depend on the existence of a window.
-    pub fn open_during_startup(
-        &mut self,
-        game: PathBuf,
-        add_on: Option<AddOn>,
-        profile: PathBuf,
-    ) -> bool {
-        let (ready, wait) = mpsc::channel();
-        if !self.launch(game, add_on, profile, None, Start::AwaitWindow(wait), false) {
-            return false;
-        }
-        self.startup = Some(ready);
-        true
     }
 
     /// Let the startup game run when the window requests its first redraw.

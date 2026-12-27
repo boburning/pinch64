@@ -1458,6 +1458,8 @@ impl Desktop {
                     self.message = if row == Intent::PictureScope && next.display_problem.is_some()
                     {
                         messages.get_display_not_repaired()
+                    } else if row == Intent::GameStart && next.game_start_problem.is_some() {
+                        messages.get_start_not_reset()
                     } else if picture {
                         messages.get_display_not_saved()
                     } else {

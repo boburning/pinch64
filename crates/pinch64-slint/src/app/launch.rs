@@ -489,9 +489,6 @@ impl Desktop {
         let accepted = if chosen {
             self.player
                 .open_as_chosen(path, add_on, self.profile.clone(), wait)
-        } else if wait {
-            self.player
-                .open_during_startup(path, add_on, self.profile.clone())
         } else if let Some(played) = played {
             self.player
                 .open_left_off(path, add_on, self.profile.clone(), played)
@@ -923,6 +920,8 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     ui.invoke_request(crate::Intent::ResumeGames);
     until(&|app| app.row_saving.is_none());
     assert!(!ui.get_screen().resumes);
+    end();
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
     choose(crate::GameStart::LeftOff);
     assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
     choose(crate::GameStart::LikeOthers);
@@ -931,7 +930,9 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
     until(&|app| app.view.phase == Phase::Paused);
     ui.invoke_request(crate::Intent::ResumeGames);
     until(&|app| app.row_saving.is_none());
-    end();
+    choose(crate::GameStart::LeftOff);
+    assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    choose(crate::GameStart::LikeOthers);
     assert_eq!(open(GameOpen::Beginning), StateResult::Idle);
     until(&|app| app.view.pending == Pending::None);
     assert!(app.borrow_mut().player.request(Action::Pause));

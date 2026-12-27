@@ -94,12 +94,12 @@ export struct ProgressView {
 
 export enum MissingFile { none, game, patch, cheats }
 
-// A game that recently started a session. `found` is false while one of its
-// files is missing, such as on an unplugged drive.
 // Where a game starts when it opens: like every other, where the player left
 // it or from its beginning. The rest say why its own choice can't be used.
 export enum GameStart { like-others, left-off, beginning, damaged, newer, unreadable }
 
+// A game that recently started a session. `found` is false while one of its
+// files is missing, such as on an unplugged drive.
 export struct RecentGame {
     label: string,
     // Where the game is, or where the missing file was.

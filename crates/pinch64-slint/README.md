@@ -1314,10 +1314,12 @@ another player always start as before.
 **When this game opens**, the row below it, is for the open game alone. It is
 **Like every game** by default. **Continue where you left off** and **Start from
 the beginning** hold for this game whatever you choose for every game, also with
-its cheats. A patched game has its own choice. If a damaged file or a newer
-version of Pinch64 left a choice that can't be used, the game opens like every
-game, and the row offers to reset it. The file stays in the profile folder under
-a name that ends in `unusable`.
+its cheats. A patched game has its own choice.
+
+If the game's own choice is damaged or from a newer version of Pinch64, the game
+opens like every game. The pause menu says so, and **Reset** lets you choose
+again. The file stays in the profile folder under a name that ends in
+`unusable`, where a newer version doesn't look for it either.
 
 - A game that has no such point plays from its beginning.
 - If the point can't be used, such as when your save has changed, the game waits
