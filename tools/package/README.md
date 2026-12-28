@@ -117,25 +117,37 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   script builds an instrumented player and headless diagnostic in **one**
   Cargo command and fails unless every player crate keeps the same features
   there. A profile only applies to identically built crates. It then runs the
-  headless diagnostic without rendering on the benchmark images that
-  `tools/bench/roms.py` generates, 45 fields each, by name from their
-  directory so the build path cannot change the counts, with `PINCH64_*`
-  overrides removed. It merges the raw profiles in name order on one
-  thread. In a parallel merge, the number of available CPUs can change
-  how LLVM groups calls to generated RSP code, changing the profile digest
-  even for identical raw files. The merge excludes functions with
-  `cranelift` or `RandomState` in their names because their counts vary
-  between runs. `--verify` repeats the training and compares the resulting
-  packages byte for byte. The indexed profile also holds the
-  instrumented build's ID, which follows the build path, so the script
-  digests the profile's text form. No private game, recording or stored
-  profile is an input. The package `MANIFEST.json` records the images,
-  that digest and the `llvm-profdata` version under `profile_guided`.
-  The instrumented build adds a second full release build and training
-  time. The script deletes its build tree and raw profiles after merging.
-  The candidate and release workflows build both players this way.
-  Guest results must not change. A profile changes only host code
-  generation. [Measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7902427775)
+  headless diagnostic on the benchmark images that `tools/bench/roms.py`
+  generates, 45 fields each, and on the [training
+  scene](../../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
+  for 300 fields. The scene draws, lights and mixes as a 3D game does; the
+  other images draw nothing. Training on them alone made installed
+  Windows players
+  [3 to 4% faster](https://github.com/boburning/pinch64/issues/1264#issuecomment-7909717597)
+  at `21cf47ce`, but games 2 to 10% slower than no profile at `2c85fed6`, with
+  more of the work in drawing (headless, one Linux VM). `--discard-draws` runs the drawing
+  commands and their timing without a Vulkan device, which hosted Windows
+  runners lack. Images run by name from their directory so the build path
+  cannot change the counts, with `PINCH64_*` overrides removed. It merges the
+  raw profiles in that order on one thread. In a parallel merge, the number of
+  available CPUs can change how LLVM groups calls to generated RSP code,
+  changing the profile digest even for identical raw files. The merge excludes
+  functions with `cranelift` or `RandomState` in their names because their
+  counts vary between runs, and the renderer's (`pinch64_host::render`,
+  `pinch64_rdp`) because training never calls them: a count of zero would have
+  them built as code that hardly runs. `--verify` repeats the training and
+  compares the resulting packages byte for byte. The indexed profile also
+  holds the instrumented build's ID, which follows the build path, so the
+  script digests the profile's text form. No private game, recording or stored
+  profile is an input. The package `MANIFEST.json` records the images, that
+  digest and the `llvm-profdata` version under `profile_guided`. The
+  instrumented build adds a second full release build and training time. The
+  script deletes its build tree and raw profiles after merging. The candidate
+  and release workflows build both players this way. Guest results must not
+  change. A profile changes only host code generation. In headless runs on a
+  Linux VM, link-time optimization on top made games slower and doubled the
+  build time.
+  [Measurements](https://github.com/boburning/pinch64/issues/1264#issuecomment-8147903060)
 - The outputs are `pinch64-player-<commit12>-x86_64-pc-windows-msvc.zip`
   or `pinch64-player-<commit12>-x86_64-unknown-linux-gnu.tar.gz`, plus
   `pinch64-<commit12>-source.tar.gz` when requested. Keep build directories

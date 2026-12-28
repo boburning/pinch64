@@ -23,6 +23,8 @@ FIXTURES = {
         "9cb25d09176af5b34256cc6ffc3c535cebea62193452bf8abc8350d5146732ba",
     "crates/pinch64-headless/tests/fixtures/libdragon-sc64-usb/usblog.z64":
         "68c4662fcb9c833daa67acffcd548e1d827bf32c89582591e5a299bafcb08251",
+    "crates/pinch64-headless/tests/fixtures/libdragon-training/training.z64":
+        "4feb7b4daf540c0c97aa00c8c156c9ed4a9e79d375d60515340cf4cc74166bb7",
 }
 MEDIA = {".n64", ".z64", ".v64", ".ndd", ".d64", ".rom", ".bios", ".pif",
          ".mpk", ".sra", ".eep", ".fla", ".sav", ".srm", ".state", ".savestate"}

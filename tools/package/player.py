@@ -32,14 +32,20 @@ PLAYER = "pinch64.exe" if WINDOWS else "bin/pinch64"
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE_ARGS = ["-p", "pinch64-slint", "--no-default-features", "--features", "player"]
 BUILD = ["cargo", "build", "--locked", "--release", *PACKAGE_ARGS, "--bin", "pinch64"]
-# Profile-guided optimization trains on the generated public benchmark images
-# only. The headless trainer shares the player's feature graph, so its core
-# crates and their profile names match the player's.
+# Profile-guided optimization trains on public images only: the generated
+# benchmark images and a homebrew 3D scene, because the former draw nothing.
+# No image needs a graphics device: the trainer discards the draws. The headless
+# trainer shares the player's feature graph, so its core crates and their
+# profile names match the player's.
 TRAINER_ARGS = ["-p", "pinch64-headless", "--features", "pinch64-headless/rdp,pinch64-headless/native-rsp"]
 TRAINING_FIELDS = 45
+TRAINING_SCENE = "crates/pinch64-headless/tests/fixtures/libdragon-training/training.z64"
+SCENE_FIELDS = 300
 # Counts in hash-seeded tables and in Cranelift's own compiler vary between
 # runs. Leave those functions unprofiled so the same source trains the same profile.
-PROFILE_EXCLUDE = "cranelift|RandomState"
+# The renderer never runs in training. A profile that says so would have it
+# built for size, although it is busy in every game.
+PROFILE_EXCLUDE = "cranelift|RandomState|pinch64_host6render|pinch64_rdp"
 MSVC_RUNTIME = re.compile(
     r"(msvcp140(_1|_2|_atomic_wait|_codecvt_ids)?|vcruntime140(_1)?|concrt140)\.dll", re.I
 )
@@ -278,7 +284,7 @@ def check_trainer_graph(source, env):
 
 def train(source, work, env, offline):
     """Build an instrumented player and headless trainer in one feature graph,
-    run the trainer on the generated public images and merge one profile."""
+    run the trainer on the public images and merge one profile."""
     tools = Path(run(["rustc", "--print", "sysroot"], source, env).strip())
     profdata = tools / "lib/rustlib" / TARGET / "bin" / (
         "llvm-profdata.exe" if WINDOWS else "llvm-profdata")
@@ -303,13 +309,17 @@ def train(source, work, env, offline):
     inputs = sorted(images.glob("*.z64"))
     if not inputs:
         raise Failure("no generated training images")
+    scene = images / Path(TRAINING_SCENE).name
+    shutil.copyfile(source / TRAINING_SCENE, scene)
+    inputs.append(scene)
     profiles = []
     for image in inputs:
         profile = raw / (image.stem + ".profraw")
         # Argument parsing counts follow the path length, so pass the image by
         # name from its directory: the build and verify trees differ.
-        run([str(headless), "cartridge", "run", "--format", "json",
-             "--fields", str(TRAINING_FIELDS), "--memory", "0:4194304", image.name],
+        fields = SCENE_FIELDS if image == scene else TRAINING_FIELDS
+        run([str(headless), "cartridge", "run", "--format", "json", "--discard-draws",
+             "--fields", str(fields), "--memory", "0:4194304", image.name],
             images, dict(clean, LLVM_PROFILE_FILE=str(profile)))
         if not profile.is_file():
             raise Failure(f"training wrote no profile for {image.name}")
@@ -328,6 +338,7 @@ def train(source, work, env, offline):
     return merged, {
         "inputs": [image.name for image in inputs],
         "fields": TRAINING_FIELDS,
+        "scene_fields": SCENE_FIELDS,
         "excluded": PROFILE_EXCLUDE,
         "trainer": libretro.command_line(command),
         "llvm_profdata": next(
@@ -692,7 +703,7 @@ def main():
     )
     parser.add_argument(
         "--pgo", action="store_true",
-        help="optimize with a profile trained on the generated public benchmark images",
+        help="optimize with a profile trained on public benchmark images and a 3D scene",
     )
     args = parser.parse_args()
     if not WINDOWS and not sys.platform.startswith("linux"):

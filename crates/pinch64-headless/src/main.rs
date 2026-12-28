@@ -579,6 +579,21 @@ enum CartridgeAction {
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
         render: bool,
+        /// Complete RDP work without drawing, so that a host without a
+        /// Vulkan device runs the guest and the RDP's timing. A guest that
+        /// reads back what it drew sees old memory, and there are no
+        /// pictures. JSON reports `"draws_discarded": true`. States and
+        /// movies have no record of this option, so theirs exclude it.
+        /// Diagnostic.
+        // A given option that conflicts with --render also lifts every other
+        // option's `requires = "render"`, so exclude those options here.
+        #[cfg(feature = "rdp")]
+        #[arg(long, conflicts_with_all = [
+            "render", "movie", "movie_out", "state", "state_out", "roundtrip_after",
+            "render_scale", "no_vi_gamma_dither", "rdp_draws", "scanout", "shots", "shot_fields",
+            "picture_stats", "route", "route_script_out", "snap_station_out",
+        ])]
+        discard_draws: bool,
         /// Render at this launch-only scale, 1 (native) or 2. At 2,
         /// progressive scanouts have twice the native width and height and
         /// interlaced ones twice the width; guest memory and every
@@ -1045,6 +1060,8 @@ fn main() -> ExitCode {
                     rsp,
                     render,
                     render_scale,
+                    #[cfg(feature = "rdp")]
+                    discard_draws,
                     no_vi_gamma_dither,
                     rdp_draws,
                     replay_trace,
@@ -1103,6 +1120,8 @@ fn main() -> ExitCode {
                     rsp_prepare: &rsp.rsp_prepare,
                     render,
                     render_scale,
+                    #[cfg(feature = "rdp")]
+                    discard_draws,
                     vi_gamma_dither: !no_vi_gamma_dither,
                     rdp_draws,
                     replay_trace,
