@@ -905,4 +905,35 @@ mod tests {
         dp.contend(1, DATA_FILL);
         assert_eq!(finish(&mut dp), u64::MAX - 1);
     }
+
+    #[test]
+    fn a_write_after_a_sync_full_still_moves_current() {
+        let list = [&SCREEN[..], &[FILL; 60], &[SYNC_FULL]].concat();
+        let shows = |dp: &Dpc, from: u64| {
+            let before = dp.reported_current(from);
+            (from..).find(|&at| dp.reported_current(at) != before)
+        };
+        let mut quiet = drawing(&list);
+        let at = finish(&mut quiet) + 100;
+        let mut dp = drawing(&list);
+        dp.contend(500, DATA_FILL);
+        finish(&mut dp);
+        // The SyncFull took the work's part and left the intake's.
+        assert_eq!((dp.debt.work, dp.debt.intake), (0, DATA_FILL));
+        write(&mut dp, 0x0c, 0x100, at, &list);
+        assert_eq!(dp.debt, Debt::default());
+        assert_eq!(shows(&dp, at), shows(&quiet, at).map(|tick| tick + 16));
+    }
+
+    #[test]
+    fn a_write_after_all_work_voids_the_debt() {
+        let list = [&SCREEN[..], &[FILL; 60], &[SYNC_FULL]].concat();
+        let mut dp = drawing(&list);
+        dp.contend(500, DATA_FILL);
+        let end = finish(&mut dp) + 100_000_000;
+        assert_ne!(dp.debt, Debt::default());
+        assert!(dp.delay(end).debt == Debt::default());
+        write(&mut dp, 0x0c, 0x100, end, &list);
+        assert_eq!(dp.debt, Debt::default());
+    }
 }
