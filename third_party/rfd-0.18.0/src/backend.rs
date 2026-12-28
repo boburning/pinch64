@@ -19,7 +19,7 @@ mod wasm;
 #[cfg(target_os = "windows")]
 mod win_cid;
 #[cfg(all(rfd_unixlike, not(feature = "gtk3"), not(feature = "gtk4")))]
-mod xdg_desktop_portal;
+pub(crate) mod xdg_desktop_portal;
 
 //
 // Sync
