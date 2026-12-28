@@ -2968,7 +2968,7 @@ interlock for an immediate consumer. `boot::tests::rcp_reads` checks
 the slot, pair and adjacent contrasts on that schedule at all six CPU
 and Count phases. The fixed VI_CURRENT and AI_STATUS poll skips
 charge each iteration the phase-dependent cost that stepping would,
-and so does the SI_STATUS poll skip.
+as do the SI_STATUS and PI_STATUS poll skips.
 
 Extending the result to the other VI and AI registers, SI_DRAM_ADDR,
 SI reads during an SI DMA, mirrors, the other MI registers, LWU and LWC1 is an inference. LL, LWL
@@ -2976,9 +2976,37 @@ and LWR keep the base cost. AI reads cost the same while a buffer
 plays, as #1401 found in its enabled-active arm. Reads coincident with
 an AI RDRAM fetch were not targeted. Visible scanout and SP DMA
 contention, the SI posted-write difference and the individual longer
-reads in the captures remain unmodeled. PI register reads keep the
-base cost. Pinch64 cites no capture of their read service, so the RCP
-service is not extended to them by analogy.
+reads in the captures remain unmodeled.
+
+[Accu64 PAR1](https://github.com/rcombs/Accu64/blob/2371ea9d394fed142944de1b10d6f8da6cc56c42/docs/qualification/memory.md#pi-register-returns-after-completion-and-ack)
+and [PRP1](https://github.com/rcombs/Accu64/blob/2371ea9d394fed142944de1b10d6f8da6cc56c42/docs/qualification/memory.md#pi-register-pairs-after-dma-ack)
+measure warm PI address and status reads after a completed and acknowledged
+32-byte DMA on reciprocal cold console boots. The seven-clock dry body
+becomes 28–29 CPU clocks for one independent read. The single-read extra
+costs are 22/21/21, with a three-clock period and one phase rotation common
+to the paired and triple reads. A second load's phase advances with the
+first load's service. An immediate consumer adds one clock. For warm
+cached code [PDR1](https://github.com/rcombs/Accu64/blob/2371ea9d394fed142944de1b10d6f8da6cc56c42/docs/qualification/memory.md#pdr1-pi-timing-register-return-and-immediate-use)
+independently obtains the same nominal costs for measured PI timing words.
+
+Use the existing 14-RCP-clock edge-rounded service for readable PI_DRAM_ADDR,
+PI_CART_ADDR, PI_STATUS and domain timing register words (#2326, #1421).
+`boot::tests::rcp_reads` checks a warm isolated guest, chooses one phase
+rotation from the STATUS controls, and then compares literal pair/triple
+results, timing-register reads, the immediate consumer and event/restore.
+The known active DMA [PBR1/PEP1](https://github.com/rcombs/Accu64/blob/2371ea9d394fed142944de1b10d6f8da6cc56c42/docs/qualification/memory.md#pbr1-pi-bulk-register-read-cadence)
+polls with 32 instruction slots are about 27 Count per iteration, consistent
+with the nominal service. They also change the completion of a 128 KiB
+transfer at the dense PI cadence relative to a matched MI poll; the
+additional arbitration is unmodeled. Extending nominal service to all
+readable domain timing words, mirrors, active transfers, other issuer
+contexts and other ordinary word-load instructions remains an inference.
+Straight IMEM's observed flat service and refresh excursions are not
+qualified by this warm probe. Length, external bus-latch and unavailable
+words retain the base cost. No DMA duration change or change to the fast
+profile's fixed overrides is made; its exact device steps share this base
+correction. This is a guest-timing change across builds, not equivalent
+execution of old and new binaries.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)

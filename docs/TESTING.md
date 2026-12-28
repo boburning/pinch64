@@ -3742,8 +3742,9 @@ Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
 Build headless as below and walk the ROM. That covers the exact engine, which
 rooms and libretro use.
 The fast engine, which games in the packaged player use, has
-[its own tests](../crates/pinch64-core/src/reference/fast/tests.rs) and
-the [wide check of games](DECISIONS.md#condition-for-switching-it-on).
+[its own tests](../crates/pinch64-core/src/reference/fast/tests.rs), and a
+[wide check of games](DECISIONS.md#condition-for-switching-it-on) comes before
+the beta.
 Both use compiled RSP blocks. The walk doesn't record those blocks, so also run its ROM once and
 require them:
 
