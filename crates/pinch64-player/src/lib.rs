@@ -33,7 +33,7 @@ mod states;
 use std::path::Path;
 
 pub use audio::{AudioHealth, PullHealth, QueueHealth, ShortPull};
-pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
+pub use pinch64_core::{Engine, SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::cheats::{Cheat, CheatFile};
 pub use pinch64_host::{CapabilityFailure, DeviceProfile, WriteStateError, library};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
@@ -58,12 +58,13 @@ pub use pinch64_sdl::volume::Volume;
 pub use pinch64_sdl::window::Settings as WindowSettings;
 pub use pinch64_sdl::{PORTABLE_PROFILE, Unusable, adopt as adopt_portable, settle};
 pub use player::{
-    Action, CardRisk, FastForward, Frame, FrameUpdate, GameCheats, GameChoice, GameSettings,
-    InputSampling, KEEPS_END_TICKS, MenuCommand, NativeActivity, Observation, PacingHealth,
-    PakChoice, PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence,
-    Problem, Recovery, Revision, RewindStop, Rewinding, RoomCopy, RoomInternet, RoomKnock,
-    RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView, SetupStep, Slow, SlowCause,
-    StateResult, SwitchIdentity, SwitchRefusal, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
+    Action, CardRisk, EngineChoice, EngineUse, FastForward, Frame, FrameUpdate, GameCheats,
+    GameChoice, GameSettings, InputSampling, KEEPS_END_TICKS, MenuCommand, NativeActivity,
+    Observation, PacingHealth, PakChoice, PakPreference, PakResult, Pending, Phase, Picture,
+    Player, PortPlan, Presence, Problem, Recovery, Revision, RewindStop, Rewinding, RoomCopy,
+    RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView,
+    SetupStep, Slow, SlowCause, StateResult, SwitchIdentity, SwitchRefusal, UndoLoad, VulkanDevice,
+    WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,

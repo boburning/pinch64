@@ -544,8 +544,13 @@ chooser. The report stays local. Review it before sharing.
   records the checked limits, selected paths and any import fallback.
   A capability refusal at Home can instead include `backend.guest_refusal`
   with the stage, property and compared values. The report omits device
-  and driver names. For active sessions check `session.timing_contract`
-  (`exact`), `cpu_engine` and `rsp_engine` separately from graphics.
+  and driver names. For active sessions check `session.timing_contract`,
+  `cpu_engine` and `rsp_engine` separately from graphics. The first is
+  `exact`, or `fast` while the [fast engine](../../docs/ARCHITECTURE.md#fast-engine)
+  runs the game. `timing_reason` says why: `default` is the player's own
+  choice, `developer` a forced one (see below), `room` a game with other
+  players, and `fast_not_started` a game that the fast engine is to run
+  but has not taken over yet.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.
 - Read `outcome` and `failure_category` before comparing sessions.
@@ -833,6 +838,15 @@ It leaves out the GameShark button, so equal digests don't prove equal play
 when a cheat uses it. Reopen for a fresh sequence. The digest can identify a known sequence.
 Keep it off for ordinary reports. See [headless comparisons](../../docs/TESTING.md)
 for matching `--input-digest` observations.
+
+To compare a fault on both engines, set `PINCH64_ENGINE=accurate` or
+`PINCH64_ENGINE=fast` before opening the game. It is for developers: no
+setting offers it, and rooms use the exact engine whatever it says. Without
+it the player chooses (`EngineChoice::DEFAULT`), today the exact engine until
+the [conditions for previews](../../docs/DECISIONS.md#condition-for-switching-it-on)
+are met. The variable also decides the engine of the player's own tests, so
+`PINCH64_ENGINE=fast cargo test -p pinch64-player --lib` runs them on the
+fast one.
 
 ### Audio delivery
 

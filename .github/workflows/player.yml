@@ -171,7 +171,10 @@ jobs:
         if: env.CANDIDATE != 'true'
         run: |
           cargo build --locked -p pinch64-slint --features player --bin pinch64
-          xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --executable target/debug/pinch64
+          for engine in accurate fast; do
+            PINCH64_ENGINE=$engine xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py \
+              --executable target/debug/pinch64
+          done
       - name: Build the profile-guided Linux player twice and test the candidate source
         if: env.CANDIDATE == 'true'
         env:

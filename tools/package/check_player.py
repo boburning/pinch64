@@ -238,8 +238,9 @@ def check_renderer(output):
 
 
 def player_env():
+    # The engine to check stays the caller's choice.
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_",
+           if key == "PINCH64_ENGINE" or not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_",
                                   "APPIMAGE", "APPDIR", "FUSERMOUNT_PROG"))}
     env.update(SDL_AUDIO_DRIVER="dummy", SLINT_BACKEND="winit-software",
                SLINT_DEBUG_PERFORMANCE="refresh_lazy,console")

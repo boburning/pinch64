@@ -9,9 +9,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use pinch64_player::{
-    InputSampling, Observation, PakChoice, PakPreference, Phase, Picture, Presence, Problem,
-    QueueHealth, Recovery, SaveDevice, SaveFault, SaveMedium, SaveSource, StateResult,
-    VulkanDevice,
+    Engine, EngineChoice, InputSampling, Observation, PakChoice, PakPreference, Phase, Picture,
+    Presence, Problem, QueueHealth, Recovery, SaveDevice, SaveFault, SaveMedium, SaveSource,
+    StateResult, VulkanDevice,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -308,7 +308,18 @@ fn sampling(stats: InputSampling) -> Value {
 }
 
 fn worker(session: &mut Value, view: &Observation) {
-    session["timing_contract"] = json!("exact");
+    let running = view.engine.map_or(Engine::Exact, |engine| engine.running);
+    session["timing_contract"] = json!(match running {
+        Engine::Exact => "exact",
+        Engine::Fast => "fast",
+    });
+    session["timing_reason"] = json!(match view.engine.map(|engine| engine.chosen) {
+        None => "room",
+        Some(chosen) if chosen.engine() == Engine::Fast && running == Engine::Exact =>
+            "fast_not_started",
+        Some(EngineChoice::Forced(_)) => "developer",
+        Some(EngineChoice::Default(_)) => "default",
+    });
     session["cpu_engine"] = json!(if view.native_cpu.is_some() {
         "native"
     } else {

@@ -16,7 +16,7 @@ use crate::{
     },
 };
 use pinch64_core::{
-    CartridgeImage, ControllerState, EepromActivity, EepromMode, GuestTime, SaveBoard,
+    CartridgeImage, ControllerState, EepromActivity, EepromMode, Engine, GuestTime, SaveBoard,
     SnapshotBuild,
 };
 pub use pinch64_host::PortPresence as Presence;
@@ -567,6 +567,9 @@ pub struct Observation {
     pub game_start: Option<GameStart>,
     /// Why the game's own choice for that can't be used.
     pub game_start_problem: Option<Unusable>,
+    /// What runs the open game. None without one, or in a room, which always
+    /// uses the exact engine.
+    pub engine: Option<EngineUse>,
     /// The open game asked for double resolution, but its renderer could
     /// only start at the original one.
     pub double_refused: bool,
@@ -895,6 +898,50 @@ impl Start {
             start => start,
         }
     }
+}
+
+/// Which engine a game played alone opens on, and who chose it. Rooms always
+/// use the exact one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EngineChoice {
+    /// The player's own.
+    Default(Engine),
+    /// A developer's, to compare a fault on both. No setting offers this.
+    Forced(Engine),
+}
+
+impl EngineChoice {
+    /// The exact engine, until decision D34's conditions for previews are met.
+    const DEFAULT: Self = Self::Default(Engine::Exact);
+
+    fn at_launch() -> Self {
+        let forced = std::env::var("PINCH64_ENGINE").ok();
+        forced.map_or(Self::DEFAULT, |name| Self::named(&name))
+    }
+
+    fn named(name: &str) -> Self {
+        match name {
+            "accurate" => Self::Forced(Engine::Exact),
+            "fast" => Self::Forced(Engine::Fast),
+            _ => {
+                report_error!("PINCH64_ENGINE is neither accurate nor fast, so it has no effect");
+                Self::DEFAULT
+            }
+        }
+    }
+
+    pub fn engine(self) -> Engine {
+        let (Self::Default(engine) | Self::Forced(engine)) = self;
+        engine
+    }
+}
+
+/// The engine that was to run the open game, and the one that runs it now. The
+/// fast one takes over once the game's code is in RDRAM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EngineUse {
+    pub chosen: EngineChoice,
+    pub running: Engine,
 }
 
 pub struct OpenGame {
@@ -1238,6 +1285,7 @@ struct Output {
     pub(crate) game_display: GameDisplay,
     game_start: Option<GameStart>,
     game_start_problem: Option<Unusable>,
+    engine: Option<EngineUse>,
     double_refused: bool,
     game_buttons: GameButtons,
     game_card_available: bool,
@@ -1419,6 +1467,7 @@ impl Output {
         self.reset_worker_run();
         self.native_cpu = NativeActivity::default();
         self.native_rsp = Some(session.native_rsp());
+        self.observe_engine(session);
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.run_ticks = self.guest_ticks;
         self.pictured = false;
@@ -1426,6 +1475,13 @@ impl Output {
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.pictures.clear();
         self.timeline += 1;
+    }
+
+    /// The session changes engines within a field, and with a loaded state.
+    fn observe_engine(&mut self, session: &CartridgeSession) {
+        if let Some(engine) = &mut self.engine {
+            engine.running = session.engine();
+        }
     }
 
     // Only inspect the live bytes at stopped boundaries. The profile can
@@ -3061,6 +3117,7 @@ impl Player {
                     display_problem: output.game_display.problem,
                     game_start: output.game_start,
                     game_start_problem: output.game_start_problem,
+                    engine: output.engine,
                     double_refused: output.double_refused,
                     own_buttons: output
                         .game_buttons
@@ -4091,6 +4148,7 @@ struct Opened {
     game_display: GameDisplay,
     game_start: Option<GameStart>,
     game_start_problem: Option<Unusable>,
+    engine: EngineChoice,
     double_refused: bool,
     game_buttons: GameButtons,
     cheats: Option<Arc<GameCheats>>,
@@ -4160,6 +4218,10 @@ impl Opened {
         output.game_display = self.game_display;
         output.game_start = self.game_start;
         output.game_start_problem = self.game_start_problem;
+        output.engine = Some(EngineUse {
+            chosen: self.engine,
+            running: self.active.session.engine(),
+        });
         output.double_refused = self.double_refused;
         output.changed_boot_code = self.active.session.has_changed_boot_code();
         output.may_be_cut_off = self.active.session.may_be_cut_off();
@@ -4449,6 +4511,8 @@ impl Active {
             assigned,
         } = ports;
         let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
+        let engine = EngineChoice::at_launch();
+        session.set_engine(engine.engine());
         let double = game_display.in_use(request.display).double_resolution;
         let expansion_pak = session.hardware().expansion_pak;
         let renderer = start_renderer(double, |scale| {
@@ -4516,6 +4580,7 @@ impl Active {
             game_display,
             game_start,
             game_start_problem,
+            engine,
             double_refused,
             game_buttons,
             cheats,
@@ -5107,6 +5172,7 @@ impl Active {
         let cleared = delivered_field && frame.is_none();
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        output.observe_engine(&self.session);
         if let Some(digest) = &mut output.input_digest {
             digest.record(&ports);
         }
