@@ -7,17 +7,10 @@ The result is recorded in
 [Multiplayer](../../docs/MULTIPLAYER.md#ggrs-trial) and in the
 [dependency candidates][candidates].
 
-The tool has its own Cargo workspace and lock file. The product workspace
-does not build it, lock it or audit it. CI does not run it, Renovate does
-not update it, and no package ships it. GGRS stays out of every default
-build until there is evidence for adoption.
-
-Nothing keeps the trial building as the workspace moves on. To repeat the
-results, check out the commit named under [Results](#results). To rerun it
-on a newer commit, refresh the lock with `cargo update`, rerun
-`cargo deny check` as shown below and record the new commit. A security
-alert on this lock file affects no shipped build. Close it with that note,
-or refresh the lock if the trial is in use again.
+GGRS adoption is deferred. This historical trial has its own Cargo
+workspace and lock file, outside product builds, audits, CI and Renovate.
+No package ships it. See [dependency coverage](../../docs/DEPENDENCIES.md#automation-coverage)
+for alerts on the trial lock.
 
 [candidates]: ../../docs/DEPENDENCIES.md#candidates-at-their-first-use
 
@@ -46,18 +39,33 @@ GGRS should then report the desync.
 
 ## Run it
 
-The inputs are the history guest and script from the rollback tests. The
-guest polls all four ports and folds every reply into RDRAM, the picture and
-the audio:
+Run from the root of a disposable copy of
+[`c66946df`](https://github.com/boburning/pinch64/tree/c66946df4d1eef79f96cf99c3b2dacb264be9517)
+from [#1729](https://github.com/boburning/pinch64/pull/1729). It includes the
+trial and the input writer missing from the base revision in [Results](#results).
+The rollback guest polls all four ports and folds every reply into RDRAM,
+the picture and the audio. The shell example prints the directory to inspect
+and remove when finished.
 
 ```sh
-GGRS_TRIAL_INPUTS=/tmp/ggrs-in cargo test -p pinch64-headless \
-  --test cartridge_run writes_the_ggrs_trial_inputs -- --ignored
-cd tools/ggrs-trial
-CARGO_TARGET_DIR=/tmp/ggrs-target cargo build --release --locked
-/tmp/ggrs-target/release/pinch64-ggrs-trial \
-  /tmp/ggrs-in/history.z64 /tmp/ggrs-in/history.script --fields 48 --latency 2
+(
+  set -e
+  trial=$(mktemp -d)
+  echo "Trial files in $trial"
+  GGRS_TRIAL_INPUTS="$trial" cargo test --locked -p pinch64-headless \
+    --test cartridge_run writes_the_ggrs_trial_inputs -- --ignored
+  cargo run --release --locked --manifest-path tools/ggrs-trial/Cargo.toml -- \
+    "$trial/history.z64" "$trial/history.script" --fields 48 --latency 2
+)
 ```
+
+Expect `"matched":true` and no divergence for either peer.
+
+For a new experiment on a later revision, local dependencies may require
+lock changes. In a separate copy, run `cargo metadata --format-version 1`
+in `tools/ggrs-trial`. Review the lock diff and rerun
+`cargo deny --config ../../deny.toml check`. See the [original findings](#results)
+before using the trial. Record new results with their revision.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -118,8 +126,8 @@ connected. They are the history guest's costs, not a retail workload's.
   intervals. At latency 5, checksums made peer 1's work 1.7 to 2.7 s
   instead of 0.5 s.
 
-`cargo deny check` with the repository's `deny.toml` (cargo-deny 0.22.3)
-reports three errors for this graph:
+At the trial revision, `cargo deny --config ../../deny.toml check` in
+`tools/ggrs-trial` (cargo-deny 0.22.3) reported three errors for this graph.
 
 - `instant` 0.1.13 is unmaintained (RUSTSEC-2024-0384), and no safe upgrade
   exists.

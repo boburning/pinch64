@@ -4595,11 +4595,17 @@ dependency or an upstream emulator's numerical latency target.
 
 ## Frontend integration qualification
 
-Use the [Slint W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
-and [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) for #370.
 Start with the [player guide](../crates/pinch64-slint/README.md) and
 [service checks](../crates/pinch64-player/README.md#verification).
 Package checks use the [delivery tools](../tools/package/README.md).
+For the original Slint cutover see the
+[W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order),
+[A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) and
+[completion evidence](https://github.com/boburning/pinch64/issues/370#issuecomment-7881362762).
+Keep the applicable checks. A03 describes the engine default at cutover.
+For current builds, compare the [desktop report](../crates/pinch64-player/README.md#reading-a-desktop-report)
+with [D34](DECISIONS.md#d34-delivery-boundaries) for the host and session
+under test.
 
 The following evidence covers the earlier Qt frontend. Preserve the
 assertions and reproduce results at the measured revision. The early runs
@@ -4615,12 +4621,13 @@ fixture and real paraLLEl-RDP.
 | [Public Qt 6.12 SDK and pause routing (#555)](https://github.com/boburning/pinch64/pull/555) | The reviewed workflow passed on Windows/MSVC with Qt D3D11 and Radeon Vulkan, and on Linux offscreen with llvmpipe Vulkan. Staged Windows also exercised guest output, fullscreen, and Escape pause/resume. See the review and test comments for exact XCB scope. |
 | [Move scanout into the handoff (#559)](https://github.com/boburning/pinch64/pull/559) | The Qt 6.12.1 workflow passed on Linux offscreen with llvmpipe. The move eliminates one RGBA CPU copy while retaining GPU readback, the Qt image copy and texture upload. The transfer count comes from source inspection. |
 
-The input evidence covers synthetic and virtual events. The latency evidence
-ends at software presentation or compositor input. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370)
-still owns the clean-profile product journey, physical controllers, applicable
-screen-reader and audio endpoint behavior, and representative presentation
-performance. Android, shipped packages/upgrades, and compatibility claims
-retain their own acceptance.
+The Qt input evidence covers synthetic and virtual events. Its latency
+evidence ends at software presentation or compositor input. For the
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) journey,
+check the Slint player from a clean profile. Record separate evidence for
+physical controllers, applicable screen-reader and audio endpoint behavior,
+and representative presentation performance. Android, shipped packages/upgrades
+and compatibility claims retain their own acceptance.
 
 M4-09 owns the [standalone interaction](FRONTEND.md).
 Use the real renderer/session or a representative redistributable

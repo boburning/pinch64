@@ -8,13 +8,14 @@ rooms of three and four, host-routed or directly linked. The result is
 recorded in [Multiplayer](../../docs/MULTIPLAYER.md#quic-trial) and in the
 [dependency candidates][candidates].
 
-The tool has its own Cargo workspace and lock file, as the
-[GGRS trial](../ggrs-trial/README.md) does. The product workspace does not
-build, lock or audit it. CI does not run it, Renovate does not update it,
-and no package ships it. Quinn stays out of every default build until there
-is evidence for adoption. To rerun it on a newer commit, refresh the lock
-with `cargo update`, rerun `cargo deny` as shown below and record the new
-commit. A security alert on this lock file affects no shipped build.
+Like the [GGRS trial](../ggrs-trial/README.md), this historical tool has its
+own Cargo workspace and lock file, outside product builds, audits, CI and
+Renovate. No package ships it. See [dependency coverage](../../docs/DEPENDENCIES.md#automation-coverage)
+for alerts on the trial lock.
+
+The trial uses Quinn with `ring`. [Two-player rooms](../../docs/MULTIPLAYER.md#two-player-rooms)
+later adopted Quinn with `aws-lc-rs` in
+[`pinch64-room`](../../crates/pinch64-room/Cargo.toml).
 
 [candidates]: ../../docs/DEPENDENCIES.md#candidates-at-their-first-use
 
@@ -400,22 +401,36 @@ entries past the end.
 
 ## Run it
 
-The inputs are the history guest and script from the rollback tests, as
-for the GGRS trial. The contract comes from the product binary with the
-same delay:
+Run from the root of a disposable copy of
+[`f4a2b022`](https://github.com/boburning/pinch64/tree/f4a2b022cf2eca7ba0d35ab7adee027daf82d2d6)
+from [#1912](https://github.com/boburning/pinch64/pull/1912). The rollback
+tests supply the history guest and script. The product binary at that
+revision writes the matching version 3 contract with the same delay. The
+shell example prints the directory to inspect and remove when finished.
 
 ```sh
-GGRS_TRIAL_INPUTS=/tmp/qin cargo test -p pinch64-headless \
-  --test cartridge_run writes_the_ggrs_trial_inputs -- --ignored
-cargo run --release -p pinch64-headless -- cartridge rollback --fields 48 \
-  --input /tmp/qin/history.script --late 2=2 --delay \
-  --contract-out /tmp/qin/delay2.contract /tmp/qin/history.z64
-cd tools/quic-trial
-CARGO_TARGET_DIR=/tmp/quic-target cargo build --release --locked
-/tmp/quic-target/release/pinch64-quic-trial room /tmp/qin/history.z64 \
-  /tmp/qin/history.script /tmp/qin/delay2.contract --work /tmp/qw \
-  --fields 240 --delay 2 --seats 1/2/3/4 --topology routed --pace-hz 60
+(
+  set -e
+  trial=$(mktemp -d)
+  echo "Trial files in $trial"
+  GGRS_TRIAL_INPUTS="$trial" cargo test --locked -p pinch64-headless \
+    --test cartridge_run writes_the_ggrs_trial_inputs -- --ignored
+  cargo run --release --locked -p pinch64-headless -- cartridge rollback --fields 48 \
+    --input "$trial/history.script" --late 2=2 --delay \
+    --contract-out "$trial/delay2.contract" "$trial/history.z64"
+  cargo run --release --locked --manifest-path tools/quic-trial/Cargo.toml -- \
+    room "$trial/history.z64" "$trial/history.script" "$trial/delay2.contract" \
+    --work "$trial/room" --fields 240 --delay 2 --seats 1/2/3/4 --topology routed --pace-hz 60
+)
 ```
+
+Expect `"matched":true` and `"matches_plain":true` for all four peers.
+
+For a new experiment on a later revision, local dependencies and the
+contract can change. In a separate copy, run `cargo metadata --format-version 1`
+in `tools/quic-trial`. Review the lock diff and rerun
+`cargo deny --config ../../deny.toml check`. Check the contract version and
+record new results with their revision.
 
 `--seats` gives each peer's ports, the first peer first, separated by `/`.
 `--ipv6` makes the room listen on `[::1]` instead of `127.0.0.1`. A peer
@@ -880,16 +895,17 @@ hello, the chosen delay with its stated range, and a raised delay's
 entries and stops, with its entries against a held controller's),
 `cargo clippy --release --all-targets` and `cargo fmt --check`.
 
-`cargo deny --config ../../deny.toml check` (cargo-deny 0.22.3) found no
-advisories. It reports four license errors, because these licenses are not
-on the repository's allow list: `ring` 0.17.14 (Apache-2.0 AND ISC),
+At the time of this trial, `cargo deny --config ../../deny.toml check`
+(cargo-deny 0.22.3) found no advisories. It reported four license errors
+under the policy then in force for `ring` 0.17.14 (Apache-2.0 AND ISC),
 `rustls-webpki` 0.103.17 (ISC), `untrusted` 0.9.0 (ISC) and `subtle` 2.6.1
 (BSD-3-Clause). All four are compatible with GPL-3.0-or-later. rustls
 0.23.49 deprecates its `ring` provider because it has no post-quantum key
 exchange. The trial uses it anyway, to keep the C and assembly build small.
 Its default `aws-lc-rs` provider would bring `aws-lc-sys` 0.48.0 (ISC,
-Apache-2.0, MIT and BSD-3-Clause terms), whose build needs to be measured
-on every target before it is adopted.
+Apache-2.0, MIT and BSD-3-Clause terms). Build costs on each target were
+an open question. [#1878](https://github.com/boburning/pinch64/pull/1878)
+later added scoped license exceptions for the product room dependencies.
 
 ### Agreed standby
 

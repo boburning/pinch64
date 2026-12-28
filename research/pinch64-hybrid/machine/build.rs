@@ -13,6 +13,48 @@ mod layout;
 
 const CORE: &str = "../../../crates/pinch64-core/src";
 
+// Keep one scheduler. Only in this private copy, let an explicitly owned
+// cartridge use the C interpreter in place of a Rust burst. The extra host
+// state lives with the page map, outside snapshots and guest state. Require
+// each integration point to match exactly once when the core changes.
+fn replace_once(source: &str, anchor: &str, replacement: &str) -> String {
+    assert_eq!(
+        source.matches(anchor).count(),
+        1,
+        "reconcile cartridge hook at {anchor}"
+    );
+    source.replace(anchor, replacement)
+}
+
+fn cartridge_hooks(mut source: String) -> String {
+    for (anchor, replacement) in [
+        (
+            "pub(crate) struct PageMap {",
+            "pub(crate) struct PageMap {\n    research: Option<cartridge::Cpu>,",
+        ),
+        (
+            "tlb_changed: false,",
+            "tlb_changed: false,\n            research: None,",
+        ),
+        (
+            "fn forget_mapped(&mut self) {",
+            "fn forget_mapped(&mut self) {\n        if let Some(cpu) = &mut self.research { cpu.invalidate(); }",
+        ),
+        ("let PageMap {", "let PageMap {\n            research,"),
+        (
+            "let end = burst.run();",
+            "let end = match research {
+            Some(cpu) => cpu.run(&mut burst),
+            None => burst.run(),
+        };",
+        ),
+    ] {
+        source = replace_once(&source, anchor, replacement);
+    }
+    source.push_str("\npub(crate) mod cartridge;\n");
+    source
+}
+
 fn sources(path: &Path, files: &mut Vec<PathBuf>) {
     if path.is_dir() {
         for entry in fs::read_dir(path).unwrap() {
@@ -77,6 +119,23 @@ fn main() {
                 );
                 let items = root.items;
                 fs::write(dest, quote!(#(#items)*).to_string()).unwrap();
+            } else if name == "reference.rs" {
+                // Use the fetched word. Peeking at the PC again could see
+                // different data or cause another translation or bus read.
+                let source = replace_once(
+                    &text,
+                    "self.execute(instruction)",
+                    "fast::cartridge::reference(self, instruction)",
+                );
+                fs::write(dest, source).unwrap();
+            } else if name == "reference/fast.rs" {
+                fs::write(dest, cartridge_hooks(text)).unwrap();
+                fs::create_dir_all(modules.join("reference/fast")).unwrap();
+                fs::copy(
+                    "src/cartridge.rs",
+                    modules.join("reference/fast/cartridge.rs"),
+                )
+                .unwrap();
             } else {
                 fs::copy(&file, dest).unwrap();
             }

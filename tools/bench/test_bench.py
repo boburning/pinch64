@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Report comparison diagnostics without guest execution or benchmark timing."""
+"""Check benchmark inputs and report diagnostics without running the guest."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -56,6 +57,15 @@ def paired_report(enabled=True):
         stats.update(runs=1, segment_calls=1, clocks=2)
         stats["issued"].update(helpers=2, jumps=0)
     return result
+
+
+class BenchmarkInputs(unittest.TestCase):
+    def test_sdl_profile_patch_applies_to_current_sources(self):
+        subprocess.run(
+            ["git", "apply", "--check", "--whitespace=error-all",
+             "tools/bench/sdl-pgo-observations.patch"],
+            cwd=Path(__file__).resolve().parents[2], check=True,
+        )
 
 
 class BenchmarkDiagnostics(unittest.TestCase):

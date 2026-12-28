@@ -22,9 +22,9 @@ For a direct-load case use `Machine::load_test_program` with aligned big-endian
 program bytes and an aligned KSEG1 entry within them. The initial modeled RAM
 window is physical `0x0000` through `0x3fff`. Call `Machine::run` with a full
 virtual stop PC and an instruction budget. Inspect the actual exit, retired
-work, CPU fields and physical RAM. The loader sets up just the diagnostic
-subset. Cartridge boot, exception delivery, caches, other devices, and cycle
-accuracy follow in later work.
+work, CPU fields and physical RAM. This direct-load diagnostic checks the M0
+subset. It does not establish cartridge boot, exception delivery, cache or
+device behavior, or cycle accuracy.
 
 The interpreter covers LUI, ORI, ADDIU, ADDU, NOR, SLL, SRL, SRA, SLT, SLTU,
 SW, SB, LW, LB, LBU, BNE, and BEQ. The reference path also implements ANDI, LH,

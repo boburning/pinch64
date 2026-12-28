@@ -2021,9 +2021,8 @@ verification remain mandatory.
 ### Automation coverage
 
 [`renovate.json`](../renovate.json) covers Cargo manifests and `Cargo.lock`
-(except the unadopted [GGRS](../tools/ggrs-trial/README.md) and
-[QUIC](../tools/quic-trial/README.md) trials, whose own locks ship in no
-build; close their alerts with that note or refresh them there),
+(except the historical [GGRS](../tools/ggrs-trial/README.md) and
+[QUIC](../tools/quic-trial/README.md) trials),
 `rust-toolchain.toml`, GitHub Actions (including Node and hosted runner labels),
 the paraLLEl-RDP gitlink, the Android Gradle plugin and Maven dependencies in
 Kotlin build files, and the Gradle wrapper. The existing workflow version preset
@@ -2034,6 +2033,11 @@ by hand while Renovate cannot associate its filename-free checksum with the
 release archive. CI verifies both archives before executing them.
 Confirm coverage and artifact updates in the live dashboard and actual diffs when
 coverage changes.
+
+Neither trial lock ships in a product build. Close alerts specific to those
+locks with that note or refresh them in the trial. Check product alerts
+separately. [Two-player rooms](MULTIPLAYER.md#two-player-rooms) adopted Quinn
+in the maintained workspace.
 
 Renovate scans the [rfd cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
 but skips routine proposals from its manifest. CI pins the copied declarations,

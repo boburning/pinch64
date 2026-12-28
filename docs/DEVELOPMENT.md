@@ -1223,7 +1223,15 @@ The headless tests compare M0 with the reference after each instruction.
 They also compare whole and split RSP bursts with the reference and check
 resumption after replacing a refused delay slot in IMEM.
 The test job also runs the ordinary CLI by default, compiles a synthetic
-plan with Clang and checks the output without loading it.
+plan with Clang and checks the output without loading it. A separate
+[instruction comparison](../tools/bench/README.md#compare-cpu-instructions-across-engines)
+executes freshly built functions from authored words. Require the named
+comparisons with the exact CPU for the base interpreter, loaded code and
+Rust fast burst, including rejection of a deliberately wrong shift.
+The [cartridge CPU handoff](../tools/bench/README.md#check-the-cartridge-cpu-handoff)
+uses public guests in the same headless tests. Require the named results for
+boot, entry and refusal, C retirements across reference steps and request cuts,
+dirty data, device registers, remapping and Inexact.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and
@@ -1397,11 +1405,12 @@ The [optional local hooks](../tools/hooks/README.md) can supply local orientatio
 private handoffs and advisory check results. Verify current evidence and ownership
 when resuming. All steps work without these hooks.
 
-For frontend claims, check the [Slint direction](SLINT_MIGRATION.md#immediate-runner-direction)
-and [#370](https://github.com/boburning/pinch64/issues/370) before resuming.
-Record a handoff for old Qt work and preserve the parts that still apply.
-Use the [player build instructions](../tools/package/README.md#build-the-desktop-player)
-for current checks. Keep published Qt and ICU sources available for prior releases.
+For desktop product work, start with the [Slint frontend](../crates/pinch64-slint/README.md),
+[Rust player service](../crates/pinch64-player/README.md) and
+[player build instructions](../tools/package/README.md#build-the-desktop-player).
+Before resuming an old Qt claim, record a handoff and retarget it through
+[#370](https://github.com/boburning/pinch64/issues/370). Preserve reusable work,
+earlier checks and published Qt and ICU sources for prior releases.
 On a shared Windows PC, both native and WSL runners check declared
 [benchmark quiet intervals](#shared-host-quiet-intervals) before starting
 competing builds, tests or players.

@@ -1087,13 +1087,49 @@ the hashes establish no trust in outside code. Ordinary
 [RSP](#check-the-headless-rsp-interpreter) interpreters.
 
 To run the compiler checks with the authored test image, install
-`readelf` (GNU binutils) and use the same Clang environment.
+`readelf` (GNU binutils) and use the same Clang environment on an
+x86-64-v2 host. The first command also runs the
+[instruction comparison](#compare-cpu-instructions-across-engines)
+with freshly compiled guest functions.
 
 ```sh
 cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
 ```
+
+### Compare CPU instructions across engines
+
+On Linux x86-64-v2 with Clang, run the same [public
+cases](../../research/pinch64-hybrid/src/kernel_tests/words.rs) through the
+[C interpreter and loaded functions](../../research/pinch64-hybrid/src/kernel_tests/loaded.rs)
+and the [Rust fast burst](../../research/pinch64-hybrid/machine/src/word_tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid kernel_tests::loaded:: -- --show-output
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib word_tests:: -- --show-output
+```
+
+Each line names the engine, instruction word, case, retirement or refusal,
+and outcome. The C interpreter runs both its normal burst and its single
+step. The exact CPU executes the setup and the word separately.
+The tests compare registers, PC and memory effects before any fallback.
+For CACHE a guest load fills a clean data line. Hit Invalidate D must
+remove it and every unlisted selector must leave it in place.
+
+| Outcome | Cases | What the burst must do |
+| --- | ---: | --- |
+| Matched | 19 | Retire with the exact result, including mixed-width shifts and products. |
+| ExactStep | 4 | Leave a division untouched for the exact CPU to complete. |
+| Exception | 3 | Refuse before overflow, reserved instruction or enabled Inexact delivery. |
+| Unsupported | 20 | Refuse the unresolved division and 19 unlisted CACHE selectors that the exact CPU refuses. |
+| InexactOmitted | 2 | C2 and fast v1 omit newly raised disabled Inexact on ADD.S. Preserve an earlier sticky flag and match the rounded result. |
+
+The [test process](../../research/pinch64-hybrid/src/kernel_tests/word_probe.c)
+links only a fresh library of authored one-word functions. As a negative
+control it executes SRL in place of SRA and requires the comparison to
+reject the truncated result. This checks those functions directly.
+Cartridge dispatch, full guest timing and gameplay need separate evidence.
 
 ### Check the headless CPU interpreter
 
@@ -1224,10 +1260,48 @@ the other's snapshot bytes, even with cross-build restore enabled.
   flag. Only a reference calculation can report a known omission to the
   interpreter's FCSR read counter. Enabled Inexact takes the reference path.
 
-This is a test interface with no cartridge command or return to ordinary
-play. Cartridge takeover and release, idle skips, device
-ordering, DMA, compiled RSP execution, replay, continuation and the public
-trial remain open under
+This is a test interface with no cartridge command or return to ordinary play.
+
+### Check the cartridge CPU handoff
+
+On Linux x86-64 with Clang and SSE4.1, run the
+[authored cartridges](../../research/pinch64-hybrid/src/cartridge_tests.rs).
+The tests append an in-memory ELF to the public
+[production IPL3](../../crates/pinch64-core/tests/fixtures/README.md#libdragon-ipl3-production-image).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::
+```
+
+[`CartridgeCpu::request`](../../research/pinch64-hybrid/machine/src/cartridge.rs)
+consumes an exact IPL3 machine. Use a fresh machine without observers or
+outstanding drawing work. A conflicting engine choice or a different
+profile returns the machine unchanged. The
+[research build](../../research/pinch64-hybrid/machine/build.rs) checks its
+insertion points in a private copy of the scheduler. The ordinary core has
+no dependency on this code.
+
+- A request at reset keeps exact execution until a safe RAM boundary. For
+  this IPL3 that can be the loader's second stage, before the ELF entry.
+  The tests also request the change after loading. Pending stalls and a
+  live slot finish first. `takeover` gives the guest time of the change.
+  `stats` counts only real C retirements and their costs. Its first PC can
+  follow a reference step.
+- After takeover, the [fast scheduler](../../crates/pinch64-core/src/reference/fast.rs)
+  handles slice boundaries, devices and reference steps. A final delay
+  slot can exceed a request by one instruction. An idle skip can consume
+  budget without a C retirement. Check a split at an MFC0 slot against one
+  request, including the canonical state and the C counters.
+- The C interpreter uses live memory, the scheduler's timing tags and a
+  private translation cache. The guests check dirty writeback, MI register
+  accesses, a changed physical page and a store fault after revoking
+  permission. Reference COP1 operations follow the same disabled Inexact
+  rule as in the kernel diagnostic.
+
+This CPU diagnostic stops at a host drawing request. It offers no renderer,
+save, restore or return to ordinary play. Full timing and device ordering,
+RSP integration, DMA and drawing retries, replay, continuation and the
+public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 

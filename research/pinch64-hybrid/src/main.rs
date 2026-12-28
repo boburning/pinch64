@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Opt-in headless research tools. No generated code runs here.
+//! Opt-in headless research tools. Only the tests execute generated code.
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod cartridge_tests;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod compile;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
