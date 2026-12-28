@@ -49,7 +49,7 @@ result; they are not an obligation to ship every candidate.
 | D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed by it; [D34](#d34-delivery-boundaries) adopts the base runtime for the first beta | Preserve E17/E18 evidence. The December 20 E20 proof called for independently reusing components, running useful prepared-native gameplay, freezing for a different workload, then deciding adoption. By December 22 one candidate had failed its frozen transfer, and [a second had passed its own separately declared one with little gain from native code](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel); neither has passed the E20 checkpoints. The owner's decision recorded on December 23 closed those checkpoints as superseded, not as passed; [D33](#d33-delivery-boundaries) replaces them. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
-| D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). Amended December 28, 2026: [speed gates are stated on a target device, and compiled code keeps the runtime's timing for now](#december-28-speed-direction-for-native-builds). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
+| D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). Amended December 28, 2026: [speed gates are stated on a target device, compiled code keeps the runtime's timing for now, and catalogue bring-up cost is reported, not gated](#december-28-speed-direction-for-native-builds). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
 | D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
@@ -628,7 +628,9 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
   of the last ten games against the first ten. That ratio measures observed cost, not a learning rate.
   Choosing games by how cheap they are confounds it, because later games are then harder in
   themselves. So it is reported with the order and basis of choice and each game's route depth.
-  On December 28 the owner [removed this comparison as a gate](#december-28-speed-direction-for-native-builds).
+  This held until December 28, when the owner
+  [removed the comparison](#december-28-speed-direction-for-native-builds). Cost is still
+  reported this way.
 - **No claim for the whole catalogue.** A corpus-wide bring-up run and automatic preparation in
   the player wait until two things are shown on catalogue games: a route that reaches well past
   each game's opening area passes, and a native build shows a real speed gain. The second round's
@@ -641,7 +643,8 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
   passed. The decompilation is not built to complete it.
 
 Working reading, not part of the owner's decision: the count starts at the second round's first
-game, so no trend is claimed before twenty games.
+game, so no trend is claimed before twenty games. The December 28 decision removed the
+comparison this count served.
 
 Nothing else is authorized. The [December 26 authorizations](#december-26-committed-direction)
 stand, and anything a player runs still waits for the base runtime's gate and the owner's D23 and
@@ -685,21 +688,30 @@ The owner decided on December 28, 2026, as recorded on
   library routines are recognized by name, and changes no build. A native build still needs nothing
   recognized. #2338 also holds a design question that the owner agreed to look at now: where a
   native build is made, and with what compiler. Nothing is built for it.
-- **Catalogue cost.** Bring-up cost for catalogue games is reported and is not a gate. The
-  comparison of the last ten games' median cost with the first ten's, which the December 27 scope
-  took from phase B's gate, is removed. Games are chosen by how cheaply they can be brought up, so
-  later games are harder in themselves, and the ratio cannot show whether bring-up is getting
-  cheaper. Each game's cost is still logged and reported with the order and basis of choice and
-  the game's route depth. The rest of phase B's gate is unchanged.
+- **Catalogue cost** ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8166048833)). Bring-up cost for catalogue games is reported and is
+  not a gate. The comparison of the last ten games' median cost with the first ten's, which the
+  December 27 scope took from phase B's gate, is removed, and so is the stop rule that depended on
+  it. Games are chosen by how cheaply they can be brought up, so later games are expected to be
+  harder in themselves. The ratio mixes that with any change in the bring-up work, and a ratio
+  that does not fall would not show that the work is no cheaper. Each game's cost is still logged
+  and reported with the order and basis of choice and the game's route depth. The rest of phase
+  B's gate is unchanged.
 
 Not recorded as an owner decision: the current target for CPU code is to build every function
 ahead of time and to enter a function's compiled form only after enough recent visits. It is a
 working reading and not an end state.
 
-Not recorded as an owner decision, and open to tightening by ordinary review: what replaces the
-stop on cost. A game whose bring-up passes 12 agent session hours, phase A's median limit, is
-stopped and reported before more is spent on it. If the cost log shows the same cause in several
-games, the guide and tools are improved before more games are added.
+Not recorded as an owner decision: the project's working stop rules that take the place of the
+removed one. Ordinary review can tighten them. Loosening them returns to the owner.
+
+- **One game.** Phase A's 12 agent session hours was a limit on the median of five games. Here it
+  is used as a limit for each game, on the
+  [guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock). A game that passes it is
+  stopped, and its cost and the cause are reported on
+  [#3](https://github.com/boburning/pinch64/issues/3). Work on it resumes only after that report
+  gives a reason and a new limit. A stopped game stays in the cost report.
+- **Repeated cause.** If the cost log shows the same main cause in two or more games, the guide or
+  the tools are improved before another game is started.
 
 Nothing else is authorized. The gate in the body of #2299 is unchanged until it is restated for the
 target device there.

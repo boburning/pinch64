@@ -1,6 +1,6 @@
 # Bring-up guide and symptom index
 
-December 26, 2026, updated December 27. A working procedure for phase A of the
+December 26, 2026, updated December 28. A working procedure for phase A of the
 [native builds proposal](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test).
 It is written from the first round of five games and updated after the second.
 It authorizes nothing and changes no gate. Where it differs from the proposal or
@@ -105,9 +105,12 @@ of these:
   [December 28 direction](../DECISIONS.md#december-28-speed-direction-for-native-builds).
   Report each game's cost with the order and basis of choice and its route
   depth, and say which games were brought up with isolated roles.
-- Stop and report a game whose bring-up passes 12 agent session hours. If the
-  log shows the same cause of cost in several games, improve this guide or
-  the tools before adding games.
+- Stop a game when its bring-up passes 12 agent session hours on this clock,
+  and report its cost and the cause on
+  [#3](https://github.com/boburning/pinch64/issues/3). Resume only after that
+  report gives a reason and a new limit. Keep a stopped game in the cost
+  report. If the log shows the same main cause in two or more games, improve
+  this guide or the tools before starting another.
 - Shared tool work is logged apart, as the gate says. A change to this guide
   is shared tool work. Note which game prompted it.
 - Making an answer key and the scoring runs are logged apart too, per game,
