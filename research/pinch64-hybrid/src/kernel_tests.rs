@@ -9,6 +9,8 @@ use pinch64_hybrid_machine::{
     ExecutionExit, Kernel, Machine, PhysicalAddress, RunRequest, Turn, VirtualAddress,
 };
 
+mod mapped;
+
 const ENTRY: u64 = 0xffff_ffff_8000_0400;
 const CACHED_STORE: &[u32] = &[
     0x4008_8000,

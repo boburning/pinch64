@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A CPU handoff on the direct kernel diagnostic profile. There is no SP,
+//! A CPU handoff on the 16 KiB kernel diagnostic profile. There is no SP,
 //! device scheduling, deferred drawing or timed reference stall in this
 //! profile. Cartridge machines cannot enter through this interface.
 
 use crate::{
-    CpuObservation, DebugRegisters, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress,
-    RunReport, RunRequest, VirtualAddress, cop0::OperatingMode, dcache, hidden_rdram::Rdram,
+    Access, CpuObservation, DebugRegisters, DelaySlot, ExecutionExit, GuestTime, Machine,
+    PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    cop0::{Cop0, Cop0Move, OperatingMode},
+    dcache,
+    hidden_rdram::Rdram,
+    tlb::{Tlb, TlbOperation, Translation},
 };
 use pinch64_hybrid::{
-    Access, Burst, Interpreter, Page,
+    Access as Permission, Burst, Interpreter, Page,
     timing::{Clock, CpuRun, Timing},
 };
 
@@ -36,22 +40,67 @@ pub struct Kernel {
     hidden: Box<[u8]>,
 }
 
-fn direct(address: u32) -> Option<Page> {
-    (address >> 30 == 2).then_some(Page {
-        physical: address & 0x1fff_f000,
-        read: Access::Ready,
-        write: Access::Ready,
+// Kernel mode with ERL clear. The interpreter refuses addresses that
+// aren't sign-extended before indexing its 32-bit map (sem.h, page).
+fn physical(tlb: &Tlb, address: VirtualAddress, access: Access) -> Option<PhysicalAddress> {
+    address
+        .direct_physical(true)
+        .or_else(|| match tlb.translate(address, access) {
+            Translation::Mapped(mapping) => Some(mapping.physical),
+            _ => None,
+        })
+}
+
+fn page(tlb: &Tlb, address: u32) -> Option<Page> {
+    let address = VirtualAddress(address as i32 as u64);
+    let load = physical(tlb, address, Access::Load)?;
+    Some(Page {
+        physical: load.0 & !0xfff,
+        read: Permission::Ready,
+        write: if physical(tlb, address, Access::Store) == Some(load) {
+            Permission::Ready
+        } else {
+            Permission::Refuse
+        },
     })
 }
 
-fn instruction_address(m: &Machine) -> Option<PhysicalAddress> {
-    let cop0 = m.cop0.as_ref()?;
+enum Fetch {
+    Outside,
+    Fault,
+    Word(u32),
+}
+
+fn instruction(m: &Machine) -> Fetch {
+    let Some(cop0) = &m.cop0 else {
+        return Fetch::Outside;
+    };
     let pc = m.cpu.pc;
-    if cop0.operating_mode() != OperatingMode::Kernel || cop0.error_level() {
-        return None;
+    if cop0.operating_mode() != OperatingMode::Kernel
+        || cop0.error_level()
+        || !pc.is_sign_extended_32()
+    {
+        return Fetch::Outside;
     }
-    let physical = pc.direct_physical(true)?;
-    ((physical.0 as usize) < m.ram.len()).then_some(physical)
+    let Some(at) = physical(&cop0.tlb, pc, Access::Fetch) else {
+        return Fetch::Fault;
+    };
+    if at.0 as usize >= m.ram.len() {
+        return Fetch::Outside;
+    }
+    m.observe_word(at).map_or(Fetch::Fault, Fetch::Word)
+}
+
+// Only the reference can change an installed entry or the current ASID.
+// TLBR replaces EntryHi too. A fault updates its VPN but preserves ASID.
+fn changes_mapping(word: u32) -> bool {
+    Cop0Move::decode(word).is_some_and(|op| op.write && op.register == 10)
+        || matches!(
+            TlbOperation::decode(word & Cop0::CO_FUNCTION_MASK),
+            Some(
+                TlbOperation::ReadIndexed | TlbOperation::WriteIndexed | TlbOperation::WriteRandom
+            )
+        )
 }
 
 // A reference action can populate fresh lines too. Check every valid tag
@@ -86,8 +135,8 @@ fn publish(m: &mut Machine) -> bool {
 }
 
 impl Kernel {
-    /// Consume a direct kernel test at a word boundary. Refuse other
-    /// profiles and pending slots without publishing their data.
+    /// Consume a kernel test with a direct or mapped instruction in RAM.
+    /// Refuse faults, other profiles and pending slots before publishing.
     pub fn take_over(mut machine: Machine) -> Result<Self, Box<Machine>> {
         if machine.ram.len() != Machine::M0_RAM_BYTES
             || machine.pif_rom.is_some()
@@ -103,8 +152,7 @@ impl Kernel {
             || machine.code_observer.is_some()
             || machine.ai_observer.is_some()
             || machine.cpu.delay_slot.is_some()
-            || machine.cpu.pc.0 & 3 != 0
-            || instruction_address(&machine).is_none()
+            || !matches!(instruction(&machine), Fetch::Word(_))
             || !publish(&mut machine)
         {
             return Err(Box::new(machine));
@@ -155,10 +203,13 @@ impl Kernel {
         {
             return None;
         }
-        // A live jump can end on an unaligned direct target. There is
-        // no word to interpret, but the reference must still arbitrate
-        // the fetch fault against a ready interrupt.
-        let word = m.observe_word(instruction_address(m)?);
+        // Unlike an initial handoff, a live jump or slot can need a
+        // fetch fault. The reference arbitrates it against interrupts.
+        let word = match instruction(m) {
+            Fetch::Outside => return None,
+            Fetch::Fault => None,
+            Fetch::Word(word) => Some(word),
+        };
         let cop0 = m.cop0.as_ref()?;
         if word.is_some()
             && !m.displaced_slot()
@@ -184,6 +235,11 @@ impl Kernel {
         if let Some(word) = word
             && (step.retired != 0 || step.exit == ExecutionExit::FloatingPointExceptionDelivered)
         {
+            if step.retired != 0 && changes_mapping(word) {
+                // Discard old permissions and refusals as well as hits.
+                // Physical timing tags survive a translation change.
+                self.cpu.invalidate();
+            }
             self.inexact_missing |= without_inexact(m, word, before);
             if word & 0xffe0_ffff == 0x44c0_f800 {
                 self.inexact_missing = false;
@@ -220,7 +276,7 @@ impl Kernel {
             ram: &mut m.ram,
             hidden: &mut self.hidden,
             written: &mut [0],
-            fill: &mut direct,
+            fill: &mut |address| page(&cop0.tlb, address),
             clear: &|_, _| true,
             fetched: &mut self.fetched,
             data: &mut self.data,
