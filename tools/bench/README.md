@@ -1455,7 +1455,9 @@ the other's snapshot bytes, even with cross-build restore enabled.
   observations. Fills and stalls advance time, while Random advances by
   retirements. The reference handles a misaligned jump target or failed
   instruction translation, including in a delay slot. A ready timer
-  interrupt precedes the fetch.
+  interrupt precedes the fetch. Even when the target page maps beyond
+  installed RAM, a ready interrupt or an alignment fault can be delivered.
+  An aligned target there with no pending event still stops the diagnostic.
 - [Mapped bursts](../../research/pinch64-hybrid/src/kernel_tests/mapped.rs)
   use the live ASID and check store permission separately. A reference
   TLB write, TLBR or write to EntryHi discards translations and refusals.

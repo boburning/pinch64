@@ -67,7 +67,7 @@ fn page(tlb: &Tlb, address: u32) -> Option<Page> {
 
 enum Fetch {
     Outside,
-    Fault,
+    Reference,
     Word(u32),
 }
 
@@ -82,13 +82,27 @@ fn instruction(m: &Machine) -> Fetch {
     {
         return Fetch::Outside;
     }
-    let Some(at) = physical(&cop0.tlb, pc, Access::Fetch) else {
-        return Fetch::Fault;
-    };
-    if at.0 as usize >= m.ram.len() {
-        return Fetch::Outside;
+    // Alignment precedes translation, even for an uninstalled PFN.
+    if pc.0 & 3 != 0 {
+        return Fetch::Reference;
     }
-    m.observe_word(at).map_or(Fetch::Fault, Fetch::Word)
+    let Some(at) = physical(&cop0.tlb, pc, Access::Fetch) else {
+        return Fetch::Reference;
+    };
+    if let Some(word) = m.observe_word(at) {
+        return Fetch::Word(word);
+    }
+    // No instruction can issue outside RAM. A live machine can still
+    // stop or take an exception before the fetch (reference::run).
+    if cop0.tlb_shut_down()
+        || !m.displaced_slot()
+            && (cop0.interrupt_ready(false)
+                || cop0.watch_pending.is_some() && !cop0.exception_level())
+    {
+        Fetch::Reference
+    } else {
+        Fetch::Outside
+    }
 }
 
 // Only the reference can change an installed entry or the current ASID.
@@ -207,7 +221,7 @@ impl Kernel {
         // fetch fault. The reference arbitrates it against interrupts.
         let word = match instruction(m) {
             Fetch::Outside => return None,
-            Fetch::Fault => None,
+            Fetch::Reference => None,
             Fetch::Word(word) => Some(word),
         };
         let cop0 = m.cop0.as_ref()?;

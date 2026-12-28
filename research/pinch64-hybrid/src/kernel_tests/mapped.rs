@@ -238,6 +238,98 @@ fn an_invalid_or_uninstalled_page_cannot_start_a_handoff() {
     }
 }
 
+fn uninstalled_target() -> Vec<u32> {
+    let mut words = STAGE.to_vec();
+    words[3] = 0x2408_0116; // even half valid but at physical 0x4000
+    words.push(TLBWI);
+    words
+}
+
+#[test]
+fn alignment_precedes_the_physical_range_check_after_a_jump() {
+    let mut words = uninstalled_target();
+    words.extend([0x3488_0001, 0x0100_f809, 0x2402_0007]); // jalr to BASE + 1
+    let (m, mut control) = load(&words, 8);
+    let mut k = Kernel::take_over(m).unwrap();
+    assert_eq!(burst(&mut k, 100).report.retired, 3);
+    let target = BASE + 1;
+    assert_eq!(k.observe_cpu().pc.0, target);
+    assert_eq!(k.observe_cpu().register(31), Some(ENTRY + 44));
+    assert_eq!(k.observe_cpu().register(2), Some(7));
+    advance(&mut control, 3);
+    registers(&k, &control);
+    let ordinary = control.run(exact::RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(
+        ordinary,
+        exact::RunReport {
+            exit: exact::ExecutionExit::AddressErrorDelivered {
+                address: exact::VirtualAddress(target),
+                access: exact::Access::Fetch,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(
+        k.turn(1),
+        Some(Turn::Reference(RunReport {
+            exit: ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(target),
+                access: Access::Fetch,
+            },
+            retired: 0,
+        }))
+    );
+    registers(&k, &control);
+    let regs = k.exception_registers();
+    assert_eq!((regs.epc.0, regs.cause), (target, 0x10));
+    assert_eq!(k.debug_registers().bad_vaddr, Some(VirtualAddress(target)));
+}
+
+#[test]
+fn a_ready_interrupt_precedes_a_fetch_outside_installed_ram() {
+    // Without a pending event an aligned out-of-range fetch still stops.
+    let mut plain = uninstalled_target();
+    plain.extend([0x0080_f809, 0x2402_0007]);
+    let (m, _) = load(&plain, 8);
+    let mut k = Kernel::take_over(m).unwrap();
+    assert_eq!(burst(&mut k, 100).report.retired, 2);
+    let stopped = k.observe_cpu();
+    assert_eq!(stopped.pc.0, BASE);
+    assert_eq!(k.turn(1), None);
+    assert_eq!(k.observe_cpu(), stopped);
+
+    let mut words = uninstalled_target();
+    words.extend([
+        0x2401_001d,
+        0x4081_5800, // Compare 29 at tick 58
+        0x3401_8001,
+        0x4081_6000, // enable IP7 and IE
+        0x0080_f809, // jalr ra, a0
+        0x2402_0007,
+    ]);
+    let (m, _) = load(&words, 12);
+    let mut k = Kernel::take_over(m).unwrap();
+    let run = burst(&mut k, 100);
+    assert_eq!((run.report.retired, run.ticks), (2, 46));
+    assert_eq!(k.observe_cpu().time.ticks(), 58);
+    assert_eq!(k.observe_cpu().pc.0, BASE);
+    assert_eq!(k.observe_cpu().register(2), Some(7));
+    assert_eq!(
+        k.turn(1),
+        Some(Turn::Reference(RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: 0,
+        }))
+    );
+    let regs = k.exception_registers();
+    assert_eq!((regs.epc.0, regs.cause), (BASE, 0x8000));
+    assert_eq!(k.debug_registers().bad_vaddr, Some(VirtualAddress(0)));
+}
+
 #[test]
 fn an_invalid_slot_fetch_keeps_the_branch_link_and_faults_at_the_general_vector() {
     let mut words = STAGE.to_vec();
