@@ -323,6 +323,9 @@ These things haven't been tested enough yet, so
 [reports help](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml).
 The end of this guide says what to include.
 
+- **The new way games run.** This version runs games in a new, much faster way.
+  It has been tried in far fewer games than the old one. If a game stops,
+  freezes or acts oddly, please report it, also if it worked before.
 - **Other computers.** Full speed is checked in a few games on one Windows PC,
   with a Ryzen 7 5700X and a Radeon RX 9070 XT. A slower processor may not keep
   up. Graphics cards from other makers, and speed on a Linux desktop, aren't
@@ -331,7 +334,8 @@ The end of this guide says what to include.
   play.
 - **Real gamepads and vibration.** The tests use simulated gamepads.
 - **Playing over a network.** The tests use one computer or a simulated
-  network, not two real computers.
+  network, not two real computers. Games still run the slower, older way
+  there, so a game can be slower with another player than alone.
 
 ## If the player won't start
 

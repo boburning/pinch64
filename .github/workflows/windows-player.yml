@@ -2,6 +2,10 @@ name: Windows player
 
 on:
   workflow_dispatch:
+    inputs:
+      artifact:
+        description: Keep the player archive under this name, to run a game from it on a PC
+        type: string
   workflow_call:
     inputs:
       commit:
