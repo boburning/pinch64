@@ -910,14 +910,16 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
 }
 
 // This deliberately runs real guest time, unlike the short transition test.
-// Run explicitly with --ignored --exact app::switch::switch_games_retains_actual_moments_and_recovers_late_failure.
+// Run explicitly with PINCH64_ENGINE=accurate or PINCH64_ENGINE=fast,
+// --ignored --exact app::switch::switch_games_retains_actual_moments_and_recovers_late_failure.
+// Without an override, qualify the observed default on a supported host.
 #[cfg(slint_inspection)]
 #[test]
 #[ignore = "actual retained-moment journey; requires Vulkan and sustained guest execution"]
 fn switch_games_retains_actual_moments_and_recovers_late_failure() {
     use super::setup::folder::tests::connect;
     use crate::{SettingsPage, guest};
-    use pinch64_player::{PakChoice, StateResult, can_go_on};
+    use pinch64_player::{Engine, EngineChoice, PakChoice, StateResult, can_go_on};
     use sha2::{Digest, Sha256};
     use slint::Model;
     use std::{
@@ -1000,6 +1002,32 @@ fn switch_games_retains_actual_moments_and_recovers_late_failure() {
                 begun.elapsed()
             );
         }
+        fn assert_retained_engine(&self) {
+            // The chosen developer force and the engine that really runs
+            // can differ during startup. At a retained moment, a supported
+            // authored cartridge must be running the requested engine.
+            let engine = self
+                .app
+                .borrow()
+                .view
+                .engine
+                .expect("retained moment has an engine");
+            match std::env::var("PINCH64_ENGINE").as_deref() {
+                Ok("accurate") => assert_eq!(engine.chosen, EngineChoice::Forced(Engine::Exact)),
+                Ok("fast") => assert_eq!(engine.chosen, EngineChoice::Forced(Engine::Fast)),
+                Err(std::env::VarError::NotPresent) => {
+                    assert!(matches!(engine.chosen, EngineChoice::Default(_)))
+                }
+                _ => panic!("use PINCH64_ENGINE=accurate or fast for this qualification"),
+            }
+            assert_eq!(engine.running, engine.chosen.engine());
+            eprintln!(
+                "{} retained engine: chosen {:?}, actually running {:?}",
+                self.ui.get_game_name(),
+                engine.chosen,
+                engine.running
+            );
+        }
         fn pause(&self) -> u64 {
             self.until("remembered playing", 90, |app| {
                 app.recents.playing().is_some() && app.view.pending == Pending::None
@@ -1009,6 +1037,7 @@ fn switch_games_retains_actual_moments_and_recovers_late_failure() {
             assert!(self.ui.get_screen().keeps_place);
             let ticks = self.app.borrow().view.guest_ticks;
             assert!(ticks >= KEEPS_END_TICKS);
+            self.assert_retained_engine();
             eprintln!("{} paused at {ticks}", self.ui.get_game_name());
             ticks
         }
@@ -1053,6 +1082,7 @@ fn switch_games_retains_actual_moments_and_recovers_late_failure() {
                 assert_eq!(app.view.installed_paks[0], pak);
                 assert!(app.view.vulkan.is_some());
             }
+            self.assert_retained_engine();
             eprintln!("{} actually restored at {ticks}", self.ui.get_game_name());
             self.still(Phase::Playing);
         }
