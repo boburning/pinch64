@@ -494,7 +494,7 @@ fn banked_sram_dma_keeps_independent_windows_and_replays_a_pending_write() {
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
 
-    let mut cold_rom = include_bytes!("fixtures/libdragon-ipl3-compat.z64").to_vec();
+    let mut cold_rom = include_bytes!("../fixtures/libdragon-ipl3-compat.z64").to_vec();
     cold_rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'P', 0x40]);
     let commit = machine.cartridge_sram_bytes().unwrap();
     let restarted = Machine::start_cartridge_ipl3_with_save(

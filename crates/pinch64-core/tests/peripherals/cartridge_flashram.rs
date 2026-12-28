@@ -783,7 +783,7 @@ fn normalized_homebrew_header_selects_byte_addressed_flashram() {
 
 #[test]
 fn authenticated_cold_ipl3_selects_declared_flashram_in_either_region() {
-    let fixture = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
+    let fixture = include_bytes!("../fixtures/libdragon-ipl3-compat.z64");
     for (destination, television) in [(b'E', 1), (b'P', 0)] {
         let mut dump = *fixture;
         dump[0x3e] = destination;
