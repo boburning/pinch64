@@ -324,6 +324,81 @@ fn compiled_blocks_match_the_interpreter_on_generated_microcode() {
     assert!(stats.interpreted > 1000, "{stats:?}");
 }
 
+/// Run one program without a pipeline, through windows of random length, and
+/// compare each window's state and words done with those of single steps.
+fn compare_untimed(seed: u64, blocks: &mut Blocks) {
+    let mut random = Random(seed);
+    let mut stepped = program(&mut random);
+    let mut candidate = stepped.clone();
+    for window in 0..60 {
+        if random.below(12) == 0 {
+            let index = random.below(u64::from(PROGRAM_WORDS)) as u32;
+            let replacement = word(&mut random, index);
+            for rsp in [&mut stepped, &mut candidate] {
+                let address = PhysicalAddress(0x0400_1000 + 4 * index);
+                assert!(rsp.write_local_word(address, replacement));
+            }
+        }
+        let words = random.below(80);
+        let mut expected = 0;
+        while expected < words
+            && Rsp::local_word(stepped.memory.instruction(stepped.pc))
+            && stepped.step_untimed(&mut NoLocalDpc).is_ok()
+        {
+            expected += 1;
+        }
+        let arrived = random.below(2) == 0;
+        let ran = candidate.run_untimed(words, arrived, blocks);
+        assert_eq!(ran, expected, "seed {seed}, window {window}");
+        assert_eq!(
+            digest(&candidate),
+            digest(&stepped),
+            "seed {seed}, window {window}"
+        );
+        if ran < words {
+            // Go on elsewhere after a word that is not local.
+            let pc = random.below(u64::from(PROGRAM_WORDS)) as u16 * 4;
+            for rsp in [&mut stepped, &mut candidate] {
+                (rsp.pc, rsp.resume_pc, rsp.taken_slot) = (pc, None, false);
+            }
+        }
+    }
+}
+
+/// The fast engine runs the same blocks without a pipeline. Changing engines
+/// must leave no block of the other one behind.
+#[test]
+fn untimed_blocks_match_single_steps_on_generated_microcode() {
+    let mut blocks = enabled();
+    for seed in 0..300 {
+        compare_untimed(seed, &mut blocks);
+        for code in blocks.code.iter_mut().flatten() {
+            code.until_promotion = code.until_promotion.min(1);
+        }
+        compare_untimed(seed, &mut blocks);
+        if seed % 50 == 49 {
+            compare(seed, &mut blocks);
+        }
+    }
+    let stats = blocks.stats();
+    assert!(stats.compiled > 100, "{stats:?}");
+    assert!(stats.runs > 1000, "{stats:?}");
+    assert!(!VECTOR_ARITHMETIC || stats.promotions > 10, "{stats:?}");
+}
+
+/// A halted RSP and one in single-step run nothing here.
+#[test]
+fn a_stopped_rsp_runs_no_untimed_word() {
+    let mut rsp = program(&mut Random(1));
+    let mut blocks = enabled();
+    rsp.single_step = true;
+    assert_eq!(rsp.run_untimed(9, true, &mut blocks), 0);
+    (rsp.single_step, rsp.halted) = (false, true);
+    assert_eq!(rsp.run_untimed(9, true, &mut blocks), 0);
+    rsp.halted = false;
+    assert_ne!(rsp.run_untimed(9, true, &mut blocks), 0);
+}
+
 /// A longer run, e.g. `PINCH64_RSP_BLOCK_SEEDS=100000`.
 #[test]
 #[ignore = "long differential run"]

@@ -656,6 +656,52 @@ pub fn list_guest() -> Vec<u32> {
     words
 }
 
+/// The RSP counts in DMEM how often DPC_CURRENT changes. The CPU submits a
+/// list after a delay of varying length, then sums the count in S0 after
+/// another. `in_wait` is a word of the RSP's waiting loop.
+pub fn polling_guest(in_wait: u32) -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    put(&mut words, 0x8010, 0, &[0x2700_0000, 0].repeat(40));
+    let rsp = [
+        mfc0(2, 10),
+        in_wait,
+        immediate(BEQ, 2, 3, 0xfffd),
+        0,
+        addu(3, 2, ZERO),
+        immediate(ADDIU, 4, 4, 1),
+        2 << 26,
+        immediate(SW, ZERO, 4, 4),
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    put(&mut words, 0xa400, 0, &[0, 0]);
+    put(&mut words, 0xa408, 0, &[0]);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    put(&mut words, 0xa404, 0x10, &[1]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(ANDI, S1, T0, 0x7f),
+        immediate(ADDIU, T0, T0, 40),
+        addu(T3, T0, T0),
+    ]);
+    words.extend(delay(T3));
+    words.extend([
+        immediate(LUI, 0, T1, 0xa410),
+        immediate(LUI, 0, T2, 0x0010),
+        immediate(SW, T1, T2, 0),
+        immediate(ADDIU, T2, T2, 320),
+        immediate(SW, T1, T2, 4),
+    ]);
+    words.extend(delay(T0));
+    words.extend([
+        immediate(LUI, 0, T1, 0xa400),
+        immediate(LW, T1, T2, 4),
+        addu(S0, S0, T2),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 /// Calls a function `distance` bytes past the call, over and over.
 pub fn calling_guest(distance: usize) -> Vec<u32> {
     let mut words = vec![mtc0(ZERO, STATUS), immediate(ADDIU, 0, S1, 0)];
@@ -947,6 +993,8 @@ pub fn exact_machine(words: &[u32]) -> Machine {
         machine.snapshot()
     });
     machine.restore(snapshot);
+    #[cfg(feature = "native-rsp")]
+    machine.set_native_rsp(true);
     machine
 }
 
