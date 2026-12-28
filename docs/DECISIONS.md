@@ -722,8 +722,9 @@ adopted for the beta, the wider check of games runs with it.
 
 ### Condition for switching it on
 
-The runtime moves into the product in reviewed slices that leave the exact machine the default. A last
-slice changes only the default.
+The runtime moved into the product in reviewed slices that left the exact machine the default. A last
+slice changed only the default, with the evidence for the previews' conditions in
+[its pull request](https://github.com/boburning/pinch64/pull/2323).
 
 **Previews** switch on when all of this holds:
 

@@ -363,6 +363,7 @@ def train(source, work, env, offline):
         shutil.rmtree(directory)
     return merged, {
         "inputs": [image.name for image in inputs],
+        "engines": ["fast", "exact"],
         "fields": TRAINING_FIELDS,
         "scene_fields": SCENE_FIELDS,
         "excluded": PROFILE_EXCLUDE,

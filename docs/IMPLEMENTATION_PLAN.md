@@ -1089,9 +1089,7 @@ one game at a time. The player, its defaults and its timing still do not change.
 
 **December 28 decision.** The [base runtime's gate passed](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349),
 and the owner chose the base runtime as the first beta's standalone default ([D34](DECISIONS.md#d34-delivery-boundaries)). Under #4
-it moves from research into the product crates in reviewed slices, off by default,
-followed by the player wiring and the slice that changes the default for
-previews. There is no engine setting, and libretro's default stays exact. The
+it moves from research into the product crates in reviewed slices, and is the player's default for previews. There is no engine setting, and libretro's default stays exact. The
 [wider check of games](DECISIONS.md#condition-for-switching-it-on) on a frozen commit comes before the beta. M5-04
 then qualifies the release with it.
 

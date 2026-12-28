@@ -60,7 +60,7 @@ at each checkpoint.
 interpreter on specific routes but showed no reliable speedup.
 [Automated recompilation](docs/EXECUTION_STRATEGY.md) across the
 catalog and game-specific enhancements for native builds remain research
-goals. The [planned runtime for the first PC beta (D34)](docs/DECISIONS.md#d34-delivery-boundaries)
+goals. The [faster runtime for the first PC beta (D34)](docs/DECISIONS.md#d34-delivery-boundaries)
 works without per-game builds.
 
 ## Questions and help
