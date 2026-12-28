@@ -622,20 +622,30 @@ fn gamepad_controls(ui: &AppWindow) {
     button(ui, "Gamepads…").invoke_accessible_default_action();
     assert_eq!(ui.get_gamepads().page, GamepadPage::Home);
     inside(ui, "Close");
-    inside(ui, "Pause on disconnect · Off");
     assert!(
         ElementHandle::find_by_accessible_label(ui, "Open game")
             .next()
             .is_none()
     );
-    // Connected devices can add commands before the toggle.
-    let commands = ui.get_gamepads().commands;
+    // With no devices the two actions must fit without scrolling. Attached
+    // devices can push the last action below the viewport on either visit.
+    let toggle_in_view = |label| {
+        inside(ui, label);
+        within_scroll(ui, "GamepadPanel", label);
+    };
+    let page = ui.get_gamepads();
+    let commands = page.commands;
+    if !page.devices.iter().any(|d| d.connected) && page.unknown.row_count() == 0 {
+        assert_eq!(commands.row_count(), 2);
+        toggle_in_view("Pause on disconnect · Off");
+    }
     assert_eq!(commands.row_data(0).unwrap().action, GamepadAction::Edit);
     let stale = commands.row_data(commands.row_count() - 1).unwrap();
     assert_eq!(stale.action, GamepadAction::TogglePause);
     for _ in 0..commands.row_count() {
         tap(Key::Tab);
     }
+    toggle_in_view("Pause on disconnect · Off");
     let active = |state| window_activation(ui, state);
     let down = || {
         ui.window().dispatch_event(WindowEvent::KeyPressed {
@@ -668,9 +678,12 @@ fn gamepad_controls(ui: &AppWindow) {
     assert!(!ui.get_gamepads().showing);
     inside(ui, "Gamepads…");
     tap(Key::Return);
-    inside(ui, "Pause on disconnect · On");
+    if ui.get_gamepads().commands.row_count() > 2 {
+        tap(Key::Backtab);
+    }
+    toggle_in_view("Pause on disconnect · On");
     button(ui, "Pause on disconnect · On").invoke_accessible_default_action();
-    inside(ui, "Pause on disconnect · Off");
+    toggle_in_view("Pause on disconnect · Off");
     button(ui, "Close").invoke_accessible_default_action();
     inside(ui, "Open game");
 }
@@ -3311,7 +3324,7 @@ fn desktop_controls_on_the_semantic_backend() {
     // Room for the Controls row without scrolling.
     ui.window().set_size(LogicalSize::new(420., 480.));
     home_controls(&ui);
-    // Room for every row of Gamepads… too, also with Windows's font.
+    // Room for the Gamepads page without devices, also with Windows's font.
     ui.window().set_size(LogicalSize::new(420., 560.));
     gamepad_controls(&ui);
     ui.window().set_size(LogicalSize::new(420., 400.));
