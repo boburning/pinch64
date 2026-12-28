@@ -335,16 +335,20 @@ def train(source, work, env, offline):
     inputs.append(scene)
     profiles = []
     for image in inputs:
-        profile = raw / (image.stem + ".profraw")
         # Argument parsing counts follow the path length, so pass the image by
         # name from its directory: the build and verify trees differ.
         fields = SCENE_FIELDS if image == scene else TRAINING_FIELDS
-        run([str(headless), "cartridge", "run", "--format", "json", "--discard-draws",
-             "--fields", str(fields), "--memory", "0:4194304", image.name],
-            images, dict(clean, LLVM_PROFILE_FILE=str(profile)))
-        if not profile.is_file():
-            raise Failure(f"training wrote no profile for {image.name}")
-        profiles.append(str(profile))
+        # Games run on the fast engine and rooms on the exact one.
+        for engine, options in (("fast", ["--fast"]), ("exact", [])):
+            profile = raw / f"{image.stem}-{engine}.profraw"
+            report = run([str(headless), "cartridge", "run", "--format", "json", "--discard-draws",
+                          *options, "--fields", str(fields), "--memory", "0:4194304", image.name],
+                         images, dict(clean, LLVM_PROFILE_FILE=str(profile)))
+            if not profile.is_file():
+                raise Failure(f"training wrote no {engine} profile for {image.name}")
+            if image == scene and json.loads(report).get("engine", "exact") != engine:
+                raise Failure(f"the training scene did not run on the {engine} engine")
+            profiles.append(str(profile))
     # Indexed profiles keep the instrumented binary's build ID, which follows
     # the build path. The text form holds only names and counts: digest that.
     text, merged = work / "player.proftext", work / "player.profdata"

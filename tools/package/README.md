@@ -120,7 +120,8 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   headless diagnostic on the benchmark images that `tools/bench/roms.py`
   generates, 45 fields each, and on the [training
   scene](../../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
-  for 300 fields. The scene draws, lights and mixes as a 3D game does; the
+  for 300 fields, each once on the fast engine and once on the exact one,
+  which rooms use. The scene has to report the engine. It draws, lights and mixes as a 3D game does; the
   other images draw nothing. Training on them alone made installed
   Windows players
   [3 to 4% faster](https://github.com/boburning/pinch64/issues/1264#issuecomment-7909717597)
