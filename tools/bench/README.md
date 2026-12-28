@@ -1331,13 +1331,49 @@ the hashes establish no trust in outside code. Ordinary
 [RSP](#check-the-headless-rsp-interpreter) interpreters.
 
 To run the compiler checks with the authored test image, install
-`readelf` (GNU binutils) and use the same Clang environment.
+`readelf` (GNU binutils) and use the same Clang environment on an
+x86-64-v2 host. The first command also runs the
+[instruction comparison](#compare-cpu-instructions-across-engines)
+with freshly compiled guest functions.
 
 ```sh
 cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
 ```
+
+### Compare CPU instructions across engines
+
+On Linux x86-64-v2 with Clang, run the same [public
+cases](../../research/pinch64-hybrid/src/kernel_tests/words.rs) through the
+[C interpreter and loaded functions](../../research/pinch64-hybrid/src/kernel_tests/loaded.rs)
+and the [Rust fast burst](../../research/pinch64-hybrid/machine/src/word_tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid kernel_tests::loaded:: -- --show-output
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib word_tests:: -- --show-output
+```
+
+Each line names the engine, instruction word, case, retirement or refusal,
+and outcome. The C interpreter runs both its normal burst and its single
+step. The exact CPU executes the setup and the word separately.
+The tests compare registers, PC and memory effects before any fallback.
+For CACHE a guest load fills a clean data line. Hit Invalidate D must
+remove it and every unlisted selector must leave it in place.
+
+| Outcome | Cases | What the burst must do |
+| --- | ---: | --- |
+| Matched | 19 | Retire with the exact result, including mixed-width shifts and products. |
+| ExactStep | 4 | Leave a division untouched for the exact CPU to complete. |
+| Exception | 3 | Refuse before overflow, reserved instruction or enabled Inexact delivery. |
+| Unsupported | 20 | Refuse the unresolved division and 19 unlisted CACHE selectors that the exact CPU refuses. |
+| InexactOmitted | 2 | C2 and fast v1 omit newly raised disabled Inexact on ADD.S. Preserve an earlier sticky flag and match the rounded result. |
+
+The [test process](../../research/pinch64-hybrid/src/kernel_tests/word_probe.c)
+links only a fresh library of authored one-word functions. As a negative
+control it executes SRL in place of SRA and requires the comparison to
+reject the truncated result. This checks those functions directly.
+Cartridge dispatch, full guest timing and gameplay need separate evidence.
 
 ### Check the headless CPU interpreter
 

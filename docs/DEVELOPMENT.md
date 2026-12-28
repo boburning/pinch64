@@ -1225,7 +1225,11 @@ The headless tests compare M0 with the reference after each instruction.
 They also compare whole and split RSP bursts with the reference and check
 resumption after replacing a refused delay slot in IMEM.
 The test job also runs the ordinary CLI by default, compiles a synthetic
-plan with Clang and checks the output without loading it.
+plan with Clang and checks the output without loading it. A separate
+[instruction comparison](../tools/bench/README.md#compare-cpu-instructions-across-engines)
+executes freshly built functions from authored words. Require the named
+comparisons with the exact CPU for the base interpreter, loaded code and
+Rust fast burst, including rejection of a deliberately wrong shift.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,

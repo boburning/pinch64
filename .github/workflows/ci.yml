@@ -274,21 +274,26 @@ jobs:
           grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/headless-room.log"
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
-      - name: Check the opt-in CPU and RSP interpreters, ordinary headless selection and plan compilation
+      - name: Check headless selection, interpreters, fast CPU, plan compilation and loaded functions
         shell: bash
         run: |
           cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
           cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib | tee "$RUNNER_TEMP/context.log"
           grep -Fxq 'test ffi::checks_every_context_field_against_c ... ok' "$RUNNER_TEMP/context.log"
           grep -Fxq 'test rsp::ffi::checks_every_context_field_against_c ... ok' "$RUNNER_TEMP/context.log"
-          cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid | tee "$RUNNER_TEMP/hybrid.log"
+          cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- --show-output | tee "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cpu_tests::m0_matches_the_reference_after_every_word_and_as_one_burst ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cpu_tests::timing::m0_charges_the_same_time_across_request_cuts ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test kernel_tests::cached_store_reaches_the_burst_and_random_sees_the_branch_once ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test kernel_tests::cross_build_restore_cannot_mix_the_two_machines ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test kernel_tests::word_and_hilo_boundaries_match_exact_or_explicitly_step ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test kernel_tests::loaded::interpreter_and_loaded_functions_observe_each_word ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'negative control: loaded SRL retired, rejected in place of SRA' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::reference::live_words_match_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::a_live_slot_survives_a_refused_word_and_imem_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test native::tests::a_transfer_at_the_split_keeps_its_slot ... ok' "$RUNNER_TEMP/hybrid.log"
+          cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib word_tests:: -- --show-output | tee "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test word_tests::fast_burst_observes_each_word ... ok' "$RUNNER_TEMP/fast-words.log"
           cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
           python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
       - name: Run the workspace tests
