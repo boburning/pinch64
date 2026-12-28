@@ -154,8 +154,8 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path research/pinch64-hybrid/Cargo.toml --all -- --check
-          # Its parent module is generated inside the research build.
-          rustfmt --edition 2024 --check research/pinch64-hybrid/machine/src/cartridge.rs
+          # Their parent modules are generated inside the research build.
+          rustfmt --edition 2024 --check research/pinch64-hybrid/machine/src/cartridge.rs research/pinch64-hybrid/machine/src/rsp/*.rs
       - name: Check Cargo dependency policy
         shell: bash
         env:
@@ -300,6 +300,14 @@ jobs:
           grep -Fxq 'test cartridge_tests::mi_registers_stay_on_the_bus_between_c_bursts ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::translations_and_store_permissions_follow_live_tlb_writes ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::cartridge_cop1_fallback_keeps_the_interpreter_inexact_contract ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::a_semaphore_read_in_the_slot_keeps_the_link_and_target ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::a_refused_jump_in_either_slot_stays_at_the_fault ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::dpc_read_and_break_interrupt_stay_with_devices ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::dma_replaces_the_next_instruction_and_publishes_its_result ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::single_step_halts_before_resuming_interpretation ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::vector_flags_and_divider_halves_cross_reference_steps ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::a_task_started_before_takeover_finishes_without_restarting ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::rsp::sp_pc_samples_track_whole_words_across_cpu_cuts ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::reference::live_words_match_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::a_live_slot_survives_a_refused_word_and_imem_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test native::tests::a_transfer_at_the_split_keeps_its_slot ... ok' "$RUNNER_TEMP/hybrid.log"
