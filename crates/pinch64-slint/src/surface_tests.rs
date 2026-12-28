@@ -2250,7 +2250,8 @@ fn controller_reads_the_warning_without_selecting_resume() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = AppWindow::new().unwrap();
     ui.window().set_size(LogicalSize::new(420., 400.));
-    ui.set_text_size(26.);
+    // Use a size that needs scrolling with the extra room from the header.
+    ui.set_text_size(42.);
     ui.set_screen(Screen {
         paused: true,
         ..Default::default()
