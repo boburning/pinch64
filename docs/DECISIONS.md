@@ -751,6 +751,18 @@ chose this:
 The rest of this section, including the conditions, is the project's working policy for carrying that
 out. Ordinary review can tighten it. Loosening it returns to the owner.
 
+Two additions to that working policy were agreed with the owner on December 28
+([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8160831607)):
+
+- **A test for the engine setting.** If the wider check of games finds a game that fails on the
+  runtime and works on the exact machine, a switch that lets the player choose the exact machine
+  for that game is proposed to the owner before the beta. The fault is still a defect to repair,
+  and the proposal does not change what the check or the beta requires.
+- **Hosts other than x86-64.** More speed for such a host would come from a port of the runtime,
+  and none is approved yet. [#2337](https://github.com/boburning/pinch64/issues/2337) is optional
+  research on RK3566 ARM64 handhelds, outside PC beta acceptance. Until a port is approved and
+  qualified, those hosts stay on the exact machine.
+
 **What is adopted** is the base runtime: the game's own code on an interpreted CPU with coarser
 timing, and RSP code compiled by the Cranelift compiler that the player and the libretro core already
 ship. It needs no per-game knowledge. The research version's interpreters are C, built with Clang.
