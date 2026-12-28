@@ -1,0 +1,608 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What the host does must not change guest state: when it draws, how much it
+//! asks for at once and restoring a snapshot. And what the timing costs.
+
+use crate::guests::*;
+use pinch64_core::{
+    Engine, ExecutionExit, GuestTime, Machine, RdpCompletion, RdpOutput, RdpWrite, RunRequest,
+    Snapshot,
+};
+
+#[derive(Clone)]
+struct Host {
+    guest: fn() -> Vec<u32>,
+    defer: bool,
+    /// Move to a new machine by snapshot at every Nth drawing pause.
+    restore_every: Option<u64>,
+    /// Most instructions per request.
+    request: Option<u64>,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            guest,
+            defer: false,
+            restore_every: None,
+            request: None,
+        }
+    }
+}
+
+struct Run {
+    machine: Machine,
+    host: Host,
+    color: u32,
+    pauses: u64,
+}
+
+impl Host {
+    fn machine(&self) -> Machine {
+        let mut machine = fast_machine(&(self.guest)());
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        machine.set_rdp_deferral(self.defer);
+        machine
+    }
+}
+
+impl Run {
+    /// Draw as the renderer would: the guest submits only fills of one area.
+    fn draw(&mut self) {
+        // The window would clock the RSP beside the slices.
+        #[cfg(feature = "rdp-output-window")]
+        assert!(!self.machine.can_extend_pending_draw());
+        let list = self.machine.take_rdp_commands().unwrap();
+        assert!(!list.incomplete);
+        let mut fills = Vec::new();
+        for command in list.commands.iter() {
+            match command[0] >> 24 & 0x3f {
+                0x37 => self.color = command[1],
+                0x36 => fills.push(self.color.to_be_bytes().repeat(768)),
+                _ => {}
+            }
+        }
+        self.pauses += 1;
+        if self
+            .host
+            .restore_every
+            .is_some_and(|every| self.pauses.is_multiple_of(every))
+        {
+            let mut machine = self.host.machine();
+            let snapshot = Snapshot::from_bytes(&self.machine.snapshot_bytes(), &machine).unwrap();
+            machine.restore(&snapshot);
+            self.machine = machine;
+        }
+        let writes: Vec<_> = fills
+            .iter()
+            .map(|bytes| RdpWrite {
+                address: 0x20_0000,
+                bytes,
+            })
+            .collect();
+        self.machine
+            .finish_rdp_submission(RdpCompletion {
+                writes: &writes,
+                hidden: &[],
+                tmem: None,
+            })
+            .unwrap();
+    }
+
+    fn run_until(&mut self, at: GuestTime) {
+        loop {
+            let report = self.machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: self.host.request.unwrap_or(u64::MAX),
+                event_at: Some(at),
+            });
+            match report.exit {
+                ExecutionExit::EventDue { .. } => break,
+                ExecutionExit::RdpOutputPending => self.draw(),
+                ExecutionExit::BudgetExhausted
+                | ExecutionExit::InterruptDelivered
+                | ExecutionExit::AddressErrorDelivered { .. }
+                | ExecutionExit::ReservedInstructionDelivered { .. }
+                | ExecutionExit::SoftwareExceptionDelivered { .. } => {}
+                exit => panic!("{exit:?} at {:x?}", self.machine.observe_cpu().pc),
+            }
+        }
+        if self.machine.publish_rdp_output() {
+            self.draw();
+        }
+    }
+}
+
+impl Run {
+    fn new(host: Host) -> Self {
+        Self {
+            machine: host.machine(),
+            host,
+            color: 0x1234_5678,
+            pauses: 0,
+        }
+    }
+
+    /// The ticks and passes of about a million ticks from `start`.
+    fn passes(&mut self, start: u64) -> (u64, u64) {
+        self.run_until(GuestTime::from_ticks(start));
+        let before = (self.machine.observe_cpu().time.ticks(), self.register(S1));
+        self.run_until(GuestTime::from_ticks(start + 1_000_000));
+        let ticks = self.machine.observe_cpu().time.ticks() - before.0;
+        (ticks, self.register(S1) - before.1)
+    }
+
+    fn register(&self, index: u32) -> u64 {
+        self.machine.observe_cpu().register(index as u8).unwrap()
+    }
+
+    /// State digests at fixed guest times.
+    fn digests(&mut self) -> Vec<[u8; 32]> {
+        let mut at = 4_000_000;
+        (0..8)
+            .map(|index| {
+                at += 97_001 + index * 131;
+                self.run_until(GuestTime::from_ticks(at));
+                assert_eq!(self.machine.engine(), Engine::Fast);
+                self.machine.state_digest()
+            })
+            .collect()
+    }
+}
+
+fn digests(host: Host) -> Vec<[u8; 32]> {
+    let mut run = Run::new(host);
+    let digests = run.digests();
+    assert!(run.register(S1) > 50, "{} passes", run.register(S1));
+    assert!(run.register(S4) > 50, "{} timers", run.register(S4));
+    assert!(run.pauses > 50, "{} drawing pauses", run.pauses);
+    digests
+}
+
+#[test]
+fn host_choices_do_not_change_guest_state() {
+    let expected = digests(Host::default());
+    let check = |name: &str, host: Host| {
+        let actual = digests(host);
+        let first = expected.iter().zip(&actual).position(|(a, b)| a != b);
+        assert_eq!(first, None, "{name}");
+    };
+    let deferred = Host {
+        defer: true,
+        ..Host::default()
+    };
+    check("drawing late", deferred.clone());
+    check(
+        "restoring at drawing pauses",
+        Host {
+            restore_every: Some(7),
+            ..deferred.clone()
+        },
+    );
+    check(
+        "restoring without deferral",
+        Host {
+            restore_every: Some(11),
+            ..Host::default()
+        },
+    );
+    for request in [1, 97] {
+        check(
+            &format!("{request} instructions at a time"),
+            Host {
+                request: Some(request),
+                ..deferred.clone()
+            },
+        );
+    }
+}
+
+#[test]
+fn events_keep_their_order_around_drawing_pauses() {
+    for (name, guest) in [
+        ("DMA", dma_guest as fn() -> Vec<u32>),
+        ("timer", timer_guest),
+        ("delay slot", slot_guest),
+    ] {
+        let mut expected = None;
+        for (defer, request) in [
+            (false, None),
+            (true, None),
+            (true, Some(1)),
+            (false, Some(97)),
+        ] {
+            let mut run = Run::new(Host {
+                guest,
+                defer,
+                request,
+                ..Host::default()
+            });
+            let digests = run.digests();
+            // Every pass has one interrupt.
+            let (passes, interrupts) = (run.register(S1), run.register(S4));
+            assert!(passes > 50, "{name}: {passes} passes");
+            assert!(
+                passes - interrupts <= 1,
+                "{name}: {interrupts} interrupts in {passes} passes, deferral {defer}"
+            );
+            let first = digests
+                .iter()
+                .zip(expected.get_or_insert_with(|| digests.clone()))
+                .position(|(a, b)| a != b);
+            assert_eq!(first, None, "{name}: deferral {defer}, request {request:?}");
+        }
+    }
+}
+
+/// When the host draws, how much it asks for and
+/// restoring a snapshot do not change where interrupts arrive.
+#[test]
+fn steps_within_a_slice_do_not_depend_on_the_host() {
+    std::thread::scope(|scope| {
+        for (name, guest) in [
+            ("masking", masking_guest as fn() -> Vec<u32>),
+            ("busy", busy_guest),
+            ("waiting", waiting_guest),
+            ("delay slot", slot_guest),
+        ] {
+            scope.spawn(move || compare_hosts(name, guest));
+        }
+    });
+}
+
+fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
+    let digests = |defer, request, restore_every| {
+        let mut run = Run::new(Host {
+            guest,
+            defer,
+            request,
+            restore_every,
+        });
+        let digests = run.digests();
+        let (interrupts, pauses) = (run.register(S4), run.pauses);
+        assert!(interrupts > 50, "{name}: {interrupts} interrupts");
+        assert!(pauses > 50, "{name}: {pauses} drawing pauses");
+        digests
+    };
+    let expected = digests(false, None, None);
+    for (defer, request, restore_every) in [
+        (true, None, None),
+        (false, Some(97), None),
+        (true, Some(13), Some(19)),
+    ] {
+        let actual = digests(defer, request, restore_every);
+        let first = actual.iter().zip(&expected).position(|(a, b)| a != b);
+        let differ = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            first, None,
+            "{name}: {differ} differ at deferral {defer}, request {request:?}, \
+             restore {restore_every:?}"
+        );
+    }
+}
+
+/// The RSP sums DPC_CURRENT, which it reads up to a tick behind the CPU. Where
+/// a request starts must not show it a later value. That needs an unlucky
+/// place, so this takes many.
+#[test]
+fn many_requests_do_not_change_what_the_rsp_reads() {
+    let digest = |guest, defer, request| {
+        let mut run = Run::new(Host {
+            guest,
+            defer,
+            request,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(9_000_000));
+        run.machine.state_digest()
+    };
+    std::thread::scope(|scope| {
+        for guest in [list_guest, busy_guest] {
+            scope.spawn(move || {
+                let expected = digest(guest, false, None);
+                for (defer, request) in [(true, 1), (false, 97)] {
+                    assert_eq!(digest(guest, defer, Some(request)), expected, "{request}");
+                }
+            });
+        }
+    });
+}
+
+/// The RDP's work can be overdue when the RSP must wait for the host to draw.
+/// The state is whole there too.
+#[test]
+fn a_snapshot_at_a_pause_after_the_end_of_a_fill_goes_on() {
+    let digest = |defer, restore_every| {
+        let mut run = Run::new(Host {
+            guest: overdue_guest,
+            defer,
+            restore_every,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(4_200_000));
+        assert!(run.pauses > 10, "{} drawing pauses", run.pauses);
+        // Every pass but the last, which may be under way, copied the fill.
+        let (passes, sum) = (run.register(S1) as u32, run.register(S2) as u32);
+        let after = |passes: u32| passes.wrapping_mul(0x1234_5678);
+        assert!([after(passes), after(passes - 1)].contains(&sum));
+        run.machine.state_digest()
+    };
+    let expected = digest(false, None);
+    assert_eq!(digest(true, None), expected);
+    assert_eq!(digest(true, Some(1)), expected);
+}
+
+/// What the CPU's line fills take from the RDP does not depend on whether the
+/// host looks while the CPU waits.
+#[test]
+fn an_event_within_a_wait_changes_nothing() {
+    let end = 8_000_000;
+    let sums = |every: u64| {
+        let mut run = Run::new(Host {
+            guest: idle_guest,
+            ..Host::default()
+        });
+        for at in (4_000_000..=end).step_by(every as usize) {
+            run.run_until(GuestTime::from_ticks(at));
+        }
+        run.run_until(GuestTime::from_ticks(end));
+        assert!(run.register(S4) > 200, "{} fills", run.register(S4));
+        [S0, S1, S4].map(|register| run.register(register))
+    };
+    assert_eq!(sums(1009), sums(end));
+}
+
+#[test]
+fn an_interrupt_comes_before_the_device_access_that_finds_it() {
+    let mut run = Run::new(Host {
+        guest: signal_guest,
+        ..Host::default()
+    });
+    run.run_until(GuestTime::from_ticks(12_000_000));
+    let (missed, interrupts) = (run.register(S3), run.register(S4));
+    assert!(interrupts > 500, "{interrupts} interrupts");
+    assert_eq!(missed, 0, "of {interrupts}");
+}
+
+/// Code costs the same however slices and requests divide it.
+#[test]
+fn an_instruction_takes_one_tick() {
+    for request in [None, Some(1), Some(7)] {
+        let mut run = Run::new(Host {
+            guest: list_guest,
+            request,
+            ..Host::default()
+        });
+        let (ticks, passes) = run.passes(4_000_000);
+        // A pass is six instructions that do not wait for one another, and
+        // each end can be within a pass.
+        assert!(
+            ticks.abs_diff(6 * passes) <= 11,
+            "{ticks} in {passes} passes"
+        );
+    }
+}
+
+/// The mean Count that an RSP task of `turns` turns, of three words each,
+/// takes until the CPU knows of its end.
+fn task_count(turns: u32, waits_for_interrupt: bool) -> f64 {
+    let words = task_guest(turns, waits_for_interrupt);
+    let mut machine = fast_machine(&words);
+    while machine.observe_cpu().time.ticks() < 12_000_000 {
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 100_000,
+            event_at: None,
+        });
+    }
+    let register = |index| machine.observe_cpu().register(index as u8).unwrap() as f64;
+    assert!(register(S1) > 50.0, "{} tasks", register(S1));
+    register(S0) / register(S1)
+}
+
+/// Count goes up every second tick.
+#[test]
+fn an_rsp_word_takes_one_and_a_half_ticks() {
+    let taken = task_count(3_000, false) - task_count(1_000, false);
+    let words = 3.0 * 2_000.0;
+    assert!((taken - words * 1.5 / 2.0).abs() < 10.0, "{taken}");
+}
+
+/// A CPU that runs ordinary code learns of the RSP's interrupt at the end of a
+/// slice of 3,072 ticks, unless a video line ends one earlier.
+#[test]
+fn an_interrupt_of_the_rsp_comes_at_most_a_slice_late() {
+    let (seen, taken) = (task_count(100, true), task_count(100, false));
+    assert!(seen - taken < 3_072.0 / 2.0, "{seen} after {taken}");
+    // Not at once either, or this shows nothing.
+    assert!(seen > 3.0 * taken, "{seen} after {taken}");
+}
+
+/// The VR4300's instruction cache is direct mapped, with 16 KiB in lines of 32
+/// bytes. A call between two places 16 KiB apart fills both lines each pass,
+/// at 44 ticks each. One line further on, it fills none.
+#[test]
+fn a_call_that_shares_a_cache_line_index_pays_for_two_fills() {
+    let pass_ticks = |distance: usize, request| {
+        let mut run = Run::new(Host {
+            guest: if distance == 0x4000 {
+                || calling_guest(0x4000)
+            } else {
+                || calling_guest(0x4020)
+            },
+            request,
+            ..Host::default()
+        });
+        let (ticks, passes) = run.passes(8_000_000);
+        ticks as f64 / passes as f64
+    };
+    for request in [None, Some(1), Some(7)] {
+        // Six instructions: a call, a return and a jump, each with its slot.
+        let (shared, apart) = (pass_ticks(0x4000, request), pass_ticks(0x4020, request));
+        assert!((apart - 6.0).abs() < 0.03, "{apart} at request {request:?}");
+        assert!(
+            (shared - 6.0 - 2.0 * 44.0).abs() < 0.1,
+            "{shared} at request {request:?}"
+        );
+    }
+}
+
+/// The data cache is direct mapped, with 8 KiB in lines of 16 bytes.
+#[test]
+fn data_that_shares_a_cache_line_index_pays_for_its_fills() {
+    let pass_ticks = |distance, invalidates| {
+        let mut run = Run::new(Host {
+            guest: match (distance, invalidates) {
+                (0x2000, _) => || loading_guest(0x2000, false),
+                (_, false) => || loading_guest(0x2010, false),
+                (_, true) => || loading_guest(0x2010, true),
+            },
+            request: Some(7),
+            ..Host::default()
+        });
+        let (ticks, passes) = run.passes(8_000_000);
+        ticks as f64 / passes as f64
+    };
+    for (distance, invalidates, fills) in [
+        (0x2010, false, 0.0),
+        (0x2000, false, 2.0),
+        (0x2010, true, 1.0),
+    ] {
+        // Six instructions a pass, and 44 ticks for each fill.
+        let ticks = pass_ticks(distance, invalidates);
+        assert!(
+            (ticks - 6.0 - 44.0 * fills).abs() < 0.1,
+            "{ticks} at {distance:#x}, {invalidates}"
+        );
+    }
+}
+
+/// With the video output off no field ever starts, so only the budget ends a
+/// request for one. A guest that waits for an interrupt must use it up too.
+#[test]
+fn a_field_request_ends_while_the_guest_waits_with_the_video_output_off() {
+    let mut run = Run::new(Host {
+        guest: || {
+            vec![
+                mtc0(ZERO, STATUS),
+                // VI_CTRL: no picture.
+                immediate(LUI, 0, T0, 0xa440),
+                immediate(SW, T0, 0, 0),
+                immediate(BEQ, 0, 0, 0xffff),
+                0,
+            ]
+        },
+        ..Host::default()
+    });
+    run.run_until(GuestTime::from_ticks(4_000_000));
+    let before = run.machine.observe_cpu().time.ticks();
+    let report = run.machine.run_to_field(2_000_000).unwrap();
+    assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(report.retired, 2_000_000);
+    // The wait can go on to the end of a video line.
+    let ticks = run.machine.observe_cpu().time.ticks() - before;
+    assert!((2_000_000..2_010_000).contains(&ticks), "{ticks} ticks");
+}
+
+/// The exact engine takes 16 ticks from the RDP's work for a data cache fill, 8 in
+/// Count, with the video output off.
+#[test]
+fn line_fills_delay_the_drawing_beside_them() {
+    let passes = |guest, request| {
+        let mut run = Run::new(Host {
+            guest,
+            request,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(12_000_000));
+        let [time, passes, laps] = [S0, S1, S3].map(|register| run.register(register) as f64);
+        assert!(passes > 10.0, "{passes} passes");
+        (time / passes, laps / passes)
+    };
+    let (quiet, _) = passes(|| drawing_guest(0), None);
+    // 32 lines 1 KiB apart share eight places in the cache.
+    let (beside, laps) = passes(|| drawing_guest(1_024), None);
+    let (added, owed) = (beside - quiet, 32.0 * 8.0 * laps);
+    assert!((added - owed).abs() < 0.1 * owed, "{added} of {owed}");
+    assert_eq!(passes(|| drawing_guest(1_024), Some(7)), (beside, laps));
+}
+
+/// JustFire measures five cycles for a SYSCALL and six for a load fault, one
+/// of them outside what is owed. The exact engine owes nothing for the reserved
+/// function 5.
+#[test]
+fn a_delivered_exception_pays_the_time_it_owes() {
+    let pass_ticks = |guest: fn() -> Vec<u32>| {
+        let mut run = Run::new(Host {
+            guest,
+            ..Host::default()
+        });
+        let (ticks, passes) = run.passes(4_000_000);
+        ticks as f64 / passes as f64
+    };
+    let reserved = pass_ticks(|| fault_guest(5));
+    let load = pass_ticks(|| fault_guest(immediate(LW, T0, T1, 1)));
+    let syscall = pass_ticks(|| fault_guest(0x0c));
+    assert!(
+        (load - reserved - 5.0).abs() < 0.1,
+        "{load} against {reserved}"
+    );
+    assert!(
+        (syscall - reserved - 4.0).abs() < 0.1,
+        "{syscall} against {reserved}"
+    );
+}
+
+#[test]
+fn a_snapshot_within_a_slice_continues_the_same() {
+    let new = || fast_machine(&list_guest());
+    let step = |machine: &mut Machine, count: u64| {
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: count,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    };
+    let mut machine = new();
+    step(&mut machine, 3_000_000);
+    assert!(machine.observe_cpu().register(S1 as u8).unwrap() > 1000);
+    for index in 0..16 {
+        step(&mut machine, 437);
+        let mut copy = new();
+        copy.restore(&Snapshot::from_bytes(&machine.snapshot_bytes(), &copy).unwrap());
+        step(&mut machine, 6000);
+        step(&mut copy, 6000);
+        assert_eq!(
+            machine.state_digest(),
+            copy.state_digest(),
+            "snapshot {index}"
+        );
+    }
+}
+
+/// The machine's own field loop asks for the rest of a budget after each video
+/// line. A burst can pass the budget by a delay slot just as a line is due.
+#[test]
+fn a_field_request_keeps_to_its_budget() {
+    let mut run = Run::new(Host {
+        guest: list_guest,
+        ..Host::default()
+    });
+    run.run_until(GuestTime::from_ticks(4_000_000));
+    for budget in 300..700 {
+        for _ in 0..40 {
+            let report = run.machine.run_to_field(budget).unwrap();
+            match report.exit {
+                ExecutionExit::RdpOutputPending => run.draw(),
+                ExecutionExit::BudgetExhausted | ExecutionExit::EventDue { .. } => {}
+                exit => panic!("{exit:?}"),
+            }
+            assert!(
+                report.retired <= budget + 1,
+                "{} of {budget}",
+                report.retired
+            );
+        }
+    }
+}

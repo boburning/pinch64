@@ -768,6 +768,33 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     );
 }
 
+#[test]
+fn the_fast_engine_draws_the_same_framebuffer_and_is_reported() {
+    let scratch = Scratch::new("fast");
+    let rom = scratch.file("green.z64", &green_image());
+    let arguments = ["--fields", "3", "--memory", FRAMEBUFFER];
+    let (_, exact) = run_json(&rom, &arguments);
+    assert!(exact.get("engine").is_none());
+    let after = ["--fast", "--roundtrip-after", "2"];
+    let (output, fast) = run_json(&rom, &[&arguments[..], &after].concat());
+    assert!(output.status.success(), "{fast}");
+    assert_eq!(fast["engine"], "fast");
+    assert_eq!(fast["memory"], exact["memory"]);
+
+    // A movie is a record of the exact engine.
+    let movie = scratch.0.join("run.movie");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fast",
+        "--movie-out",
+        movie.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!movie.exists());
+}
+
 /// `--memory-out` writes the bytes that the `--memory` digest covers. The
 /// guest's own fill says what they are.
 #[test]

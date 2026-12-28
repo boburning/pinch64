@@ -198,7 +198,9 @@ impl State {
         let (snapshot, build) =
             CartridgeSnapshot::from_any_build(snapshot, session).map_err(|error| match error {
                 RestoreError::OtherHardware => StateResult::OtherMemory,
-                RestoreError::State(SnapshotError::Incompatible) => StateResult::OtherVersion,
+                RestoreError::State(SnapshotError::Incompatible | SnapshotError::OtherTiming) => {
+                    StateResult::OtherVersion
+                }
                 _ => damaged,
             })?;
         let rdram = if session.hardware().expansion_pak {

@@ -546,6 +546,48 @@ impl Rsp {
         }
     }
 
+    /// Complete every DMA transfer now.
+    pub(crate) fn finish_dma(
+        &mut self,
+        dram: &mut [u8],
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: crate::ri::RdramMap,
+        mut observer: Option<&mut crate::ai_activity::AiObserver>,
+    ) {
+        self.dma
+            .finish(&mut self.memory, dram, hidden, layout, |dram, range| {
+                if let Some(observer) = observer.as_deref_mut() {
+                    for offset in range.step_by(crate::sp_dma::BEAT_BYTES as usize) {
+                        observer.sp_write(offset, dram);
+                    }
+                }
+            });
+    }
+
+    /// Whether the word at the PC is a COP0 move to or from the DPC.
+    pub(crate) fn next_moves_dpc(&self) -> bool {
+        let word = self.memory.instruction(self.pc);
+        word >> 26 == 0x10 && word >> 11 & 0x18 == 8
+    }
+
+    /// Run the word at the PC with no pipeline model. An error leaves it to
+    /// be tried again.
+    pub(crate) fn step_untimed(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        let word = self.memory.instruction(self.pc);
+        let result = self.step(word, dpc);
+        self.empty_pipeline();
+        result
+            .map(|_| ())
+            .map_err(|UnsupportedInstruction { pc, word }| {
+                ExecutionExit::RspUnsupportedInstruction { pc, word }
+            })
+    }
+
+    /// Forget what issued last.
+    pub(crate) fn empty_pipeline(&mut self) {
+        self.pipeline = Pipeline::default();
+    }
+
     /// Advance DMA over ticks already covered by a whole busy poll.
     #[inline(never)]
     pub(crate) fn advance_poll_dma(

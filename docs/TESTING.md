@@ -2177,6 +2177,9 @@ written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
 timing ran without a renderer. Memory that the guest draws into, and the state
 digest with it, can differ from a `--render` run, and so can a guest that reads
 its pixels back.
+`--fast` adds `engine`, always `fast`, if the
+[fast engine](ARCHITECTURE.md#fast-engine) ran the guest at the end. Its guest
+times, digests and pictures are not comparable with those of a run without it.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore

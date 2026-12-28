@@ -135,6 +135,8 @@ pub struct RunOptions<'a> {
     /// Whether scanouts add the VI's gamma dither noise where the guest
     /// asks for it. Display only: no state file or movie holds it.
     pub vi_gamma_dither: bool,
+    /// Run the guest on the fast engine.
+    pub fast: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
     pub roundtrip_after: Option<u32>,
@@ -909,6 +911,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // frontends; this reference tool runs blocks only with its own feature.
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
+    }
+    if options.fast {
+        session.set_engine(pinch64_core::Engine::Fast);
     }
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -2400,6 +2405,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if !options.vi_gamma_dither {
                 json["vi_gamma_dither"] = false.into();
+            }
+            if session.engine() == pinch64_core::Engine::Fast {
+                json["engine"] = "fast".into();
             }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;

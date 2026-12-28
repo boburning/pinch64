@@ -137,6 +137,7 @@ struct SnapshotState<Ram> {
     dirty_refill: u8,
     index_writeback: u8,
     sp_status_write: u8,
+    fast: Option<Box<crate::reference::fast::FastState>>,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -215,6 +216,13 @@ impl Snapshot {
         if identity != current || snapshot.ram.len() != machine.ram.len() {
             return Err(SnapshotError::Incompatible);
         }
+        if !snapshot
+            .fast
+            .as_ref()
+            .is_none_or(|fast| fast.known_profile())
+        {
+            return Err(SnapshotError::OtherTiming);
+        }
         // Rebuild the RI's derived decode before anything reads it; this
         // also refuses chains no machine has.
         if let Some(ri) = &mut snapshot.ri
@@ -247,6 +255,29 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
+        // The fast engine keeps no guest caches. Within its slices, the RSP
+        // and the devices can be behind the CPU.
+        let now = self.cpu.time.ticks();
+        let (mut dp_time, mut dp_since, mut vi_time) = (now, now, now);
+        let rsp_active = self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active);
+        if let Some(fast) = &self.fast {
+            // The DPC advances with the RSP's moves and at the slice's end,
+            // which a drawing pause can precede.
+            dp_time = fast.dpc_time(self.cpu.time).ticks();
+            dp_since = dp_time.saturating_sub(crate::reference::fast::MOST_BEHIND);
+            vi_time = now.saturating_sub(crate::reference::fast::MOST_BEHIND);
+        }
+        if self.fast.as_ref().is_some_and(|fast| {
+            !fast.valid(self.cpu.time, rsp_active)
+                || self.hidden_rdram.is_none()
+                || self.icache.is_some()
+                || self.dcache.is_some()
+        }) {
+            return false;
+        }
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
             || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
@@ -258,11 +289,11 @@ impl SnapshotState<Box<[u8]>> {
             || self
                 .dp
                 .as_ref()
-                .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
+                .is_some_and(|dp| !dp.valid_completion_since(dp_since, dp_time))
             || self
                 .vi
                 .as_ref()
-                .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
+                .is_some_and(|vi| !vi.valid_reads(vi_time, self.cpu_stall.is_some()))
         {
             return false;
         }
@@ -993,6 +1024,14 @@ impl Machine {
         self.capture_state::<&[u8]>().encode()
     }
 
+    /// When the guest can next observe the DPC.
+    fn dpc_time(&self) -> crate::GuestTime {
+        match &self.fast {
+            Some(fast) => fast.dpc_time(self.cpu.time),
+            None => self.cpu.time,
+        }
+    }
+
     fn capture_state<'a, Ram: From<&'a [u8]>>(&'a self) -> SnapshotState<Ram> {
         SnapshotState {
             cpu: self.cpu,
@@ -1016,7 +1055,7 @@ impl Machine {
             cartridge_ai: self.cartridge_ai.clone(),
             vi: self.vi.clone(),
             mi: self.mi,
-            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.cpu.time)),
+            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.dpc_time())),
             hidden_rdram: self
                 .hidden_rdram
                 .as_ref()
@@ -1027,6 +1066,7 @@ impl Machine {
             dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
             index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
             sp_status_write: self.sp_status_write.remaining(self.cpu.time.ticks()),
+            fast: self.fast.clone(),
         }
     }
 
@@ -1108,6 +1148,8 @@ impl Machine {
             self.cpu.time.ticks(),
             snapshot.sp_status_write,
         );
+        self.fast.clone_from(&snapshot.fast);
+        self.fast_restored(snapshot.ram.len());
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
@@ -1183,6 +1225,9 @@ impl Machine {
             crate::icache::InstructionCache::hash_state(self.icache.as_deref(), &mut hash);
             crate::dcache::DataCache::hash_state(self.dcache.as_deref(), &mut hash);
         }
+        if let Some(fast) = &self.fast {
+            fast.hash_state(self.cpu.time, &mut hash);
+        }
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());
         }
@@ -1202,7 +1247,7 @@ impl Machine {
             ri.hash_state(&mut hash);
         }
         if let Some(dp) = &self.dp {
-            dp.hash_state(&mut hash, self.cpu.time);
+            dp.hash_state(&mut hash, self.dpc_time());
         }
         if let Some(hidden) = &self.hidden_rdram {
             hash.update(b"HRDR\0");

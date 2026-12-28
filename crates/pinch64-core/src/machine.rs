@@ -237,6 +237,12 @@ pub struct Machine {
     pub(crate) rsp_lead: crate::reference::RspLead,
     /// Host policy and code, not guest state: see [`Self::set_native_rsp`].
     pub(crate) rsp_blocks: crate::rsp::Blocks,
+    /// Host policy, not guest state: see [`Self::set_engine`].
+    pub(crate) engine: crate::Engine,
+    /// Guest state while the fast engine runs the guest.
+    pub(crate) fast: Option<Box<crate::reference::fast::FastState>>,
+    /// Host translations of the fast engine, made at its first burst.
+    pub(crate) fast_map: Option<Box<crate::reference::fast::PageMap>>,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -318,6 +324,9 @@ impl Machine {
             rdp_defer_active: false,
             rsp_lead: Default::default(),
             rsp_blocks: Default::default(),
+            engine: Default::default(),
+            fast: None,
+            fast_map: None,
         }
     }
 

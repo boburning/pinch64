@@ -306,8 +306,16 @@ impl Dpc {
         self.work_pending(end, now).then_some(end)
     }
 
+    /// [`Self::valid_completion_since`] for a DPC that advanced to `now`.
+    #[cfg(test)]
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(now)
+        self.valid_completion_since(now, now)
+    }
+
+    /// Whether a restored DPC can go on at `now`, if it last advanced at some
+    /// time from `since` on. Edges after that can be due.
+    pub(crate) fn valid_completion_since(&self, since: u64, now: u64) -> bool {
+        if !self.valid_intakes(since)
             || !self.valid_tmem()
             || !self.valid_cmd()
             || !self.valid_hold()
@@ -320,6 +328,7 @@ impl Dpc {
             // Work still running past its last SyncFull keeps the pipe open.
             return self.load_through <= work || self.pipe_open || self.stalled();
         };
+        let work = self.work_now(since);
         // A CPU store held for publication still owes its device tick.
         let tail_owed = matches!(
             self.stage,

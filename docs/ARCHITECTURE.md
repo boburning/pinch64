@@ -6868,6 +6868,37 @@ runtime that cannot reconstruct ordinary guest continuation. D22 cannot select
 that runtime under performance pressure. Native services still obey D30, and
 persisted snapshots retain D31's current compatibility boundary.
 
+### Fast engine
+
+`Machine::set_engine` lets a host run the same guest on the
+[fast engine](../crates/pinch64-core/src/reference/fast.rs). It is off unless
+a host asks for it, and today only the headless `--fast` does
+([D33](DECISIONS.md#d33-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
+It is not an equivalent implementation: its timing is coarser, so the guest
+reaches other states than on the exact engine. The module documentation states
+the whole timing. In short, memory is coherent, an instruction and a line fill
+have fixed costs, and the RSP and the devices catch up with the CPU at the end
+of slices of up to 3,072 ticks, or before any instruction that they could
+notice.
+
+Instruction results are the exact ones, apart from the FPU Inexact flag: an
+instruction that the fast engine does not run takes the exact engine's own
+step. Its timing is as deterministic as the exact one. How much the host asks
+for at once, when it draws and where it takes a snapshot change nothing.
+
+One known limit: the RSP's interrupt can reach a CPU that runs ordinary code
+one slice late, 33 microseconds. A program that stops the RDP or RSP without
+waiting for it can then find it still at work.
+
+What the engine adds to guest state is there exactly while it runs the guest,
+in snapshots and digests too. It names its timing by a profile number, and a
+snapshot of another profile is refused. `Machine::restore` brings the engine of
+the snapshot. If the host chose the other one, that one takes over between two
+later instructions, at a place where nothing is unfinished. Going to the fast
+engine writes back and drops the guest caches and completes SP DMA. Going back
+starts with empty caches. A code record or replay describes the exact engine
+and keeps the guest there.
+
 ### Research inputs and prepared code
 
 Use the existing loader for normalized cartridge identity, developer tooling for

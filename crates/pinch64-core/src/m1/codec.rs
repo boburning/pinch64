@@ -13,6 +13,9 @@ pub enum SnapshotError {
     Incompatible,
     /// The bytes carry this format's tag but do not decode to a valid state.
     InvalidState,
+    /// Another version's fast engine took it, whose timing this one cannot
+    /// continue.
+    OtherTiming,
 }
 
 impl std::fmt::Display for SnapshotError {
@@ -20,6 +23,7 @@ impl std::fmt::Display for SnapshotError {
         formatter.write_str(match self {
             Self::Incompatible => "the snapshot is not for this machine profile or format",
             Self::InvalidState => "the snapshot does not decode to a valid machine state",
+            Self::OtherTiming => "the snapshot continues with another version's fast engine timing",
         })
     }
 }
