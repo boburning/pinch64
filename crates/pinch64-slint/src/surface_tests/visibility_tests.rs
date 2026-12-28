@@ -1009,8 +1009,18 @@ fn restart_keeps_the_resume_instruction_visible_on_a_compact_desktop() {
 
 #[test]
 fn canceling_end_keeps_resume_in_sight_with_end_game() {
+    cancel_end(24., 0, "end-canceled");
+}
+
+#[test]
+fn canceling_after_reading_a_long_warning_reveals_end_game() {
+    // Cancel partway through the message, without scrolling back up.
+    cancel_end(42., 15, "end-read-canceled");
+}
+
+fn cancel_end(size: f32, steps: usize, frame: &str) {
     let ui = compact();
-    ui.set_text_size(24.);
+    ui.set_text_size(size);
     ui.set_screen(Screen {
         paused: true,
         can_resume: true,
@@ -1026,6 +1036,19 @@ fn canceling_end_keeps_resume_in_sight_with_end_game() {
     ui.on_request(move |intent| log.borrow_mut().push(intent));
     ui.show().unwrap();
     draw(&ui);
+    if steps > 0 {
+        let detail = button(&ui, "Cancel").accessible_description().unwrap();
+        let text = ElementHandle::find_by_accessible_label(&ui, &detail)
+            .next()
+            .unwrap();
+        for _ in 0..steps {
+            keystroke(&ui, Key::DownArrow);
+        }
+        assert!(
+            text.absolute_position().y < 0.,
+            "did not scroll into the warning"
+        );
+    }
     keystroke(&ui, Key::Return);
     assert_eq!(requests.take(), [Intent::Back]);
     ui.set_progress(ProgressView {
@@ -1038,7 +1061,7 @@ fn canceling_end_keeps_resume_in_sight_with_end_game() {
     };
     ui.window().take_snapshot().unwrap();
     check();
-    capture(&ui, "end-canceled");
+    capture(&ui, frame);
     draw(&ui);
     check();
     assert!(requests.borrow().is_empty());
