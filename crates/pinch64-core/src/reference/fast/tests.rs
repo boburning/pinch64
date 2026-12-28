@@ -854,6 +854,72 @@ fn mapped_code_is_indexed_by_its_virtual_address() {
     assert_eq!(bench.fetched, expected);
 }
 
+/// NEC VR4300 User's Manual, pp. 402–404. Bits 17:16 select I or D (0 or 1).
+/// Operations 0 through 6 cover both, except Create Dirty Exclusive (3),
+/// which covers only D. The exact engine refuses the unlisted combinations.
+#[test]
+fn cache_refuses_uncovered_selectors_before_any_effect() {
+    let mut bench = Bench::new();
+    for op in 0..32 {
+        let mut probe = blank(CODE);
+        probe.gpr[1] = DATA as i32 as u64;
+        write(&mut probe.ram, CODE, &[i(0x2f, 1, op, 0)]);
+        bench.fetched.fill(0);
+        bench.data.fill(0);
+        let before = probe.clone();
+        let (end, count, left) = bench.burst(&mut probe, 1);
+        match (op >> 2, op & 3) {
+            (0..=2 | 4..=6, 0 | 1) | (3, 1) => {
+                assert_eq!((end, count), (End::Time, 1), "CACHE {op:#x}");
+                assert_eq!(probe.pc, before.pc + 4);
+            }
+            _ => {
+                assert_eq!((end, count, left), (End::Step, 0, 1), "CACHE {op:#x}");
+                assert!(probe == before, "CACHE {op:#x}");
+                assert_eq!(bench.fetched, [0; FETCH_LINES]);
+                assert_eq!(bench.data, [0; DATA_LINES]);
+                assert_eq!(bench.written, [0]);
+            }
+        }
+    }
+}
+
+/// Neither the following word nor the address in a live slot can make
+/// a refused CACHE request publication of deferred RDP output.
+#[test]
+fn cache_refusal_precedes_deferred_reads() {
+    let entry = CODE + 4;
+    let mut bench = Bench::new();
+    let mut probe = blank(entry);
+    write(&mut probe.ram, entry, &[i(0x2f, 1, 0x12, 0)]);
+    bench.map[entry as usize >> 12] |= NO_READ | GUARD_READ;
+    bench.deferred = (entry as usize & 0x1fff_ffff) + 4;
+    probe.gpr[1] = DATA as i32 as u64;
+    assert_eq!(bench.burst(&mut probe, 1), (End::Step, 0, 1));
+
+    probe.slot = Some((probe.pc - 4, probe.pc + 12));
+    probe.gpr[1] = 0x0040_3000;
+    let physical = DATA & 0x1fff_ffff;
+    bench.map[0x403] = physical | NO_READ | GUARD_READ;
+    bench.deferred = physical as usize;
+    let before = probe.clone();
+    assert_eq!(bench.burst(&mut probe, 1), (End::Step, 0, 1));
+    assert!(probe == before);
+
+    // The same address really is guarded for Hit Invalidate D.
+    write(&mut probe.ram, entry, &[i(0x2f, 1, 0x11, 0)]);
+    let wait = End::Publish {
+        physical,
+        store: false,
+    };
+    assert_eq!(bench.burst(&mut probe, 1), (wait, 0, 1));
+
+    // Only the next instruction is now deferred, so CACHE can finish.
+    probe.slot = None;
+    bench.deferred = (entry as usize & 0x1fff_ffff) + 4;
+    assert_eq!(bench.burst(&mut probe, 1), (End::Time, 1, -FILL));
+}
+
 /// Time that code takes with every line held at first, by hand. The program
 /// loads a word, runs one CACHE operation and loads the next word. Every line
 /// is held again at the end.

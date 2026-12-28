@@ -667,3 +667,48 @@ fn a_field_request_keeps_to_its_budget() {
         }
     }
 }
+
+/// An aligned address must not turn a secondary cache selector into a NOP.
+#[test]
+fn unsupported_cache_stays_at_the_faulting_word_on_both_engines() {
+    const WORD: u32 = 0xbd12_0000;
+    let request = |instruction_budget| RunRequest {
+        stop_at: None,
+        event_at: None,
+        instruction_budget,
+    };
+    // Let the previous CACHE stall finish, with a NOP or a taken branch.
+    for previous in [0, 0x1000_0002] {
+        let words = [
+            0x4080_6000, // mtc0 zero, Status
+            0x3c08_8000, // lui t0, 0x8000
+            0x3508_2010, // ori t0, t0, 0x2010
+            0xbd11_0000, // cache Hit Invalidate D, 0(t0)
+            previous,
+            WORD,
+            0,
+            0,
+        ];
+        for engine in [Engine::Exact, Engine::Fast] {
+            let mut machine = exact_machine(&words);
+            machine.set_engine(engine);
+            let first = machine.run(request(5));
+            assert_eq!(
+                (first.exit, first.retired),
+                (ExecutionExit::BudgetExhausted, 5)
+            );
+            assert_eq!(machine.engine(), engine);
+            let before = machine.observe_cpu();
+            assert_eq!(before.register(8), Some(0xffff_ffff_8000_2010));
+            assert_eq!(before.pc.0, 0xffff_ffff_8001_0014);
+            assert_eq!(before.delay_slot.is_some(), previous != 0);
+            let next = machine.run(request(1));
+            assert_eq!(
+                (next.exit, next.retired),
+                (ExecutionExit::UnsupportedInstruction { word: WORD }, 0),
+                "{engine:?}"
+            );
+            assert_eq!(machine.observe_cpu(), before);
+        }
+    }
+}
