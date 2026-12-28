@@ -541,6 +541,8 @@ fn pause_shows_gamepads_with_the_reconnect_hint() {
             );
         } else {
             within_scroll(&ui, "SessionPanel", "Text size · 100%");
+            // The taller Windows heading used to clip this button.
+            within_scroll(&ui, "SessionPanel", "Speed and rewind…");
             ui.window().set_size(LogicalSize::new(1280., 800.));
             draw(&ui);
             within_scroll(&ui, "SessionPanel", "Resume");

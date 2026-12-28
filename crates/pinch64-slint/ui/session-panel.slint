@@ -218,7 +218,10 @@ export component SessionPanel inherits FocusScope {
         padding-top: root.pause-menu ? clamp((root.room - root.menu-height) / 2, 10px, self.padding)
             : root.compact-progress ? 8px : self.padding;
         padding-bottom: self.padding-top;
-        spacing: root.pause-menu || root.compact-progress ? 8px : 12px;
+        // Count the font’s extra line height towards the space below
+        // Paused. Leave a gap even if a warning takes a second line.
+        spacing: root.pause-menu ? max(4px, root.title-size + 12px - heading.preferred-height)
+            : root.compact-progress ? 8px : 12px;
         HorizontalLayout {
             padding-right: root.pictured ? root.picture-width + 12px : 0px;
             height: max(root.picture-height, heading.preferred-height);
