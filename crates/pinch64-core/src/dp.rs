@@ -644,6 +644,8 @@ pub(crate) struct Dpc {
     publish_requested: bool,
     /// The pending output could stay deferred. It only stopped the machine so
     /// that the host can begin drawing it ([`crate::Machine::set_rdp_offers`]).
+    /// No save state holds pending output, so none holds this.
+    #[serde(skip)]
     offered: bool,
     /// FREEZE's hold on work scheduled before it set.
     hold: freeze::Hold,

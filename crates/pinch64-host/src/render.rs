@@ -115,8 +115,8 @@ pub struct Renderer {
     hidden_scratch: Vec<u8>,
     /// Whether `rdram` and `hidden` match the renderer, `scratch` and
     /// `hidden_scratch` match them, and the machine matches them outside the
-    /// pages it has not yet reported as written. The incremental sync relies
-    /// on all three. Cleared while an exchange that can fail midway is in progress.
+    /// pages it has not yet reported as written and those in `owed`. The
+    /// incremental sync relies on all three. Cleared while an exchange that can fail midway is in progress.
     synced: bool,
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
@@ -574,7 +574,7 @@ impl Renderer {
         let continued = self.begun.is_some();
         let mut begun = match self.begun.take() {
             Some(begun) => {
-                self.sync_beside(machine)?;
+                self.sync_beside(machine, &begun.targets)?;
                 begun
             }
             None => {
@@ -604,7 +604,7 @@ impl Renderer {
 
     /// Publish what [`Self::begin`] drew and the commands after it.
     fn finish_begun(&mut self, machine: &mut Machine, begun: Begun) -> Result<(), RenderError> {
-        self.sync_beside(machine)?;
+        self.sync_beside(machine, &begun.targets)?;
         let capture = Self::take_capture(machine)?;
         let mut targets = begun.targets;
         targets.extend(self.enqueue_capture(&capture)?);
@@ -615,11 +615,16 @@ impl Renderer {
     }
 
     /// Send the guest's writes since the last sync that the unpublished commands
-    /// may read, while the GPU may still draw the first of them. What those
-    /// draw is newer than the machine's bytes there, which the guest cannot
-    /// have changed, so send exactly the changed ones. Other pages wait for the
-    /// next [`Self::sync`], which saves waiting for the GPU.
-    fn sync_beside(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+    /// may read. The first of them wrote `drawn` in the renderer, which is newer
+    /// than the machine's bytes there, and the guest cannot have changed those.
+    /// So send exactly the changed bytes. An upload waits for the GPU. Pages the
+    /// commands do not touch wait in `owed` for the next [`Self::sync`] instead,
+    /// so usually nothing is sent here.
+    fn sync_beside(
+        &mut self,
+        machine: &mut Machine,
+        drawn: &[Range<usize>],
+    ) -> Result<(), RenderError> {
         match machine.take_rdram_writes_for_rdp() {
             Some(written) => self.owed.extend(written),
             None => self.owed.push(0..self.rdram.len() as u32),
@@ -649,13 +654,22 @@ impl Renderer {
                 changed_runs(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
                     .map(|run| bytes.start + run.start..bytes.start + run.end),
             );
-            hidden_runs.extend(
-                changed_runs(
-                    &self.hidden[values.clone()],
-                    &self.hidden_scratch[values.clone()],
-                )
-                .map(|run| values.start + run.start..values.start + run.end),
-            );
+            // Each hidden write above native scale waits for the GPU, so send
+            // one span where nothing newer can lie between the changes.
+            let (before, after) = (&self.hidden[values.clone()], &self.hidden_scratch[values]);
+            let first = bytes.start / 2;
+            if drawn
+                .iter()
+                .any(|drawn| drawn.start < bytes.end && bytes.start < drawn.end)
+            {
+                hidden_runs.extend(
+                    changed_runs(before, after).map(|run| first + run.start..first + run.end),
+                );
+            } else {
+                hidden_runs.extend(
+                    changed_span(before, after).map(|run| first + run.start..first + run.end),
+                );
+            }
         }
         self.owed = merge_ranges(left);
         if runs.is_empty() && hidden_runs.is_empty() {
@@ -2615,10 +2629,13 @@ mod tests {
     /// the modeled RDP completes each list at its submission.
     ///
     /// With `rsp`, the RSP submits each list. Before the second list the CPU
-    /// writes an unrelated page and a texture that this list loads and copies.
+    /// writes an unrelated page, the image's last page past its end and a
+    /// texture that this list loads and copies.
     fn multi_submission_rom(rsp: bool) -> Vec<u8> {
         const TEXTURE: u32 = 0x0014_0000;
-        const FB: u32 = 0x0010_0000;
+        const BASE: u32 = 0x0010_0000;
+        // From the middle of a page, so that the CPU can write beside the image.
+        let fb = if rsp { BASE + 0x800 } else { BASE };
         const Z: u32 = 0x0012_0000;
         const LISTS: u32 = 0x1000;
         let color_image = |address| [0x3f10_003f, address]; // RGBA16, width 64
@@ -2630,7 +2647,7 @@ mod tests {
                 color_image(Z),
                 [0x3700_0000, 0xfffc_fffc],
                 [0x360f_c0fc, 0],
-                color_image(FB),
+                color_image(fb),
                 [0x3e00_0000, Z],
                 [0x3700_0000, 0x0843_0843], // changed by the CPU each iteration
                 [0x360f_c0fc, 0],
@@ -2654,7 +2671,7 @@ mod tests {
             vec![
                 [0x2700_0000, 0],
                 [0x2600_0000, 0],           // SyncLoad
-                [0x3d10_003f, FB - 0x800],  // RGBA16, width 64, 16 rows before the image
+                [0x3d10_003f, fb - 0x800],  // RGBA16, width 64, 16 rows before the image
                 [0x3510_0800, 0],           // tile 0, four-word lines
                 [0x3405_0090, 0x0008_c0cc], // texels 20..=35 of image rows 20..=35, in the rectangle
                 [0x2f20_0000, 0],           // Copy cycle
@@ -2673,7 +2690,7 @@ mod tests {
         };
         code.push(0x3c08_a440); // lui t0, VI
         for (offset, value) in [
-            (0x04, FB),
+            (0x04, fb),
             (0x08, 64),
             (0x14, 0x03e5_2239),
             (0x18, 0x0000_020d),
@@ -2714,7 +2731,7 @@ mod tests {
         }
         let looped = code.len();
         code.push(0x3c08_a410); // lui t0, DPC
-        code.push(0x3c0a_a010); // lui t2, uncached FB
+        code.push(0x3c0a_a010); // lui t2, uncached BASE
         let mut address = LISTS;
         for (index, list) in lists.iter().enumerate() {
             if index == 3 {
@@ -2736,6 +2753,7 @@ mod tests {
                         0x2529_1235, // addiu t1, t1, 0x1235
                         0xaf29_0104, // sw t1, back
                         0xaf29_4000, // sw t1, four pages on
+                        0xad49_2900, // sw t1, past the image on its last page
                     ]);
                 }
                 code.push(0x3c08_a400); // lui t0, DMEM
