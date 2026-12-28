@@ -358,7 +358,8 @@ decision.
   ([#2230](https://github.com/boburning/pinch64/issues/2230)) is taken up again
   when a new mark exists, after the base runtime's time split is measured on
   the target device
-  ([December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)). Slowdown removal, which the
+  ([December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)).
+  Slowdown removal, which the
   native builds proposal describes as a per-game timing setting, is not
   decided here; guest overclocking stays the deferred experiment under
   [Game enhancements and cheats](#game-enhancements-and-cheats).
