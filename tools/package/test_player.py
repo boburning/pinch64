@@ -561,6 +561,7 @@ class ProfileGuided(TemporaryFiles):
         merge, index = [c for c, _ in self.commands if c[1:2] == ["merge"]]
         self.assertEqual(merge[0], str(self.profdata))
         self.assertIn("--text", merge)
+        self.assertIn("--num-threads=1", merge)
         self.assertIn("--no-function=cranelift|RandomState", merge)
         self.assertEqual([Path(f).name for f in merge[merge.index("-o") + 2:]],
                          ["a.profraw", "b.profraw"])
