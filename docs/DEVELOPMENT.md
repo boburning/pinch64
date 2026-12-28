@@ -1230,6 +1230,10 @@ plan with Clang and checks the output without loading it. A separate
 executes freshly built functions from authored words. Require the named
 comparisons with the exact CPU for the base interpreter, loaded code and
 Rust fast burst, including rejection of a deliberately wrong shift.
+The [cartridge CPU handoff](../tools/bench/README.md#check-the-cartridge-cpu-handoff)
+uses public guests in the same headless tests. Require the named results for
+boot, entry and refusal, C retirements across reference steps and request cuts,
+dirty data, device registers, remapping and Inexact.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
