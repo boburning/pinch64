@@ -637,7 +637,7 @@ fn setup_marks_the_configured_choice_even_when_focus_moves() {
     // Neither of these settings has its own choice button.
     let card = SetupPort {
         pak: Choice::Numbered,
-        number: 3,
+        number: 2,
         override_pak: true,
         ..seat.clone()
     };
@@ -646,14 +646,17 @@ fn setup_marks_the_configured_choice_even_when_focus_moves() {
     capture(&ui, "setup-card");
     let back = || button(&ui, "Back").accessible_description().unwrap();
     let summary = back();
-    assert!(summary.starts_with("Selected for this game · Card 3"));
+    assert!(summary.starts_with("Selected for this game · Card 2"));
+    // Choosing the ordinary Controller Pak here would use a different card.
+    button(&ui, "Controller Pak (Card 3)");
     assert!(summary.contains("Active setup · Connected · Rumble Pak"));
     assert!(summary.contains("Next launch · Auto · No accessory"));
     assert!(summary.contains("Window overrides the Pak"));
+    assert!(summary.contains("clear port overrides in Game setup on Home"));
     for uncertain in [true, false] {
         ui.set_setup(SetupView {
             uncertain,
-            conflict: if uncertain { 0 } else { 3 },
+            conflict: if uncertain { 0 } else { 2 },
             first: 1,
             second: 3,
             ..ui.get_setup()
@@ -688,6 +691,64 @@ fn setup_marks_the_configured_choice_even_when_focus_moves() {
     assert!(back().contains("Couldn’t open the file chooser"));
     assert!(back().contains("Example.gb"));
     selected(&[]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn setup_announces_a_saved_choice_on_done_without_repeating_it_on_other_ports() {
+    let ui = compact_setup();
+    ui.set_text_size(14.);
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_setup(SetupView {
+        game: true,
+        status: SetupStatus::SavedGame,
+        port: 1,
+        focus: SetupAction::Connection,
+        key: "saved".into(),
+        ports: ModelRc::new(VecModel::from(vec![
+            SetupPort {
+                mode: SetupChoice::Inherit,
+                pak: SetupChoice::Inherit,
+                ..Default::default()
+            };
+            4
+        ])),
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    let note = |name| {
+        button(&ui, name)
+            .accessible_description()
+            .unwrap_or_default()
+    };
+    let port = "Controller 1 · Use profile";
+    let pak = "Pak 1 · Use profile";
+    let called = std::rc::Rc::new(std::cell::Cell::new(None));
+    let observed = called.clone();
+    ui.on_setup_action(move |action, _, _, _| observed.set(Some(action)));
+    inside(&ui, "Done");
+    setup_tap(&ui, slint::platform::Key::Return);
+    assert_eq!(called.get(), Some(SetupAction::Back));
+    assert!(note("Done").contains("Saved for the next launch"));
+    assert!(!note(port).contains("Saved"));
+    assert!(!note(pak).contains("Saved"));
+
+    // A conflict affects both ports. Keep the warning available on the rows.
+    ui.set_setup(SetupView {
+        key: "conflict".into(),
+        conflict: 2,
+        first: 1,
+        second: 2,
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    for target in ["Done", port, pak] {
+        assert!(note(target).contains("Card 2 is assigned twice"));
+    }
     ui.hide().unwrap();
 }
 

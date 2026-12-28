@@ -367,6 +367,8 @@ export component SetupPanel inherits FocusScope {
     pure function option(value: SetupChoice) -> string {
         return value == SetupChoice.auto && root.setup.game && root.accessory
             ? root.automatic(root.setup.ports[root.seat].automatic)
+            : value == SetupChoice.controller && root.configured == SetupChoice.numbered
+            ? @tr("Controller Pak (Card {})", root.seat + 1)
             : value == SetupChoice.transfer ? @tr("Transfer Pak, no cartridge") : root.label(value, 0);
     }
 
@@ -388,12 +390,18 @@ export component SetupPanel inherits FocusScope {
             : root.setup.conflict > 0 ? root.card-conflict : root.plan(port);
         let note = root.overrides(port);
         return note == "" ? @tr("{}\n{}", root.current(port), next)
-            : @tr("{}\n{}\n{}", root.current(port), next, note);
+            : root.setup.uncertain || root.setup.conflict > 0 ? @tr("{}\n{}\n{}", root.current(port), next, note)
+            : @tr("{}\n{}\n{} To use the game’s choices, clear port overrides in Game setup on Home.", root.current(port), next, note);
     }
 
     private property <string> context: root.choice-page && root.setup.game
         ? root.game-context(root.setup.ports[root.seat]) : "";
     private property <string> choice-help: root.game-boy-pick ? root.selection : root.hint();
+
+    // Done already reports a successful save. Replaying it on other ports
+    // can make them sound changed too. Keep warnings on the rows.
+    private property <string> port-note: root.setup.status == SetupStatus.saved-game
+        && root.setup.conflict == 0 ? "" : message.text;
 
     private property <[SetupChoice]> options: root.memory
         ? [SetupChoice.auto, SetupChoice.standard, SetupChoice.expansion]
@@ -666,7 +674,7 @@ export component SetupPanel inherits FocusScope {
                         preferred: root.focus-target == SetupAction.connection && root.seat == index;
                         focus-gained => { self.request-view(); }
                         viewport: root.viewport;
-                        accessible-description: message.text;
+                        accessible-description: root.port-note;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
                         key: root.setup.key;
                         clicked(token) => { root.action(SetupAction.connection, index, SetupChoice.auto, token); }
@@ -679,7 +687,7 @@ export component SetupPanel inherits FocusScope {
                         preferred: root.focus-target == SetupAction.accessory && root.seat == index;
                         focus-gained => { self.request-view(); }
                         viewport: root.viewport;
-                        accessible-description: message.text;
+                        accessible-description: root.port-note;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
                         key: root.setup.key;
                         clicked(token) => { root.action(SetupAction.accessory, index, SetupChoice.auto, token); }
