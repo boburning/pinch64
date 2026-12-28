@@ -6,6 +6,7 @@ use crate::CartridgeImage;
 mod arithmetic;
 mod backedges;
 mod chip_move;
+mod code_patch;
 mod count_refill;
 mod deferral;
 mod generated;
@@ -874,6 +875,19 @@ fn mapped() -> Machine {
         assert!(tlb.execute(TlbOperation::WriteIndexed));
     }
     guest
+}
+
+#[test]
+fn mapped_code_reads_kseg0_data_uncached_after_k0_changes() {
+    let mut guest = mapped();
+    guest.cpu.gpr[8] = 0xffff_ffff_8000_2000;
+    guest.ram[0x2000..0x2004].copy_from_slice(&77u32.to_be_bytes());
+    let cop0 = guest.cop0.as_mut().unwrap();
+    cop0.config = cop0.config & !7 | 2;
+    let mut control = copy(&guest);
+    assert_eq!(guest.run(budget(4)), control.run_integer_ir(budget(4)).run);
+    assert_eq!(guest.cpu.gpr[9], 78);
+    assert_eq!(guest.state_digest(), control.state_digest());
 }
 
 #[test]

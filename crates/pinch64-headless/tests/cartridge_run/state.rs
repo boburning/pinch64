@@ -965,7 +965,7 @@ mod rendered {
     #[test]
     fn rendered_pictures_continue_after_a_state_file() {
         let scratch = Scratch::new("state-rendered");
-        let rom = scratch.file("colours.z64", &input_rectangle_image(false));
+        let rom = scratch.file("colours.z64", &input_rectangle_image());
         let input = scratch.file("colours.script", colour_script(10).as_bytes());
         let common = [
             "--fields",
@@ -1069,7 +1069,7 @@ mod rendered {
     #[test]
     fn shots_are_the_pictures_of_the_selected_requests() {
         let scratch = Scratch::new("shots");
-        let rom = scratch.file("colours.z64", &input_rectangle_image(false));
+        let rom = scratch.file("colours.z64", &input_rectangle_image());
         let input = scratch.file("colours.script", colour_script(10).as_bytes());
         let common = [
             "--fields",
@@ -1403,7 +1403,7 @@ mod rendered {
         );
 
         // This one paints rows in the colour its input chose.
-        let moving = scratch.file("colours.z64", &input_rectangle_image(false));
+        let moving = scratch.file("colours.z64", &input_rectangle_image());
         let input = scratch.file("colours.script", colour_script(10).as_bytes());
         let dir = scratch.0.join("moving");
         std::fs::create_dir(&dir).unwrap();

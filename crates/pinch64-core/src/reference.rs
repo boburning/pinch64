@@ -130,8 +130,7 @@ impl Machine {
         self.reschedule_devices();
         self.idle_hint = false;
         self.rdp_defer_active = self.rdp_deferral;
-        // Integer IR stays a lockstep oracle. Native requests can lead
-        // during reference fallback, with generated entry gated separately.
+        // Integer IR stays a lockstep oracle and never leads.
         self.rsp_lead.open(!INTEGER_IR, request.event_at);
         if !self.rdp_defer_active {
             // A request with deferral disabled publishes prior output first.
@@ -176,9 +175,6 @@ impl Machine {
                 && stall.pending != 0
             {
                 if !INTEGER_IR && stall.pending >= 2 {
-                    // Use the existing debt check to identify a possible
-                    // block entry, even when a request split the wait.
-                    // Dispatch still pays every clock before probing it.
                     match self.skip_stall_ticks(&request, stall.pending) {
                         Ok(false) => {}
                         Ok(true) => continue,

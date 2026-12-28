@@ -1966,6 +1966,12 @@ mod rendered {
         assert!(output.status.success(), "{json}");
         eprintln!("renderer: {}", json["renderer"]);
         assert!(json["renderer"].is_string());
+        let profile = &json["renderer_profile"];
+        assert_eq!(profile["minimum"]["layout_storage_buffers"], 14);
+        assert_eq!(profile["enabled"]["storage_buffer_8bit"], true);
+        assert_eq!(profile["enabled"]["storage_buffer_16bit"], true);
+        assert_eq!(profile["render_scale"], 1);
+        assert_eq!(profile["shader_bank_sha256"].as_str().unwrap().len(), 64);
         assert_eq!(json["halt"], Value::Null);
         assert!(std::fs::read(archived).unwrap() == b"P6\n1 1\n255\nabc");
         assert_eq!(json["scanout_written"], true);

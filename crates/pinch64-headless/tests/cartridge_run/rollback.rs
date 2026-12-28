@@ -273,7 +273,7 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
     // back.
     check_layouts(
         "rollback-rdp-input",
-        &input_rectangle_image(false),
+        &input_rectangle_image(),
         12,
         &["--render"],
         &[LAYOUTS[0], LAYOUTS[2]],
@@ -285,11 +285,9 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
 /// colour, taken from port 1's and port 2's high button bytes. Each row is
 /// filled in the colour the previous list left in the RDP, and the rows
 /// cycle through 64 lines of a framebuffer nobody clears, so a restore that
-/// keeps the predicted renderer state shows in later pictures. With
-/// `hot_loop`, port 2's byte is instead added to the colour 1024 times in
-/// a loop, so batched CPU code computes the RDP's input.
+/// keeps the predicted renderer state shows in later pictures.
 #[cfg(feature = "rdp")]
-pub(super) fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
+pub(super) fn input_rectangle_image() -> Vec<u8> {
     const DRAW: u32 = RDP_LIST + 128;
     const COUNTER: u32 = DRAW + 64;
     let mut code = poll_four_ports();
@@ -301,29 +299,14 @@ pub(super) fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
         0x918e_0000 | (REPLY + 3),  // t6 = port 1's high button byte
         0x918f_0000 | (REPLY + 10), // t7 = port 2's high button byte
         0x000e_7200,                // t6 <<= 8
-    ]);
-    if hot_loop {
-        // Port 2's byte reaches the colour only through the loop.
-        code.extend([
-            0x01c0_5021, // t2 = t6
-            0x2409_0400, // t1 = 1024
-            0x014f_5021, // loop: t2 += t7
-            0x2529_ffff, //       t1 -= 1
-            0x1520_fffd, //       bne t1, zero, loop
-            0,
-            0x314e_ffff, // t6 = t2 & 0xffff
-        ]);
-    } else {
-        code.push(0x01cf_7025); // t6 |= t7
-    }
-    code.extend([
-        0x35ce_0001, // t6 |= 1, alpha
-        0x000e_7c00, // t7 = t6 << 16
-        0x01cf_7025, // t6 |= t7, both pixels
-        0x3c08_a410, // t0 = DPC
-        0x8d09_0008, // wait: t1 = DPC_CURRENT
-        0x8d0a_0004, //       t2 = DPC_END
-        0x152a_fffd, //       bne t1, t2, wait
+        0x01cf_7025,                // t6 |= t7
+        0x35ce_0001,                // t6 |= 1, alpha
+        0x000e_7c00,                // t7 = t6 << 16
+        0x01cf_7025,                // t6 |= t7, both pixels
+        0x3c08_a410,                // t0 = DPC
+        0x8d09_0008,                // wait: t1 = DPC_CURRENT
+        0x8d0a_0004,                //       t2 = DPC_END
+        0x152a_fffd,                //       bne t1, t2, wait
         0,
         0x8d8d_0000 | COUNTER, // t5 = the list count
         0x25ad_0001,           // t5 += 1
@@ -1393,7 +1376,7 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
 #[test]
 fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
     let scratch = Scratch::new("rollback-resume-rendered");
-    let rom = scratch.file("rectangle.z64", &input_rectangle_image(false));
+    let rom = scratch.file("rectangle.z64", &input_rectangle_image());
     let input = scratch.file("history.script", history_script(24).as_bytes());
     let input = input.to_str().unwrap();
     let (output, plain) = run_json(

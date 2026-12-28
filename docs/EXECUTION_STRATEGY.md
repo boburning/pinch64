@@ -370,7 +370,7 @@ machine until December 28, 2026. On December 15 it ran three retail games about
 8 to 11% faster than the interpreter
 ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7731641400)).
 After the interpreter improved it used 1.09 to 1.15 times the interpreter's
-CPU time instead, and it was [removed](#native-cpu-speed-measured-and-removed). Commit `e540f35a` still contains it.
+CPU time instead, and it was [removed](#native-cpu-speed-measured-and-removed). Commit `ad549bd9` still contains it.
 
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing
@@ -730,7 +730,7 @@ not reopen the question.
 The owner decided on December 28, 2026 to remove the compiled CPU path, without
 waiting for the native builds proposal's code generator comparison.
 [D33](DECISIONS.md#d33-delivery-boundaries) gives the reasons. Commit
-[`e540f35a`](https://github.com/boburning/pinch64/tree/e540f35a69df75b1ecae36bbf1844e392710d2e5)
+[`ad549bd9`](https://github.com/boburning/pinch64/tree/ad549bd9847b5cc2c057f33ef945e1f918127d4f)
 contains its last version. This section keeps what it measured.
 
 These historical rules governed the measured block, trace,
@@ -747,9 +747,8 @@ A bounded native execution experiment
 rejected its window and linking design and its prepared-unit design as
 routes to the speed target
 (native at or below 0.85 × reference emulation-thread CPU, about 15% lower),
-and native CPU speed work is parked as the
-[deferral rule above](#decisions-unresolved-questions-and-next-result) describes.
-The reference CPU stays the default.
+and native CPU speed work was parked from then until the removal.
+The reference CPU stayed the default.
 
 - **Baseline.** On frozen `0f6ec6a0`, native ran 1.09 times reference
   emulation-thread CPU cold and 1.10 warm on Ocarina of Time, and 1.09 cold
@@ -830,7 +829,7 @@ was reviewed independently (supported with changes, all applied), then
 [corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604),
 and [re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430).
 A [larger solo sample](https://github.com/boburning/pinch64/issues/3#issuecomment-7887939385) then superseded the
-exact native and R2 ratios. The reference CPU stays the default and native CPU speed stays
+exact native and R2 ratios. The reference CPU stayed the default and native CPU speed stayed
 parked.
 
 - **Experiment.** A research-only runtime ("contract R") runs relaxed

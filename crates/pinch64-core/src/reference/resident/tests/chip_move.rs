@@ -88,3 +88,61 @@ fn a_loop_keeps_its_resident_load_and_stores_to_the_moved_chip() {
     assert_eq!(machine.observe_cpu(), stepped.observe_cpu());
     assert_eq!(machine.state_digest(), stepped.state_digest());
 }
+
+/// Seven passes of the batched `sh` loop, against stepping.
+fn store_loop(prepare: impl Fn(&mut Machine)) -> Machine {
+    let mut machine = boot_payload_at(
+        &[
+            0x3c08_8000, // lui t0, $8000
+            0x3508_2000, // ori t0, t0, $2000
+            0x3c0b_1234, // lui t3, $1234
+            0xad0b_0000, // sw t3, 0(t0)
+            0x2409_0008, // addiu t1, zero, 8
+            0,
+            0,
+            0,
+            0x8d0b_0000, // loop: lw t3, 0(t0)
+            0x256c_4567, // addiu t4, t3, $4567
+            0x2529_ffff, // addiu t1, t1, -1
+            0x254a_0002, // addiu t2, t2, 2
+            0x1520_fffb, // bne t1, zero, loop
+            0xa54c_fffe, // sh t4, -2(t2)
+            0,
+        ],
+        LOOP_PC,
+    );
+    machine.cpu.gpr[10] = STREAM_BASE;
+    assert_eq!(machine.run(budget(6)).retired, 6);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    machine.cpu.gpr[10] = STREAM_BASE + 0x100;
+    prepare(&mut machine);
+    let mut stepped = copy(&machine);
+    let passes = budget(6 * 7);
+    let report = machine.run(passes);
+    assert_eq!(stepped.run_integer_ir(passes).run, report);
+    assert_eq!(machine.observe_cpu(), stepped.observe_cpu());
+    assert_eq!(machine.state_digest(), stepped.state_digest());
+    machine
+}
+
+#[test]
+fn batched_stores_update_the_hidden_bits_and_the_open_row() {
+    let machine = store_loop(|_| {});
+    assert_eq!(machine.ram[0x30f0..0x30fe], [0x45, 0x67].repeat(7)[..]);
+}
+
+#[test]
+fn batched_stores_follow_a_moved_chip() {
+    let machine = store_loop(|machine| {
+        relocate_first_chip(machine);
+        machine.cpu.gpr[10] += 0x40_0000;
+    });
+    assert_eq!(machine.ram[0x30f0..0x30fe], [0x45, 0x67].repeat(7)[..]);
+}
+
+#[test]
+fn batched_stores_stop_at_a_watched_address() {
+    let machine = store_loop(|machine| machine.cop0.as_mut().unwrap().watch_lo = 0x30f8 | 1);
+    assert_eq!(machine.ram[0x30f0..0x30f8], [0x45, 0x67].repeat(4)[..]);
+    assert_eq!(machine.ram[0x30f8..0x3100], [0; 8]);
+}

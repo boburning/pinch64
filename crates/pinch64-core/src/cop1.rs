@@ -150,7 +150,6 @@ impl Cop1Unary {
         self.compute::<false>(cop1, full)
     }
 
-    // Let the native callback keep the common register move inline.
     #[inline]
     fn compute<const FAST: bool>(&self, cop1: &mut Cop1, full: bool) -> Computation {
         let destination = self.destination;
