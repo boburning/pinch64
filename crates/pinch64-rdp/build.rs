@@ -59,6 +59,7 @@ fn main() {
         "native/queued-render-pass.patch",
         "native/frontend-workers.patch",
         "native/command-ring-wait.patch",
+        "native/command-batch.patch",
         "native/cycle1-texel1.patch",
         "native/mirror-read-pages.patch",
         "native/cold-rasterizer.patch",

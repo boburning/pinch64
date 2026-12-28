@@ -133,7 +133,7 @@ impl FakeRenderer {
         let capture = machine.take_rdp_commands().unwrap();
         assert!(!capture.incomplete);
         let mut words = Vec::new();
-        for command in &capture.commands {
+        for command in capture.commands.iter() {
             if command[0] >> 24 & 0x3f == 0x36 {
                 self.fills += 1;
                 words.push((COLOR_IMAGE + 4 * (self.fills % 4), self.fills.to_be_bytes()));
@@ -590,5 +590,5 @@ fn successive_draws_retain_their_submission_boundary_in_one_capture() {
     assert!(!capture.incomplete);
     let next_draw = first.len() + state.len();
     assert_eq!(capture.submission_boundaries, [next_draw]);
-    assert_eq!(*capture.commands[next_draw], FILL_RECTANGLE);
+    assert_eq!(capture.commands[next_draw], FILL_RECTANGLE);
 }

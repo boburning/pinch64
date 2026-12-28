@@ -2,8 +2,8 @@
 
 use pinch64_core::{
     BootTelevision, CartridgeImage, EepromMode, ExecutionExit, FlashModel, GuestTime,
-    Ipl3BootError, Machine, PhysicalAddress, RdpOutput, RunReport, RunRequest, SaveDevice,
-    SaveSource, Snapshot, SnapshotError, VirtualAddress,
+    Ipl3BootError, Machine, PhysicalAddress, RdpCommands, RdpOutput, RunReport, RunRequest,
+    SaveDevice, SaveSource, Snapshot, SnapshotError, VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
@@ -1822,10 +1822,11 @@ fn rsp_command_fetch_waits_at_the_last_drawn_doubleword() {
         );
     }
     let cut = deferred.observe_cpu().time;
-    let mut draw = deferred.take_rdp_commands().unwrap();
-    assert_eq!(draw.commands.pop().unwrap().as_ref(), [0, 0]);
+    let draw = deferred.take_rdp_commands().unwrap().commands;
+    let (last, drawn) = (draw.len() - 1, draw.iter().take(draw.len() - 1));
+    assert_eq!(draw[last], [0, 0]);
     assert_eq!(
-        draw.commands,
+        drawn.collect::<RdpCommands>(),
         immediate.take_rdp_commands().unwrap().commands
     );
     for machine in [&mut deferred, &mut immediate] {
@@ -1841,7 +1842,7 @@ fn rsp_command_fetch_waits_at_the_last_drawn_doubleword() {
             ExecutionExit::EventDue { at: cut }
         );
         let capture = machine.take_rdp_commands().unwrap();
-        assert_eq!(capture.commands.last().unwrap().as_ref(), [0xf801_f801; 2]);
+        assert_eq!(capture.commands.iter().last().unwrap(), [0xf801_f801; 2]);
     }
     assert_eq!(deferred.state_digest(), immediate.state_digest());
 }

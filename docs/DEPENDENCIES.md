@@ -798,6 +798,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [delayed alias test](../crates/pinch64-rdp/tests/pass_budget.rs)
   distinguishes waiting from an intentional pass boundary. Recheck on
   each pin update and remove when host idle time cannot end a pass.
+- **Command batches.** The staged
+  [command batch patch](../crates/pinch64-rdp/native/command-batch.patch)
+  queues many commands under one lock and wakes the worker once. Upstream
+  wakes it for every command. The worker still takes the commands one at a
+  time and in order, so the result is the same. The
+  [batch test](../crates/pinch64-rdp/tests/command_boundary.rs) compares
+  both ways. Remove it when upstream accepts several commands at once.
 - **Render-pass budget.** The build applies
   [`render-pass-count.patch`](../crates/pinch64-rdp/native/render-pass-count.patch)
   to the staged export after the readback patches. Each render pass
