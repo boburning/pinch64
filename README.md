@@ -1,104 +1,100 @@
 # Pinch64
 
-A Nintendo 64 emulator built in Rust, working toward dependable play and a
-shared foundation for emulation, recompilation and native execution.
+Pinch64 is an open-source **Nintendo 64 emulator** written in Rust. It runs your
+own games offline without an account or a BIOS. Our long-term goal is to
+turn the same cartridge image into a native build that runs game code
+directly on your computer.
 
-**Early development.** Windows and Linux are the first complete desktop
-targets. Follow the current build instructions and recorded evidence when
-trying a development build; broader compatibility and release qualification
-remain active work.
+**Early preview.** The standalone player and RetroArch core are available
+for Windows and Linux (x64). Expect bugs, slowdowns and audio gaps.
 
-[Project website](https://boburning.github.io/pinch64/) ·
-[Downloads](https://boburning.github.io/pinch64/#downloads) ·
-[Tested compatibility](https://boburning.github.io/pinch64/#compatibility) ·
-[Current work](https://github.com/users/boburning/projects/3) ·
-[Contributing](CONTRIBUTING.md)
+[Download previews on GitHub](https://github.com/boburning/pinch64/releases) ·
+[Check game compatibility](https://boburning.github.io/pinch64/#compatibility) ·
+[Follow development](https://github.com/users/boburning/projects/3)
 
-## Try or develop Pinch64
+## Try the standalone player
 
-| What you want to do | Start here |
-| --- | --- |
-| Run a downloaded standalone player | Follow `PLAYER.md` in the extracted archive. The [player guide](tools/package/PLAYER.md) has a quick start and covers save backups and startup problems. |
-| Build and use the standalone player | [Desktop setup, controls and progress](crates/pinch64-slint/README.md) |
-| Work on the Slint frontend | [Player integration and acceptance](docs/SLINT_MIGRATION.md), tracked in [#370](https://github.com/boburning/pinch64/issues/370) |
-| Install or build the RetroArch core | [Libretro guide](crates/pinch64-libretro/README.md) |
-| Run a small public diagnostic | [Headless setup](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) |
-| Use desktop diagnostic tools | [SDL desktop guide](crates/pinch64-desktop/README.md) |
-| Work on the Android diagnostic | [Android guide](android/README.md) |
-| Understand what has been tested | [Compatibility evidence](https://boburning.github.io/pinch64/#compatibility) and [host verification scope](docs/TESTING.md#current-host-verification-scope) |
+You need a Vulkan 1.1 graphics driver and a legally obtained game image.
+**Updating?** Save in the game, close Pinch64 and back up your profile first.
+Save states can stop working between versions.
 
-The [release list](https://github.com/boburning/pinch64/releases) owns published
-versions and packages. Follow the instructions bundled with your package or the
-guide linked from its release. Guides on `main` track development and can differ
-from your downloaded version. The website derives download availability from those
-releases and compatibility observations from the
-[repository inventory](docs/compatibility.json). Each observation belongs to its
-recorded build, host and scenario; a refreshed page does not retest a game.
+1. In the release notes, choose the **player** for your system. Check the
+   guide linked there for your version's requirements and known issues.
+2. On **Windows**, extract the whole ZIP and run `pinch64.exe`.
+   On **Linux**, make the AppImage executable and open it. Without FUSE,
+   extract the tar archive and run `./bin/pinch64` instead.
+3. Select **Open game** and choose a `.z64`, `.n64` or `.v64` file.
+   Press **Enter** for Start or **Esc** to pause. See **Controls…** for
+   keyboard and gamepad mappings.
 
-## What we are building toward
+Using RetroArch? Choose the separate core ZIP and follow the release's
+libretro guide. The [player guide](tools/package/PLAYER.md) and
+[RetroArch setup](crates/pinch64-libretro/README.md#install-the-cartridge-core-in-retroarch)
+track development and can differ from your download.
 
-**Dependable defaults.** Open a supported image and play with coherent graphics,
-audio, controls and saves. Qualified automatic choices should make routine play
-straightforward while keeping useful options inspectable and reversible.
+## What has been tested?
 
-**Progress worth protecting.** Saves, restoration and recovery should preserve
-player progress and make failures understandable. Offline operation, no account
-requirement, no automatic telemetry and deliberate diagnostic export are part
-of the approved product scope.
+Check the results for your edition and platform. **Early test only** can
+mean a game booted or a tester played one section. For example, in a
+[Windows test of Super Mario 64](https://boburning.github.io/pinch64/#observation-sm64-us-first-star-windows-preview14),
+the first star survived a restart, but the player ran short of audio samples.
+The test stopped in the first course.
 
-**Shared execution technology.** One instance-owned machine underpins the
-reference CPU/RSP, executable semantic IR and accelerated execution. Program
-analysis, recompilation and native experiments should improve reusable
-technology across games. Running a cartridge will not require a decompilation
-or a separately compiled port. Generalized whole-game execution is a long-term
-research objective; see the [execution strategy](docs/EXECUTION_STRATEGY.md)
-for its capability levels and open questions.
+Each [test record](docs/compatibility.json) identifies its build and scenario.
+[Playable](docs/TESTING.md#compatibility-evidence-levels) requires a representative
+session at full speed with working video, sound and controls. If the game
+saves progress, it must survive a restart.
 
-The [product roadmap](docs/PRODUCT_ROADMAP.md) explains the intended experience
-and expansion. The [implementation plan](docs/IMPLEMENTATION_PLAN.md) owns
-milestone scope, and [Project #3](https://github.com/users/boburning/projects/3)
-owns live priorities, dependencies and acceptance.
+## From emulation to native builds
+
+The emulator runs your game without a separate port or decompilation.
+Pinch64 has committed to [per-game native builds (D33)](docs/DECISIONS.md#december-26-committed-direction).
+This work is experimental and starts with a small selection of games.
+Outside the player, research tools analyze recorded runs, map game functions and
+[compile them ahead of time](tools/bench/README.md#compile-a-native-function-plan).
+An interpreter handles the remaining code. To check the result, researchers
+replay the same inputs and compare memory and registers with the interpreter
+at each checkpoint.
+
+[Early trials](docs/DECISIONS.md#december-27-catalogue-scope) matched the
+interpreter on specific routes but showed no reliable speedup.
+[Automated recompilation](docs/EXECUTION_STRATEGY.md) across the
+catalog and game-specific enhancements for native builds remain research
+goals. The [planned runtime for the first PC beta (D34)](docs/DECISIONS.md#d34-delivery-boundaries)
+works without per-game builds.
 
 ## Questions and help
 
-[Ask a question](https://github.com/boburning/pinch64/issues/new) about setup,
-configuration or unexpected behavior. Include your Pinch64 version, operating
-system, whether you use the standalone player or RetroArch, and what you tried
-when relevant. A plain question is enough; you do not need a work-package form.
-Support is best effort, and questions or suggestions do not promise a change.
+[Ask a setup question](https://github.com/boburning/pinch64/issues/new) in plain
+language or [report a bug](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml).
+Include the build, operating system, player or core, and what you tried.
+For bugs, give steps, relevant settings and hardware, and expected and actual
+results. Support is best effort.
 
-[Report a reproducible bug](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml)
-with the exact build, operating system, relevant hardware and settings, expected
-behavior and steps to reproduce. Identify game content by revision or hash.
-Keep game images, BIOS files, personal saves, credentials and private diagnostics
-out of public reports. Use [private security reporting](SECURITY.md) for suspected
-vulnerabilities.
+Identify games by revision or hash. Keep game images, BIOS files, personal
+saves, credentials and private diagnostics out of public reports.
+[Report security concerns privately](SECURITY.md).
 
-## Help improve it
+## Contribute
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md). Check current claims before taking
-work from the Project. Useful contributions include focused implementation,
-reproducible bug reports, testing a documented workflow on a specified host,
-and improvements to setup instructions.
-Small, straightforward fixes can start with a pull request.
+[Build the desktop player](crates/pinch64-slint/README.md#build-from-source)
+or [run a small diagnostic without a game](docs/DEVELOPMENT.md#bootstrap-and-build-inputs).
+The [engineering guides](docs/README.md) cover architecture, verification,
+Android diagnostics and other tools. See the [product roadmap](docs/PRODUCT_ROADMAP.md)
+for the intended experience.
 
-## Support Pinch64
+Testing a guide on your system or sharing a reproducible problem helps.
+[Learn how to claim work and submit changes](CONTRIBUTING.md).
+AI agents do most of the development. Substantive changes require
+[independent review](docs/DEVELOPMENT.md#independent-review).
+[AGENTS.md](AGENTS.md) is the shared starting point for agents.
 
-If you enjoy Pinch64 and want to support its continued development, you can
-[support Pinch64 on Ko-fi](https://ko-fi.com/boburning). Donations are
-entirely optional. Pinch64 is and will remain free and open source.
+You can also [support Pinch64 on Ko-fi](https://ko-fi.com/boburning).
+Donations are optional. Pinch64 will remain free and open source.
 
-## Engineering and credits
+## License and credits
 
-The [documentation index](docs/README.md) routes developers to the architecture,
-accepted decisions, testing contracts and specialist tools.
-[AGENTS.md](AGENTS.md) is the shared entry point for development agents.
-
-Pinch64 uses paraLLEl-RDP as its initial renderer, Cranelift as its first CPU
-native backend and SDL services where appropriate. The desktop player uses Slint
-and the shared Rust player service. The
-[dependency guide](docs/DEPENDENCIES.md) records the selected
-versions, upstream work, provenance and distribution requirements.
-
-Original Pinch64 code is **GPL-3.0-or-later**; third-party material keeps its own
-notices and terms. See [COPYING.md](COPYING.md) and [LICENSE](LICENSE).
+Original Pinch64 code is [GPL-3.0-or-later](LICENSE). The combined Slint
+player is GPL-3.0-only. [Artwork and third-party terms](COPYING.md) apply
+separately. See the [dependency credits](docs/DEPENDENCIES.md) for
+paraLLEl-RDP, Cranelift, SDL, Slint and other upstream work.
