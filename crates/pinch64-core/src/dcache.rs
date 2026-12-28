@@ -58,12 +58,6 @@ impl DataLine {
         layout.unanswered(backing, LINE_BYTES).then_some(true)
     }
 
-    #[cfg(feature = "native-cpu")]
-    pub(crate) fn native_bytes(&mut self, written: bool) -> &mut [u8; LINE_BYTES] {
-        self.dirty |= written;
-        &mut self.data
-    }
-
     pub(crate) fn read<const WIDTH: usize>(&self, physical: PhysicalAddress) -> [u8; WIDTH] {
         self.read_bytes(physical, WIDTH)
             .try_into()

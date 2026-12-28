@@ -220,15 +220,6 @@ fn a_page_change_survives_an_event_and_restore_without_rereading_the_word() {
     m.restore(&saved);
     assert_eq!(m.run_integer_ir(request).run, report);
     assert_eq!(m.state_digest(), expected);
-    #[cfg(feature = "native-cpu")]
-    {
-        m.restore_owned(saved);
-        assert_eq!(
-            m.run_native(request, &mut crate::NativeCpu::default()),
-            report
-        );
-        assert_eq!(m.state_digest(), expected);
-    }
 }
 
 #[test]

@@ -230,13 +230,6 @@ fn read_the_last_word_when_the_first_owner_finishes() {
         let ir = m.run_integer_ir(request);
         assert_eq!(ir.ir_retired, 2 - retired);
         assert_eq!(m.state_digest(), end, "IR cut {cut}");
-        #[cfg(feature = "native-cpu")]
-        {
-            m.restore(&saved);
-            let native = m.run_native(request, &mut crate::NativeCpu::default());
-            assert_eq!(native.retired, 2 - retired);
-            assert_eq!(m.state_digest(), end, "native request at {cut}");
-        }
     }
 }
 
@@ -452,8 +445,7 @@ fn the_successor_of_a_cause_write_waits_for_its_dmem_grant() {
 
 #[test]
 fn a_held_load_at_a_backedge_target_is_not_reissued_when_sp_withdraws_the_interrupt() {
-    // A wide native loop can start at a resident LW followed by seven
-    // register writes. Here the first load *makes* t0 a cached address.
+    // The first load *makes* t0 a cached address.
     // Replaying it after the grant would follow the pointer twice.
     let mut words = [0; 40];
     words[0] = 0x8d08_0000; // lw t0,0(t0)
@@ -524,15 +516,6 @@ fn a_held_load_at_a_backedge_target_is_not_reissued_when_sp_withdraws_the_interr
     m.restore(&initial);
     assert_eq!(m.run(request), expected);
     assert_eq!(m.state_digest(), end);
-    #[cfg(feature = "native-cpu")]
-    {
-        m.restore(&initial);
-        assert_eq!(
-            m.run_native(request, &mut crate::NativeCpu::default()),
-            expected
-        );
-        assert_eq!(m.state_digest(), end);
-    }
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //!
 //! When the RSP's due tick is local (no SP DMA, not halted or stepped, and
 //! its next issue local to SP),
-//! reference execution (including native fallback) clocks local ticks with
+//! reference execution clocks local ticks with
 //! [`Rsp::run_local_clocks_with_current`], then lets the CPU catch up. Until
 //! the first external RSP operation, those ticks change only SP local memory
 //! and RSP state, so nothing else in the machine depends on them.

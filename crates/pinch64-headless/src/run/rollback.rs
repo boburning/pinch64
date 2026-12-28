@@ -75,8 +75,6 @@ pub struct RollbackOptions<'a> {
     /// Delay every port by the greatest lateness instead of predicting.
     pub delay: bool,
     pub expansion_pak: bool,
-    /// Run the native CPU engine, restarted after every restore.
-    pub native_cpu: bool,
     /// BPS patches applied in order to the image before boot.
     pub patches: &'a [std::path::PathBuf],
     /// Write this peer's session contract here before the session.
@@ -266,42 +264,6 @@ struct Rollback<'a> {
     delay: u32,
     /// Whether replayed fields are scanned out as shown ones.
     replay_pictures: bool,
-    #[cfg(feature = "native-cpu")]
-    native: Option<Native>,
-}
-
-/// The native CPU engine and its work over every timeline.
-#[cfg(feature = "native-cpu")]
-#[derive(Default)]
-struct Native {
-    cpu: pinch64_core::NativeCpu,
-    /// Restarts after restores.
-    restarts: u32,
-    /// Generated-code retirements on earlier timelines, and those by blocks
-    /// kept from before a restart.
-    retired: u64,
-    reused_retired: u64,
-}
-
-#[cfg(feature = "native-cpu")]
-impl Native {
-    /// A restored state starts a new timeline for the engine.
-    fn restart(&mut self) {
-        let stats = self.cpu.stats();
-        self.retired += stats.retired;
-        self.reused_retired += stats.reused_retired;
-        self.restarts += 1;
-        self.cpu.restart();
-    }
-
-    fn json(&self) -> serde_json::Value {
-        let stats = self.cpu.stats();
-        serde_json::json!({
-            "retired": self.retired + stats.retired,
-            "reused_retired": self.reused_retired + stats.reused_retired,
-            "restarts": self.restarts,
-        })
-    }
 }
 
 impl Rollback<'_> {
@@ -341,10 +303,6 @@ impl Rollback<'_> {
         };
         let session = &mut self.session;
         session.set_pictures(!replay || self.replay_pictures);
-        #[cfg(feature = "native-cpu")]
-        if let Some(native) = &mut self.native {
-            return times.time(|| session.run_native_field_with_ports(ports, &mut native.cpu));
-        }
         times.time(|| session.run_field_with_ports(ports))
     }
 
@@ -487,10 +445,6 @@ impl Rollback<'_> {
         self.restore
             .time(|| self.session.restore(snapshot))
             .map_err(|error| format!("restoring before request {from}: {error}"))?;
-        #[cfg(feature = "native-cpu")]
-        if let Some(native) = &mut self.native {
-            native.restart();
-        }
         self.rollbacks += 1;
         self.replayed += end - from;
         self.longest = self.longest.max(end - from);
@@ -575,10 +529,6 @@ impl Rollback<'_> {
             self.restore
                 .time(|| self.session.restore(snapshot))
                 .map_err(|error| format!("restoring before request {from}: {error}"))?;
-            #[cfg(feature = "native-cpu")]
-            if let Some(native) = &mut self.native {
-                native.restart();
-            }
             for request in from..target {
                 let outcome = match self.field(self.agreed(request), true) {
                     CartridgeField::Field => "field",
@@ -600,15 +550,6 @@ impl Rollback<'_> {
             .snapshot()
             .ok_or_else(|| String::from("the machine stopped between requests"))
     }
-}
-
-fn native_json(rollback: &Rollback) -> serde_json::Value {
-    #[cfg(feature = "native-cpu")]
-    if let Some(native) = &rollback.native {
-        return native.json();
-    }
-    let _ = rollback;
-    serde_json::Value::Null
 }
 
 /// The first line of a --recovery-out file. Change it with the layout.
@@ -888,7 +829,6 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             Render::Off
         },
         renderer: renderer.as_ref(),
-        native_cpu: options.native_cpu,
         native_rsp: session.native_rsp(),
         cartridge: cartridge.expect("the image booted"),
         program: &lower_hex(&session.cartridge_sha256()),
@@ -977,8 +917,6 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         checkpoint_every: options.checkpoint_every,
         // `--late` is required, so a delay-based session has a delay.
         delay: if options.delay { window } else { 0 },
-        #[cfg(feature = "native-cpu")]
-        native: options.native_cpu.then(Native::default),
     };
     let mut problem = None;
     let mut ran = true;
@@ -1086,8 +1024,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         "version": 1,
         "cartridge_sha256": lower_hex(&rollback.session.cartridge_sha256()),
         "renderer": renderer,
-        "engine": if options.native_cpu { "native" } else { "reference" },
-        "native_cpu": native_json(&rollback),
+        "engine": "reference",
         "requested_fields": options.fields,
         "mode": if options.delay { "delay" } else { "rollback" },
         "input_delay": rollback.delay,

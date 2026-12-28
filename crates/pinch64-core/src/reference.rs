@@ -45,13 +45,10 @@ mod integer_fault_tests;
 mod interrupt_cache_tests;
 #[cfg(test)]
 mod likely_tests;
-#[cfg(feature = "native-cpu")]
-pub(crate) mod native;
 #[cfg(test)]
 mod nop_prefix_tests;
 mod poll;
-// With the mixed engine, also run these under the native CI filter.
-#[cfg(all(test, not(feature = "native-cpu")))]
+#[cfg(test)]
 mod poll_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
@@ -101,43 +98,16 @@ const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
-        self.run_engine::<false, false>(
-            request,
-            #[cfg(feature = "native-cpu")]
-            None,
-        )
-        .run
+        self.run_engine::<false>(request).run
     }
 
     /// Run a request using integer IR where covered and reference execution otherwise.
     pub fn run_integer_ir(&mut self, request: RunRequest) -> IntegerIrReport {
-        self.run_engine::<true, false>(
-            request,
-            #[cfg(feature = "native-cpu")]
-            None,
-        )
+        self.run_engine::<true>(request)
     }
 
-    #[cfg(feature = "native-cpu")]
-    pub fn run_native(&mut self, request: RunRequest, engine: &mut native::NativeCpu) -> RunReport {
-        let before = engine.stats().retired;
-        let report = if engine.fallback_only() {
-            self.run(request)
-        } else {
-            self.run_engine::<false, true>(request, Some(engine)).run
-        };
-        engine.record_reference(report.retired - (engine.stats().retired - before));
-        report
-    }
-
-    fn run_engine<const INTEGER_IR: bool, const NATIVE: bool>(
-        &mut self,
-        request: RunRequest,
-        #[cfg(feature = "native-cpu")] mut native: Option<&mut native::NativeCpu>,
-    ) -> IntegerIrReport {
+    fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
         let mut observed_edge = None;
-        #[cfg(feature = "native-cpu")]
-        let mut block_start = false;
         let mut store_loop_cache = store_loop::Cache::default();
         // Store tracking sees only stepped stores (see `code_record`).
         let tracking_stores = self
@@ -209,10 +179,6 @@ impl Machine {
                     // Use the existing debt check to identify a possible
                     // block entry, even when a request split the wait.
                     // Dispatch still pays every clock before probing it.
-                    #[cfg(feature = "native-cpu")]
-                    if NATIVE {
-                        block_start = true;
-                    }
                     match self.skip_stall_ticks(&request, stall.pending) {
                         Ok(false) => {}
                         Ok(true) => continue,
@@ -226,7 +192,7 @@ impl Machine {
                 continue;
             }
             // A DMEM transaction in progress precedes interrupt delivery
-            // and every new instruction, including native and idle entry.
+            // and every new instruction, including idle entry.
             if let Some(read) = self.cpu_stall.and_then(|stall| stall.dmem_read) {
                 match self.service_dmem_read::<INTEGER_IR>(read) {
                     Ok(Step::Waiting) => {}
@@ -318,8 +284,6 @@ impl Machine {
                     continue;
                 }
             }
-            #[cfg(feature = "native-cpu")]
-            let try_block = NATIVE && std::mem::take(&mut block_start) && may_run;
             if may_batch && idle_probes.take_hint(self) {
                 // Where the idle code stands as a window opens.
                 let idle_pc = self.cpu.pc.0;
@@ -355,66 +319,20 @@ impl Machine {
             // Consume the edge even when its target must step. A DMEM
             // wait can retire that target later, outside the step below.
             let batch_edge = observed_edge.take().filter(|_| may_run);
-            #[cfg(feature = "native-cpu")]
-            if NATIVE
-                && let Some(edge) = batch_edge
-                && let Some((count, next_edge)) = self.run_native_region(
-                    &request,
-                    retired,
-                    edge,
-                    native.as_deref_mut().expect("native engine"),
-                )
-            {
-                retired += count;
-                observed_edge = next_edge;
-                continue;
-            }
-            #[cfg(feature = "native-cpu")]
-            if try_block
-                && self.cpu.delay_slot.is_none()
-                && let Some((count, completed_slot)) = self.run_native_block(
-                    &request,
-                    retired,
-                    native.as_deref_mut().expect("native engine"),
-                )
-            {
-                // A completed slot makes its successor an ordinary
-                // entry candidate. Backedges still go to loops first.
-                block_start = completed_slot.is_some();
-                observed_edge = completed_slot.filter(|s| s.resume_pc.0 < s.branch_pc.0);
-                retired += count;
-                continue;
-            }
-            if !NATIVE
-                && let Some(edge) = batch_edge
+            if let Some(edge) = batch_edge
                 && let Some(count) =
                     self.run_store_loop(&request, retired, edge, &mut store_loop_cache)
             {
                 retired += count;
                 continue;
             }
-            // Integer IR keeps the single-step path. Give an observed
-            // backedge and the native engine first choice of the work.
-            #[cfg(feature = "native-cpu")]
-            let miss = |pc| {
-                native
-                    .as_deref_mut()
-                    .expect("native engine")
-                    .record_block_miss(pc)
-            };
-            #[cfg(not(feature = "native-cpu"))]
-            let miss = |_| false;
-            if may_run && let Some(run) = self.run_resident_until::<NATIVE>(&request, retired, miss)
-            {
+            // Integer IR keeps the single-step path.
+            if may_run && let Some(run) = self.run_resident(&request, retired) {
                 retired += run.retired;
                 let completed = match run.completed_slot {
                     Ok(slot) => slot,
                     Err(exit) => break exit,
                 };
-                #[cfg(feature = "native-cpu")]
-                if NATIVE {
-                    block_start = completed.is_some();
-                }
                 observed_edge = completed.filter(|slot| slot.resume_pc.0 < slot.branch_pc.0);
                 continue;
             }
@@ -424,10 +342,6 @@ impl Machine {
                 Ok(Step::Retired { used_ir }) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
-                    #[cfg(feature = "native-cpu")]
-                    if NATIVE {
-                        block_start = prior_slot.is_some();
-                    }
                     if !INTEGER_IR {
                         observed_edge = prior_slot.filter(|slot| {
                             self.cpu.delay_slot.is_none()

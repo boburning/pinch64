@@ -37,7 +37,6 @@ crc32fast.workspace = true
 [features]
 # Separate headless research command. The ordinary CLI stays unchanged.
 hybrid = ["dep:pinch64-hybrid", "dep:pinch64-hybrid-machine"]
-native-cpu = ["pinch64-host/native-cpu"]
 # Compiled RSP blocks, as in the player frontends. Opt-in here so reference
 # builds need no Cranelift. With it, blocks run by default on x86-64;
 # PINCH64_NATIVE_RSP=0 or =1 overrides that at run time.

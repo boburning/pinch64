@@ -207,8 +207,6 @@ jobs:
       - name: Lint headless with only the host renderer feature
         # Cargo unifies features: another crate can enable pinch64-host/rdp alone.
         run: cargo clippy --locked -p pinch64-headless --features pinch64-host/rdp --all-targets -- -D warnings
-      - name: Lint the opt-in native CPU path
-        run: cargo clippy --locked -p pinch64-headless -p pinch64-core -p pinch64-desktop --features pinch64-headless/native-cpu,pinch64-desktop/native-cpu,pinch64-desktop/rdp --all-targets -- -D warnings
       - name: Lint the core without native RSP blocks and headless with them
         # The player frontends enable native-rsp by default, so the workspace
         # lint unifies it into the core. Keep the interpreter-only core, and
@@ -223,13 +221,6 @@ jobs:
           cargo clippy --locked -p pinch64-headless --features hybrid --all-targets -- -D warnings
           cargo clippy --locked --manifest-path research/pinch64-hybrid/Cargo.toml --workspace --all-targets -- -D warnings
 
-      - name: Execute the opt-in native CPU path
-        # The library and IPL3 integration target must each run tests.
-        shell: bash
-        run: |
-          cargo test --locked -p pinch64-core --features native-cpu --lib --test cartridge_ipl3 | tee "$RUNNER_TEMP/native-cpu.log"
-          test "$(grep -Ec '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/native-cpu.log")" -eq 2
-          grep -Fxq 'test reference::native::tests::a_declined_loop_rechecks_the_mapping_and_changed_words ... ok' "$RUNNER_TEMP/native-cpu.log"
       - name: Execute the core without native RSP blocks and headless with them
         # The workspace otherwise unifies native-rsp into the core.
         # A filter matching zero cases also exits successfully.
@@ -242,10 +233,10 @@ jobs:
           # A rollback::rsp_ test without native RSP also matches the Cargo filter.
           grep -Fxq 'test rsp_block_stats_are_opt_in_and_report_generated_execution ... ok' "$RUNNER_TEMP/native-rsp.log"
 
-      - name: Run the libretro native CPU and renderer checks
+      - name: Run the libretro core and renderer checks
         # Here, not with the other rendered checks, to balance the jobs.
         run: |
-          cargo test --locked -p pinch64-libretro --features native-cpu --lib
+          cargo test --locked -p pinch64-libretro --lib
           cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
 
   tests:
@@ -410,7 +401,7 @@ jobs:
         run: |
           cargo test --locked -p pinch64-core --features rdp-output-window --lib
           log="$RUNNER_TEMP/host-imported.log"
-          cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture 2>&1 | tee "$log"
+          cargo test --locked -p pinch64-host --features rdp -- --nocapture 2>&1 | tee "$log"
           # The mirrored step below covers the fallback; this one imports.
           grep -q "RDRAM imported" "$log"
           if grep -q "RDRAM mirrored" "$log"; then exit 1; fi
@@ -423,7 +414,7 @@ jobs:
           mkdir "$small"
           sudo mount -t tmpfs -o "size=256k,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$small"
           trap 'sudo umount "$small"' EXIT
-          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-host --features rdp,native-cpu --test full_disk -- --ignored
+          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-host --features rdp --test full_disk -- --ignored
       - name: Run the rendered host sessions with mirrored RDRAM
         # CPU and DMA writes reaching texture loads, hidden RDRAM, publication,
         # scanout, restore and frontend devices, through upstream's fallback
@@ -431,7 +422,7 @@ jobs:
         shell: bash
         run: |
           log="$RUNNER_TEMP/host-mirrored.log"
-          host=(cargo test --locked -p pinch64-host --features "rdp,native-cpu")
+          host=(cargo test --locked -p pinch64-host --features rdp)
           {
             PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --lib -- render:: cartridge::restore_tests cartridge::frontend_tests --nocapture
             PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --test cartridge -- rendered:: --nocapture
@@ -444,15 +435,15 @@ jobs:
           grep -q "RDRAM mirrored" "$log"
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
       - name: Run desktop cartridges with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture
+        run: cargo test --locked -p pinch64-desktop --features rdp --test cartridge --test control -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
+        run: cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
       - name: Run the rendered cartridge scenes with mirrored RDRAM and immediate publication
         # The scenes read back pixels, Z and hidden coverage after CPU and DMA writes.
         shell: bash
         run: |
           # The filter selects the authored scene, the libdragon scene and CVR1.
-          scenes=(cargo test --locked -p pinch64-headless --features "rdp,native-cpu" --test cartridge_run -- scene coverage_restore --nocapture)
+          scenes=(cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- scene coverage_restore --nocapture)
           log="$RUNNER_TEMP/mirrored.log"
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${scenes[@]}" 2>&1 | tee "$log"
           test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
@@ -465,8 +456,8 @@ jobs:
   arm64:
     name: Arm64 native checks
     # GitHub's standard Arm64 runner, free for public repositories. The
-    # generated CPU and RSP code runs on a physical Arm64 CPU here; the
-    # other jobs only run x86-64 code.
+    # generated RSP code runs on a physical Arm64 CPU here; the other jobs
+    # only run x86-64 code.
     runs-on: ubuntu-24.04-arm
     needs: scope
     if: needs.scope.outputs.native != 'false'
@@ -483,26 +474,25 @@ jobs:
         with:
           key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Execute generated CPU and RSP code on Arm64
-        # The core's native comparisons, with both runtime switches on in
-        # the tests that use them, and the backend's own tests.
+      - name: Execute generated RSP code on Arm64
+        # The core's comparisons with the interpreter and the backend's own
+        # tests.
         run: |
-          cargo test --locked -p pinch64-core --features native-cpu,native-rsp --lib
+          cargo test --locked -p pinch64-core --features native-rsp --lib
           cargo test --locked -p pinch64-native
-      - name: Run the long generated-code comparisons on Arm64
-        # Ignored elsewhere for time. Here they use the job's spare minutes.
-        # Fail if a rename leaves either name matching nothing, and keep
-        # their reach counts in the log.
+      - name: Run the long generated-code comparison on Arm64
+        # Ignored elsewhere for time. Here it uses the job's spare minutes.
+        # Fail if a rename leaves the name matching nothing, and keep its
+        # reach counts in the log.
         shell: bash
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/long-sweeps.log"
-          cargo test --locked -p pinch64-core --features native-cpu,native-rsp --lib -- \
+          cargo test --locked -p pinch64-core --features native-rsp --lib -- \
             --ignored --exact --nocapture \
-            reference::native::tests::generated_blocks::generated_hot_blocks_match_stepped_execution_on_many_cases \
             rsp::blocks::tests::compiled_blocks_match_the_interpreter_on_many_seeds \
             2>&1 | tee "$log"
-          grep -q "^test result: ok\. 2 passed" "$log"
+          grep -q "^test result: ok\. 1 passed" "$log"
 
   windows:
     name: Windows Slint checks

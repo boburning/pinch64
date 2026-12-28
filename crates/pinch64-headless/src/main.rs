@@ -84,10 +84,6 @@ struct CodeRecordArgs {
     /// Also track CPU stores from boot and give each recorded line's
     /// words the PC of the store that wrote them. The run stays on the
     /// stepped CPU path, so it is slower.
-    #[cfg_attr(
-        feature = "native-cpu",
-        arg(conflicts_with = "require_native_retirement")
-    )]
     #[arg(long, requires = "code_record")]
     code_stores: bool,
     /// With --code-stores, capture execution between two virtual PCs,
@@ -114,10 +110,6 @@ struct CodeRecordArgs {
     /// not counted; their number is reported apart. All other code runs
     /// on the stepped CPU path, so the run is slower. Excludes
     /// --code-stores, which steps idle laps too, and --snap-station.
-    #[cfg_attr(
-        feature = "native-cpu",
-        arg(conflicts_with = "require_native_retirement")
-    )]
     #[arg(long, value_name = "FILE", conflicts_with = "code_stores")]
     retire_record: Option<PathBuf>,
     /// With --retire-record, the first request counted, from 0 like
@@ -354,7 +346,7 @@ enum CartridgeAction {
     /// ports' entries arrive late, and report the confirmed timeline.
     ///
     /// Boots the image as `cartridge run` does, with the reference CPU
-    /// engine unless a native-cpu build is given --engine native. Each --late port's entry for a request becomes known that many
+    /// engine. Each --late port's entry for a request becomes known that many
     /// requests later; until then the session repeats the port's last known
     /// state. When an entry contradicts the state a request ran with, the
     /// session restores the latest in-memory checkpoint at or before that
@@ -427,11 +419,6 @@ enum CartridgeAction {
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
-        /// Select the CPU engine. The native engine starts a new timeline
-        /// after each restore and keeps only its guarded blocks.
-        #[cfg(feature = "native-cpu")]
-        #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
-        engine: FieldEngine,
         /// Apply this BPS patch to the cartridge image before boot, as for
         /// `cartridge run`. Repeat to apply several in order.
         #[arg(long = "patch", value_name = "FILE")]
@@ -537,29 +524,6 @@ enum CartridgeAction {
         /// Required unless --movie supplies it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), required_unless_present = "movie")]
         fields: Option<u32>,
-        /// Select the CPU engine used by the cartridge session.
-        #[cfg(feature = "native-cpu")]
-        #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
-        engine: FieldEngine,
-        /// Require generated code to retire guest instructions during this run.
-        /// With --cpu-interval, require work after that boundary.
-        /// Requires --engine native. Ordinary fallback remains enabled.
-        #[cfg(feature = "native-cpu")]
-        #[arg(long)]
-        require_native_retirement: bool,
-        /// Measure native CPU work after N requests. Use demand:N to keep
-        /// compiling or stop:N to allow only guarded reuse and fallback.
-        /// stop:0 prevents CPU compilation from boot. Requires --engine native
-        /// and N < --fields. RSP compilation is independent.
-        #[cfg(feature = "native-cpu")]
-        #[arg(long, value_name = "POLICY:N", value_parser = run::parse_cpu_interval)]
-        cpu_interval: Option<run::CpuInterval>,
-        /// Report each request's CPU compilation, retirements and wall time
-        /// under `fields[].execution` in JSON output. Times vary between
-        /// runs. Requires --engine native.
-        #[cfg(feature = "native-cpu")]
-        #[arg(long)]
-        cpu_requests: bool,
         /// Report RSP host block work and successful CPU-clocked RSP issues.
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
@@ -582,7 +546,6 @@ enum CartridgeAction {
         /// JSON reports `"engine": "fast"` if it ran the guest at the end.
         /// Movies and code records are of the exact engine.
         #[arg(long, conflicts_with_all = ["movie", "movie_out", "code_record", "retire_record"])]
-        #[cfg_attr(feature = "native-cpu", arg(conflicts_with = "engine"))]
         fast: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
@@ -814,15 +777,6 @@ impl Format {
 enum BootEngine {
     Reference,
     IntegerIr,
-    #[cfg(feature = "native-cpu")]
-    Native,
-}
-
-#[cfg(feature = "native-cpu")]
-#[derive(Clone, Copy, ValueEnum)]
-enum FieldEngine {
-    Reference,
-    Native,
 }
 
 fn main() -> ExitCode {
@@ -949,8 +903,6 @@ fn main() -> ExitCode {
                     pak_out,
                     delay,
                     expansion_pak,
-                    #[cfg(feature = "native-cpu")]
-                    engine,
                     patches,
                     contract_out,
                     join,
@@ -981,10 +933,6 @@ fn main() -> ExitCode {
                     pak_out: &pak_out,
                     delay,
                     expansion_pak,
-                    #[cfg(feature = "native-cpu")]
-                    native_cpu: matches!(engine, FieldEngine::Native),
-                    #[cfg(not(feature = "native-cpu"))]
-                    native_cpu: false,
                     patches: &patches,
                     contract_out: contract_out.as_deref(),
                     join: join.as_deref(),
@@ -1003,39 +951,6 @@ fn main() -> ExitCode {
                     is_viewer,
                     expansion_pak,
                 } => gdb_cartridge(&image, listen, is_viewer, expansion_pak),
-                #[cfg(feature = "native-cpu")]
-                CartridgeAction::Run {
-                    engine: FieldEngine::Reference,
-                    cpu_interval: Some(_),
-                    ..
-                } => Cli::command()
-                    .error(
-                        clap::error::ErrorKind::ArgumentConflict,
-                        "--cpu-interval requires --engine native",
-                    )
-                    .exit(),
-                #[cfg(feature = "native-cpu")]
-                CartridgeAction::Run {
-                    engine: FieldEngine::Reference,
-                    cpu_requests: true,
-                    ..
-                } => Cli::command()
-                    .error(
-                        clap::error::ErrorKind::ArgumentConflict,
-                        "--cpu-requests requires --engine native",
-                    )
-                    .exit(),
-                #[cfg(feature = "native-cpu")]
-                CartridgeAction::Run {
-                    engine: FieldEngine::Reference,
-                    require_native_retirement: true,
-                    ..
-                } => Cli::command()
-                    .error(
-                        clap::error::ErrorKind::ArgumentConflict,
-                        "--require-native-retirement requires --engine native",
-                    )
-                    .exit(),
                 CartridgeAction::Run {
                     ref memory,
                     memory_out: Some(_),
@@ -1051,14 +966,6 @@ fn main() -> ExitCode {
                     disk_drive,
                     drive_media,
                     fields,
-                    #[cfg(feature = "native-cpu")]
-                    engine,
-                    #[cfg(feature = "native-cpu")]
-                    require_native_retirement,
-                    #[cfg(feature = "native-cpu")]
-                    cpu_interval,
-                    #[cfg(feature = "native-cpu")]
-                    cpu_requests,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
@@ -1110,14 +1017,6 @@ fn main() -> ExitCode {
                     disk_out: drive_media.disk_out.as_deref(),
                     disk_changes: &drive_media.disk_change,
                     fields,
-                    #[cfg(feature = "native-cpu")]
-                    native_cpu: matches!(engine, FieldEngine::Native),
-                    #[cfg(feature = "native-cpu")]
-                    require_native_retirement,
-                    #[cfg(feature = "native-cpu")]
-                    cpu_interval,
-                    #[cfg(feature = "native-cpu")]
-                    cpu_requests,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
@@ -1197,13 +1096,6 @@ fn main() -> ExitCode {
             let _ = Cli::command().print_help();
             ExitCode::SUCCESS
         }
-    }
-}
-
-#[cfg(feature = "native-cpu")]
-fn report_publication_failure(native: Option<&pinch64_core::NativeCpu>) {
-    if let Some(reason) = native.and_then(pinch64_core::NativeCpu::publication_failure) {
-        eprintln!("native CPU compilation stopped after code publication failed ({reason})");
     }
 }
 
@@ -1485,8 +1377,6 @@ fn boot_cartridge(
         retired: 0,
     };
     let mut ir_retired = matches!(engine, BootEngine::IntegerIr).then_some(0);
-    #[cfg(feature = "native-cpu")]
-    let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = viewer::Transcript::default();
     let mut found_output;
     let mut usb = sd_card::UsbLog::default();
@@ -1523,10 +1413,6 @@ fn boot_cartridge(
                 *ir_retired.as_mut().expect("integer IR count") += execution.ir_retired;
                 execution.run
             }
-            #[cfg(feature = "native-cpu")]
-            BootEngine::Native => {
-                machine.run_native(request, native.as_mut().expect("native engine"))
-            }
         };
         if let Some(entry) = before
             && step.retired == 1
@@ -1550,8 +1436,6 @@ fn boot_cartridge(
             break;
         }
     }
-    #[cfg(feature = "native-cpu")]
-    report_publication_failure(native.as_ref());
     let sd_card_report = sd_card
         .as_ref()
         .map(|_| sd_card::report(&machine, sd_card_out.as_deref(), usb));
@@ -1616,10 +1500,6 @@ fn boot_cartridge(
                 println!("IR retired {ir_retired}");
                 println!("Reference fallback retired {}", report.retired - ir_retired);
             }
-            #[cfg(feature = "native-cpu")]
-            if let Some(cpu) = &native {
-                println!("Engine native: {:?}", cpu.stats());
-            }
             if let Some(card) = &sd_card_report {
                 card.print();
             }
@@ -1670,10 +1550,6 @@ fn boot_cartridge(
                     "ir_retired": ir_retired,
                     "reference_retired": report.retired - ir_retired,
                 });
-            }
-            #[cfg(feature = "native-cpu")]
-            if let Some(cpu) = &native {
-                json["execution"] = result::native_execution(cpu.stats());
             }
             if let Some(card) = &sd_card_report {
                 json["sd_card"] = card.json();

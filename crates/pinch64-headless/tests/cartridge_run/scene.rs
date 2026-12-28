@@ -588,8 +588,7 @@ fn restore_between_terminal_current_and_the_fill_interrupt() {
         0x8d8a_0008, // lw t2, MI_INTR(t4)
         0x314a_0020, // andi t2, t2, DP
         0xa1aa_0001, // sb t2, 1(t5)
-        // Run a block the native engine can enter while waiting. A tight
-        // loop around the device read alone would always fall back.
+        // Count down between reads while waiting.
         0x240f_0000, // addiu t7, zero, 0
         0x240b_0040, // wait: addiu t3, zero, 64
         0x256b_ffff, // count: addiu t3, t3, -1
@@ -643,14 +642,6 @@ fn restore_between_terminal_current_and_the_fill_interrupt() {
     };
     let restore = ["--roundtrip-after", "1"];
     check(run("2", &restore));
-    #[cfg(feature = "native-cpu")]
-    {
-        let options = ["--engine", "native", "--require-native-retirement"];
-        let mut native = run("2", &[restore.as_slice(), &options].concat());
-        let execution = native.as_object_mut().unwrap().remove("execution").unwrap();
-        assert!(execution["native_retired"].as_u64().unwrap() > 0);
-        check(native);
-    }
 }
 
 #[test]

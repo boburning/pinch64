@@ -597,21 +597,7 @@ longer show the failure. For `game_card_owner`, a conflict can mean
 that the service could not read the binding. Check the file and its
 permissions before concluding that another program changed it.
 
-Read `cpu_engine` and `rsp_engine` independently. The regular player
-package excludes the experimental native CPU. When present,
-`native_cpu` separates `native_retired` from `reference_retired`.
-An entry can leave without retiring an instruction. Check `entries` and
-`zero_retirement_entries` together. Compilation contributes to worker
-time. Inspect `compiled_regions`, `compiled_bytes` and `compilation_ns`.
-After restart or state load, `reused_blocks` counts distinct retained
-blocks that retired work on the new timeline. `reused_retired` is part
-of `native_retired`. Only productive resident blocks survive a restart
-or successful load. Before a retained block can run, its instruction
-view and the other [entry checks](../pinch64-core/src/reference/native/block.rs)
-must still match the live machine.
-These counters begin again on a new session, restart or successful load.
-Pause, cancellation and load refusal preserve them. Ending the game
-drops the in-memory code cache.
+Read `cpu_engine` and `rsp_engine` independently.
 
 ### Fast-forward and slow motion
 

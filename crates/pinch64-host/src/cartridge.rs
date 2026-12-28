@@ -1353,7 +1353,6 @@ impl CartridgeSession {
     /// first, or the fast one, whose coarser timing changes what the guest
     /// does. Reset and restore keep the choice. The change comes within those
     /// fields, at a place that allows it, so ask [`Self::engine`] after one.
-    /// The fast engine also takes the place of a native CPU engine.
     pub fn set_engine(&mut self, engine: pinch64_core::Engine) {
         self.engine = engine;
     }
@@ -1880,39 +1879,7 @@ impl CartridgeSession {
     pub fn run_field_observing_exceptions(
         &mut self,
         ports: [Option<ControllerState>; 4],
-        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
-    ) -> CartridgeField {
-        self.run_field_with_cpu::<true>(ports, observe, Machine::run_to_field)
-    }
-
-    /// Run the ordinary cartridge field with a caller-owned native CPU engine.
-    #[cfg(feature = "native-cpu")]
-    pub fn run_native_field_with_ports(
-        &mut self,
-        ports: [Option<ControllerState>; 4],
-        engine: &mut pinch64_core::NativeCpu,
-    ) -> CartridgeField {
-        self.run_native_field_observing_exceptions(ports, engine, None)
-    }
-
-    /// Native engine counterpart to [Self::run_field_observing_exceptions].
-    #[cfg(feature = "native-cpu")]
-    pub fn run_native_field_observing_exceptions(
-        &mut self,
-        ports: [Option<ControllerState>; 4],
-        engine: &mut pinch64_core::NativeCpu,
-        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
-    ) -> CartridgeField {
-        self.run_field_with_cpu::<false>(ports, observe, |machine, budget| {
-            machine.run_native_to_vi_field(budget, engine)
-        })
-    }
-
-    fn run_field_with_cpu<const EXTEND_DRAWS: bool>(
-        &mut self,
-        ports: [Option<ControllerState>; 4],
         mut observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
-        mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
     ) -> CartridgeField {
         if let Some(halt) = &self.halted {
             return CartridgeField::Halted(halt.clone());
@@ -1952,7 +1919,9 @@ impl CartridgeSession {
         self.machine.set_native_rsp(self.native_rsp);
         self.machine.set_engine(self.engine);
         loop {
-            let report = run(&mut self.machine, remaining - carried)
+            let report = self
+                .machine
+                .run_to_field(remaining - carried)
                 .expect("the cartridge profile has a VI");
             let retired = report.retired + std::mem::take(&mut carried);
             remaining = remaining.saturating_sub(retired);
@@ -2037,13 +2006,11 @@ impl CartridgeSession {
                         .renderer
                         .as_mut()
                         .expect("only an attached renderer selects host RDP output");
-                    let progress = match renderer.complete(
-                        &mut self.machine,
-                        (EXTEND_DRAWS && !defer).then_some(remaining),
-                    ) {
-                        Ok(progress) => progress,
-                        Err(error) => return self.halt(Halt::Render(error)),
-                    };
+                    let progress =
+                        match renderer.complete(&mut self.machine, (!defer).then_some(remaining)) {
+                            Ok(progress) => progress,
+                            Err(error) => return self.halt(Halt::Render(error)),
+                        };
                     rendered = true;
                     if progress.joined {
                         remaining = remaining.saturating_sub(progress.retired);

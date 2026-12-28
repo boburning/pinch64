@@ -9,7 +9,7 @@
 //! host SHA256
 //! render off|1|2
 //! renderer none|SHA256
-//! cpu reference|native
+//! cpu reference
 //! rsp reference|native
 //! cartridge save KIND television ntsc|pal clock no|yes
 //! program SHA256
@@ -148,7 +148,6 @@ pub struct ContractParts<'a> {
     pub render: Render,
     /// Normally [`renderer_build`] when rendering, else `None`.
     pub renderer: Option<&'a [u8; 32]>,
-    pub native_cpu: bool,
     pub native_rsp: bool,
     pub cartridge: Cartridge,
     /// The canonical SHA-256 of the image that boots, in lower-case hex.
@@ -188,7 +187,6 @@ impl Contract {
                 items.join(between)
             }
         };
-        let engine = |native: bool| if native { "native" } else { "reference" };
         let ports = (1..=4)
             .zip(parts.connected)
             .filter(|&(_, connected)| connected)
@@ -203,8 +201,15 @@ impl Contract {
                     || String::from("renderer none"),
                     |bytes| hex("renderer", bytes),
                 ),
-                format!("cpu {}", engine(parts.native_cpu)),
-                format!("rsp {}", engine(parts.native_rsp)),
+                String::from("cpu reference"),
+                format!(
+                    "rsp {}",
+                    if parts.native_rsp {
+                        "native"
+                    } else {
+                        "reference"
+                    }
+                ),
                 parts.cartridge.to_string(),
                 format!("program {}", parts.program),
                 format!("patches {}", list(parts.patches.to_vec(), " ")),
@@ -385,7 +390,6 @@ mod tests {
             host: &[0x12; 32],
             render: Render::Off,
             renderer: None,
-            native_cpu: true,
             native_rsp: false,
             cartridge: Cartridge {
                 save: None,
@@ -410,7 +414,7 @@ mod tests {
             text,
             format!(
                 "pinch64-session-contract 3\ncore {}\nhost {}\nrender off\nrenderer none\n\
-                 cpu native\nrsp reference\n\
+                 cpu reference\nrsp reference\n\
                  cartridge save none television ntsc clock no\nprogram {}\n\
                  patches {}\ncheats 81001000 0063, D0001000 0001\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
                  timeline delay 3\n",

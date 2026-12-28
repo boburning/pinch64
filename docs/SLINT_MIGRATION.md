@@ -208,7 +208,7 @@ Inventory the Rust methods and Qt adapters before deleting them. The `Action` en
 
 Move C++-owned application behavior to the correct Rust owner: startup/profile resolution, portable key conversion, report/export formatting, secure card identifiers, and result interpretation. Do not reduce the migration to repainting the existing Rust `Action` enum.
 
-The shipping build currently selects the reference CPU with native RSP enabled. Keep that release configuration; native CPU remains an explicit opt-in configuration. Do not use `--all-features` as the new release recipe or change emulation defaults during a toolkit migration.
+The shipping build currently selects the reference CPU with native RSP enabled. Keep that release configuration. Do not use `--all-features` as the new release recipe or change emulation defaults during a toolkit migration.
 
 ## 5. Work packages and execution order
 
@@ -336,7 +336,7 @@ Keep CI proportional: use current hosted capacity, relevant path selection, exis
 | --- | --- |
 | A01 | `pinch64-player` service build/tests exclude Slint and slint-build; core/headless/libretro retain independent dependency scope. |
 | A02 | Matching Slint/tooling/testing versions, explicit edition/style, selected production/test graphs, dependency policy and licenses are recorded. |
-| A03 | Production defaults remain reference CPU/native RSP; native CPU is opt-in and diagnostics report the actual mode. |
+| A03 | Production defaults remain reference CPU/native RSP and diagnostics report the actual mode. |
 | A04 | Default and explicit profiles on Windows/Linux find existing progress/settings/Paks without relocation or accidental new namespaces. |
 | A05 | Actual Slint Open → Play → Pause → Resume → End → cold reopen succeeds, followed by a new action using restored progress. |
 | A06 | Raw/ZIP/multi-member/CLI/drop/native-dialog cancellation and errors use correct operations and preserve intended state. |

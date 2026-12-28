@@ -981,8 +981,8 @@ challenges and rejected approaches; [Testing](TESTING.md#whole-game-execution-qu
 owns the evidence. Keep the existing milestones and issues below. Capability
 levels describe verified scope, not a new release calendar or parallel board.
 
-The ordinary-machine levels describe capabilities. [D33](DECISIONS.md#d33-delivery-boundaries)
-freezes the native CPU path with its tooling and regression coverage. The
+The ordinary-machine levels describe capabilities. The native CPU path was
+[removed](DECISIONS.md#d33-delivery-boundaries) on December 28. The
 [December 23 status](#december-23-status) governs current research.
 
 | Outcome | Existing owners and prerequisites | Measurable exit or disposition |
@@ -1051,7 +1051,7 @@ do not change.
   as its next step. Using coarse timing in anything the owner plays still needs
   the separate decision that [D33](DECISIONS.md#d33-delivery-boundaries) describes.
 - **Frozen scope:** further recognizers and compiled CPU units in the ordinary machine
-  under #10. The native CPU path stays frozen with its coverage.
+  under #10. The native CPU path was [removed](DECISIONS.md#d33-delivery-boundaries) on December 28.
 
 Current preparation, claims, evidence and next checks remain on
 [#3](https://github.com/boburning/pinch64/issues/3) and
@@ -1176,8 +1176,7 @@ The December 10, 2026 revision integrates the approved shared execution plan
 under D29/D30. The December 13 [whole-game progression](#generalized-whole-game-progression)
 and December 20 [E20 plan](#prepared-native-gameplay-and-transfer)
 extended that objective without adding beta gates. Existing package IDs, claims and implementation status remain
-authoritative. Read the slices below subject to the [December 23 status](#december-23-status),
-including the native CPU freeze.
+authoritative. Read the slices below subject to the [December 23 status](#december-23-status).
 
 | Slice and outcome | Existing owner | Entry and decision |
 | --- | --- | --- |
@@ -1205,7 +1204,7 @@ base runtime's gate alongside current-cost and product/renderer delivery.
 Reuse completed native/lifetime/diagnostic work; keep existing RSP and
 player claims active. If an execution dependency is missing, name and implement
 the smallest needed slice with its current owner. Preserve one integration owner
-for changes to shared state and scheduling. Keep the native CPU path frozen.
+for changes to shared state and scheduling.
 
 Track whether each addition improves more than its first workload. Report
 common implementation, title-specific data/adapters, false acceptance, rejected
@@ -1266,8 +1265,8 @@ and frontend handoff, including [#573](https://github.com/boburning/pinch64/pull
 and [#577](https://github.com/boburning/pinch64/pull/577).
 
 When guest work agrees, separate execution cost from input pickup, GPU waits
-and host delivery (#2, #5, #9, #10, #11, #32). Keep native CPU opt-in until the
-candidate shows a repeatable paced benefit, safe fallback, invalidation and
+and host delivery (#2, #5, #9, #10, #11, #32). Keep a new candidate opt-in until it
+shows a repeatable paced benefit, safe fallback, invalidation and
 restore, with bounded cold and steady costs. Pursue [transfer to a withheld engine](EXECUTION_STRATEGY.md#decisions-unresolved-questions-and-next-result)
 in parallel. Test [native image clarity](TESTING.md#image-clarity-comparisons)
 in motion on the same routes. Evaluate [fixed higher resolution](GRAPHICS_STRATEGY.md#first-higher-resolution-trial)
@@ -1388,8 +1387,8 @@ repeating an evaluation.
 | **Reuse the executed comparisons** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40) | The [RDPQ placement check](https://github.com/boburning/pinch64/issues/40#issuecomment-7634745472) and [fixed-work comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7648484397) answer different questions. Reuse each within its scope. Related RSP and renderer implementations cannot independently establish hardware behavior. |
 | **First: qualify delivered performance options at their real product boundary** | M3-07/M3-05 [#10](https://github.com/boburning/pinch64/issues/10)/[#9](https://github.com/boburning/pinch64/issues/9), then M4-04 [#11](https://github.com/boburning/pinch64/issues/11) and the Slint migration owner (#370). Consume the delivered public-training PGO recipe and opt-in #614 host Load Block experiment. Potentially useful beta work; native device time is the main cost. | Preserve the existing headless results and limitations. Before any default/release promotion, qualify the affected executable and sustained paced workload, complete guest outputs, audio underruns/queue behavior, presentation and recovery. Keep stock fallback and disclose actual memory-mode coverage. The audit does not claim these existing deliveries as its own. |
 | **Next: evaluate an original RSP SIMD candidate only if code evidence selects one** | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), coordinated with #10. Gopher64's native vector/accumulator design makes this a plausible CPU-cost question; it does not establish an available win. Medium engineering cost and material flag/accumulator/portability risk. | Reuse the existing opcode and linked-loop censuses; fill only missing selector, emitted-SIMD or conversion-cost evidence. Reuse independent lane/flag/accumulator expectations and arbitrary-microcode continuations. Compare complete execution cost on representative workloads with the portable path available. Keep out of production if the gain exists only in a kernel, and preserve the prior scalar/specialization/copy failures. |
-| **Retain native infrastructure; scope each expansion** | M3-02/03/08/09 [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5)/[#6](https://github.com/boburning/pinch64/issues/6)/[#7](https://github.com/boburning/pinch64/issues/7) retain ordinary-machine scope. M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) own [E21](#december-23-status). | Current SSA exits already avoid per-instruction full-state stores. Retain the frozen native CPU path and its tests. E20’s gameplay and transfer gates are historical. Both paths must qualify their actual publication, invalidation, active-reference and cancellation behavior. Reuse infrastructure only where its contract fits. |
-| **Evaluate a bounded generated native comparison** | M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M5-01 [#38](https://github.com/boburning/pinch64/issues/38), consuming M3-03 [#5](https://github.com/boburning/pinch64/issues/5) where applicable. Start with one already-supported native-region family and reuse existing cases/reports. | Vary meaningful operands, aliases, branch outcomes and exits; prove generated code executes and preserve replayable inputs and relevant intermediate observations. Distinguish backend agreement from independent expectations. Evaluate added defect-finding coverage and maintenance cost; retain useful compact regressions. [Pilot qualification](TESTING.md#bounded-generated-native-comparison). Retain, narrow, defer or reject without a general CPU/RSP fuzzer or revival of deferred native prototypes. |
+| **Retain native infrastructure; scope each expansion** | M3-02/03/08/09 [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5)/[#6](https://github.com/boburning/pinch64/issues/6)/[#7](https://github.com/boburning/pinch64/issues/7) retain ordinary-machine scope. M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) own [E21](#december-23-status). | Current SSA exits already avoid per-instruction full-state stores. The native CPU path and its tests were removed on December 28. E20’s gameplay and transfer gates are historical. Both paths must qualify their actual publication, invalidation, active-reference and cancellation behavior. Reuse infrastructure only where its contract fits. |
+| **Evaluate a bounded generated native comparison** | M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M5-01 [#38](https://github.com/boburning/pinch64/issues/38), consuming M3-03 [#5](https://github.com/boburning/pinch64/issues/5) where applicable. Start with one already-supported native-region family and reuse existing cases/reports. | Vary meaningful operands, aliases, branch outcomes and exits; prove generated code executes and preserve replayable inputs and relevant intermediate observations. Distinguish backend agreement from independent expectations. Evaluate added defect-finding coverage and maintenance cost; retain useful compact regressions. The pilot ended with the native CPU path. Retain, narrow, defer or reject without a general CPU/RSP fuzzer or revival of deferred native prototypes. |
 | **Measure persistence stalls before adding a worker** | M4-03 [#36](https://github.com/boburning/pinch64/issues/36), M4-04 [#11](https://github.com/boburning/pinch64/issues/11) and the standalone player [#370](https://github.com/boburning/pinch64/issues/370). Consume existing save/durability and audio observations; preserve active implementation ownership. | Separate ordinary cartridge/Pak commits from snapshots and attribute capture/materialization, encoding and storage costs at the actual paced adapter. Evaluate bounded off-thread host work only for a demonstrated bottleneck, preserving coherent capture, ordered durable completion, recovery and session/timeline identity. [Persistence qualification](TESTING.md#persistence-stall-evaluation). Retaining the current path is a valid result; libretro keeps its frontend persistence and serialization contract. |
 | **Retain current graphics; defer tested broader alternatives** | M3-05/E05/E09 [#9](https://github.com/boburning/pinch64/issues/9), with timing calibration under M2-04 [#29](https://github.com/boburning/pinch64/issues/29)/[#497](https://github.com/boburning/pinch64/issues/497). Avoiding duplicate experiments has immediate value. | Account for the [negative ledger](ECOSYSTEM.md#graphics-publication-and-historical-source-bytes) before reopening TMEM omission, broader cache/COP1 admission, source staging/epochs, AI/VI windows, co-submit, pass retention or extra queues. Require a materially changed mechanism, condition or independently supported missing premise. Fewer waits/publications alone do not pass. DPC timing changes separately require hardware evidence, exact observers and preserved source versions. |
 
@@ -1433,7 +1432,7 @@ The [five-project comparison](ECOSYSTEM.md#execution-references-beyond-fn64)
 extends the fn64 work above. Use existing issues. These experiments add no
 Windows/Linux beta requirement or change of defaults. The [December 23 status](#december-23-status)
 supersedes the December 20 priority. Ordinary-machine comparisons below
-do not reopen the frozen native CPU path.
+do not bring back the removed native CPU path.
 
 | When | Work and owners | Decision |
 | --- | --- | --- |
@@ -1457,7 +1456,7 @@ prerequisites and M5-05's artifact obligations. They replace none of them.
 | Disposition | Existing owner | Evidence or decision |
 | --- | --- | --- |
 | **Size the speed gap per title** | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M5-04 [#15](https://github.com/boburning/pinch64/issues/15) | Use the [installed intervals](#gameplay-efficiency) for each title. Require sustained 1× guest time under the [release budgets](TESTING.md#player-experience-measurement-and-release-budgets). Keep the [older Windows matrix](https://github.com/boburning/pinch64/issues/10#issuecomment-7731641400) as rendered, unpaced headless evidence. Retain 90 unpaced headless fields/s on the owner’s PC as a headroom goal only. |
-| **Test execution changes against play** | [#10](https://github.com/boburning/pinch64/issues/10) and [#3](https://github.com/boburning/pinch64/issues/3) | The [Mario investigation](https://github.com/boburning/pinch64/issues/1263#issuecomment-7769462561) retained the reference CPU default. Use [identical-executable controls](../tools/bench/README.md#compare-cpu-execution-strategies). A reduction in host work or exits warrants a player check. Change defaults only after repeatable benefit with correct continuation. |
+| **Test execution changes against play** | [#10](https://github.com/boburning/pinch64/issues/10) and [#3](https://github.com/boburning/pinch64/issues/3) | The [Mario investigation](https://github.com/boburning/pinch64/issues/1263#issuecomment-7769462561) retained the reference CPU default. Use [identical-executable controls](../tools/bench/README.md#compare-builds). A reduction in host work or exits warrants a player check. Change defaults only after repeatable benefit with correct continuation. |
 | **Use the December 16 comparison** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40) | Keep the [three attract sequences](https://github.com/boburning/pinch64/issues/40#issuecomment-7759800013) as [scoped historical evidence](ECOSYSTEM.md#gopher64s-interpreter-economics). The [ordinary save comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7752313433) covers a different outcome. Neither qualifies sustained play. |
 | **Try build settings on retail routes** | #10 | Under the [delivered performance options](#comparative-engineering-follow-through) row and its promotion and fallback rules, compare link-time optimization, one codegen unit and a higher x86-64 level on the owner's PC. Try each alone, then combine those that help. Keep a baseline x86-64 path. |
 | **Keep one timing contract** | D05, D22 and D23, M2-04 [#29](https://github.com/boburning/pinch64/issues/29) | Add no reduced-timing mode. Bring the question to the owner under the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) only if the attribution shows that required guest work, not its implementation, accounts for the shortfall. Decided on December 28 for the base runtime: [D34](DECISIONS.md#d34-delivery-boundaries). The exact machine still gets no reduced-timing mode. |
@@ -1518,8 +1517,7 @@ after a repeatable benefit on two unrelated save systems.
 
 Keep these diagnostics separate from E21 routes, scripts, keys and reserved
 material. Use an authored fixture when independence is uncertain. Preserve
-[D33](DECISIONS.md#d33-delivery-boundaries), including the native CPU freeze
-and stop on new compiled CPU units and recognizers in the ordinary machine.
+[D33](DECISIONS.md#d33-delivery-boundaries), including its stop on new compiled CPU units and recognizers in the ordinary machine.
 No result authorizes behavior replacement, changes a gate or establishes
 hardware accuracy. [Practice and playable comparisons](PRODUCT_ROADMAP.md#practice-and-playable-comparisons)
 can proceed on verified examples without a general rule extractor.

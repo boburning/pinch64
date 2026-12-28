@@ -37,7 +37,7 @@ fn resident_product_observes_the_register_mode_rounding_and_clocks() {
             let mut guest = product(&words, fr, mode);
             let mut control = copy(&guest);
             let b = budget(count);
-            let run = guest.run_resident::<false>(&b, 0).unwrap();
+            let run = guest.run_resident(&b, 0).unwrap();
             assert_eq!(run.retired, count);
             assert_eq!(guest.cop1.read_doubleword(6, true), first);
             let cause = if count == 1 && flag != 0 { 0x1000 } else { 0 };
@@ -93,7 +93,7 @@ fn unusable_cop1_takes_priority_over_an_enabled_arithmetic_trap() {
         guest.cop0.as_mut().unwrap().status = 0;
         let mut control = copy(&guest);
         let req = budget(2);
-        let run = guest.run_resident::<false>(&req, 0).unwrap();
+        let run = guest.run_resident(&req, 0).unwrap();
         assert_eq!(run.retired, 0);
         assert_eq!(
             run.completed_slot,
@@ -117,7 +117,7 @@ fn enabled_inexact_on_the_slot_does_not_publish_the_product() {
     let mut guest = product(&[0x1000_0002, PRODUCT, 0, 0], false, 128);
     let mut control = copy(&guest);
     let req = budget(3);
-    let run = guest.run_resident::<false>(&req, 0).unwrap();
+    let run = guest.run_resident(&req, 0).unwrap();
     assert_eq!(run.retired, 1);
     assert_eq!(
         run.completed_slot,
@@ -150,7 +150,7 @@ fn widen_scale_and_truncate_on_odd_registers() {
     guest.cop1.write_doubleword(4, true, 0x3ff8_0000_0000_0000);
     let mut control = copy(&guest);
     let req = budget(3);
-    let run = guest.run_resident::<false>(&req, 0).unwrap();
+    let run = guest.run_resident(&req, 0).unwrap();
     assert_eq!(run.retired, 3);
     assert_eq!(guest.cop1.read_doubleword(6, true), 0x3ff0_0000_2000_0000);
     assert_eq!(guest.cop1.read_doubleword(8, true), 0x3ff8_0000_3000_0000);

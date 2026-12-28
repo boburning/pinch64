@@ -140,27 +140,7 @@ commits when its SI reply completes. Other boards refuse that option.
 The default keeps the normal EEPROM programming interval. Use a copy of
 your save when trying this option. It cannot recover missed writes.
 
-Build with `--features rdp,native-cpu` and launch with `--cartridge --engine native`
-to try Cranelift in this SDL diagnostic. Reference execution is the default.
-A build without the compiler feature reports an error for `--engine native`.
-The native engine uses reference execution outside its compiled regions.
-The session keeps its code across control steps and idle periods. A reset,
-state load or relaunch starts a new engine with fresh counters. The in-memory
-guest state slot holds canonical state only. Native `observe` replies and the
-exit report give the current engine's cumulative execution counts. Subtract
-`zero_retirement_entries` from `entries` to count calls that committed guest
-instructions. A `side_exits` event can commit a prefix or return immediately.
-`changed_code` counts cached instruction mismatches. The `fallback` counters
-describe refused attempts, not guest instructions. The original `compile_failure`
-also appears in `fallback`. All
-`observe` replies report `guest_ticks` at the observed boundary.
-Add `--require-native-retirement` to make a run that only fell back fail,
-as `cartridge run --require-native-retirement` does in headless. However the
-run ends (`--frames`, the end of a replay, closing the window or a control
-`quit`), if the engine retired no generated instructions since the last
-reset, state load or restore, the desktop exits with status 1 and a control
-`quit` reply is an error that names the option. Without `--engine native`
-the option is an invalid command line.
+All `observe` replies report `guest_ticks` at the observed boundary.
 
 | Concern | Behaviour |
 | --- | --- |

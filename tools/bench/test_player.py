@@ -50,17 +50,6 @@ def report():
     }
 
 
-def native():
-    result = report()
-    result["build"]["executable_sha256"] = "b" * 64
-    result["session"]["native_cpu"] = {
-        "native_retired": 75, "reference_retired": 25, "entries": 12,
-        "zero_retirement_entries": 3, "compiled_regions": 2, "compiled_bytes": 1024,
-        "compilation_ns": 15_000, "reused_blocks": 0, "reused_retired": 0,
-    }
-    return result
-
-
 def slint(value=None):
     # Same observations in the format from crates/pinch64-slint/src/report.rs.
     value = report() if value is None else value
@@ -70,7 +59,7 @@ def slint(value=None):
     value["backend"].update(window_system="win32", slint_backend="winit",
                             slint_renderer="femtovg-wgpu", slint_graphics="dx12")
     session = value["session"]
-    session.update(cpu_engine="native" if "native_cpu" in session else "reference", rsp_engine="native",
+    session.update(cpu_engine="reference", rsp_engine="native",
                    picture_quality={"mode": "fixed", "scale": 1, "reason": "only_qualified_setting"})
     session["audio_callback"].setdefault("trimmed_frames", 0)
     session["worker_pacing"].setdefault("guest_ticks", 375_000_000)
@@ -159,15 +148,14 @@ class PlayerComparison(unittest.TestCase):
             self.assertNotIn("f" * 64, output.getvalue())
             return json.loads(output.getvalue())
 
-    def test_slint_compares_cpu_trials_on_the_same_observed_backend(self):
-        reference, candidate = slint(), slint(native())
+    def test_slint_compares_two_builds_on_the_same_observed_backend(self):
+        reference, candidate = slint(), slint()
+        candidate["build"]["executable_sha256"] = "b" * 64
         candidate["session"]["audio_callback"]["trimmed_frames"] = 93
         candidate["session"]["private"] = "private"
         result = self.compare(reference, candidate)
         self.assertIn("Slint", result["scope"])
-        first, second = result["samples"]
-        self.assertNotIn("native_retired", first["counters"])
-        self.assertEqual(second["counters"]["native_retired"], 75)
+        second = result["samples"][1]
         self.assertEqual(second["delta_from_first"]["trimmed_frames"], 93)
         for value in (reference, candidate):
             value["backend"].update(window_system="x11", slint_renderer="software", slint_graphics="software")
@@ -420,9 +408,6 @@ class PlayerComparison(unittest.TestCase):
                     target = target[parent]
                 target[key] = value
                 self.compare(sample, sample, error="report 1:")
-        sample = slint(native())
-        sample["session"]["cpu_engine"] = "reference"
-        self.compare(sample, sample, error="CPU engine")
         sample = slint()
         del sample["session"]["audio_callback"]["trimmed_frames"]
         self.compare(sample, sample, error="trimmed_frames")
@@ -559,9 +544,8 @@ class PlayerComparison(unittest.TestCase):
         result = self.compare(report(), other, report())
         self.assertEqual(result["requests"], 240)
         self.assertEqual(result["guest_audio_batches"], 300)
-        first, second, third = result["samples"]
+        _, second, third = result["samples"]
         self.assertEqual(second["executable_sha256"], "b" * 64)
-        self.assertNotIn("native_retired", first["counters"])
         self.assertEqual(second["counters"]["recovery_silence_frames"], 2400)
         delta = second["delta_from_first"]
         self.assertEqual(delta["work_ns"], -100_000_000)
@@ -592,25 +576,6 @@ class PlayerComparison(unittest.TestCase):
         self.compare(first, second, error="invalid counter trimmed_frames")
         del second["session"]["audio_callback"]["trimmed_frames"]
         self.compare(first, second, error="trim counter availability")
-
-    def test_native_totals_checked_even_after_a_reference_control(self):
-        other = native()
-        cpu = other["session"]["native_cpu"]
-        cpu.update(native_retired=80, reference_retired=20, compilation_ns=17_000)
-        result = self.compare(native(), other)
-        delta = result["samples"][1]["delta_from_first"]
-        self.assertEqual(delta["compilation_ns"], 2_000)
-        self.assertEqual(delta["native_retired"], 5)
-        self.assertNotIn("native_retired", self.compare(report(), other)["samples"][1]["delta_from_first"])
-        cpu["reference_retired"] = 21
-        self.compare(report(), native(), other, error="report 3: .*retirement")
-        cpu["entries"] = 0
-        self.compare(report(), other, error="native execution")
-
-    def test_same_binary_cannot_lose_native_evidence(self):
-        other = native()
-        del other["session"]["native_cpu"]
-        self.compare(native(), other, error="same executable")
 
     def test_playing_without_a_cartridge_save_or_audio_shortfall(self):
         clean = report()

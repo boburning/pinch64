@@ -86,15 +86,14 @@ Feature: Emulate one deterministic Nintendo 64
       Then the guest-visible state matches at every compared boundary
 
       Examples:
-        | engine                      |
-        | the native CPU, where built |
-        | the native RSP              |
-        | the integer IR              |
+        | engine         |
+        | the native RSP |
+        | the integer IR |
 
     @implemented @nfr
     Scenario: Native code falls back safely
-      Given the native engine can't run a piece of guest code
-      Then the reference engine runs it with the same result
+      Given the compiled RSP blocks can't run a piece of microcode
+      Then the interpreter runs it with the same result
       And diagnostics count generated and reference work separately
 
   Rule: A snapshot holds the whole machine

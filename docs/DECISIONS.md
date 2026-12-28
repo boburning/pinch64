@@ -505,9 +505,12 @@ Closed or stopped:
   [candidates' results](IMPLEMENTATION_PLAN.md#december-22-status) and the checkpoint table stay as a record.
 - **Compiled CPU units in the ordinary machine** ([#10](https://github.com/boburning/pinch64/issues/10)):
   no further recognizers or units. The measured results stay.
-- **The native CPU path** is frozen. It, its correctness tooling and its regression coverage remain,
-  as the [parked campaign](EXECUTION_STRATEGY.md#native-cpu-speed-parked) records. Whether to remove
-  it is decided after the proposal's code generator comparison.
+- **The native CPU path** was frozen here and removed on December 28, 2026. It never
+  [beat the interpreter on retail play](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed),
+  no shipped package contained it, and [D34](#d34-delivery-boundaries) puts the speed work on the base
+  runtime. The project removed it once the owner asked it, that day, to work on whichever engine best
+  meets the long-term goal and to avoid unneeded technical debt. This came before the proposal's code
+  generator comparison, which doesn't use it.
 
 Unchanged:
 

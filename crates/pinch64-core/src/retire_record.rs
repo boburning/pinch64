@@ -12,9 +12,9 @@
 //! that is not taken retires, and its annulled slot does not.
 //!
 //! **Every engine counts in one place.** While recording, requests leave
-//! resident runs, store loops and native regions and blocks alone, and a
-//! pending RDP draw is not extended, as with store tracking (see
-//! `code_record`). All code then passes the step, which counts it once.
+//! resident runs and store loops alone, and a pending RDP draw is not
+//! extended, as with store tracking (see `code_record`). All code then passes
+//! the step, which counts it once.
 //! The engines are equivalent, so this changes speed only. Counting inside
 //! the resident run would add work to its all-hit loop, which a runtime
 //! flag slowed by about 7% (see `resident`).
@@ -463,50 +463,6 @@ mod tests {
         let requested: u64 = reports.iter().map(|report| report.retired).sum();
         assert_eq!(record.retired + record.idle_skipped, requested);
         assert_eq!(record.call_targets, [(at(8), JR_RA)]);
-    }
-
-    /// A countdown hot enough for the native engine to compile.
-    #[cfg(feature = "native-cpu")]
-    #[test]
-    fn the_native_engine_steps_and_counts_the_same_while_recording() {
-        let payload = [
-            0x3408_7fff, // 0: ori t0, zero, $7fff
-            0x2508_ffff, // 1: loop: addiu t0, t0, -1
-            0x1500_fffe, // 2: bne t0, zero, loop
-            0,           // 3
-            0x1000_ffff, // 4: b 4
-            0,           // 5
-        ];
-        let run = |machine: &mut Machine, engine: &mut crate::NativeCpu| -> Vec<_> {
-            let request = RunRequest {
-                stop_at: None,
-                instruction_budget: 997,
-                event_at: None,
-            };
-            (0..120)
-                .map(|_| machine.run_native(request, engine))
-                .collect()
-        };
-        // Without the record this loop does retire in generated code.
-        let mut plain = boot(&payload);
-        let mut compiled = crate::NativeCpu::default();
-        let reports = run(&mut plain, &mut compiled);
-        assert!(compiled.stats().retired > 0);
-
-        let mut recorded = boot(&payload);
-        recorded.enable_retire_record();
-        let mut engine = crate::NativeCpu::default();
-        assert_eq!(run(&mut recorded, &mut engine), reports);
-        assert_eq!(engine.stats().retired, 0);
-        assert_eq!(recorded.state_digest(), plain.state_digest());
-        let record = recorded.take_retire_record().unwrap();
-        let loop_words: Vec<_> = record.instructions[1..4].to_vec();
-        assert_eq!(
-            loop_words,
-            [1, 2, 3].map(|index| (at(index), payload[index as usize], 0x7fff))
-        );
-        let requested: u64 = reports.iter().map(|report| report.retired).sum();
-        assert_eq!(record.retired + record.idle_skipped, requested);
     }
 
     #[test]

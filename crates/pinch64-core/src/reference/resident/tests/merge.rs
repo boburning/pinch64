@@ -47,7 +47,7 @@ fn dirty_partial_loads_select_the_sign_lane_and_interlock() {
             assert_eq!(guest.state_digest(), oracle.state_digest());
         }
         // A successful run() alone could be ordinary fallback.
-        let run = m.run_resident::<false>(&budget(2), 0).unwrap();
+        let run = m.run_resident(&budget(2), 0).unwrap();
         assert_eq!(run.retired, 2);
         assert_eq!(run.completed_slot, Ok(None));
         assert_eq!(m.cpu.gpr[10], value);
@@ -89,7 +89,7 @@ fn paired_load_stops_between_lines_and_reads_the_live_second_line() {
     }
     // Stop a real resident run after the first half, with the interlock
     // still owed. The second load must use the data visible on resume.
-    assert_eq!(m.run_resident::<false>(&budget(1), 0).unwrap().retired, 1);
+    assert_eq!(m.run_resident(&budget(1), 0).unwrap().retired, 1);
     assert_eq!(m.cpu.gpr[9], 0xffff_ffff_c344_5678);
     assert_eq!(m.cpu_stall.unwrap().pending, 1);
     let mut resumed = copy(&m);
@@ -115,11 +115,11 @@ fn checked_merge_exits_keep_the_original_byte_address() {
             guest.cpu.gpr[8] = base;
             guest.cop0.as_mut().unwrap().watch_lo = watch;
             let mut oracle = copy(&guest);
-            let batched = guest.run_resident::<false>(&budget(2), 0).unwrap();
+            let batched = guest.run_resident(&budget(2), 0).unwrap();
             assert_eq!(batched.retired, 1);
             assert_eq!(oracle.run_integer_ir(budget(1)).run.retired, 1);
             assert_eq!(guest.state_digest(), oracle.state_digest());
-            assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+            assert!(guest.run_resident(&budget(1), 0).is_none());
             assert_eq!(guest.state_digest(), oracle.state_digest());
             let report = guest.run(budget(1));
             assert_eq!(report, oracle.run_integer_ir(budget(1)).run);
@@ -150,7 +150,7 @@ fn second_load_rechecks_the_mapping_before_choosing_lanes() {
     assert!(tlb.write_word(3, 0));
     assert!(tlb.execute(TlbOperation::WriteIndexed));
     let mut oracle = copy(&m);
-    assert_eq!(m.run_resident::<false>(&budget(2), 0).unwrap().retired, 2);
+    assert_eq!(m.run_resident(&budget(2), 0).unwrap().retired, 2);
     assert_eq!(m.cpu.gpr[9], 0xffff_ffff_c344_5678);
     assert_eq!(oracle.run_integer_ir(budget(2)).run.retired, 2);
     assert_eq!(m.state_digest(), oracle.state_digest());
@@ -160,7 +160,7 @@ fn second_load_rechecks_the_mapping_before_choosing_lanes() {
         assert!(tlb.write_word(2, (2 << 6) | 0x18)); // invalidate the mapping
         assert!(tlb.execute(TlbOperation::WriteIndexed));
     }
-    assert!(m.run_resident::<true>(&budget(1), 0).is_none());
+    assert!(m.run_resident(&budget(1), 0).is_none());
     assert_eq!(m.state_digest(), oracle.state_digest());
     let report = m.run(budget(1));
     assert_eq!(
@@ -184,7 +184,7 @@ fn aliased_base_zero_and_branch_slot_see_the_right_value() {
             let mut oracle = copy(&m);
             // Start both instructions in a single resident run. Separate
             // requests could step the branch and its slot ordinarily.
-            let run = m.run_resident::<false>(&budget(2), 0).unwrap();
+            let run = m.run_resident(&budget(2), 0).unwrap();
             assert_eq!(run.retired, 2);
             assert_eq!(oracle.run_integer_ir(budget(2)).run.retired, 2);
             assert_eq!(m.state_digest(), oracle.state_digest());

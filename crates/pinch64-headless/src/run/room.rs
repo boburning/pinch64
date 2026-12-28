@@ -176,7 +176,6 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
                 None => Render::Off,
             },
             renderer: renderer.as_ref(),
-            native_cpu: false,
             native_rsp,
             cartridge,
             program: &program,

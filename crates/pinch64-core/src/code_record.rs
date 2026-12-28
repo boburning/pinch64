@@ -3,7 +3,7 @@
 //! An optional record of the code a machine fetched and the cartridge
 //! transfers that may have supplied it, as input for program analysis.
 //!
-//! The resident and native paths run instruction-cache hits and leave each
+//! The resident path runs instruction-cache hits and leaves each
 //! miss to the stepped fill, so recording the miss fill and `CACHE Fill I`
 //! covers newly fetched cached code whichever engine runs. Not reported:
 //! uncached (KSEG1) fetches, lines already valid when recording starts or

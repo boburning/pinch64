@@ -29,42 +29,6 @@ pub(crate) struct Cop1Binary {
     operation: BinaryOperation,
 }
 
-#[cfg(feature = "native-cpu")]
-pub(crate) enum Cop1Arithmetic {
-    Binary(Cop1Binary),
-    Unary(Cop1Unary),
-    Compare(Cop1Compare),
-}
-
-#[cfg(feature = "native-cpu")]
-impl Cop1Arithmetic {
-    pub(crate) fn max_clocks(&self) -> u32 {
-        match self {
-            Self::Binary(op) => op.operation.long_clocks(op.single),
-            Self::Unary(op) => op.operation.long_clocks(),
-            Self::Compare(_) => 1,
-        }
-    }
-
-    /// Arithmetic only commits the destination on success. Restore causes
-    /// and flags before retrying a trap through ordinary exception delivery.
-    pub(crate) fn try_retire(&self, cop1: &mut Cop1, full: bool) -> Option<u32> {
-        let old = cop1.fcsr;
-        let result = match self {
-            Self::Binary(op) => cop1.binary_operation::<true>(op, full),
-            Self::Unary(op) => op.compute::<true>(cop1, full),
-            Self::Compare(op) => op.execute(cop1, full)?,
-        };
-        match result {
-            Computation::Complete { clocks } => Some(clocks),
-            Computation::Exception { .. } => {
-                cop1.fcsr = old;
-                None
-            }
-        }
-    }
-}
-
 impl Cop1Binary {
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
         let single = match instruction & 0xffe0_003c {
@@ -350,20 +314,6 @@ impl Cop1Transfer {
             }
         }
         TransferResult::Written
-    }
-
-    /// Only CTC1 can fault, and its sole change on failure is FCSR.
-    #[cfg(feature = "native-cpu")]
-    pub(crate) fn try_retire(&self, cop1: &mut Cop1, full: bool, value: u64) -> Option<u64> {
-        let old = cop1.fcsr;
-        match self.execute(cop1, full, value) {
-            TransferResult::Read(value) => Some(value),
-            TransferResult::Written => Some(0),
-            TransferResult::Exception => {
-                cop1.fcsr = old;
-                None
-            }
-        }
     }
 
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
@@ -1242,16 +1192,6 @@ mod tests {
             let mut cop1 = Cop1::default();
             cop1.registers[2] = input;
             cop1.fcsr = mode;
-            #[cfg(feature = "native-cpu")]
-            {
-                let mut compiled = cop1;
-                let callback = super::Cop1Arithmetic::Unary(super::Cop1Unary::decode(op).unwrap());
-                let retired = callback.try_retire(&mut compiled, true);
-                assert_eq!(retired, (!trap).then_some(clocks));
-                assert_eq!(compiled.registers[2], result);
-                // A compiled refusal must leave exception delivery to retry.
-                assert_eq!(compiled.fcsr, if trap { mode } else { mode | flags });
-            }
             let outcome = match cop1.resident_arithmetic(op, true).unwrap() {
                 Computation::Complete { clocks } => (clocks, false),
                 Computation::Exception { clocks } => (clocks, true),
@@ -1306,14 +1246,6 @@ mod tests {
         cop1.registers[4] = 0x4040_0000; // 3
         // Keep the condition and an earlier sticky flag, replace its cause.
         cop1.fcsr = 0x0080_80a0;
-        #[cfg(feature = "native-cpu")]
-        {
-            let callback = super::Cop1Arithmetic::Binary(super::Cop1Binary::decode(DIV).unwrap());
-            let mut compiled = cop1;
-            assert_eq!(callback.try_retire(&mut compiled, true), None);
-            assert_eq!(compiled.fcsr, cop1.fcsr);
-            assert_eq!(compiled.registers, cop1.registers);
-        }
         assert!(matches!(
             cop1.resident_arithmetic(DIV, true),
             Some(Computation::Exception { clocks: 29 })

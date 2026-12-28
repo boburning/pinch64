@@ -360,41 +360,6 @@ fn a_stopped_read_cannot_consume_a_refill_or_sample_from_the_future() {
     assert_eq!(m.state_digest(), ir.state_digest());
 }
 
-#[cfg(feature = "native-cpu")]
-#[test]
-fn a_native_entry_can_resume_a_paid_refill_across_a_count_wrap() {
-    use crate::reference::native::NativeCpu;
-
-    for phase in [0, 1] {
-        let mut m = crossing(None, 0, false, true, phase);
-        m.cop0.as_mut().unwrap().count_offset = u32::MAX - 24;
-        let mut ir = copy(&m);
-        let mut jit = NativeCpu::default();
-        let cut = RunRequest {
-            event_at: Some(GuestTime::from_ticks(phase + 18)),
-            ..budget(11)
-        };
-        let report = m.run_native(cut, &mut jit);
-        assert_eq!(report, ir.run_integer_ir(cut).run);
-        assert_eq!(report.retired, 7);
-        assert_eq!(m.cpu_stall.unwrap().pending, 33);
-        assert_eq!(m.state_digest(), ir.state_digest());
-        let mut resumed = copy(&m);
-        for n in [1, 3] {
-            let expected = ir.run_integer_ir(budget(n)).run;
-            assert_eq!(m.run_native(budget(n), &mut jit), expected);
-            assert_eq!(
-                resumed.run_native(budget(n), &mut NativeCpu::default()),
-                expected
-            );
-            assert_eq!(m.state_digest(), ir.state_digest());
-            assert_eq!(resumed.state_digest(), ir.state_digest());
-        }
-        assert_eq!(m.cpu.gpr[10], phase);
-        assert_eq!(m.cpu.gpr[11], 1);
-    }
-}
-
 #[test]
 fn a_stored_stamp_before_eret_trails_the_resumed_read_as_on_hardware() {
     // Accu64 SED1 handler tail: the stored pre-ERET Count and the first

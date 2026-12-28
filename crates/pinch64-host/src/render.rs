@@ -2661,32 +2661,6 @@ mod tests {
             deferred_draws.publications,
             immediate_draws.publications
         );
-        #[cfg(feature = "native-cpu")]
-        {
-            let mut native = pinch64_core::NativeCpu::default();
-            let mut generated = |session: &mut CartridgeSession| {
-                session.run_native_field_with_ports(
-                    [Some(ControllerState::default()), None, None, None],
-                    &mut native,
-                )
-            };
-            let (fields, digest, draws) = run(true, &mut generated);
-            assert!(native.stats().retired > 0, "{:?}", native.stats());
-            assert!(native.stats().reference_retired > 0, "{:?}", native.stats());
-            assert!(
-                fields == deferred,
-                "native fields differ from deferred reference"
-            );
-            assert_eq!(digest, deferred_digest);
-            assert_eq!(draws.publications, deferred_draws.publications);
-            eprintln!(
-                "RDP publications: {} immediate, {} deferred reference, {} deferred native; generated retirements: {}",
-                immediate_draws.publications,
-                deferred_draws.publications,
-                draws.publications,
-                native.stats().retired,
-            );
-        }
     }
 
     #[test]

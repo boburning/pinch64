@@ -97,6 +97,3 @@ pub use sc64::{
     Sc64AttachError, Sc64UsbOutput, Sc64UsbPacket, SdCardImage, SdCardImageError, SdCardWrites,
     SdCardWritesError,
 };
-
-#[cfg(feature = "native-cpu")]
-pub use reference::native::{NativeCpu, NativeCpuStats};

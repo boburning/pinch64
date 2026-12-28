@@ -1954,13 +1954,6 @@ fn field_start_survives_a_same_tick_rsp_submission() {
     check_field_submission(Machine::run_to_field);
 }
 
-#[cfg(feature = "native-cpu")]
-#[test]
-fn native_field_start_survives_a_same_tick_rsp_submission() {
-    let mut engine = pinch64_core::NativeCpu::default();
-    check_field_submission(|machine, budget| machine.run_native_to_vi_field(budget, &mut engine));
-}
-
 // Record the two stores at retirement, before paying their uncached stalls.
 fn vi_store_ticks(machine: &mut Machine, after: [VirtualAddress; 2]) -> [u64; 2] {
     let mut remaining = 2_000_000;

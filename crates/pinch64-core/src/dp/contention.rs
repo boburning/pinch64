@@ -348,7 +348,7 @@ impl Dpc {
     }
 
     /// Makes the work draw plain triangles in `run`.
-    #[cfg(all(test, feature = "native-cpu"))]
+    #[cfg(test)]
     pub(crate) fn draw_plain(&mut self, run: std::ops::Range<u64>) {
         self.plain = [Plain {
             start: run.start,

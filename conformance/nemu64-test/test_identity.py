@@ -42,7 +42,7 @@ class IdentityTests(unittest.TestCase):
         self.out.mkdir()
         self.args = argparse.Namespace(
             nemu_dir=str(self.source), pinch64=str(self.binary), out_dir=str(self.out),
-            pinch64_source=None, fields=2, render=False, engine="reference",
+            pinch64_source=None, fields=2, render=False,
         )
         self.enterContext(patch.object(walk, "REVISION", self.revision))
         self.enterContext(patch.object(walk, "PATCH", self.patch_file))
@@ -76,7 +76,6 @@ class IdentityTests(unittest.TestCase):
             "pinch64_version": "fixture-version",
             "host": {"os": "fixture-os", "arch": "fixture-arch"},
             "renderer": None, "cartridge_sha256": "a" * 64,
-            "execution": {"native_retired": 7},
             "fields": [{"ticks": 10}], "halt": None,
             "is_viewer": {"output": output, "output_found": "Finished in" in output},
         }
@@ -106,7 +105,7 @@ class IdentityTests(unittest.TestCase):
 
         self.patch_file.write_text(self.patch_file.read_text() + "\n")
         self.assertNotEqual(self.identity(), original)
-        for key, value in (("fields", 3), ("render", True), ("engine", "native")):
+        for key, value in (("fields", 3), ("render", True)):
             args = copy.copy(self.args)
             setattr(args, key, value)
             with self.subTest(option=key):
@@ -212,7 +211,6 @@ class IdentityTests(unittest.TestCase):
         baseline = json.loads((self.out / "baseline.json").read_text())
         self.assertEqual(baseline["version"], 2)
         self.assertEqual(baseline["identity"], identity)
-        self.assertEqual(baseline["observed"]["execution"], {"native_retired": 7})
         self.assertEqual(baseline["observed"]["host"], report["host"])
         self.assertEqual(baseline["tests"][0]["stop"], "old stop")
         self.assertEqual(json.loads((self.out / "report.json").read_text()), report)

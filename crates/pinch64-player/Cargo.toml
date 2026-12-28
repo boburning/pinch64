@@ -6,9 +6,6 @@ license.workspace = true
 publish.workspace = true
 description = "Standalone session, device and progress services for Pinch64"
 
-[features]
-native-cpu = ["pinch64-host/native-cpu"]
-
 [dependencies]
 getrandom = "0.4.4"
 # Reads the pictures that people choose for their games.

@@ -133,68 +133,6 @@ fn a_dma_on_the_group_tick_leaves_history_unknown_until_the_next_read() {
     assert_eq!(history(&m, 0x20_1000), Some(RowAccess::Change));
 }
 
-#[cfg(feature = "native-cpu")]
-#[test]
-fn a_generated_loop_can_span_reads_only_without_a_competing_transfer() {
-    for store in [false, true] {
-        let program = if store {
-            [0xac88_0000, 0x1485_fffe, 0x2484_0004] // SW, BNE, ADDIU
-        } else {
-            [0x2484_0004, 0x1485_fffe, 0] // ADDIU, BNE, NOP
-        };
-        let mut m = video_probe(&program, 0x1a_4400, 0x006c_02ec, 0x0002_0008);
-        m.cpu.gpr[4] = UNCACHED_CODE + 0x10_0000;
-        m.cpu.gpr[5] = UNCACHED_CODE + 0x11_0000;
-        m.cpu.gpr[8] = 0x1020_3040;
-        m.run_integer_ir(until(5023));
-        assert_eq!(history(&m, 0x10_0000), Some(RowAccess::Change));
-        let cut = if store {
-            // Stop at the end of a batch. A trailing ordinary store
-            // could otherwise hide a read committed after the batch.
-            m.run_integer_ir(until(THIRD - 40));
-            for _ in 0..3 {
-                if m.cpu.pc == VirtualAddress(CACHED_CODE) {
-                    break;
-                }
-                run_probe(&mut m, 1);
-            }
-            assert_eq!(m.cpu.pc, VirtualAddress(CACHED_CODE));
-            RunRequest {
-                instruction_budget: 33,
-                stop_at: None,
-                event_at: None,
-            }
-        } else {
-            until(THIRD + 60)
-        };
-        let saved = m.snapshot();
-        let report = m.run_integer_ir(cut).run;
-        assert!((THIRD + 1..5516).contains(&m.cpu.time.ticks()));
-        if let Some(at) = cut.event_at {
-            assert_eq!(report.exit, ExecutionExit::EventDue { at });
-        } else {
-            assert_eq!(report.retired, cut.instruction_budget);
-        }
-        // A store after the third group displaces the VI page again.
-        assert_eq!(
-            history(&m, 0x10_0000),
-            (!store).then_some(RowAccess::Change)
-        );
-        let expected = m.state_digest();
-        m.restore_owned(saved);
-        let mut engine = crate::NativeCpu::default();
-        assert_eq!(m.run_native(cut, &mut engine), report);
-        assert_eq!(m.state_digest(), expected);
-        let stats = engine.stats();
-        if store {
-            assert!(stats.writes > 0);
-        } else {
-            // More than one VI group interval per generated entry.
-            assert!(stats.retired > 247 * stats.entries);
-        }
-    }
-}
-
 #[test]
 fn a_scanline_crosses_banks_without_advancing_refresh_or_moving_the_beam() {
     let mut m = video_probe(&[0x1000_ffff, 0], 0x1f_ffc0, 0x006c_02ec, 0x0002_0008);
@@ -229,15 +167,6 @@ fn a_scanline_crosses_banks_without_advancing_refresh_or_moving_the_beam() {
     m.restore(&saved);
     assert_eq!(m.run_integer_ir(after).run, report);
     assert_eq!(m.state_digest(), expected);
-    #[cfg(feature = "native-cpu")]
-    {
-        m.restore_owned(saved);
-        assert_eq!(
-            m.run_native(after, &mut crate::NativeCpu::default()),
-            report
-        );
-        assert_eq!(m.state_digest(), expected);
-    }
     m.run(until(9901));
     assert_eq!(m.video_registers().unwrap()[4], 4);
     assert_eq!(history(&m, 0x30_1000), Some(RowAccess::Change));

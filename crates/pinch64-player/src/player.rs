@@ -590,7 +590,6 @@ pub struct Observation {
     pub input_digest: Option<[u8; 32]>,
     pub keyboard_sampling: InputSampling,
     pub gamepad_sampling: InputSampling,
-    pub native_cpu: Option<NativeActivity>,
     /// Effective RSP policy in the active machine, including runtime overrides.
     pub native_rsp: Option<bool>,
     pub window_guest_ns: u64,
@@ -1112,19 +1111,6 @@ impl Frame {
 }
 
 #[derive(Default, Clone, Copy)]
-pub struct NativeActivity {
-    pub retired: u64,
-    pub reference_retired: u64,
-    pub entries: u64,
-    pub zero_retirement_entries: u64,
-    pub compiled_regions: u64,
-    pub compiled_bytes: u64,
-    pub compilation_ns: u64,
-    pub reused_blocks: u64,
-    pub reused_retired: u64,
-}
-
-#[derive(Default, Clone, Copy)]
 pub struct PacingHealth {
     pub requests: u64,
     /// Fast-forward steps. They advance guest time outside `requests`.
@@ -1255,7 +1241,6 @@ struct Output {
     input_digest: Option<pinch64_host::InputDigest>,
     keyboard_sampling: InputSampling,
     gamepad_sampling: InputSampling,
-    native_cpu: NativeActivity,
     native_rsp: Option<bool>,
     work_budget: WorkBudget,
     vulkan: Option<VulkanDevice>,
@@ -1465,7 +1450,6 @@ impl Output {
 
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.reset_worker_run();
-        self.native_cpu = NativeActivity::default();
         self.native_rsp = Some(session.native_rsp());
         self.observe_engine(session);
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
@@ -3136,7 +3120,6 @@ impl Player {
                     input_digest: output.input_digest.clone().map(|d| d.finish()),
                     keyboard_sampling: output.keyboard_sampling,
                     gamepad_sampling: output.gamepad_sampling,
-                    native_cpu: cfg!(feature = "native-cpu").then_some(output.native_cpu),
                     native_rsp: output.native_rsp,
                     window_guest_ns: guest.as_nanos() as u64,
                     window_work_ns: work.as_nanos() as u64,
@@ -4340,8 +4323,6 @@ struct Active {
     session: CartridgeSession,
     #[cfg(test)]
     refuse_capture: Option<Arc<AtomicBool>>,
-    #[cfg(feature = "native-cpu")]
-    native: pinch64_core::NativeCpu,
     progress: Progress,
     /// Each slot's state of this session, or its kept one once it was read.
     states: [Option<Arc<State>>; STATE_SLOTS],
@@ -4556,8 +4537,6 @@ impl Active {
                 session,
                 #[cfg(test)]
                 refuse_capture: None,
-                #[cfg(feature = "native-cpu")]
-                native: pinch64_core::NativeCpu::default(),
                 progress,
                 states: Default::default(),
                 undo: None,
@@ -4715,8 +4694,6 @@ impl Active {
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         self.went_on_from = SnapshotBuild::This;
         self.seen = None;
-        #[cfg(feature = "native-cpu")]
-        self.native.restart();
         self.mixer.clear(&exchange.audio);
     }
 
@@ -5029,8 +5006,6 @@ impl Active {
                 if let Some(clock) = clock {
                     self.session.set_cartridge_clock(clock);
                 }
-                #[cfg(feature = "native-cpu")]
-                self.native.restart();
                 Ok(())
             }
             Err(error) => {
@@ -5131,11 +5106,6 @@ impl Active {
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
         self.session.set_gameshark_button(gameshark);
         self.session.apply_cheats();
-        #[cfg(feature = "native-cpu")]
-        let outcome = self
-            .session
-            .run_native_field_with_ports(ports, &mut self.native);
-        #[cfg(not(feature = "native-cpu"))]
         let outcome = self.session.run_field_with_ports(ports);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.settle(ticks);
@@ -5179,21 +5149,6 @@ impl Active {
         output.observe_engine(&self.session);
         if let Some(digest) = &mut output.input_digest {
             digest.record(&ports);
-        }
-        #[cfg(feature = "native-cpu")]
-        {
-            let stats = self.native.stats();
-            output.native_cpu = NativeActivity {
-                retired: stats.retired,
-                reference_retired: stats.reference_retired,
-                entries: stats.entries,
-                zero_retirement_entries: stats.zero_retirement_entries,
-                compiled_regions: stats.compiled_regions,
-                compiled_bytes: stats.compiled_bytes,
-                compilation_ns: stats.compilation_ns as u64,
-                reused_blocks: stats.reused_blocks,
-                reused_retired: stats.reused_retired,
-            };
         }
         output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
         output.audio_health = self.mixer.health;

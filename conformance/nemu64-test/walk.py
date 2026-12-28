@@ -95,7 +95,7 @@ def run_identity(args):
             "nemu64_source_sha256": source_sha256,
             "skip_patch_sha256": patch_sha256,
             "walker_sha256": sha256_file(__file__),
-            "options": {"fields": args.fields, "render": args.render, "engine": args.engine},
+            "options": {"fields": args.fields, "render": args.render},
             "host": {"os": platform.system(), "arch": platform.machine(), "release": platform.release()},
             "environment_sha256": overrides,
         }
@@ -259,8 +259,6 @@ def run_rom(args, skips):
     ]
     if args.render:
         command.append("--render")
-    if args.engine == "native":
-        command.extend(["--engine", "native"])
     process = run_command(command, phase="running Pinch64", timeout=args.run_timeout)
     try:
         report = json.loads(process.stdout)
@@ -505,8 +503,6 @@ def main():
     parser.add_argument("--run-timeout", type=positive_seconds, default=300)
     parser.add_argument("--fields", type=int, default=6000)
     parser.add_argument("--no-render", dest="render", action="store_false")
-    parser.add_argument("--engine", choices=("reference", "native"), default="reference",
-                        help="native requires a native-cpu build; report actual coverage separately")
     parser.add_argument("--explain-stops", metavar="LLVM_READOBJ",
                         help="print optional static CPU stop candidates from each embedded ELF")
     parser.add_argument("--pinch64-source", metavar="COMMIT",
@@ -579,7 +575,6 @@ def main():
             "pinch64_version": report.get("pinch64_version"),
             "host": report.get("host"),
             "renderer": report.get("renderer"),
-            "execution": report.get("execution"),
             "cartridge_sha256": report.get("cartridge_sha256"),
         },
         "nemu64_test": {

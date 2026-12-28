@@ -1687,13 +1687,6 @@ mod tests {
         machine.restore(&initial);
         assert_eq!(machine.run_integer_ir(request).run.retired, 7);
         assert_eq!(machine.state_digest(), expected);
-        #[cfg(feature = "native-cpu")]
-        {
-            machine.restore(&initial);
-            let mut native = crate::NativeCpu::default();
-            assert_eq!(machine.run_native(request, &mut native).retired, 7);
-            assert_eq!(machine.state_digest(), expected);
-        }
     }
 
     #[test]

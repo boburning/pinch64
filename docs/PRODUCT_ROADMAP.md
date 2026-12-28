@@ -101,8 +101,7 @@ symbols or a prepared port. The Windows/Linux beta scope stays unchanged.
 The [execution experiments](IMPLEMENTATION_PLAN.md#execution-research-priorities)
 ask whether a new scene can start smoothly while the player keeps control.
 Measure stalls and sound interruptions on first visit and replay against
-the current player defaults. Preserve the frozen native CPU path and its coverage
-under D33; new execution work follows the authorized research gate.
+the current player defaults. New execution work follows the authorized research gate.
 RSP improvements remain distinct. Background compilation and learned hints remain optional.
 Keep ordinary execution available for unknown or changed code and when
 the host refuses compilation.

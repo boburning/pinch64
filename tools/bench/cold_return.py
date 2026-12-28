@@ -78,12 +78,9 @@ def run(args, folder):
         command.append("--expansion-pak")
     if args.render:
         command.append("--render")
-    if args.native:
-        command.extend(("--engine", "native", "--require-native-retirement"))
     build = bench["executable_sha256"](args.build)
     cartridge = bench["executable_sha256"](args.rom)
     result = {"executable_sha256": build}
-    fill_reports = {}
     first = folder / "earned.sav"
     for phase, (script, fields, expected) in (("earn", args.earn), ("resume", args.resume)):
         output = first if phase == "earn" else folder / "resumed.sav"
@@ -94,10 +91,6 @@ def run(args, folder):
             child = subprocess.run([*command, *options, args.rom.absolute()], cwd=folder,
                                    capture_output=True, timeout=args.timeout, check=True)
             report = bench["read_report"](child.stdout)
-            if args.native:
-                cpu = bench["execution_evidence"](report, "native", None)["stats"]
-                require(cpu and cpu["native_retired"], "no generated CPU work")
-                bench["check_fill_schema"](fill_reports, build, cpu)
             result[phase] = check(report, output, cartridge=cartridge, expansion=args.expansion_pak,
                                   render=args.render, fields=int(fields), expected=expected,
                                   previous=args.earn[2] if phase == "resume" else None)
@@ -130,7 +123,6 @@ def main():
     parser.add_argument("--poll", nargs=2, required=True, metavar=("REQUEST", "P1_HEX"))
     parser.add_argument("--resume-rgb", help="expected resumed final scanout SHA-256 with --render")
     parser.add_argument("--render", action="store_true")
-    parser.add_argument("--native", action="store_true")
     parser.add_argument("--expansion-pak", action="store_true")
     parser.add_argument("--timeout", type=float, required=True, help="seconds per process")
     args = parser.parse_args()

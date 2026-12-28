@@ -233,8 +233,6 @@ def player_features(tree):
     for name, wanted in required.items():
         if name not in nodes or not wanted.issubset(nodes[name]):
             raise Failure(f"missing player dependency or required feature for {name}")
-    if any("native-cpu" in fs for name, fs in nodes.items() if name.startswith("pinch64-")):
-        raise Failure("player must use the reference CPU")
     forbidden = {
         "i-slint-backend-qt", "i-slint-backend-linuxkms", "i-slint-renderer-skia",
         "i-slint-backend-testing", "slint-interpreter", "i-slint-live-preview",

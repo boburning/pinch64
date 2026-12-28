@@ -151,7 +151,8 @@ fn covered(words: &[u32]) -> bool {
 
 /// Successfully issued words on the CPU clock while tracking is enabled.
 /// The four categories partition guest work. Pipeline waits, failed issues
-/// and discarded run-ahead do not contribute to any of them.
+/// and discarded run-ahead do not contribute to any of them. Neither do the
+/// fast engine's single steps and passed poll laps.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RspIssueStats {
     /// Words lowered into generated segments, once per guest word.
@@ -191,7 +192,7 @@ enum Exit {
 /// time the block fits in a window.
 ///
 /// The fast engine has no pipeline. There a word takes one clock, and
-/// every entry and exit has the empty pipeline.
+/// blocks are compiled for entry and exit with an empty one.
 struct Timed {
     /// Leading entry words the code covers.
     covered: usize,

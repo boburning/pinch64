@@ -27,9 +27,7 @@ fn sources(path: &Path, files: &mut Vec<PathBuf>) {
 }
 
 fn main() {
-    println!(
-        "cargo:rustc-check-cfg=cfg(feature, values(\"native-cpu\", \"native-rsp\", \"rdp-output-window\"))"
-    );
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"native-rsp\", \"rdp-output-window\"))");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let modules = out.join("core");
     if modules.exists() {

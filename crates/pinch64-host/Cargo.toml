@@ -41,6 +41,5 @@ rustix = { version = "1.1.6", features = ["fs"] }
 
 [features]
 archive-content = ["dep:zip", "dep:flate2", "dep:lzma-rust2"]
-native-cpu = ["pinch64-core/native-cpu"]
 native-rsp = ["pinch64-core/native-rsp"]
 rdp = ["dep:pinch64-rdp", "pinch64-core/rdp-output-window"]

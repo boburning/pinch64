@@ -951,43 +951,6 @@ fn the_retire_record_refuses_what_it_cannot_honour() {
     assert!(!unwritten.exists());
 }
 
-/// The native engine steps while the record is on, so its record and its
-/// final state are the reference engine's.
-#[cfg(feature = "native-cpu")]
-#[test]
-fn the_native_engine_writes_the_reference_engines_record() {
-    let scratch = Scratch::new("retire-engines");
-    let (reference_file, reference, _) = record_control(&scratch, "reference", &[]);
-    let (native_file, native, _) = record_control(&scratch, "native", &["--engine", "native"]);
-    assert_eq!(
-        std::fs::read(native_file).unwrap(),
-        std::fs::read(reference_file).unwrap()
-    );
-    assert_eq!(native["retire_record"], reference["retire_record"]);
-    assert_eq!(native["state_digest"], reference["state_digest"]);
-    assert!(native["state_digest"].is_string(), "{native}");
-}
-
-#[cfg(feature = "native-cpu")]
-#[test]
-fn the_retire_record_excludes_required_native_retirement() {
-    let scratch = Scratch::new("retire-native");
-    let rom = scratch.file("green.z64", &green_image());
-    let file = scratch.0.join("retire.json");
-    let output = pinch64(&[
-        "cartridge",
-        "run",
-        "--fields",
-        "2",
-        "--require-native-retirement",
-        "--retire-record",
-        file.to_str().unwrap(),
-        rom.to_str().unwrap(),
-    ]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(!file.exists());
-}
-
 /// Run the map builder on `records` of `image`: what it printed, or
 /// `None` where there is no python3 to run it with.
 fn map_build(options: &[&str], image: &Path, records: &[&Path], out: &Path) -> Option<Value> {

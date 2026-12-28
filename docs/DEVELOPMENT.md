@@ -1210,8 +1210,7 @@ diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Scheduled and manual runs
 always run in full. Independent review, release and feature gates still apply.
 
-The lint job also runs the opt-in native CPU and IPL3 tests, the
-interpreter-only core and headless native RSP cases. Keep those Cargo
+The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
 for a passing case specific to each native feature. The network room
 stays in Tests with the other headless and player work.
@@ -1305,7 +1304,7 @@ center, disconnect pause and seat reconnect. It checks Windows file sharing
 and overlapping writes. The service workflow tests the player without
 Slint, with profile conflicts and numbered card recovery.
 Verify the run's SHA, toolchain, named passes and outcome. Rendered
-native CPU sessions, physical controls and audio need separate evidence.
+sessions, physical controls and audio need separate evidence.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.

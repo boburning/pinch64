@@ -132,17 +132,6 @@ fn an_idle_load_keeps_the_sample_across_an_event_and_restore() {
     machine.restore(&saved);
     assert_eq!(machine.run_integer_ir(request).run.retired, 2);
     assert_eq!(machine.state_digest(), complete);
-    #[cfg(feature = "native-cpu")]
-    {
-        machine.restore(&saved);
-        assert_eq!(
-            machine
-                .run_native(request, &mut crate::NativeCpu::default())
-                .retired,
-            2
-        );
-        assert_eq!(machine.state_digest(), complete);
-    }
 }
 
 #[test]

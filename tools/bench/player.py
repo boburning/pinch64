@@ -55,13 +55,11 @@ def slint_setup(backend, session):
     require(backend["configured_guest_renderer"] == "parallel-rdp-vulkan"
             and (device["api_version"] >> 22) & 0x7f
             and device["rdram"] in ("imported", "mirrored"), "missing guest Vulkan observation")
-    require(session["cpu_engine"] == ("native" if "native_cpu" in session else "reference"),
-            "inconsistent CPU engine evidence")
+    require(session["cpu_engine"] == "reference", "unexpected CPU engine")
     require(session["rsp_engine"] in ("native", "reference"), "missing RSP engine evidence")
     picture = session["picture_quality"]
     require(picture["mode"] == "fixed" and type(picture["scale"]) is int and picture["scale"] in (1, 2),
             "invalid picture scale")
-    # CPU trials can compare a native build with a distinct reference control.
     # The selected RSP path and effective guest render scale must stay fixed.
     return {"rsp_engine": session["rsp_engine"], "render_scale": picture["scale"]}
 
@@ -154,16 +152,6 @@ def sample(report):
         matched.update(counters(session["worker_pacing"], "guest_ticks"))
     metrics = {**pacing, **audio, **pulls, "last_window_work_ns": interval["work_ns"]}
 
-    if "native_cpu" in session:
-        cpu = counters(session["native_cpu"], "native_retired reference_retired entries "
-                       "zero_retirement_entries compiled_regions compiled_bytes compilation_ns "
-                       "reused_blocks reused_retired")
-        productive = cpu["entries"] - cpu["zero_retirement_entries"]
-        require(0 <= productive <= cpu["native_retired"]
-                and bool(productive) == bool(cpu["native_retired"])
-                and not cpu["reused_blocks"] and not cpu["reused_retired"],
-                "inconsistent or reused native execution")
-        metrics.update(cpu)
     return matched, {
         "executable_sha256": report["build"]["executable_sha256"],
         "sustained_over_budget": window["sustained_over_budget"],
@@ -180,8 +168,6 @@ def read(path, number):
 
 def compare(paths):
     samples = []
-    retired = None
-    native_by_build = {}
     trims_by_build = {}
     for number, path in enumerate(paths, 1):
         try:
@@ -193,19 +179,10 @@ def compare(paths):
                         == json.dumps(baseline[key], sort_keys=True, allow_nan=False),
                         f"{key} differs from first report")
             metrics = run["counters"]
-            # Native CPU support is compiled into the player. A repeated build
-            # must report it consistently, even with no generated retirements.
-            native = "native_retired" in metrics
-            require(native_by_build.setdefault(run["executable_sha256"], native) == native,
-                    "native CPU evidence changed for the same executable")
             # Earlier players did not expose a backlog trim counter.
             trims = "trimmed_frames" in metrics
             require(trims_by_build.setdefault(run["executable_sha256"], trims) == trims,
                     "trim counter availability changed for the same executable")
-            if native:
-                total = metrics["native_retired"] + metrics["reference_retired"]
-                require(total and retired in (None, total), "zero or mismatched CPU retirement total")
-                retired = total
             if samples:
                 first = samples[0]["counters"]
                 run["delta_from_first"] = {k: v - first[k] for k, v in metrics.items() if k in first}
@@ -348,8 +325,6 @@ def measure(reports, qpc):
     b, end, producer_b, pulls_b = observation(after)
     require(a == b and a["phase"] == "Paused" and before["build"] == after["build"],
             "expected paused reports from the same build, backend and setup")
-    for report in reports:
-        require("native_cpu" not in report["session"], "expected the reference CPU player")
     if a["save_board"] and a["save_board"]["device"] == "eeprom":
         old, new = (report["session"]["eeprom_activity"] for report in reports)
         require(("buffered" in old) == ("buffered" in new)

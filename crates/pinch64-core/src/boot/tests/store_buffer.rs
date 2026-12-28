@@ -230,17 +230,6 @@ fn a_partially_paid_store_resumes_without_another_write() {
     };
     assert_eq!(machine.run_integer_ir(finish).run.retired, 6);
     assert_eq!(machine.state_digest(), complete);
-    #[cfg(feature = "native-cpu")]
-    {
-        machine.restore(&saved);
-        assert_eq!(
-            machine
-                .run_native(finish, &mut crate::NativeCpu::default())
-                .retired,
-            6
-        );
-        assert_eq!(machine.state_digest(), complete);
-    }
 }
 
 #[test]

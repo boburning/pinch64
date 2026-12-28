@@ -158,9 +158,6 @@ def check_case(report, execution, image, args):
         raise ValueError("no rendered output")
     if not any(field.get("outcome") == "field" for field in report["fields"]):
         raise ValueError("no VI field completed")
-    cpu = execution["stats"]
-    if cpu is not None and not cpu["native_retired"]:
-        raise ValueError("no generated CPU retirements")
     rsp = execution["rsp_blocks"]
     if rsp is not None and ("issued" not in rsp or rsp["enabled"] and not rsp["issued"]["generated"]):
         raise ValueError("missing RSP issues or no generated work on the enabled arm")
@@ -193,7 +190,6 @@ def main(argv=None):
     parser.add_argument("--cache", type=Path, required=True, metavar="DIR")
     parser.add_argument("--fields", type=int, default=120)
     parser.add_argument("--timeout", required=True, type=float, metavar="SECONDS")
-    parser.add_argument("--engine", action="append", choices=("reference", "native"))
     parser.add_argument("--rsp-blocks", action="append", choices=("off", "on"))
     parser.add_argument("--expansion-pak", action="store_true")
     parser.add_argument("--renderer", help="render and require this exact cartridge run renderer string")
@@ -214,11 +210,10 @@ def main(argv=None):
         options.append("--arg=--render")
     if args.input:
         options.extend(("--arg=--input", f"--arg={args.input.absolute()}"))
-    for name, modes in (("--engine", args.engine), ("--rsp-blocks", args.rsp_blocks)):
-        if modes and len(modes) != 2:
-            parser.error(f"supply {name} once per arm")
-        for mode in modes or []:
-            options.extend((name, mode))
+    if args.rsp_blocks and len(args.rsp_blocks) != 2:
+        parser.error("supply --rsp-blocks once per arm")
+    for mode in args.rsp_blocks or []:
+        options.extend(("--rsp-blocks", mode))
     if not args.rsp_blocks and "PINCH64_NATIVE_RSP" in os.environ:
         parser.error("unset PINCH64_NATIVE_RSP or explicitly select both --rsp-blocks modes")
 

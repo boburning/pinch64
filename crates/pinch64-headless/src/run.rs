@@ -9,10 +9,6 @@
 //! separate headless model.
 
 mod code_metadata;
-#[cfg(feature = "native-cpu")]
-mod cpu_interval;
-#[cfg(feature = "native-cpu")]
-pub use cpu_interval::{CpuInterval, parse_cpu_interval};
 mod mouse;
 mod paks;
 mod picture;
@@ -106,14 +102,6 @@ pub struct RunOptions<'a> {
     pub disk_changes: &'a [crate::disk::PlannedChange],
     /// The request count. `None` takes it from `movie`.
     pub fields: Option<u32>,
-    #[cfg(feature = "native-cpu")]
-    pub native_cpu: bool,
-    #[cfg(feature = "native-cpu")]
-    pub require_native_retirement: bool,
-    #[cfg(feature = "native-cpu")]
-    pub cpu_interval: Option<CpuInterval>,
-    #[cfg(feature = "native-cpu")]
-    pub cpu_requests: bool,
     #[cfg(feature = "native-rsp")]
     pub rsp_block_stats: bool,
     #[cfg(feature = "native-rsp")]
@@ -265,8 +253,6 @@ struct FieldRecord {
     audio: Option<AudioDigest>,
     ai_activity: Option<Box<AiActivity>>,
     replay_trace: Option<String>,
-    #[cfg(feature = "native-cpu")]
-    native: Option<NativeRequest>,
     #[cfg(feature = "native-rsp")]
     rsp: Option<RspRequest>,
 }
@@ -279,35 +265,6 @@ struct RspRequest {
     compilation_ns: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     prepared_used: Option<u64>,
-}
-
-/// Native CPU work during one request, the change in the engine's counters.
-#[cfg(feature = "native-cpu")]
-struct NativeRequest {
-    compiled_regions: u64,
-    compilation_attempts: u64,
-    compilation_ns: u128,
-    native_retired: u64,
-    reference_retired: u64,
-    elapsed_ns: u128,
-}
-
-#[cfg(feature = "native-cpu")]
-impl NativeRequest {
-    fn between(
-        before: &pinch64_core::NativeCpuStats,
-        after: &pinch64_core::NativeCpuStats,
-        elapsed: std::time::Duration,
-    ) -> Self {
-        Self {
-            compiled_regions: after.compiled_regions - before.compiled_regions,
-            compilation_attempts: after.compilation_attempts - before.compilation_attempts,
-            compilation_ns: after.compilation_ns - before.compilation_ns,
-            native_retired: after.retired - before.retired,
-            reference_retired: after.reference_retired - before.reference_retired,
-            elapsed_ns: elapsed.as_nanos(),
-        }
-    }
 }
 
 impl FieldRecord {
@@ -365,17 +322,6 @@ impl FieldRecord {
         #[cfg(feature = "native-rsp")]
         if let Some(rsp) = &self.rsp {
             record["rsp_blocks"] = serde_json::json!(rsp);
-        }
-        #[cfg(feature = "native-cpu")]
-        if let Some(native) = &self.native {
-            record["execution"] = serde_json::json!({
-                "compiled_regions": native.compiled_regions,
-                "compilation_attempts": native.compilation_attempts,
-                "compilation_ns": native.compilation_ns as u64,
-                "native_retired": native.native_retired,
-                "reference_retired": native.reference_retired,
-                "elapsed_ns": native.elapsed_ns as u64,
-            });
         }
         record
     }
@@ -633,14 +579,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             None => (None, None, None, None, None, (None, Vec::new()), None),
         };
     let (movie_cheats, movie_presses) = movie_cheats;
-    #[cfg(feature = "native-cpu")]
-    if options
-        .cpu_interval
-        .is_some_and(|i| i.after_request >= requests)
-    {
-        options.format.startup_failure(StartupStage::Input);
-        return Err("--cpu-interval request count must be less than the request count".into());
-    }
     if options.voice.last_say().is_some_and(|n| n >= requests) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--say request numbers must be less than the request count".into());
@@ -700,13 +638,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     // A boundary below the state's request is never reached: say so now
     // instead of after the run.
-    #[cfg(feature = "native-cpu")]
-    let interval_request = options.cpu_interval.map(|interval| interval.after_request);
-    #[cfg(not(feature = "native-cpu"))]
-    let interval_request = None;
     for (flag, request) in [
         ("--roundtrip-after", options.roundtrip_after),
-        ("--cpu-interval", interval_request),
         ("--retire-from", retire_from),
     ] {
         if let Some(request) = request.filter(|&request| request < first_request) {
@@ -1006,15 +939,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ];
         #[cfg(not(feature = "native-rsp"))]
         let rsp = [];
-        #[cfg(feature = "native-cpu")]
-        let cpu = [
-            options.cpu_interval.map(|_| "--cpu-interval"),
-            options
-                .require_native_retirement
-                .then_some("--require-native-retirement"),
-        ];
-        #[cfg(not(feature = "native-cpu"))]
-        let cpu = [];
         if let Some(flag) = [
             options.ai_activity.then_some("--ai-activity"),
             options.code_record.map(|_| "--code-record"),
@@ -1024,7 +948,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ]
         .into_iter()
         .chain(rsp)
-        .chain(cpu)
         .flatten()
         .next()
         {
@@ -1197,10 +1120,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     });
     #[cfg(feature = "native-rsp")]
     let prepared = matches!(rsp_prepare, Some(Ok(())));
-    #[cfg(feature = "native-cpu")]
-    let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
-    #[cfg(feature = "native-cpu")]
-    let mut interval_start = None;
     let mut fields = Vec::new();
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
@@ -1234,10 +1153,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         {
             // The reset happened even if this request's input is rejected.
             timing.begin("reset", index, session.machine());
-            #[cfg(feature = "native-cpu")]
-            if let Some(native) = &mut native {
-                native.restart();
-            }
             #[cfg(feature = "rdp")]
             if options.rdp_draws {
                 session.enable_rdp_draws();
@@ -1288,10 +1203,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let applied = session.apply_cheats();
         cheat_stores += applied.stores;
         cheat_skips += applied.skipped;
-        #[cfg(feature = "native-cpu")]
-        if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
-            interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
-        }
         // A route that counts reads observes them as --controller-polls does.
         if options.controller_polls || route.as_ref().is_some_and(route::Run::counts_reads) {
             session.begin_controller_polls();
@@ -1351,20 +1262,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 prepared.then(|| machine.rsp_prepared().used),
             )
         });
-        #[cfg(feature = "native-cpu")]
-        let mut native_request = None;
-        #[cfg(feature = "native-cpu")]
-        let outcome = if let Some(cpu) = &mut native {
-            let (before, start) = (cpu.stats(), std::time::Instant::now());
-            let outcome = session.run_native_field_observing_exceptions(ports, cpu, observe);
-            native_request = options
-                .cpu_requests
-                .then(|| NativeRequest::between(&before, &cpu.stats(), start.elapsed()));
-            outcome
-        } else {
-            session.run_field_observing_exceptions(ports, observe)
-        };
-        #[cfg(not(feature = "native-cpu"))]
         let outcome = session.run_field_observing_exceptions(ports, observe);
         timing.after_request(index, before, session.machine());
         let ai_activity = session.take_ai_activity().map(Box::new);
@@ -1489,8 +1386,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             vi_memory,
             audio,
             ai_activity,
-            #[cfg(feature = "native-cpu")]
-            native: native_request,
             #[cfg(feature = "native-rsp")]
             rsp: rsp_before.map(|(before, used)| {
                 let machine = session.machine();
@@ -1572,14 +1467,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             _ => {}
         }
     }
-    #[cfg(feature = "native-cpu")]
-    let interval_report = options.cpu_interval.map(|interval| {
-        interval.report(
-            interval_start,
-            native.as_ref().expect("native engine required").stats(),
-            &mut problems,
-        )
-    });
     // `None` marks a range that is not observable guest memory, such as one
     // outside RDRAM. The report still lists it, and the command fails.
     let mut memory_written = false;
@@ -1624,28 +1511,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         report
     });
-    #[cfg(feature = "native-cpu")]
-    crate::report_publication_failure(native.as_ref());
     #[cfg(feature = "native-rsp")]
     if let Some(reason) = session.machine().rsp_publication_failure() {
         eprintln!("native RSP compilation stopped after code publication failed ({reason})");
-    }
-    #[cfg(feature = "native-cpu")]
-    if options.require_native_retirement {
-        let stats = native.as_ref().expect("native engine required").stats();
-        let before = match (options.cpu_interval, interval_start) {
-            (_, Some((start, _))) => start,
-            (Some(_), None) => stats, // No work after an unreached boundary.
-            (None, None) => Default::default(),
-        };
-        let retired = stats.retired - before.retired;
-        let entries = stats.entries - before.entries;
-        let empty = stats.zero_retirement_entries - before.zero_retirement_entries;
-        if retired == 0 || entries <= empty {
-            problems.push(format!(
-                "--require-native-retirement: expected generated work, got {retired} native retirements in {entries} entries ({empty} with zero retirements)"
-            ));
-        }
     }
     let memory_objective =
         options
@@ -2059,20 +1927,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             #[cfg(feature = "rdp")]
             if options.render {
-                #[cfg(feature = "native-cpu")]
-                let cpu = if native.is_some() {
-                    "native"
-                } else {
-                    "reference"
-                };
-                #[cfg(not(feature = "native-cpu"))]
-                let cpu = "reference";
                 let rsp = if session.native_rsp() {
                     "native"
                 } else {
                     "reference"
                 };
-                println!("Timing {}, CPU {cpu}, RSP {rsp}", timing.contract());
+                println!("Timing {}, CPU reference, RSP {rsp}", timing.contract());
             }
             if let Some(objective) = &memory_objective {
                 println!("Memory objective {objective}");
@@ -2233,13 +2093,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 println!("RSP blocks {stats}");
-            }
-            #[cfg(feature = "native-cpu")]
-            if let Some(cpu) = &native {
-                println!("Engine native: {:?}", cpu.stats());
-                if let Some(interval) = interval_report {
-                    println!("CPU interval {interval}");
-                }
             }
             for change in &pak_changes {
                 println!(
@@ -2583,13 +2436,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "written": out.sha256.is_some(),
                     "sha256": out.sha256,
                 });
-            }
-            #[cfg(feature = "native-cpu")]
-            if let Some(cpu) = &native {
-                json["execution"] = crate::result::native_execution(cpu.stats());
-                if let Some(interval) = interval_report {
-                    json["execution"]["interval"] = interval;
-                }
             }
             #[cfg(feature = "native-rsp")]
             if let Some(report) = rsp_prepare {

@@ -150,7 +150,7 @@ impl Tlb {
         let period = u64::from(31u8.wrapping_sub(self.wired) & 63) + 1;
         // The loop above leaves Random inside its cycle, so position < period.
         let position = u64::from(31u8.wrapping_sub(self.random) & 63);
-        // Most calls cover a short native or resident run. Skip the
+        // Most calls cover a short resident run. Skip the
         // divisions unless the run spans a whole cycle.
         let step = if ticks < period {
             ticks
