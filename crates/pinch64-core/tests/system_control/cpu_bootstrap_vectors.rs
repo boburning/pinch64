@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::run;
 use pinch64_core::{
     Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, SoftwareException,
     TestLoadError, TlbFault, VirtualAddress,
@@ -21,14 +22,6 @@ fn firmware(fragments: &[(usize, &[u32])]) -> Vec<u8> {
         }
     }
     bytes
-}
-
-fn run(machine: &mut Machine, budget: u64) -> RunReport {
-    machine.run(RunRequest {
-        stop_at: None,
-        instruction_budget: budget,
-        event_at: None,
-    })
 }
 
 #[test]

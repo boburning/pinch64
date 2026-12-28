@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_core::{
-    ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
-};
+use super::run;
+use pinch64_core::{ExecutionExit, Machine, PhysicalAddress, RunReport, VirtualAddress};
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a000_1000);
 const INPUT: PhysicalAddress = PhysicalAddress(0x200);
@@ -17,14 +16,6 @@ fn load(words: &[u32], input: u64) -> Machine {
             .unwrap();
     }
     machine
-}
-
-fn run(machine: &mut Machine, instruction_budget: u64) -> RunReport {
-    machine.run(RunRequest {
-        instruction_budget,
-        stop_at: None,
-        event_at: None,
-    })
 }
 
 fn retire(machine: &mut Machine, instruction_budget: u64) {

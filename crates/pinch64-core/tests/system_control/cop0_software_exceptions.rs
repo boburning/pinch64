@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::run;
 use pinch64_core::{
     ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, SoftwareException,
     VirtualAddress,
@@ -57,14 +58,6 @@ fn load(words: &[u32], handler: &[u32], operands: [u64; 2]) -> Machine {
         &image(words, handler, operands),
     )
     .unwrap()
-}
-
-fn run(machine: &mut Machine, instruction_budget: u64) -> RunReport {
-    machine.run(RunRequest {
-        instruction_budget,
-        stop_at: None,
-        event_at: None,
-    })
 }
 
 fn observe_cop0(machine: &mut Machine) -> [u64; 3] {

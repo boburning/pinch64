@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::run_until as run;
 use pinch64_core::{
     Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, TlbFault,
     VirtualAddress,
@@ -61,14 +62,6 @@ fn load(program: &[u32], mapped_code: &[u32]) -> Machine {
     }
     image[0x3000..0x3004].copy_from_slice(&0x8142_5364u32.to_be_bytes());
     Machine::load_kernel_test_program(PhysicalAddress(0), VirtualAddress(ENTRY), &image).unwrap()
-}
-
-fn run(machine: &mut Machine, pc: Option<u64>, budget: u64) -> RunReport {
-    machine.run(RunRequest {
-        stop_at: pc.map(VirtualAddress),
-        instruction_budget: budget,
-        event_at: None,
-    })
 }
 
 #[test]

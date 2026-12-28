@@ -8,80 +8,14 @@
 //! polls as two button bytes and two signed axes relative to its origin,
 //! and an empty port sets the No Device flag (bit 7) of its RX length.
 
+use super::{ENTRY, FRAME, REPLY, TRANSFER, install_frame, machine, run, transfer};
 use pinch64_core::{
     Access, Accessory, CONTROLLER_PAK_BYTES, CartridgeImage, ControllerState, ExecutionExit,
     GuestTime, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
-const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
-const FRAME: u32 = 0x200;
-const REPLY: u32 = 0x280;
-
-const TRANSFER: [u32; 13] = [
-    0x3c08_a480, // lui t0, $a480, SI
-    0x3409_0200, // ori t1, zero, $200, request
-    0xad09_0000, // sw t1, SI_DRAM_ADDR
-    0x3c0a_1fc0, // lui t2, $1fc0
-    0x354a_07c0, // ori t2, t2, $7c0
-    0xad0a_0010, // sw t2, WR64B
-    0,
-    0xad00_0018, // acknowledge the completed WR64B
-    0x3409_0280, // ori t1, zero, $280, response
-    0xad09_0000, // sw t1, SI_DRAM_ADDR
-    0xad0a_0004, // sw t2, RD64B
-    0,           // let the reply commit
-    0xad00_0018, // acknowledge the completed RD64B
-];
 // Instructions before the RD64B store, which runs Joybus as it issues.
 const READ_ISSUE: u64 = 10;
-
-fn machine(transfers: usize) -> Machine {
-    let mut rom = vec![0; 0x1000 + transfers * TRANSFER.len() * 4];
-    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
-    for (bytes, word) in rom[0x1000..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(TRANSFER.repeat(transfers))
-    {
-        *bytes = word.to_be_bytes();
-    }
-    let image = CartridgeImage::from_bytes(rom).unwrap();
-    Machine::load_cartridge_test_program(image, ENTRY).unwrap()
-}
-
-fn run(machine: &mut Machine, retired: u64) {
-    assert_eq!(
-        machine.run(RunRequest {
-            stop_at: None,
-            instruction_budget: retired,
-            event_at: None
-        }),
-        RunReport {
-            exit: ExecutionExit::BudgetExhausted,
-            retired
-        }
-    );
-}
-
-fn install(machine: &mut Machine, frame: [u8; 64]) {
-    for (offset, byte) in frame.into_iter().enumerate() {
-        machine
-            .record_test_write(PhysicalAddress(FRAME + offset as u32), byte)
-            .unwrap();
-    }
-}
-
-/// Run one frame through WR64B and RD64B and return PIF RAM as read back.
-fn transfer(machine: &mut Machine, frame: [u8; 64]) -> [u8; 64] {
-    install(machine, frame);
-    run(machine, TRANSFER.len() as u64);
-    machine
-        .observe_bytes(PhysicalAddress(REPLY), 64)
-        .unwrap()
-        .try_into()
-        .unwrap()
-}
 
 /// The same command to all four ports, each packet framed by NOPs as
 /// libultra's `__osPackRequestData` lays them out, then the end marker.
@@ -203,7 +137,7 @@ fn each_port_polls_its_own_input_and_restores_with_it() {
     }
     let frame = every_port(&POLL, 4);
     machine.begin_cartridge_polls();
-    install(&mut machine, frame);
+    install_frame(&mut machine, frame);
     run(&mut machine, READ_ISSUE + 1);
     for port in 0..4 {
         let polls = machine.cartridge_polls(port).unwrap();
@@ -435,7 +369,7 @@ fn a_connected_port_refuses_commands_a_controller_does_not_take() {
     assert_eq!(reply[2], 0x82);
 
     let mut machine = connected_port_2();
-    install(&mut machine, frame);
+    install_frame(&mut machine, frame);
     run(&mut machine, 5);
     let before = machine.state_digest();
     assert_eq!(
@@ -574,7 +508,7 @@ fn assert_read_refused(machine: &mut Machine) {
 #[test]
 fn connecting_during_a_dma_configure_refuses_the_next_read() {
     let mut machine = machine(1);
-    install(&mut machine, foreign_command());
+    install_frame(&mut machine, foreign_command());
     run(&mut machine, 6); // WR64B has issued and not committed.
     assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
     run(&mut machine, READ_ISSUE - 6);
@@ -640,13 +574,13 @@ fn connecting_during_a_pif_word_configure_refuses_the_next_read() {
 fn a_refused_configure_has_its_own_digest() {
     let held = Some(ControllerState::default());
     let mut refused = machine(1);
-    install(&mut refused, foreign_command());
+    install_frame(&mut refused, foreign_command());
     // The same bytes written without the configure bit leave no layout and
     // would round-trip raw, so only the refusal tells the states apart.
     let mut plain = machine(1);
     let mut unconfigured = foreign_command();
     unconfigured[63] = 0;
-    install(&mut plain, unconfigured);
+    install_frame(&mut plain, unconfigured);
     for candidate in [&mut refused, &mut plain] {
         run(candidate, 6);
         assert!(candidate.set_extra_controller(1, held));
@@ -692,7 +626,7 @@ fn only_a_later_configure_clears_a_refused_one() {
     for configure in [0, 1] {
         let image = CartridgeImage::from_bytes(rom.clone()).unwrap();
         let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
-        install(&mut machine, foreign_command());
+        install_frame(&mut machine, foreign_command());
         let mut identify = [0; 64];
         identify[..3].copy_from_slice(&IDENTIFY);
         identify[6] = 0xfe;
@@ -739,7 +673,7 @@ fn a_plain_pif_word_write_keeps_a_refused_configure() {
     }
     let image = CartridgeImage::from_bytes(rom).unwrap();
     let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
-    install(&mut machine, foreign_command());
+    install_frame(&mut machine, foreign_command());
     run(&mut machine, 6);
     assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
     run(&mut machine, READ_ISSUE + rewrite.len() as u64 - 6);
@@ -749,7 +683,7 @@ fn a_plain_pif_word_write_keeps_a_refused_configure() {
 #[test]
 fn connecting_after_a_configure_commits_refuses_the_next_read() {
     let mut machine = machine(1);
-    install(&mut machine, foreign_command());
+    install_frame(&mut machine, foreign_command());
     run(&mut machine, 8); // The configure has committed.
     assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
     run(&mut machine, READ_ISSUE - 8);
@@ -941,7 +875,7 @@ fn extra_paks_change_the_digest_and_refuse_other_ports() {
 /// and stop before its RD64B issues.
 fn rewrite_after_configure(machine: &mut Machine, configured: [u8; 64], rewrite: [u8; 64]) {
     transfer(machine, configured);
-    install(machine, rewrite);
+    install_frame(machine, rewrite);
     run(machine, READ_ISSUE);
 }
 
