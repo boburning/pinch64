@@ -884,7 +884,9 @@ impl Machine {
                 self.flat_mode.rsp_time = target;
                 return Ok(());
             };
-            let words = target.saturating_sub(self.flat_mode.rsp_time) / cost;
+            let ahead = target.saturating_sub(self.flat_mode.rsp_time);
+            // The usual cost, without a slow division in every slice.
+            let words = if cost == 3 { ahead / 3 } else { ahead / cost };
             if words == 0 {
                 return Ok(());
             }
@@ -1302,8 +1304,13 @@ impl Machine {
         }
         let now = self.cpu.time.ticks();
         let cost = u64::from(self.flat_mode.contract.cpu_quarter_ticks);
-        let slice =
-            (4 * (self.flat_mode.slice_end - now) - self.flat_mode.cpu_carry).div_ceil(cost);
+        let quarters = 4 * (self.flat_mode.slice_end - now) - self.flat_mode.cpu_carry;
+        // The usual cost, without a slow division in every burst.
+        let slice = if cost == 4 {
+            quarters.div_ceil(4)
+        } else {
+            quarters.div_ceil(cost)
+        };
         // A burst can end one instruction late, after a delay slot.
         let budget = request.instruction_budget - retired;
         let left = if request.stop_at.is_some() {

@@ -131,9 +131,15 @@ pub(super) struct Delay {
 }
 
 impl Delay {
+    #[cfg(test)]
+    pub(super) fn of(now: u64, work: u32, intake: u32) -> Self {
+        let debt = Debt { work, intake };
+        Self { now, debt }
+    }
+
     /// A command work edge after the delay. [`Dpc::delay`] has checked the
     /// latest one.
-    fn work(self, tick: u64) -> u64 {
+    pub(super) fn work(self, tick: u64) -> u64 {
         if tick > self.now {
             tick + u64::from(self.debt.work)
         } else {
@@ -148,6 +154,16 @@ impl Delay {
         } else {
             self.work(due)
         }
+    }
+
+    /// What a command work edge after `now` moves by.
+    pub(super) fn works(self) -> u64 {
+        self.debt.work.into()
+    }
+
+    /// What an intake edge after `now` moves by.
+    pub(super) fn intakes(self) -> u64 {
+        self.debt.intake.into()
     }
 
     pub(super) fn intake(self, tick: u64) -> u64 {
@@ -302,13 +318,17 @@ impl Dpc {
         for due in &mut self.syncs {
             *due = delay.sync(*due);
         }
-        self.shift_cmd(|tick| delay.work(tick));
-        self.shift_tmem(|tick| delay.work(tick));
+        self.delay_cmd(delay);
+        self.delay_tmem(delay);
         self.debt.work = 0;
     }
 
     /// Moves every edge at a DPC write. Debt without work is void.
     pub(super) fn settle(&mut self, delay: Delay) {
+        if delay.debt == Debt::default() {
+            self.debt = Debt::default();
+            return;
+        }
         self.delay_work(delay);
         self.intake_free = delay.intake(self.intake_free);
         self.shift_intakes(delay);
