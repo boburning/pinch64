@@ -1242,10 +1242,11 @@ The workspace step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
 loopback tests. They run one at a time in a child of the same test binary
 so another room can use SDL in the parent. The child must report exactly
 one pass for its own test. The chosen-port case excludes those children
-while releasing and rebinding its socket. The progress tests then run again
-with `PINCH64_ENGINE=fast`. For diagnosis run
+while releasing and rebinding its socket. For diagnosis run
 `cargo test --locked -p pinch64-player --lib player::room_tests` with the
 variable set, then unset it for the ordinary in-process path.
+The progress tests then run again with `PINCH64_ENGINE=accurate`, the
+engine that the player doesn't choose on x86-64.
 
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling
@@ -1255,8 +1256,8 @@ The separate [Linux player workflow](../.github/workflows/player.yml)
 lints the desktop binary and tests the generated Slint controls and headless
 contrast snapshots. On Ubuntu 24.04 it checks [file drops and screen wake](TESTING.md#x11-connections)
 on a private X server with only an abstract socket. It then boots a public guest
-on X11 with the software UI and a Vulkan guest renderer, on each engine. It runs on relevant PRs
-and pushes to main.
+on X11 with the software UI and a Vulkan guest renderer,
+on each engine. It runs on relevant PRs and pushes to main.
 The [Windows player workflow](../.github/workflows/windows-player.yml)
 builds and tests a native candidate for packaging changes. Both workflows
 gate [preview releases](#preview-releases). Neither supplies `Required`.

@@ -62,8 +62,9 @@ def slint_setup(backend, session):
     require(picture["mode"] == "fixed" and type(picture["scale"]) is int and picture["scale"] in (1, 2),
             "invalid picture scale")
     # CPU trials can compare a native build with a distinct reference control.
-    # The selected RSP path and effective guest render scale must stay fixed.
-    return {"rsp_engine": session["rsp_engine"], "render_scale": picture["scale"]}
+    # The engine, selected RSP path and effective guest render scale must stay fixed.
+    return {"engine": session.get("timing_contract", "exact"),
+            "rsp_engine": session["rsp_engine"], "render_scale": picture["scale"]}
 
 
 def observation(report):

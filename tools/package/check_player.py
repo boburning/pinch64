@@ -238,7 +238,7 @@ def check_renderer(output):
 
 
 def check_engine(output, chosen):
-    """Check that the game ran on the engine that PINCH64_ENGINE chose."""
+    """Check that the game ran on the engine that PINCH64_ENGINE or the player chose."""
     fast = b"The game now runs on the Fast engine" in output.splitlines()
     if chosen not in ("accurate", "fast") or fast != (chosen == "fast"):
         raise Failure(f"The game did not run on the {chosen} engine")
@@ -302,9 +302,9 @@ def boot(binary, directory, session, timeout=120):
                 raise Failure("Progress changed on close")
             check_renderer((directory / "boot.log").read_bytes())
             print("Observed the Slint software renderer")
-            if engine := env.get("PINCH64_ENGINE"):
-                check_engine((directory / "boot.log").read_bytes(), engine)
-                print(f"Observed the {engine} engine")
+            engine = env.get("PINCH64_ENGINE", "fast")
+            check_engine((directory / "boot.log").read_bytes(), engine)
+            print(f"Observed the {engine} engine")
             return red
         finally:
             if player.poll() is None:

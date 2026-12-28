@@ -481,6 +481,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     }
     let view = host.observe(false);
     assert_eq!((view.display, view.own_display), (shared, Some(false)));
+    assert_eq!(view.engine, None, "a room has no choice of engine");
 
     // One that comes once the game goes on, or has stopped, ends nothing.
     let late = |player: &mut Player, phase| {
