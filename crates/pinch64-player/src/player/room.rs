@@ -1352,6 +1352,7 @@ impl Run {
             ports
         };
         let start = Instant::now();
+        exchange.audio.begin_paced_request();
         let before = machine.session.machine().observe_cpu().time.ticks();
         let outcome = machine.run(ports, room.agreed());
         if let Some(pak) = &mut self.pak {
@@ -1411,6 +1412,9 @@ impl Run {
             output.guest_ticks = ticks;
             output.audio_health = self.mixer.health;
             output.pacing_health.step(decision, end - start);
+            exchange
+                .audio
+                .finish_paced_request(output.pacing_health.requests);
             if let Some(digest) = &mut output.input_digest {
                 digest.record(&ports);
             }

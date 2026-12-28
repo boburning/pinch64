@@ -3,7 +3,7 @@
 use super::*;
 use pinch64_player::{
     AudioHealth, Frame, FrameUpdate, NativeActivity, PacingHealth, Player, PullHealth, SaveBoard,
-    WorkerRun, WriteStatus,
+    ShortPull, WorkerRun, WriteStatus,
 };
 use std::fs;
 
@@ -32,6 +32,13 @@ fn queue() -> QueueHealth {
             low_after_pull: 83,
             short_pulls: 12,
             missing_frames: 241,
+            first_short_pull: Some(ShortPull {
+                pull: 22,
+                requested_frames: 512,
+                supplied_frames: 327,
+                worker_request: 17,
+                during_request: true,
+            }),
             failed_writes: 2,
             failed_write_frames: 37,
             trimmed_frames: 15,
@@ -333,10 +340,27 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         session["audio_callback"],
         json!({
             "queued_frames":93, "requests":140, "low_after_pull":83, "short_pulls":12,
+            "first_short_pull":{
+                "pull":22, "requested_frames":512, "supplied_frames":327,
+                "worker_request":17, "during_request":true,
+            },
             "missing_frames":241, "failed_writes":2, "failed_write_frames":37, "trimmed_frames":15,
             "low_at_step_start":31,
         })
     );
+}
+
+#[test]
+fn a_game_without_measured_shortages_reports_no_first_short_pull() {
+    let mut view = home();
+    view.phase = Phase::Paused;
+    let queue = QueueHealth {
+        queued_frames: 0,
+        pulls: PullHealth::default(),
+    };
+    let report = Snapshot::capture(&view, queue, UI).0;
+    let callback = &report["session"]["audio_callback"];
+    assert_eq!(callback.get("first_short_pull"), Some(&Value::Null));
 }
 
 #[test]

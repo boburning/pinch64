@@ -8,7 +8,7 @@ use sdl3::event::Event;
 use sdl3::sys::audio::{SDL_AudioDeviceID, SDL_GetAudioDeviceName, SDL_IsAudioDevicePhysical};
 use sdl3::{AudioSubsystem, Sdl};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,10 @@ pub(crate) struct AudioBuffer {
     queue: Mutex<Queue>,
     available: AtomicBool,
     low: AtomicBool,
+    /// One worker writes twice the completed 1x request count, with the
+    /// low bit set while the next request is in progress. The callback
+    /// needs only this sample, never the worker's output lock or a clock.
+    paced_position: AtomicU64,
     /// The bits of the player's volume as a factor. Only the callback uses
     /// it, on what it hands to the device.
     gain: AtomicU32,
@@ -54,6 +58,7 @@ impl Default for AudioBuffer {
             }),
             available: AtomicBool::new(false),
             low: AtomicBool::new(false),
+            paced_position: AtomicU64::new(0),
             gain: AtomicU32::new(1.0_f32.to_bits()),
         }
     }
@@ -108,7 +113,17 @@ impl AudioBuffer {
     }
 
     pub(crate) fn begin_session(&self) {
-        self.queue.lock().unwrap().pulls = PullHealth::default();
+        let mut queue = self.queue.lock().unwrap();
+        self.paced_position.store(0, Ordering::Relaxed);
+        queue.pulls = PullHealth::default();
+    }
+
+    pub(crate) fn begin_paced_request(&self) {
+        self.paced_position.fetch_or(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn finish_paced_request(&self, requests: u64) {
+        self.paced_position.store(requests << 1, Ordering::Relaxed);
     }
 
     /// While the worker repays pacing lag, guest PCM arrives faster than
@@ -152,10 +167,34 @@ impl AudioBuffer {
         let low = queue.frames.len() < requested;
         queue.pulls.requests += 1;
         queue.pulls.low_after_pull += u64::from(low);
-        queue.pulls.short_pulls += u64::from(supplied < requested);
-        queue.pulls.missing_frames += (requested - supplied) as u64;
+        if supplied < requested {
+            queue.pulls.short_pulls += 1;
+            queue.pulls.missing_frames += (requested - supplied) as u64;
+            queue.pulls.first_short_pull.get_or_insert_with(|| {
+                let position = self.paced_position.load(Ordering::Relaxed);
+                ShortPull {
+                    pull: queue.pulls.requests,
+                    requested_frames: requested as u64,
+                    supplied_frames: supplied as u64,
+                    worker_request: position.div_ceil(2),
+                    during_request: position & 1 != 0,
+                }
+            });
+        }
         self.low.store(low, Ordering::Relaxed);
     }
+}
+
+/// A measured deficit and a single observation of the paced worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShortPull {
+    /// One-based measured pull in this session.
+    pub pull: u64,
+    pub requested_frames: u64,
+    pub supplied_frames: u64,
+    /// Session request in progress or, between requests, the last completed one.
+    pub worker_request: u64,
+    pub during_request: bool,
 }
 
 /// Active-interval demand and session-wide backlog trims and submission failures.
@@ -165,6 +204,7 @@ pub struct PullHealth {
     pub low_after_pull: u64,
     pub short_pulls: u64,
     pub missing_frames: u64,
+    pub first_short_pull: Option<ShortPull>,
     pub failed_writes: u64,
     pub failed_write_frames: u64,
     pub trimmed_frames: u64,
