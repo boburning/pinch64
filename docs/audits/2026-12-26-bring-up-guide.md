@@ -1,6 +1,6 @@
 # Bring-up guide and symptom index
 
-December 26, 2026, updated December 27. A working procedure for phase A of the
+December 26, 2026, updated December 28. A working procedure for phase A of the
 [native builds proposal](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test).
 It is written from the first round of five games and updated after the second.
 It authorizes nothing and changes no gate. Where it differs from the proposal or
@@ -101,12 +101,17 @@ of these:
 - The median limit is **12 agent session hours**, from the gate. A median
   from an earlier round is not the limit.
 - The fifth-against-first comparison belongs to phase A's five games. For
-  catalogue games after it, cost is judged by the
-  [December 27 scope](../DECISIONS.md#december-27-catalogue-scope): the median
-  of the last ten games against the first ten, reported with the order and
-  basis of choice and each game's route depth. Phase A's games, which start
-  the count, were brought up with isolated roles. Say which games in the
-  comparison were not.
+  catalogue games after it, cost is reported and is not a gate, by the
+  [December 28 direction](../DECISIONS.md#december-28-speed-direction-for-native-builds).
+  Report each game's cost with the order and basis of choice and its route
+  depth, and say which games were brought up with isolated roles.
+- Stop a game when its bring-up passes 12 agent session hours on this clock.
+  Put its cost and the cause in the private cost log. Post an unnamed note on
+  [#3](https://github.com/boburning/pinch64/issues/3) that a game passed the
+  limit, with the kind of cause. Resume only after that note gives a reason
+  and a new limit. Keep a stopped game in the cost report. If the log shows
+  the same main cause in two or more games, improve this guide or the tools
+  before starting another.
 - Shared tool work is logged apart, as the gate says. A change to this guide
   is shared tool work. Note which game prompted it.
 - Making an answer key and the scoring runs are logged apart too, per game,
