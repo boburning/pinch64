@@ -1998,8 +1998,11 @@ exact commit:
   It must load the Visual C++ runtime DLLs from the installed package.
   Both runners check Slint's own identification of the software renderer.
 
-**Failed publication.** Publish reserves its tag before upload. Every tag
-and visible release name reserves its number, including orphans and drafts.
+**Failed publication.** The run creates its tag right after planning, before
+the builds, so a failed build also uses up a number. On December 28 GitHub
+refused the tag after the builds, when main's workflow files had changed
+meanwhile. Every tag and visible release name reserves its number, including
+orphans and drafts.
 Leave them in place. Only complete published application previews count for
 reuse. Correct the cause and request a fresh plan, which can use the next
 safe number. Partial reruns cannot publish an earlier attempt's plan.

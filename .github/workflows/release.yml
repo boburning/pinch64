@@ -185,9 +185,31 @@ jobs:
         if: steps.plan.outputs.reuse == 'true'
         run: echo "No package build needed."
 
+  reserve:
+    name: Reserve the tag
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # GitHub can refuse this token a tag on a commit whose workflow files have
+      # since changed on main. That can happen during the builds, so create the
+      # tag first. A failed run keeps its number reserved.
+      # A pushed tag already exists. The call fails if another run made the tag.
+      - name: Create the tag on the planned commit
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+
   linux:
     name: Build and check the Linux x64 core
-    needs: plan
+    needs: [plan, reserve]
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -228,7 +250,7 @@ jobs:
 
   windows:
     name: Windows
-    needs: plan
+    needs: [plan, reserve]
     if: needs.plan.outputs.build == 'true'
     uses: ./.github/workflows/windows-libretro.yml
     with:
@@ -237,7 +259,7 @@ jobs:
 
   player-linux:
     name: Player for Linux
-    needs: plan
+    needs: [plan, reserve]
     if: needs.plan.outputs.build == 'true'
     uses: ./.github/workflows/player.yml
     with:
@@ -246,7 +268,7 @@ jobs:
 
   player-windows:
     name: Player for Windows
-    needs: plan
+    needs: [plan, reserve]
     if: needs.plan.outputs.build == 'true'
     uses: ./.github/workflows/windows-player.yml
     with:
@@ -255,7 +277,7 @@ jobs:
 
   publish:
     name: Publish ${{ needs.plan.outputs.tag }} from ${{ needs.plan.outputs.commit }}
-    needs: [plan, linux, windows, player-linux, player-windows]
+    needs: [plan, reserve, linux, windows, player-linux, player-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -293,7 +315,6 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
           TAG: ${{ needs.plan.outputs.tag }}
           PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}
-          EVENT: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -321,13 +342,8 @@ jobs:
             # The commits API peels an annotated tag to its commit.
             gh api "repos/$REPOSITORY/commits/tags/$TAG" --jq .sha
           }
-          # Reserve failed numbers too. Never delete or move a tag on uncertain publication.
-          # A pushed tag already exists. Otherwise create the tag on the commit
-          # before uploading anything: the call fails if the tag exists, so a
-          # tag pushed meanwhile can never receive this run's assets.
-          if [[ $EVENT != push ]]; then
-            gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
-          fi
+          # The tag exists since before the builds. Never delete or move it on
+          # uncertain publication.
           tagged=$(resolves)
           if [[ $tagged != "$COMMIT" ]]; then
             echo "::error::Tag $TAG points at $tagged, not $COMMIT. Nothing was published."

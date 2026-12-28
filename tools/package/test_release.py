@@ -741,7 +741,7 @@ class Assemble(unittest.TestCase):
 class ReleaseWorkflow(unittest.TestCase):
     def test_the_two_players_feed_the_same_preview_as_the_cores(self):
         workflow = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        planning = workflow.split("\n  plan:\n")[1].split("\n  linux:\n")[0]
+        planning = workflow.split("\n  plan:\n")[1].split("\n  reserve:\n")[0]
         self.assertIn('git show "$commit:tools/package/release.py" > "$RUNNER_TEMP/selected-release.py"', planning)
         self.assertIn('--release-tools "$RUNNER_TEMP/selected-release.py"', planning)
         self.assertIn('if [[ $reason == release-tools ]]', planning)
@@ -759,7 +759,7 @@ class ReleaseWorkflow(unittest.TestCase):
                 self.assertIn("pinch64-player-*.AppImage.inputs.json", player)
                 self.assertIn("appimage.py published", player)
         publish = workflow.split("\n  publish:\n")[1]
-        self.assertIn("needs: [plan, linux, windows, player-linux, player-windows]", publish)
+        self.assertIn("needs: [plan, reserve, linux, windows, player-linux, player-windows]", publish)
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}', publish)
         self.assertIn('--out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux"', publish)
         for job in ("player-linux", "windows", "player-windows"):
@@ -774,6 +774,17 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertEqual(publish.count("gh release create "), 1)
         self.assertNotIn("gh release edit", publish)
         self.assertNotIn("qt-sources", workflow)
+
+    def test_the_tag_is_created_before_the_builds(self):
+        workflow = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        reserve = workflow.split("\n  reserve:\n")[1].split("\n  linux:\n")[0]
+        create = 'gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT"'
+        self.assertIn(create, reserve)
+        self.assertIn("if: github.event_name != 'push'", reserve)
+        self.assertEqual(workflow.count(create), 1)
+        for job in ("linux", "windows", "player-linux", "player-windows"):
+            block = workflow.split(f"\n  {job}:\n")[1].split("\n\n")[0]
+            self.assertIn("needs: [plan, reserve]", block)
 
 
 if __name__ == "__main__":
