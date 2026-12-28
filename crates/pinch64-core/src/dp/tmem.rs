@@ -151,6 +151,21 @@ impl Dpc {
         self.tmem.back().map_or(0, |busy| busy.fall)
     }
 
+    /// The same as [`Self::shift_tmem`] by `delay`, for long lists: the intervals
+    /// are in order, so only one can lie across the delay's start.
+    pub(super) fn delay_tmem(&mut self, delay: super::contention::Delay) {
+        let kept = self
+            .tmem
+            .partition_point(|busy| delay.work(busy.rise) == busy.rise);
+        if let Some(open) = kept.checked_sub(1).and_then(|at| self.tmem.get_mut(at)) {
+            open.fall = delay.work(open.fall);
+        }
+        self.tmem.range_mut(kept..).for_each(|busy| {
+            busy.rise += delay.works();
+            busy.fall += delay.works();
+        });
+    }
+
     pub(super) fn shift_tmem(&mut self, shift: impl Fn(u64) -> u64) {
         for busy in &mut self.tmem {
             busy.rise = shift(busy.rise);
@@ -473,5 +488,36 @@ mod tests {
         assert!(dpc.write(0xc, CLEAR, clear, fetch, Submitter::Cpu.into(), None));
         assert_eq!(dpc.tmem_counter(end + 2_000), 0);
         assert!(dpc.valid_tmem());
+    }
+
+    #[test]
+    fn a_delay_moves_every_edge_after_its_start() {
+        // Each interval ends where the next begins.
+        let tmem: std::collections::VecDeque<Busy> = (1..5)
+            .map(|at| 10 * at)
+            .map(|rise| Busy {
+                rise,
+                fall: rise + 10,
+            })
+            .collect();
+        for now in 0..60 {
+            for work in [0, 1, 100] {
+                let delay = super::super::contention::Delay::of(now, work, 200);
+                let mut dp = Dpc {
+                    tmem: tmem.clone(),
+                    ..Dpc::default()
+                };
+                let mut each = dp.clone();
+                dp.delay_tmem(delay);
+                each.shift_tmem(|tick| {
+                    if tick > now {
+                        tick + u64::from(work)
+                    } else {
+                        tick
+                    }
+                });
+                assert_eq!(dp.tmem, each.tmem, "{work} at {now}");
+            }
+        }
     }
 }
