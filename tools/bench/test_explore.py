@@ -368,15 +368,35 @@ a = sys.argv[1:]
 assert a[:4] == ["cartridge", "run", "--format", "json"], a
 def opt(name): return a[a.index(name) + 1]
 if "--expansion-pak" in a: sys.exit(1)
-if "--render" not in a: sys.exit(3)
 fields = int(opt("--fields"))
 parent = os.getppid()
+root = Path(__file__).parent
+cartridge = hashlib.sha256(Path(a[-1]).read_bytes()).hexdigest()
+origin, state_request, state_payload = 0, None, None
+if "--state" in a:
+    raw = Path(opt("--state")).read_bytes()
+    if raw.startswith(b"pinch64-cartridge-state 1\\n"):
+        tag, checksum, covered = raw.split(b"\\n", 2)
+        assert checksum == b"sha256 " + hashlib.sha256(covered).hexdigest().encode()
+        request, scale, state_payload = covered.split(b"\\n", 2)
+        state_request = int(request.split()[1])
+        expected = b"render-scale 1" if "--render" in a else b"render-scale none"
+        if scale != expected: sys.exit(23)
+        token, origin_text, state_cart = state_payload.split(b":")
+        if token != b"authored-deep" or state_cart.decode() != cartridge: sys.exit(24)
+        origin = int(origin_text)
+        assert origin <= state_request < fields
+        lines = Path(opt("--input")).read_text().splitlines()
+        assert all(origin <= int(row.split()[0]) < fields for row in lines)
+if "--render" not in a and state_payload is None: sys.exit(3)
 def word(k):
     if k % 100 == 98: return 0x03E00008  # JR RA
     if k % 100 == 99: return 0          # NOP
     return 0x24020000 | k               # ADDIU V0, ZERO, k
 if "--memory-out" in a:
-    depth = (fields - 1) // 9
+    if state_payload is not None:
+        assert state_request == fields - 1
+    depth = (fields - 1 - origin) // 9
     memory = bytearray(0x40_0000)
     for k in range(100 * depth):
         at = 0x1000 + 4 * k
@@ -384,14 +404,17 @@ if "--memory-out" in a:
     Path(opt("--memory-out")).write_bytes(memory)
     sys.exit(0)
 start = int(opt("--retire-from"))
-root = Path(__file__).parent
+if state_payload is not None:
+    assert state_request <= start < fields
+    with (root / "deep-calls.jsonl").open("a") as log:
+        log.write(json.dumps([state_request, start, fields, fields - state_request]) + "\\n")
 log = root / "calls.jsonl"
 with log.open("a") as f:
     f.write(json.dumps([fields, start, "--state" in a,
                         hashlib.sha256(Path(opt("--input")).read_bytes()).hexdigest()]) + "\\n")
 ordinal = len(log.read_text().splitlines())
 record = Path(opt("--retire-record"))
-state = Path(opt("--state-out").split("=", 1)[1])
+state = Path(opt("--state-out").split("=", 1)[1]) if "--state-out" in a else None
 interrupt = root / "interrupt"
 if interrupt.exists() and int(interrupt.read_text()) == ordinal:
     interrupt.unlink()
@@ -410,12 +433,31 @@ pause = root / "pause"
 if pause.exists() and int(pause.read_text()) == ordinal:
     (root / "ready").touch()
     while not (root / "release").exists(): time.sleep(.01)
-rows = [[0x80001000 + 4 * k, word(k), 1] for k in range(100 * (start // 9 + 1))]
+rows = [[0x80001000 + 4 * k, word(k), 1] for k in range(100 * ((start - origin) // 9 + 1))]
+counted = fields - start if state_payload is not None else fields
+short = root / "short-span"
+if short.exists():
+    short.unlink()
+    counted -= 1
 record.write_text(json.dumps({"format": "pinch64-retire-record", "version": 2,
-    "cartridge_sha256": hashlib.sha256(Path(a[-1]).read_bytes()).hexdigest(),
-    "from_request": start, "requests": fields, "retired": len(rows), "idle_skipped": 0,
+    "cartridge_sha256": cartridge,
+    "from_request": start, "requests": counted, "retired": len(rows), "idle_skipped": 0,
     "instructions": rows, "call_targets": [], "idle": []}))
-state.write_bytes(b"state")
+if state is not None:
+    if state_payload is None:
+        state.write_bytes(b"state")
+    else:
+        assert int(opt("--state-out").split("=", 1)[0]) == fields - 1
+        out_request, out_scale = fields - 1, expected
+        wrong = root / "wrong-state"
+        if wrong.exists():
+            index, kind = wrong.read_text().split(":")
+            if int(index) == ordinal:
+                wrong.unlink()
+                if kind == "request": out_request -= 1
+                if kind == "scale": out_scale = b"render-scale 2"
+        covered = b"request " + str(out_request).encode() + b"\\n" + out_scale + b"\\n" + state_payload
+        state.write_bytes(b"pinch64-cartridge-state 1\\nsha256 " + hashlib.sha256(covered).hexdigest().encode() + b"\\n" + covered)
 extra = root / "extra"
 if extra.exists():
     index, name = extra.read_text().split(":")
@@ -477,6 +519,245 @@ class CommandLine(unittest.TestCase):
         self.assertNotIn("private", done.stderr)
         if phrase is not None:
             self.assertIn(phrase, done.stderr)
+
+    def authored_state(self, request, scale="1", cartridge=IMAGE, origin=None):
+        """Public stand-in envelope in the exact headless state.rs layout."""
+        origin = request if origin is None else origin
+        payload = f"authored-deep:{origin}:{hashlib.sha256(cartridge).hexdigest()}".encode()
+        covered = f"request {request}\nrender-scale {scale}\n".encode() + payload
+        return b"pinch64-cartridge-state 1\nsha256 " + hashlib.sha256(covered).hexdigest().encode() + b"\n" + covered
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the stand-in uses a shebang and POSIX signals")
+    def test_deep_start_absolute_requests_resume_replay_and_map(self):
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path)
+            common = self.common_recipe(folder)
+            first = 180
+            checkpoint = folder / "private-checkpoint"
+            checkpoint.write_bytes(self.authored_state(first))
+            (folder / "private-start.script").write_text("182 0x1000 0 0\n")
+            full = folder / "full"
+            started = self.run_recipe(folder, common, full, "--start-state", checkpoint)
+            self.assertEqual((started.returncode, started.stderr), (0, ""))
+            manifest = json.loads(started.stdout)
+            identity = {"sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+                        "request": first, "render_scale": 1}
+            self.assertEqual((manifest["version"], manifest["start_state"]), (2, identity))
+            self.assertEqual(json.loads((full / "recipe.json").read_bytes())["start_state"], identity)
+            self.assertNotIn("private", started.stdout)
+            self.assertEqual((manifest["fields_run"], manifest["pairs"], manifest["trials"]), (220, 800, 21))
+            self.assertEqual(len(manifest["nodes"]), 8)
+            self.assertEqual((manifest["nodes"][0]["start"], manifest["nodes"][0]["end"]), (first, first + 9))
+            calls = self.calls(folder)
+            deep = [json.loads(line) for line in (folder / "deep-calls.jsonl").read_text().splitlines()]
+            self.assertEqual(len(calls), 22)
+            self.assertEqual(deep[0], [first, first, first + 10, 10])
+            self.assertTrue(all(restored == counted >= first and end - restored == duration == 10
+                                for restored, counted, end, duration in deep))
+            self.assertEqual(sum(call[3] for call in deep), manifest["fields_run"])
+            self.assertTrue(all(call[2] for call in calls))
+            (folder / "calls.jsonl").unlink()
+            (folder / "deep-calls.jsonl").unlink()
+            (folder / "interrupt").write_text("7")
+            work = folder / "interrupted"
+            stopped = self.run_recipe(folder, common, work, "--start-state", checkpoint)
+            self.assertEqual(stopped.returncode, -signal.SIGKILL)
+            self.wait_unlocked(work)
+            copied = folder / "same-state"
+            copied.write_bytes(checkpoint.read_bytes())
+            resumed = self.run_recipe(folder, common, work, "--start-state", copied, "--resume")
+            self.assertEqual((resumed.returncode, resumed.stderr, resumed.stdout), (0, "", started.stdout))
+            self.assertEqual(self.calls(folder), calls[:7] + calls[6:])
+            self.assertEqual((work / "manifest.json").read_bytes(), (full / "manifest.json").read_bytes())
+            self.assertEqual(checkpoint.read_bytes(), copied.read_bytes())
+            for node in manifest["nodes"]:
+                relative = Path("nodes") / f"{node['id']:04d}"
+                for name in ("input.script", "retire.json", "state"):
+                    self.assertEqual((work / relative / name).read_bytes(), (full / relative / name).read_bytes())
+                self.assertEqual(hashlib.sha256((work / relative / "state").read_bytes()).hexdigest(), node["state_sha256"])
+                # Independent replay of each kept script from the original
+                # checkpoint, not boot or the explorer's derived state.
+                replay = folder / f"replayed-{node['id']}.json"
+                record_from = subprocess.run([str(folder / "pinch64"), "cartridge", "run", "--format", "json",
+                                              "--render", "--fields", str(node["end"] + 1),
+                                              "--input", str(work / relative / "input.script"), "--state", str(checkpoint),
+                                              "--retire-from", str(node["start"]), "--retire-record", str(replay),
+                                              str(folder / "private-game.z64")], check=False, capture_output=True)
+                self.assertEqual(record_from.returncode, 0, record_from.stderr)
+                self.assertEqual(hashlib.sha256(replay.read_bytes()).hexdigest(), node["record_sha256"])
+            for run, name in ((full, "first"), (work, "resumed")):
+                out = folder / f"{name}.z64"
+                derived = self.run_tool(folder, "image", "--binary", folder / "pinch64", "--work", run,
+                                        "--out", out, folder / "private-game.z64")
+                self.assertEqual((derived.returncode, derived.stderr), (0, ""))
+                self.assertEqual(json.loads(derived.stdout)["start_state"], identity)
+                mapped = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT.with_name("map_build.py")),
+                                         "--derived-image", "--no-sweep", "--out", str(out.with_suffix(".toml")), str(out),
+                                         *map(str, sorted(run.glob("nodes/*/retire.json")))],
+                                        capture_output=True, text=True, check=False, timeout=60)
+                self.assertEqual((mapped.returncode, mapped.stderr), (0, ""))
+                self.assertEqual(json.loads(mapped.stdout)["functions"]["mapped"], 8)
+                if run == full:
+                    layout, score = derived.stdout, mapped.stdout
+                else:
+                    self.assertEqual((derived.stdout, mapped.stdout), (layout, score))
+            self.assertEqual((folder / "first.z64").read_bytes(), (folder / "resumed.z64").read_bytes())
+            self.assertEqual((folder / "first.toml").read_bytes(), (folder / "resumed.toml").read_bytes())
+            # A valid-looking state at the wrong request must not make
+            # image replay extra fields before the desired dump.
+            (work / "nodes/0000/state").write_bytes(self.authored_state(first + 8, origin=first))
+            refused = self.run_tool(folder, "image", "--binary", folder / "pinch64", "--work", work,
+                                    "--out", folder / "wrong.z64", folder / "private-game.z64")
+            self.assert_refused(refused, "expected request")
+            # Same request and matching render scale are insufficient:
+            # an otherwise valid different snapshot is not the kept state.
+            (work / "nodes/0000/state").write_bytes(self.authored_state(first + 9, origin=first - 1))
+            refused = self.run_tool(folder, "image", "--binary", folder / "pinch64", "--work", work,
+                                    "--out", folder / "wrong.z64", folder / "private-game.z64")
+            self.assert_refused(refused, "state is not the one the manifest names")
+            # A manifest with an unknown version must not silently take
+            # the boot image path and bypass the deep state checks.
+            for version in (2.0, 3, True, None):
+                changed = manifest | {"version": version}
+                (work / "manifest.json").write_text(json.dumps(changed))
+                refused = self.run_tool(folder, "image", "--binary", folder / "pinch64", "--work", work,
+                                        "--out", folder / "wrong.z64", folder / "private-game.z64")
+                self.assert_refused(refused, "unsupported version")
+            self.assertFalse((folder / "wrong.z64").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the stand-in uses a shebang and POSIX signals")
+    def test_deep_start_rejects_wrong_snapshot_even_with_valid_retire_span(self):
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path)
+            common = self.common_recipe(folder)[:-2]
+            checkpoint = folder / "checkpoint"
+            checkpoint.write_bytes(self.authored_state(180))
+            # Start, kept trial and rejected trial with a zero-exit worker,
+            # exact reported retire span, and wrong snapshot request/scale.
+            for ordinal, kind in ((1, "request"), (2, "scale"), (3, "request")):
+                with self.subTest(ordinal=ordinal, kind=kind):
+                    (folder / "calls.jsonl").unlink(missing_ok=True)
+                    (folder / "wrong-state").write_text(f"{ordinal}:{kind}")
+                    work = folder / f"wrong-{ordinal}"
+                    stopped = self.run_recipe(folder, common, work, "--start-state", checkpoint)
+                    self.assert_refused(stopped, "expected request" if kind == "request" else "render options")
+                    self.assertEqual(len(self.calls(folder)), ordinal)
+                    self.assertEqual(json.loads((work / "progress.json").read_bytes())["committed"], ordinal - 1)
+                    self.assertEqual(len(list(work.glob("*/*/receipt.json"))), ordinal - 1)
+                    self.assertFalse((work / "manifest.json").exists())
+                    self.assertFalse(list(work.glob(".pending-*")))
+            # A previously committed, internally consistent receipt with
+            # wrong state boundary must still refuse on replay, independent
+            # of the receipt digest. Simulate this below the last marker.
+            (folder / "calls.jsonl").unlink()
+            (folder / "interrupt").write_text("3")
+            work = folder / "committed-wrong"
+            stopped = self.run_recipe(folder, common, work, "--start-state", checkpoint)
+            self.assertEqual(stopped.returncode, -signal.SIGKILL)
+            self.wait_unlocked(work)
+            state = work / "nodes/0000/state"
+            state.write_bytes(self.authored_state(188, origin=180))
+            receipt = work / "nodes/0000/receipt.json"
+            sealed = json.loads(receipt.read_bytes())
+            sealed["receipt"]["files"]["state"] = hashlib.sha256(state.read_bytes()).hexdigest()
+            sealed["sha256"] = hashlib.sha256(tool["encoded_json"](sealed["receipt"])).hexdigest()
+            receipt.write_text(json.dumps(sealed))
+            before = self.calls(folder)
+            refused = self.run_recipe(folder, common, work, "--start-state", checkpoint, "--resume")
+            self.assert_refused(refused, "expected request")
+            self.assertEqual(self.calls(folder), before)
+            self.assertFalse((work / "manifest.json").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the stand-in uses a shebang")
+    def test_deep_start_rejects_invalid_boundary_launch_recipe_and_short_span(self):
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path)
+            common = self.common_recipe(folder)
+            common = common[:-2]  # no start script: controller rests
+            checkpoint = folder / "private-checkpoint"
+            valid = self.authored_state(180)
+            for name, raw, flags, message in (
+                    ("truncated", valid[:-1], (), "start state"),
+                    ("header", valid.replace(b"request 180", b"request 181"), (), "start state"),
+                    ("scale", self.authored_state(180, "2"), (), "render options"),
+                    ("rendered", valid, ("--no-render",), "render options"),
+                    ("unrendered", self.authored_state(180, "none"), (), "render options"),
+                    ("overflow", self.authored_state(2**32 - 2), (), "request count")):
+                with self.subTest(name=name):
+                    checkpoint.write_bytes(raw)
+                    work = folder / name
+                    self.assert_refused(self.run_recipe(folder, common, work, "--start-state", checkpoint, *flags), message)
+                    self.assertFalse(work.exists())
+                    self.assertEqual(self.calls(folder), [])
+            checkpoint.write_bytes(valid)
+            script = folder / "absolute.script"
+            for text in ("179 0x0000 0 0\n", "190 0x0000 0 0\n"):
+                script.write_text(text)
+                self.assert_refused(self.run_recipe(folder, common, folder / "bad-script", "--start-state", checkpoint,
+                                                     "--start-script", script), "out of order or out of range")
+                self.assertFalse((folder / "bad-script").exists())
+            # A checksummed envelope cannot prove cartridge/profile match.
+            # The worker's restore error is authoritative; no attempt commits.
+            checkpoint.write_bytes(self.authored_state(180, cartridge=b"other"))
+            other = folder / "wrong-cart"
+            self.assert_refused(self.run_recipe(folder, common, other, "--start-state", checkpoint), "status 24")
+            self.assertFalse((other / "manifest.json").exists())
+            self.assertEqual(json.loads((other / "progress.json").read_bytes())["committed"], 0)
+            checkpoint.write_bytes(valid)
+            work = folder / "short-span-work"
+            (folder / "short-span").touch()
+            short = self.run_recipe(folder, common, work, "--start-state", checkpoint, "--rounds", "0")
+            self.assert_refused(short, "post-start span")
+            self.assertEqual(json.loads((work / "progress.json").read_bytes())["committed"], 0)
+            before = self.calls(folder)
+            for changed in (None, self.authored_state(181), self.authored_state(180, origin=179)):
+                if changed is None:
+                    args = ()
+                else:
+                    checkpoint.write_bytes(changed)
+                    args = ("--start-state", checkpoint)
+                refused = self.run_recipe(folder, common, work, *args, "--rounds", "0", "--resume")
+                self.assert_refused(refused, "recipe does not match")
+                self.assertEqual(self.calls(folder), before)
+            checkpoint.write_bytes(valid)
+            # Never let journal cleanup remove a supplied checkpoint, even
+            # an identical copy under an uncommitted staging directory.
+            pending = work / ".pending-copy"
+            pending.mkdir()
+            local_state = pending / "checkpoint"
+            local_state.write_bytes(valid)
+            self.assert_refused(self.run_recipe(folder, common, work, "--start-state", local_state,
+                                                 "--rounds", "0", "--resume"), "outside the disposable")
+            self.assertEqual(local_state.read_bytes(), valid)
+            local_state.unlink()
+            pending.rmdir()
+            resumed = self.run_recipe(folder, common, work, "--start-state", checkpoint, "--rounds", "0", "--resume")
+            self.assertEqual((resumed.returncode, resumed.stderr), (0, ""))
+            result = json.loads(resumed.stdout)
+            self.assertEqual((result["fields_run"], result["pairs"], result["trials"]), (10, 100, 0))
+            self.assertEqual((work / "nodes/0000/input.script").read_bytes(), b"")
+            self.assertEqual(len(self.calls(folder)), len(before) + 1)
+            # Matching non-rendered state also works; no hidden render default.
+            checkpoint.write_bytes(self.authored_state(180, "none"))
+            neutral = self.run_recipe(folder, common, folder / "non-rendered", "--start-state", checkpoint,
+                                      "--no-render", "--rounds", "0")
+            self.assertEqual((neutral.returncode, neutral.stderr), (0, ""))
+            self.assertIsNone(json.loads(neutral.stdout)["start_state"]["render_scale"])
+            # Last legal absolute count still runs just two requests. A
+            # subsequent choice that exceeds u32 is refused before launch.
+            checkpoint.write_bytes(self.authored_state(2**32 - 3))
+            final = self.run_recipe(folder, common, folder / "last-legal", "--start-state", checkpoint,
+                                    "--start-fields", "2", "--rounds", "0")
+            self.assertEqual((final.returncode, final.stderr), (0, ""))
+            self.assertEqual(json.loads(final.stdout)["fields_run"], 2)
+            self.assertEqual(self.calls(folder)[-1][:3], [2**32 - 1, 2**32 - 3, True])
+            before = len(self.calls(folder))
+            overflow = folder / "trial-overflow"
+            self.assert_refused(self.run_recipe(folder, common, overflow, "--start-state", checkpoint,
+                                                 "--start-fields", "2", "--rounds", "1"), "request count")
+            self.assertEqual(len(self.calls(folder)), before + 1)
+            self.assertEqual(json.loads((overflow / "progress.json").read_bytes())["committed"], 1)
+            self.assertFalse((overflow / "manifest.json").exists())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the stand-in uses a shebang and POSIX signals")
     def test_cli_killed_exploration_retries_only_the_inflight_attempt(self):
