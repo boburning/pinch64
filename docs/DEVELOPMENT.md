@@ -1998,11 +1998,16 @@ exact commit:
   It must load the Visual C++ runtime DLLs from the installed package.
   Both runners check Slint's own identification of the software renderer.
 
-**Failed publication.** Publish reserves its tag before upload. Every tag
-and visible release name reserves its number, including orphans and drafts.
-Leave them in place. Only complete published application previews count for
-reuse. Correct the cause and request a fresh plan, which can use the next
-safe number. Partial reruns cannot publish an earlier attempt's plan.
+**Failed publication.** The run creates its tag right after planning, before
+the builds. A run that fails or is canceled after that uses up its number.
+Every tag and visible release name reserves its number, including orphans and
+drafts. Leave them in place. Only complete published application previews
+count for reuse. Correct the cause and request a fresh plan, which can use the
+next safe number. If GitHub refuses the tag with HTTP 403, main's workflow
+files have probably changed since the chosen commit, as on
+[December 28](https://github.com/boburning/pinch64/pull/2344). Wait until a
+newer main commit passes `Required`, then request the fresh plan.
+Partial reruns cannot publish an earlier attempt's plan.
 
 **Site.** Previews carry no `Pinch64 package:` labels, so the
 [site](../tools/site/README.md) lists no download from them. Labeling waits for
