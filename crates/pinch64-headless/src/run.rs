@@ -26,6 +26,7 @@ mod rsp_spans;
 mod shots;
 mod snap_station;
 mod state;
+mod timing;
 mod verify;
 mod voice;
 pub use mouse::MouseOptions;
@@ -912,9 +913,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
-    if options.fast {
-        session.set_engine(pinch64_core::Engine::Fast);
-    }
+    let requested_engine = if options.fast {
+        pinch64_core::Engine::Fast
+    } else {
+        pinch64_core::Engine::Exact
+    };
+    session.set_engine(requested_engine);
+    let mut timing = timing::Timing::new(requested_engine);
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
         options.gameshark_presses.to_vec()
@@ -1227,6 +1232,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(kiosk) = &mut kiosk
             && kiosk.reset_if_due(&mut session, index)
         {
+            // The reset happened even if this request's input is rejected.
+            timing.begin("reset", index, session.machine());
             #[cfg(feature = "native-cpu")]
             if let Some(native) = &mut native {
                 native.restart();
@@ -1322,6 +1329,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             poll_error = Some(error);
             break;
         }
+        // A rejected input or state write above did not run the guest.
+        if index == first_request {
+            let event = if resumed.is_some() { "restore" } else { "boot" };
+            timing.begin(event, index, session.machine());
+        }
+        let before = session.engine();
         let mut exceptions = Exceptions::default();
         let mut record = |registers| {
             exceptions.count += 1;
@@ -1353,6 +1366,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         #[cfg(not(feature = "native-cpu"))]
         let outcome = session.run_field_observing_exceptions(ports, observe);
+        timing.after_request(index, before, session.machine());
         let ai_activity = session.take_ai_activity().map(Box::new);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
@@ -2055,7 +2069,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 } else {
                     "reference"
                 };
-                println!("Timing exact, CPU {cpu}, RSP {rsp}");
+                println!("Timing {}, CPU {cpu}, RSP {rsp}", timing.contract());
             }
             if let Some(objective) = &memory_objective {
                 println!("Memory objective {objective}");
@@ -2212,6 +2226,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            timing.print();
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 println!("RSP blocks {stats}");
@@ -2346,6 +2361,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "arch": std::env::consts::ARCH,
                 },
                 "cartridge_sha256": cartridge_sha256,
+                "timing": timing,
                 "renderer": device,
                 "requested_fields": requests,
                 "input": match script_sha256 {
@@ -2423,6 +2439,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(route) = &route {
                 json["route"] = route.json();
+                json["route"]["timing"] = json["timing"].clone();
             }
             if options.memory_out.is_some() {
                 json["memory_written"] = memory_written.into();
@@ -2480,7 +2497,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "rdp")]
             if let Some(current) = session.renderer_device() {
                 json["renderer_profile"] = serde_json::json!(current.profile);
-                json["timing_contract"] = "exact".into();
+                json["timing_contract"] = timing.contract().into();
             }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();

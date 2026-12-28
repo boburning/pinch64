@@ -768,6 +768,56 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     );
 }
 
+/// The exact machine at cold boot has no timing overrides.
+fn exact_timing() -> Value {
+    let exact = serde_json::json!({"name": "exact", "version": 1, "costs": {}});
+    serde_json::json!({
+        "schema": 1, "requested": exact,
+        "effective": [{"event": "boot", "request": 0, "ticks": 0, "profile": exact}],
+    })
+}
+
+/// The fixed costs of the fast engine's first profile, in guest clocks.
+fn fast_profile() -> Value {
+    serde_json::json!({
+        "name": "fast", "version": 1,
+        "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
+                  "line_fill_ticks": 44, "rsp_half_ticks": 3},
+    })
+}
+
+#[test]
+fn a_fast_state_restored_without_fast_reports_both_profiles() {
+    let scratch = Scratch::new("timing-restore");
+    let rom = scratch.file("green.z64", &green_image());
+    let state = scratch.0.join("after-boot.state");
+    let out = format!("1={}", state.display());
+    let (output, original) = run_json(&rom, &["--fields", "3", "--fast", "--state-out", &out]);
+    assert!(output.status.success(), "{original}");
+    let (output, resumed) = run_json(&rom, &["--fields", "3", "--state", state.to_str().unwrap()]);
+    assert!(output.status.success(), "{resumed}");
+    assert!(resumed.get("engine").is_none());
+    let timing = &resumed["timing"];
+    assert_eq!(timing["requested"], exact_timing()["requested"]);
+    let changes = timing["effective"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    let saved = &original["fields"][0]["ticks"];
+    assert_eq!(
+        changes[0],
+        serde_json::json!({
+            "event": "restore", "request": 1, "ticks": saved, "profile": fast_profile()
+        })
+    );
+    assert_eq!(changes[1]["event"], "switch");
+    assert_eq!(changes[1]["request"], 1);
+    assert_eq!(changes[1]["profile"], exact_timing()["requested"]);
+    let switched = changes[1]["ticks"].as_u64().unwrap();
+    assert!(
+        (saved.as_u64().unwrap()..resumed["fields"][0]["ticks"].as_u64().unwrap())
+            .contains(&switched)
+    );
+}
+
 #[test]
 fn the_fast_engine_draws_the_same_framebuffer_and_is_reported() {
     let scratch = Scratch::new("fast");
@@ -775,10 +825,13 @@ fn the_fast_engine_draws_the_same_framebuffer_and_is_reported() {
     let arguments = ["--fields", "3", "--memory", FRAMEBUFFER];
     let (_, exact) = run_json(&rom, &arguments);
     assert!(exact.get("engine").is_none());
+    assert_eq!(exact["timing"], exact_timing());
     let after = ["--fast", "--roundtrip-after", "2"];
     let (output, fast) = run_json(&rom, &[&arguments[..], &after].concat());
     assert!(output.status.success(), "{fast}");
     assert_eq!(fast["engine"], "fast");
+    assert_eq!(fast["timing"]["requested"], fast_profile());
+    assert_eq!(fast["timing"]["effective"][1]["profile"], fast_profile());
     assert_eq!(fast["memory"], exact["memory"]);
 
     // A movie is a record of the exact engine.
@@ -1182,6 +1235,8 @@ fn a_blank_vi_reports_no_field_in_text() {
         format!("Memory 0x00000400+0x8 {}", sha256_hex(&idle))
     );
     assert!(lines[6].starts_with("State digest "));
+    assert_eq!(lines[7], "Requested timing exact v1");
+    assert_eq!(lines[8], "Guest timing boot at request 0 tick 0: exact v1");
     assert!(!lines.iter().any(|line| line.starts_with("Input SHA-256 ")));
 
     let (output, json) = run_json(
@@ -7894,6 +7949,14 @@ fn the_snap_station_resets_the_console_when_the_game_asks() {
         })
     );
     assert_eq!(report["memory"][0]["sha256"], sha256_hex(&[0x5a]).as_str());
+    let mut timing = exact_timing();
+    timing["effective"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "event": "reset", "request": 1, "ticks": 0, "profile": exact_timing()["requested"]
+        }));
+    assert_eq!(report["timing"], timing);
     // The reset waits for the next request, so a run that ends with the
     // request that asked for it reports that request's console: the first
     // boot read step 0.
@@ -7915,6 +7978,43 @@ fn the_snap_station_resets_the_console_when_the_game_asks() {
     // Port 4 is the station's, a station takes no Pak beside it, and
     // movies do not record it.
     let script = scratch.file("port4.txt", b"0 port 4 0x0000 0 0\n");
+    // The conflicting input stops this run before its first field.
+    // A request for fast timing does not mean it ran.
+    let (failed, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--fast",
+            "--snap-station",
+            "--input",
+            script.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(report["fields"], serde_json::json!([]));
+    assert_eq!(report["timing"]["requested"], fast_profile());
+    assert_eq!(report["timing"]["effective"], serde_json::json!([]));
+    // A conflict one request later cannot undo the reset that already
+    // happened before the runner checked the input.
+    let late = scratch.file("later.txt", b"1 port 4 0x0000 0 0\n");
+    let (failed, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--snap-station",
+            "--input",
+            late.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(report["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["snap_station"]["resets_before"],
+        serde_json::json!([1])
+    );
+    assert_eq!(report["timing"], timing);
     let rom_path = rom.to_str().unwrap();
     let movie = scratch.0.join("snap.movie");
     let record = scratch.0.join("snap.code");

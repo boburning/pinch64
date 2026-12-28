@@ -73,7 +73,7 @@ class Audio(unittest.TestCase):
         self.assertEqual(compare(candidate, reference, skip=1, fields=3), {
             "format": "pinch64-route-audio", "version": 1, "verdict": "pass",
             "skip": 1, "fields": 3, "reference_frames": 400, "candidate_frames": 400,
-            "difference": 0})
+            "difference": 0, "timing": "unknown"})
         self.assertEqual(compare(candidate, reference, fields=1)["difference"], -860)
         self.assertEqual(compare(candidate, reference, skip=2, fields=2)["difference"], -175)
 
@@ -164,6 +164,9 @@ class Audio(unittest.TestCase):
         for label in ("coarse", None, True):
             with self.subTest(label=label), self.assertRaisesRegex(Refusal, "timing"):
                 compare(exact, dict(report(), timing_contract=label))
+        # An early --fast report could carry the renderer's "exact" label.
+        with self.assertRaisesRegex(Refusal, "timing"):
+            compare(exact, dict(exact, engine="fast"))
 
     def test_inconsistent_holds_and_impossible_other_matches(self):
         run = report()

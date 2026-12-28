@@ -2125,7 +2125,7 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 
 For rendered runs the text output names the timing contract and CPU and RSP
 engines. JSON preserves the device description and adds `timing_contract`
-(`exact`) and the [renderer_profile](GRAPHICS_STRATEGY.md#device-capability-record)
+and the [renderer_profile](GRAPHICS_STRATEGY.md#device-capability-record)
 of the attached renderer, including after a restore. Check `execution.engine`
 for native CPU selection (absent for reference). With a `native-rsp` build
 use `--rsp-block-stats` and record `rsp_blocks.enabled`. Builds without that
@@ -2170,22 +2170,50 @@ and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `
 `--state` adds `state` (`before_request`, `bytes`, `sha256`), `--state-out`
 adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
 written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
-`--route` adds [`route`](#routes) (`sha256`, `grid`, `status`,
+`--route` adds [`route`](#routes) (`sha256`, `grid`, `status`, `timing`,
 `actions[]`, and `script_out` with `--route-script-out`).
 `--no-vi-gamma-dither` adds `vi_gamma_dither`, always `false`.
 `--discard-draws` adds `draws_discarded`, always `true`: RDP commands and their
 timing ran without a renderer. Memory that the guest draws into, and the state
 digest with it, can differ from a `--render` run, and so can a guest that reads
 its pixels back.
-`--fast` adds `engine`, always `fast`, if the
-[fast engine](ARCHITECTURE.md#fast-engine) ran the guest at the end. Its guest
-times, digests and pictures are not comparable with those of a run without it.
+The optional `engine` member is `fast` if the
+[fast engine](ARCHITECTURE.md#fast-engine) ran the guest at the end.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
+
+**Guest timing.** Each run reports `timing` with `schema: 1`, the
+`requested` profile and an ordered `effective` array. A profile has
+`name`, `version` and `costs`. The version identifies the guest timing
+rules, independently of the report schema, host or code generator. The
+two fixed profiles in the product core are:
+
+| Name | Version | Costs set by the profile |
+| --- | --- | --- |
+| `exact` (default) | 1 | `{}` uses the machine's device, pipeline and cache timing. |
+| `fast` (`--fast`) | 1 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+
+Each entry in `effective` gives an `event`, zero-based `request`, guest
+`ticks` and the `profile` in effect from that point. The first request
+starts at `boot` or, with `--state`, at `restore` with the saved profile
+and clock. A `switch` marks the actual handover between instructions.
+Even with `--fast`, boot starts on exact timing. A switch can come later
+in the same request or never happen. A Snap Station `reset` starts a new
+clock before the indicated request, even if that request's input fails.
+An in-place `--roundtrip-after` continues the same history. No requests
+means an empty history. Text gives the requested and effective names
+and versions with each boundary.
+
+The rendered run's `timing_contract` summarizes this history as `exact`,
+`fast`, `mixed` for both or `none` for no requests. Older v2 reports
+without `timing` can say `exact` even for a fast run. Check the build
+and launch options independently. Guest time, digests and pictures can
+differ across profiles. A [route comparison](../tools/bench/README.md#compare-one-route-on-two-machines)
+can still judge the actions within their declared tolerances.
 
 To investigate silence, run `pinch64 cartridge run --ai-activity --fields 600
 --format json ROM.z64`. Each request gains an `ai_activity` object (also
@@ -2473,8 +2501,8 @@ What else an author runs into:
 - A refusal names the line by its number and what was expected there.
   It never repeats the line or a signature.
 
-JSON `route` has the file's `sha256`, the `grid`, a `status` and
-`actions[]` in file order. Each action has `name`, `kind` (`wait` or
+JSON `route` has the file's `sha256`, the `grid`, a `status`, a copy of
+the run's `timing` and `actions[]` in file order. Each action has `name`, `kind` (`wait` or
 `mark`), `status`, `armed_request` (`null` if the run stopped before its
 field) and `best`: the `request` and `distance` of the closest picture it
 was compared with, the first such, or `null` if it saw none. A `matched`
