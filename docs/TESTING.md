@@ -2209,7 +2209,8 @@ means an empty history. Text gives the requested and effective names
 and versions with each boundary.
 
 The rendered run's `timing_contract` summarizes this history as `exact`,
-`fast`, `mixed` for both or `none` for no requests. Older v2 reports
+`fast`, `mixed` for both or `none` for no requests. It remains available
+if the renderer fails to restart after a reset. Older v2 reports
 without `timing` can say `exact` even for a fast run. Check the build
 and launch options independently. Guest time, digests and pictures can
 differ across profiles. A [route comparison](../tools/bench/README.md#compare-one-route-on-two-machines)

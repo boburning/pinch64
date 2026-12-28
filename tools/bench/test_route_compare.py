@@ -185,12 +185,27 @@ class RouteCompare(unittest.TestCase):
 
     def test_a_reset_restarts_the_switch_clock(self):
         after = timed(fast=True, switch=37, reset=True)
+        after["fields"][0]["ticks"] = 3000
         self.assertEqual(self.judge(after, after)["timing"], "same")
         for resets in ([], [True], [2]):
             bad = copy.deepcopy(after)
             bad["snap_station"]["resets_before"] = resets
             self.refused(after, bad, "timing resets")
         self.refused(after, timed(fast=True, switch=37), "outside its request")
+
+    def test_a_switch_cannot_use_a_backwards_clock_in_an_unmatched_field(self):
+        bad = timed(fast=True, switch=617)
+        # The switch looks plausible against its adjacent fields alone.
+        # An earlier field already ran beyond both of those clocks.
+        bad["fields"].insert(0, {"index": 1, "ticks": 3000})
+        for row in bad["fields"][1:]:
+            row["index"] += 1
+        for action in bad["route"]["actions"]:
+            action["request"] += 1
+            action["last_request"] += 1
+        bad["timing"]["effective"][1]["request"] = 2
+        bad["route"]["timing"] = bad["timing"]
+        self.refused(timed(), bad, "ticks go back")
 
     def test_malformed_timing_never_becomes_a_label_or_unknown(self):
         first = timed(fast=True, switch=617)

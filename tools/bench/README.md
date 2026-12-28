@@ -3303,16 +3303,18 @@ order, an `--align` name the route does not have, or a `--window` that
 is not a decimal number without a sign or a leading zero. It is also 2
 for a report that the route runner cannot have written: a matched action
 without its `last_request` or with one before its `request`, ticks that
-go back, a route that reached its end with a wait unmatched or a mark
+go back within a boot, a route that reached its end with a wait unmatched or a mark
 pending, `completed` with a missed mark or `mark_missed` without one, a
 wait that timed out under a status other than `wait_timed_out` or
 `halted` or that status without one, an action armed after a wait that
 did not match, or one armed before the wait before it was over. If
 either the run or its route has `timing`, both copies must agree and use
 known profiles, costs and versions. A switch must agree with the request,
-guest clock, resets, final engine and timing contract. Matched actions
-must fit the recorded fields and agree with their ticks. Older reports
-without either copy remain comparable with unknown timing. A refusal
+guest clock, resets, final engine and timing contract. Every field must
+follow the previous clock unless the history and Snap Station both
+record a reset before it. Matched actions must fit the recorded fields
+and agree with their ticks. Older reports without either copy remain
+comparable with unknown timing and the original action clock check. A refusal
 names the reference or candidate report and, where it applies,
 an action by its position. It prints no path, name or digest.
 

@@ -2056,6 +2056,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "rdp")]
             if let Some(current) = session.renderer_device() {
                 println!("Renderer profile {}", current.profile);
+            }
+            #[cfg(feature = "rdp")]
+            if options.render {
                 #[cfg(feature = "native-cpu")]
                 let cpu = if native.is_some() {
                     "native"
@@ -2497,6 +2500,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "rdp")]
             if let Some(current) = session.renderer_device() {
                 json["renderer_profile"] = serde_json::json!(current.profile);
+            }
+            // Renderer recreation can fail on reset. The timing of a
+            // halted route still describes the requests that ran.
+            #[cfg(feature = "rdp")]
+            if options.render {
                 json["timing_contract"] = timing.contract().into();
             }
             if let Some(sha256) = input_sha256 {

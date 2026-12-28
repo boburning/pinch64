@@ -1854,6 +1854,60 @@ mod rendered {
     }
 
     #[test]
+    fn a_snap_station_reset_restarts_the_route_clock() {
+        let scratch = Scratch::new("route-reset");
+        let image = snap_station_image(0x5a);
+        let rom = scratch.file("reset.z64", &image);
+        let green = flat(GREEN_LUMA);
+        let route = format!(
+            "pinch64-route 1\nprogram {}\n\
+             0 mark before picture {green} {INSIDE} tol 1.00 max 1\n\
+             1 mark after picture {green} {INSIDE} tol 1.00 max 2\nend 3\n",
+            sha256_hex(&image)
+        );
+        let route = scratch.file("reset.route", route.as_bytes());
+        let args = [
+            "--fields",
+            "4",
+            "--render",
+            "--snap-station",
+            "--fast",
+            "--route",
+            route.to_str().unwrap(),
+        ];
+        let (output, report) = run_json(&rom, &args);
+        assert!(output.status.success(), "{report}");
+        // The second boot sees the station's new step and skips the
+        // Joybus write. Its first green picture therefore takes less time.
+        let actions = &report["route"]["actions"];
+        assert_eq!(actions[0]["request"], 0);
+        assert_eq!(actions[1]["request"], 1);
+        assert!(ticks(&report, 1) < ticks(&report, 0));
+        let history = report["timing"]["effective"].as_array().unwrap();
+        assert_eq!(history.len(), 4);
+        for (boundary, (request, event)) in
+            history
+                .iter()
+                .zip([(0, "boot"), (0, "switch"), (1, "reset"), (1, "switch")])
+        {
+            assert_eq!(boundary["event"], event);
+            assert_eq!(boundary["request"], request);
+        }
+        let path = scratch.file("reset.json", &output.stdout);
+        let Some((code, printed)) = compare(&path, &path, &["--json"]) else {
+            return;
+        };
+        // Both clocks are valid. Matching at arming still fails alignment.
+        assert_eq!(code, 1, "{printed}");
+        let result: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(result["timing"], "same");
+        assert_eq!(
+            result["failures"],
+            serde_json::json!(["alignment_at_arming"])
+        );
+    }
+
+    #[test]
     fn the_same_actions_can_match_under_different_timing_profiles() {
         let scratch = Scratch::new("route-timing");
         let image = question_image();

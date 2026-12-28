@@ -206,6 +206,15 @@ def timing_of(report):
     recorded = station.get("resets_before", []) if isinstance(station, dict) else None
     if recorded != resets or any(type(n) is not int for n in recorded):
         raise Refusal("timing resets disagree with the run")
+    # An unmatched field still bounds later switches. Only an observed
+    # console reset starts the guest clock over between requests.
+    restarts = set(resets)
+    last = 0
+    for request in range(len(rows)):
+        ticks = field_ticks(rows, request)
+        if ticks < last and request not in restarts:
+            raise Refusal("guest ticks go back without a timing reset")
+        last = ticks
     if (report.get("timing_contract") != contract
             or report.get("engine", "exact") != (active or "exact")):
         raise Refusal("timing history disagrees with the contract or final engine")
@@ -252,21 +261,22 @@ def route_of(report):
             raise Refusal(f"action {number}: {error}") from None
     if len({action["name"] for action in actions}) != len(actions):
         raise Refusal("an action name is listed twice")
-    # Guest time does not go back: a later request has no earlier ticks.
-    seen = sorted((action["request"], action["ticks"]) for action in actions
-                  if action["request"] is not None)
-    for (request, ticks), (later, after) in zip(seen, seen[1:]):
-        if after < ticks or (later == request and after != ticks):
-            raise Refusal("the ticks of the matched actions do not follow their requests")
-    check_run(status, actions)
     timing = timing_of(report)
-    if timing is not None:
+    if timing is None:
+        # Legacy reports lack the history tying clock restarts to boots.
+        seen = sorted((action["request"], action["ticks"]) for action in actions
+                      if action["request"] is not None)
+        for (request, ticks), (later, after) in zip(seen, seen[1:]):
+            if after < ticks or (later == request and after != ticks):
+                raise Refusal("the ticks of the matched actions do not follow their requests")
+    else:
         rows = report["fields"]
         for action in actions:
             if action["request"] is not None and (
                     action["last_request"] >= len(rows)
-                    or field_ticks(rows, action["request"]) != action["ticks"]):
+                    or rows[action["request"]]["ticks"] != action["ticks"]):
                 raise Refusal("matched action disagrees with the timing history")
+    check_run(status, actions)
     return {"program": program, "route": digest, "grid": grid, "status": status, "actions": actions,
             "setup": setup_of(report), "timing": timing}
 
