@@ -650,39 +650,46 @@ D30 approval. Both came on December 28 ([D34](#d34-delivery-boundaries)).
 
 The time split of the native build ([#2128](https://github.com/boburning/pinch64/issues/2128)) and the
 first stage of the speed item ([#2299](https://github.com/boburning/pinch64/issues/2299)) were measured
-on a cloud machine with software drawing, at one pinned research revision. Compiled game code used
-more emulation-thread time than the interpreted base runtime in three games of five. All game CPU
-code was about a third to a half of that thread's time. A second host showed the loss in one of
-those games does not appear there, so the result depends on the host.
+on a cloud machine with software drawing, at one pinned research revision. In three games of five
+the native build used more emulation-thread time than the interpreted base runtime. All game CPU
+code was about a third to a half of the native build's emulation-thread time. A second host, which
+ran two of the games, did not show the loss in one of those three, so the result depends on the
+host.
 
 The owner decided on December 28, 2026, as recorded on
 [#2299](https://github.com/boburning/pinch64/issues/2299#issuecomment-8160437389) and after it:
 
 - **Timing.** Compiled code keeps the interpreted base runtime's timing for now. No second, looser
-  timing mode is added. A mark of about 1.5 times the interpreter, set the same day as the point for
-  revisiting that, was
+  timing mode is added. A mark set the same day for revisiting that, about 1.5 times the
+  interpreter's emulation-thread speed on at least three of the five games, was
   [withdrawn](https://github.com/boburning/pinch64/issues/2299#issuecomment-8164803592): with
-  software drawing it could not be reached whatever the timing. A new mark is set after the time
-  split is measured on the target device.
-- **Target device.** Speed gates for native builds are stated on a named device with a hardware
-  GPU. The first is the owner's Steam Deck. It has an x86-64 processor, so it says nothing about
-  ARM hosts. The cloud machine stays in use for equal-result checks and for screening.
-- **What is measured.** A speed result reports headroom at full speed beside emulation-thread CPU
-  time, and includes at least one route per game that goes beyond the opening area. A threshold is
-  read on the estimate with its interval. Bring-up cost is reported and is not a gate.
+  software drawing, even CPU code that cost nothing would give at most 1.43 to 2.23 times across
+  the five games, and one game could not reach the mark. A new mark is set after the base runtime's
+  time split is measured on the target device.
+- **Target device.** Speed gates for this item are stated on a named device with a hardware GPU.
+  The first is the owner's Steam Deck. It has an x86-64 processor, so it says nothing about ARM
+  hosts. The cloud machine stays in use for equal-result checks and for screening. For these gates
+  a run on the owner's device is now a gate, where the December 26 text made it a confirmation.
+  They add no release or beta gate: the PC stays D23's hardware reference, and Steam Deck support
+  stays separately qualified.
+- **What is measured.** For runs predeclared from now on: a speed result reports headroom at full
+  speed beside emulation-thread CPU time, with renderer threads shown. A speed claim includes at
+  least one route per game that goes beyond the opening area. A threshold is read on the estimate
+  with its interval, not only on the interval's lower end.
 - **Order.** The base runtime is checked for full speed on the target device before any rewrite of
   the code generator.
 - **Port-like profile.** The way to one is kept open, and none is built or authorized:
-  [#2338](https://github.com/boburning/pinch64/issues/2338). Recognizing library routines by name
-  is allowed there as measurement. A native build still needs nothing recognized.
+  [#2338](https://github.com/boburning/pinch64/issues/2338). Its first slice only measures how well
+  library routines are recognized by name, and changes no build. A native build still needs nothing
+  recognized. #2338 also holds a design question that the owner agreed to look at now: where a
+  native build is made, and with what compiler. Nothing is built for it.
 
-Working reading, not part of the owner's decision: the current target for CPU code is to build
-every function ahead of time and to enter a function's compiled form only after enough recent
-visits. It is not an end state. Whether a build can be made where a C compiler is not available is
-an open design question on #2338.
+Not recorded as an owner decision: the current target for CPU code is to build every function
+ahead of time and to enter a function's compiled form only after enough recent visits. It is a
+working reading and not an end state.
 
 Nothing else is authorized. The gate in the body of #2299 is unchanged until it is restated for the
-target device there.
+target device there. Phase B's cost condition is unchanged.
 
 ## D34 delivery boundaries
 
