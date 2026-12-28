@@ -10,7 +10,8 @@ use super::{Engine, LINE_FILL, PageMap};
 use crate::reference::InstructionFlow;
 use crate::{
     CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RdpCapture,
-    RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, VirtualAddress,
+    RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, Snapshot,
+    SnapshotError, VirtualAddress,
 };
 use pinch64_hybrid::{Access, Exit, Interpreter, Page};
 
@@ -24,7 +25,8 @@ pub struct InterpreterStats {
     pub fills: u64,
     pub data_fills: u64,
     pub stalls: u64,
-    /// CFC1 reads by C after a known reference omission, until CTC1.
+    /// CFC1 reads by C after a known reference omission or an active
+    /// restore (which may have omitted Inexact), until CTC1.
     pub inexact_reads: u64,
 }
 
@@ -153,8 +155,12 @@ impl Cpu {
     }
 }
 
-/// Exclusive ownership prevents another engine request, a restore or a
-/// mutable machine from escaping this diagnostic.
+// Even this crate's plain Machine can run a different COP1 policy. Its
+// strict snapshot sits inside this diagnostic's own versioned envelope.
+const CHECKPOINT: &[u8] = b"pinch64/hybrid-cartridge/v1\0";
+
+/// Exclusive ownership keeps engine requests and restores within this
+/// diagnostic. The host owns launch media and any renderer.
 pub struct CartridgeCpu {
     machine: Machine,
     // Draining the capture transfers ownership to the host. Keep it here
@@ -240,20 +246,76 @@ impl CartridgeCpu {
         {
             return Err(Box::new(machine));
         }
-        let bytes = machine.ram.len();
-        let mut map = Box::new(PageMap::new(bytes));
-        map.research = Some(Cpu {
-            interpreter: Interpreter::new(bytes),
-            stats: InterpreterStats::default(),
-            inexact_missing: false,
-            rsp_retired: with_rsp.then_some(0),
-        });
-        machine.fast_map = Some(map);
+        Self::attach(&mut machine, with_rsp);
         machine.set_engine(Engine::Fast);
         Ok(Self {
             machine,
             capture: None,
         })
+    }
+
+    fn attach(machine: &mut Machine, with_rsp: bool) {
+        let bytes = machine.ram.len();
+        let mut map = Box::new(PageMap::new(bytes));
+        map.research = Some(Cpu {
+            interpreter: Interpreter::new(bytes),
+            stats: InterpreterStats::default(),
+            // After an active restore we cannot rule out an earlier
+            // omission. This affects the read counter only, never FCSR.
+            inexact_missing: machine.fast.is_some(),
+            rsp_retired: with_rsp.then_some(0),
+        });
+        machine.fast_map = Some(map);
+    }
+
+    /// Replace the session with a fresh exact IPL3 boot of the same image.
+    /// The host supplies the complete new launch, including committed saves,
+    /// peripherals and a fresh renderer if selected. Keep the RSP choice.
+    /// Refuse a changed output mode, an outstanding draw or a running input
+    /// without disturbing either machine.
+    pub fn reset(&mut self, boot: Machine) -> Result<(), Box<Machine>> {
+        if boot.cpu.time != GuestTime::default()
+            || boot.cartridge_image().map(|image| image.sha256())
+                != self.machine.cartridge_image().map(|image| image.sha256())
+            || !self.accepts_output(boot.rdp_state())
+        {
+            return Err(Box::new(boot));
+        }
+        *self = Self::enter(boot, self.rsp_retired().is_some())?;
+        Ok(())
+    }
+
+    fn accepts_output(&self, saved: Option<RdpStateRecord<'_>>) -> bool {
+        matches!((self.rdp_state(), saved), (Some(live), Some(saved)) if live.output == saved.output)
+    }
+
+    /// A same-build guest checkpoint, only between submissions. Publish
+    /// deferred work and finish every pending draw before taking one.
+    pub fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+        self.rdp_state()?;
+        let mut bytes = self.machine.snapshot_bytes();
+        bytes.splice(..0, CHECKPOINT.iter().copied());
+        Some(bytes)
+    }
+
+    /// Rewind to trusted bytes from [`Self::snapshot_bytes`]. Require the
+    /// same build, compatible machine, Paks and matching output mode. Refusal
+    /// leaves the session, including any outstanding draw, untouched.
+    /// On success the host must rebuild any renderer from [`Self::rdp_state`]
+    /// before continuing. The destination's RSP choice and deferral policy
+    /// stay in force. Start fresh interpreter counters and translations.
+    pub fn restore(&mut self, bytes: &[u8]) -> Result<(), SnapshotError> {
+        let bytes = bytes
+            .strip_prefix(CHECKPOINT)
+            .ok_or(SnapshotError::Incompatible)?;
+        let saved = Snapshot::from_bytes(bytes, &self.machine)?;
+        if !saved.matches_cartridge_paks(&self.machine) || !self.accepts_output(saved.rdp_state()) {
+            return Err(SnapshotError::Incompatible);
+        }
+        let with_rsp = self.rsp_retired().is_some();
+        self.machine.restore_owned(saved);
+        Self::attach(&mut self.machine, with_rsp);
+        Ok(())
     }
 
     /// Uses the scheduler's request boundaries after takeover (see
@@ -292,7 +354,8 @@ impl CartridgeCpu {
     }
 
     /// Time of the actual transition, distinct from the request and from
-    /// the first instruction that the C interpreter could retire.
+    /// the first instruction that the C interpreter could retire. After
+    /// restoring an active checkpoint, reports the restored guest time.
     pub fn takeover(&self) -> Option<GuestTime> {
         self.machine
             .fast

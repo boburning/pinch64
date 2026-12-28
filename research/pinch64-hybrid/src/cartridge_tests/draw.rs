@@ -311,15 +311,16 @@ fn an_rsp_draw_and_a_cpu_draw_get_distinct_captures() {
     assert_eq!(immediate.state_digest(), late.state_digest());
 }
 
+// RGBA16, one 64-bit word from FB to the start of TMEM.
+const LOAD: [[u32; 2]; 4] = [
+    [0x3d10_0003, FB],
+    [0x3510_0200, 0],
+    [0x3300_0000, 3 << 12],
+    [0x2900_0000, 0],
+];
+
 #[test]
 fn a_texture_load_allows_a_read_but_blocks_an_overwrite() {
-    // RGBA16, one 64-bit word from FB to the start of TMEM.
-    const LOAD: [[u32; 2]; 4] = [
-        [0x3d10_0003, FB],
-        [0x3510_0200, 0],
-        [0x3300_0000, 3 << 12],
-        [0x2900_0000, 0],
-    ];
     let mut cpu = vec![];
     setup(&mut cpu);
     send(&mut cpu, &LOAD);
@@ -351,6 +352,93 @@ fn a_texture_load_allows_a_read_but_blocks_an_overwrite() {
     }
     assert_eq!(immediate.stats(), late.stats());
     assert_eq!(immediate.state_digest(), late.state_digest());
+}
+
+#[test]
+fn checkpoints_cannot_discard_a_deferred_or_pending_draw() {
+    let mut cpu = vec![];
+    submit(&mut cpu);
+    let end = cpu.len() as u64;
+    cpu.extend([0x8df0_0000, STOP]);
+    let mut c = guest(&cpu, true);
+    let before = c.snapshot_bytes().unwrap();
+    assert_eq!(c.run(budget(end)).retired, end);
+    assert!(c.pending_draw().unwrap().is_none());
+    for deferred in [true, false] {
+        let state = (c.state_digest(), c.stats());
+        let mut fresh = boot(&cpu);
+        assert!(fresh.set_rdp_output(RdpOutput::Host));
+        assert!(c.snapshot_bytes().is_none());
+        assert!(c.restore(&before).is_err());
+        assert!(c.reset(fresh).is_err());
+        assert_eq!((c.state_digest(), c.stats()), state);
+        if deferred {
+            assert!(c.publish_rdp_output());
+            // Drain into the host and abandon the borrow.
+            assert!(pending(&mut c).capture().commands.iter().eq(FILL));
+        }
+    }
+    draw_fill(&mut c, OLD, COLOR);
+    assert_eq!(c.run(budget(10)), stopped(1));
+    assert_eq!(c.observe_cpu().register(16), Some(u64::from(COLOR)));
+}
+
+#[test]
+fn a_completed_draw_restores_tmem_and_the_remaining_tick() {
+    let mut cpu = vec![];
+    setup(&mut cpu);
+    send(&mut cpu, &LOAD);
+    let first = cpu.len();
+    // Clear the source, read it back and submit an independent fill.
+    cpu.extend([
+        0xade0_0000,
+        0xade0_0004,
+        0xade0_0008,
+        0xade0_000c,
+        0x8df0_0000,
+    ]);
+    send(&mut cpu, &FILL);
+    let through_fill = (cpu.len() - first) as u64;
+    cpu.extend([0x2411_0001, 0x8df2_0000, STOP]); // ADDIU s1, zero, 1 then LW s2, 0(t7)
+    let mut writer = guest(&cpu, false);
+    assert_eq!(
+        writer.run(budget(100)).exit,
+        ExecutionExit::RdpOutputPending
+    );
+    let draw = pending(&mut writer);
+    assert!(draw.capture().commands.iter().eq(LOAD));
+    let mut tmem = [0; RDP_TMEM_BYTES];
+    assert!(draw.read_rdram(FB, &mut tmem[..8]));
+    assert_eq!(&tmem[..8], OLD.to_be_bytes().repeat(2));
+    draw.finish(RdpCompletion {
+        tmem: Some(&tmem),
+        ..RdpCompletion::default()
+    })
+    .unwrap();
+    // The completion landed. No CPU request has paid the tick tail yet.
+    let bytes = writer.snapshot_bytes().unwrap();
+    let mut reader = guest(&cpu, true);
+    reader.restore(&bytes).unwrap();
+    assert_eq!(reader.rdp_state(), writer.rdp_state());
+    assert_eq!(reader.rdp_state().unwrap().tmem, &tmem);
+    // Only the reader defers the second submission past the ADDIU.
+    // Both must publish before the load that needs its result.
+    for (c, ahead) in [(&mut writer, 0), (&mut reader, 1)] {
+        assert!(c.pending_draw().unwrap().is_none());
+        let r = c.run(budget(100));
+        assert_eq!(
+            (r.exit, r.retired),
+            (ExecutionExit::RdpOutputPending, through_fill + ahead)
+        );
+        draw_fill(c, 0, COLOR);
+        assert_eq!(c.run(budget(10)), stopped(2 - ahead));
+        assert_eq!(
+            &c.observe_cpu().registers()[16..=18],
+            &[0, 1, u64::from(COLOR)]
+        );
+        assert_eq!(c.rdp_state().unwrap().tmem, &tmem);
+    }
+    assert_eq!(reader.state_digest(), writer.state_digest());
 }
 
 #[test]

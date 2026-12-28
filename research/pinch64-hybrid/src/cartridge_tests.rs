@@ -4,6 +4,7 @@
 //! These use the ordinary core as an independent boot and register control.
 
 mod draw;
+mod restore;
 mod rsp;
 
 use pinch64_core as exact;
@@ -321,13 +322,11 @@ fn mi_registers_stay_on_the_bus_between_c_bursts() {
     assert_eq!((c.stats().retired, c.stats().data_fills), (4, 0));
 }
 
-#[test]
-fn translations_and_store_permissions_follow_live_tlb_writes() {
-    use pinch64_hybrid_machine::{Access, TlbFault};
+fn mapping_program() -> [u32; 27] {
     // ASID 1, 4 KiB even page at 0x00200000. Read the first page
     // read-only, replace the PFN and grant stores, then take D away.
     const TLBWI: u32 = 0x4200_0002;
-    let words = [
+    [
         0x3c08_8002, // KSEG0 + 0x20000
         0x2409_0029,
         0xad09_0000, // physical 0x20000 = 41
@@ -355,8 +354,13 @@ fn translations_and_store_permissions_follow_live_tlb_writes() {
         0x1000_0002, // b +2
         0xac90_0000, // sw s0, 0(a0) must fault in the slot
         STOP,
-    ];
-    let mut c = payload(&words);
+    ]
+}
+
+#[test]
+fn translations_and_store_permissions_follow_live_tlb_writes() {
+    use pinch64_hybrid_machine::{Access, TlbFault};
+    let mut c = payload(&mapping_program());
     assert_eq!(
         c.run(budget(100)),
         RunReport {

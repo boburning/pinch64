@@ -1240,6 +1240,10 @@ For [host drawing](../tools/bench/README.md#check-cartridge-drawing-and-retry),
 require the named results for CPU and RSP submission, deferred reads, writes
 and DMA, recovery after rejection, capture limits, default refusal and
 publication of multiple passes with the ordinary fast engine's timing.
+For [cartridge continuation](../tools/bench/README.md#check-cartridge-continuation),
+require the named results for reset, exact boot and active restores, CPU
+and RSP slots, TLB and Inexact handling, identity and hardware checks,
+outstanding draws and completed output.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and

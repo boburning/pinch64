@@ -1361,8 +1361,41 @@ on the ordinary fast engine. Check that a pause between two cache misses
 keeps the first fill's cost for the next device catch-up, then compare the
 pipe counter and the guest's wait for the DP interrupt.
 
-The diagnostic supplies no renderer, save, restore or return to ordinary
-play. Full timing and device ordering, renderer integration, continuation,
+### Check cartridge continuation
+
+Run the [continuation guests](../../research/pinch64-hybrid/src/cartridge_tests/restore.rs)
+and the [drawing cases](../../research/pinch64-hybrid/src/cartridge_tests/draw.rs)
+with the other cartridge tests.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::
+```
+
+Use `CartridgeCpu::snapshot_bytes` and `restore` only for trusted diagnostic
+checkpoints. The bytes start with `pinch64/hybrid-cartridge/v1\0`, followed
+by the research machine's [strict snapshot](../../crates/pinch64-core/src/snapshot.rs).
+The tag separates the interpreter's Inexact rule from plain machine runs.
+The inner checksum detects damage. Restore requires the same source build,
+image, compatible hardware, matching Paks and the same RDP output mode.
+These bytes have no player interchange or cross-build guarantee.
+
+Publish and finish any outstanding draw first. After restore rebuild any
+renderer from `rdp_state`, including texture memory, before running again.
+The guest continues in exact boot or in its active slice, with both CPU
+and SP slots, physical timing tags and device clocks intact. An active
+checkpoint reports its restored tick as `takeover`. The destination keeps
+its RSP interpreter and deferral choices. Host translations and counters
+start fresh. As in the [research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat.rs#L282-L293),
+count C reads of FCSR after an active restore as possible missed Inexact
+observations until the next FCSR write. This changes no guest bits.
+
+For `reset`, supply a fresh exact IPL3 boot of the same image and output
+mode, with the intended media and peripherals. The same CPU and RSP request
+waits for takeover again. Reset replaces the session, while restore rewinds
+the machine including mutable storage. The host owns launch choices,
+renderer lifetime and durable storage. Neither operation writes save files.
+
+Full timing and device ordering, renderer integration,
 compiled RSP execution, replay and the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
