@@ -739,14 +739,20 @@ chose this:
 
 - **The player has no engine setting.** The cost, which the owner was told, is that a player has no
   switch to try when a game misbehaves. If testing shows that players need one, it can come back. The
-  diagnostics report, and no longer the player's own pages, shows the engine in use.
+  diagnostics report, and no longer the player's own pages, shows the engine in use. A test for
+  that, agreed with the owner on December 28
+  ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8160831607)): if the
+  wider check of games finds a game that fails on the runtime and works on the exact machine, a
+  per-game switch to the exact machine is proposed to the owner before the beta.
 - **Previews switch on before the wider check**, and before a run on Windows with a hardware graphics
   driver. Both stay conditions for the beta.
 - A running game need not be able to move between the engines, and the libretro core need not offer the
   runtime.
 - **New speed work that only helps the exact machine stops.** Libretro, rooms, other network play,
   input recordings and hosts other than x86-64 run on it, so they gain only from work that both
-  engines share.
+  engines share. Hosts other than x86-64 get more speed through a port of the runtime;
+  [#2337](https://github.com/boburning/pinch64/issues/2337) investigates ARM64 handhelds. Until
+  then they stay on the exact machine at its current speed.
 
 The rest of this section, including the conditions, is the project's working policy for carrying that
 out. Ordinary review can tighten it. Loosening it returns to the owner.
