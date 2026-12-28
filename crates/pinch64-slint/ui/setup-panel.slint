@@ -273,6 +273,7 @@ export component SetupPanel inherits FocusScope {
             : port.override-pak ? @tr("Window overrides the Pak.") : "";
     }
 
+    private property <string> disconnect-hint: @tr("Pause only during solo play if the gamepad on port 1 disconnects.");
     private property <string> card-conflict: @tr("Card {} is set for controllers {} and {}. Change one Pak before reopening.", root.setup.conflict, root.setup.first, root.setup.second);
 
     pure function feedback(status: SetupStatus) -> string {
@@ -581,15 +582,17 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.cheat, index, SetupChoice.auto, token); }
                 }
-                if root.setup.page == SetupPage.accessory && !root.setup.game : Setting {
-                    enabled: !root.busy;
-                    text: @tr("Transfer Pak with a Game Boy cartridge…");
-                    preferred: root.focus-target == SetupAction.game-boy;
-                    viewport: root.viewport;
-                    accessible-description: @tr("Choose a Game Boy or Game Boy Color ROM for this controller’s Transfer Pak.");
-                    reveal(top, size) => { root.reveal(top, size); }
-                    key: root.setup.key;
-                    clicked(token) => { root.action(SetupAction.game-boy, root.seat, SetupChoice.transfer, token); }
+                if root.accessory && !root.setup.game : VerticalLayout {
+                    Setting {
+                        enabled: !root.busy;
+                        text: @tr("Transfer Pak with a Game Boy cartridge…");
+                        preferred: root.focus-target == SetupAction.game-boy;
+                        viewport: root.viewport;
+                        accessible-description: @tr("Choose a Game Boy or Game Boy Color ROM for this controller’s Transfer Pak.");
+                        reveal(top, size) => { root.reveal(parent.y + top, size); }
+                        key: root.setup.key;
+                        clicked(token) => { root.action(SetupAction.game-boy, root.seat, SetupChoice.transfer, token); }
+                    }
                 }
 
                 if root.context != "" : Detail {
@@ -689,20 +692,17 @@ export component SetupPanel inherits FocusScope {
                     }
                 }
 
-                if root.overview && !root.setup.game : VerticalLayout {
-                    spacing: 6px;
-                    disconnect := Detail {
-                        text: @tr("Pause only during solo play if the gamepad on port 1 disconnects.");
-                    }
-                    Setting {
-                        enabled: !root.busy;
-                        text: root.setup.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off");
-                        viewport: root.viewport;
-                        accessible-description: @tr("{} {}", disconnect.text, message.text);
-                        reveal(top, size) => { root.reveal(parent.y + top, size); }
-                        key: root.setup.key;
-                        clicked(token) => { root.action(SetupAction.pause, 0, SetupChoice.auto, token); }
-                    }
+                if root.overview && !root.setup.game : Detail {
+                    text: root.disconnect-hint;
+                }
+                if root.overview && !root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: root.setup.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off");
+                    viewport: root.viewport;
+                    accessible-description: @tr("{} {}", root.disconnect-hint, message.text);
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.pause, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && !root.setup.game : Setting {
                     enabled: !root.busy;
