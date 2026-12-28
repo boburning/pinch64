@@ -15,7 +15,7 @@
 use std::{
     collections::VecDeque,
     fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -688,13 +688,56 @@ pub fn can_go_on(profile: &Path, game: &[u8; 32], cheats: bool) -> bool {
     })
 }
 
+/// The offered point must still have an intact envelope and suitable launch
+/// hardware. This cannot establish payload validity, mounted-media identity
+/// or a working renderer without opening the destination session.
+pub(crate) fn preflight_left_off(
+    profile: &Path,
+    game: &[u8; 32],
+    cheats: bool,
+    hardware: LaunchHardware,
+) -> bool {
+    let (folder, end) = kept_end(profile, game, cheats);
+    let check = || -> io::Result<bool> {
+        let before = fs::metadata(&end)?;
+        let time = before.modified()?;
+        if !before.is_file() || before.len() > LIMIT as u64 {
+            return Ok(false);
+        }
+        let bytes = progress::read_file(&end, LIMIT)?;
+        let after = fs::metadata(&end)?;
+        // Check the header against the very bytes whose envelope passed,
+        // not a second open of a possibly replaced file. A later change
+        // still has to pass the actual open/restore.
+        if !after.is_file()
+            || before.len() != after.len()
+            || after.len() != bytes.len() as u64
+            || time != after.modified()?
+            || !intact(&bytes)
+        {
+            return Ok(false);
+        }
+        go_on_reader(Cursor::new(&bytes), time, &folder, *game, Some(hardware))
+    };
+    check().unwrap_or(false)
+}
+
 fn go_on_from(folder: &Path, end: &Path, game: [u8; 32]) -> io::Result<bool> {
     // Opening a pipe or a device could wait forever.
     let kept = fs::metadata(end)?;
     if !kept.is_file() {
         return Ok(false);
     }
-    let mut file = fs::File::open(end)?;
+    go_on_reader(fs::File::open(end)?, kept.modified()?, folder, game, None)
+}
+
+fn go_on_reader(
+    mut file: impl Read + Seek,
+    time: SystemTime,
+    folder: &Path,
+    game: [u8; 32],
+    expected: Option<LaunchHardware>,
+) -> io::Result<bool> {
     let mut tag = [0; TAG.len()];
     file.read_exact(&mut tag)?;
     if tag != *TAG {
@@ -709,8 +752,10 @@ fn go_on_from(folder: &Path, end: &Path, game: [u8; 32]) -> io::Result<bool> {
     let mut head = Vec::new();
     file.take(CartridgeSnapshot::HEAD_BYTES as u64)
         .read_to_end(&mut head)?;
-    let timed = |(_, hardware): (_, LaunchHardware)| hardware.eeprom_mode == EepromMode::Timed;
-    if !CartridgeSnapshot::written_by(&head).is_some_and(timed) {
+    if !CartridgeSnapshot::written_by(&head).is_some_and(|(_, hardware)| {
+        hardware.eeprom_mode == EepromMode::Timed
+            && expected.is_none_or(|expected| hardware == expected)
+    }) {
         return Ok(false);
     }
     let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);
@@ -718,7 +763,7 @@ fn go_on_from(folder: &Path, end: &Path, game: [u8; 32]) -> io::Result<bool> {
         return Ok(false);
     }
     // An end is kept after everything else is written.
-    progress::written_since(kept.modified()?, folder, game, cards).map(|since| !since)
+    progress::written_since(time, folder, game, cards).map(|since| !since)
 }
 
 fn end_picture(end: &Path) -> Option<StatePicture> {

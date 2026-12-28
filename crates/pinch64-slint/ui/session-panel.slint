@@ -23,7 +23,7 @@ export component SessionPanel inherits FocusScope {
     in property <image> state-picture;
     in property <RecentPicture> recent-picture;
     in property <[SwitchGame]> switch-games;
-    callback switch-game(int);
+    callback switch-game(int, bool);
     pure callback game-name(string, string, string) -> string;
     callback look-at-recent(int);
     // The height that this panel could have.
@@ -575,7 +575,7 @@ export component SessionPanel inherits FocusScope {
                     changed has-focus => { if (self.has-focus) { root.look-at-recent(other.row); } }
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.switch-game(other.row); }
+                    clicked => { root.switch-game(other.row, other.game.continues); }
                 }
                 if root.speed-page : SpeedRows {
                     screen: root.screen;
