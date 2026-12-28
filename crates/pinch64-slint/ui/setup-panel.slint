@@ -130,10 +130,11 @@ export component Detail inherits Text {
 export component Setting inherits ReleaseScope {
     in property <string> text;
     in property <string> note;
+    in property <bool> chosen;
     in property <string> key;
     callback clicked(string);
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.chosen ? @tr("{} · Selected", root.text) : root.text;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.cancel(); root.clicked(root.key); } }
     revision: root.key;
@@ -145,8 +146,21 @@ export component Setting inherits ReleaseScope {
         focused: root.has-focus;
         hovered: pointer.inside;
         down: root.armed || (pointer.pressed && pointer.inside && pointer.pressed-key == root.key);
+        // Reserve the same space on both sides to keep the label centered.
+        private property <length> mark: clamp(1rem, 16px, 24px);
+        if root.chosen : Path {
+            x: Theme.rtl ? parent.width - self.width - 10px : 10px;
+            y: (parent.height - self.height) / 2 + face.offset;
+            width: face.mark;
+            height: face.mark;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: "M 2 8 L 6 12 L 14 4";
+            stroke: face.ink;
+            stroke-width: self.width / 7;
+        }
         label := Text {
-            width: parent.width - 18px;
+            width: parent.width - (root.chosen ? 2 * (face.mark + 14px) : 18px);
             y: face.offset;
             height: parent.height;
             color: face.ink;
@@ -246,8 +260,20 @@ export component SetupPanel inherits FocusScope {
     pure function current(port: SetupPort) -> string {
         let device = port.active-pak == SetupChoice.controller && port.active-card > 0
             ? root.label(SetupChoice.numbered, port.active-card) : root.label(port.active-pak, 0);
-        return @tr("Active · {} · {}", root.label(port.active-mode, 0), device);
+        return @tr("Active setup · {} · {}", root.label(port.active-mode, 0), device);
     }
+
+    pure function plan(port: SetupPort) -> string {
+        return @tr("Next launch · {} · {}", root.label(port.next-mode, 0), root.label(port.next-pak, port.next-card));
+    }
+
+    pure function overrides(port: SetupPort) -> string {
+        return port.override-mode && port.override-pak ? @tr("Window overrides the connection and Pak.")
+            : port.override-mode ? @tr("Window overrides the connection.")
+            : port.override-pak ? @tr("Window overrides the Pak.") : "";
+    }
+
+    private property <string> card-conflict: @tr("Card {} is set for controllers {} and {}. Change one Pak before reopening.", root.setup.conflict, root.setup.first, root.setup.second);
 
     pure function feedback(status: SetupStatus) -> string {
         return status == SetupStatus.saving ? @tr("Saving settings…")
@@ -327,11 +353,55 @@ export component SetupPanel inherits FocusScope {
         scroll.reveal-row(top, size);
     }
 
+    private property <bool> accessory: setup.page == SetupPage.accessory;
+    private property <bool> choice-page: root.memory || root.connection || root.accessory;
+
+    // The configured value can differ from the hardware now and at next launch.
+    private property <SetupChoice> configured: root.memory ? root.setup.memory
+        : root.connection ? root.setup.ports[root.seat].mode
+        : root.accessory ? root.setup.ports[root.seat].pak : SetupChoice.inherit;
+    private property <bool> inserted: root.accessory && root.configured == SetupChoice.transfer
+        && root.setup.ports[root.seat].cartridge != "";
+
+    pure function option(value: SetupChoice) -> string {
+        return value == SetupChoice.auto && root.setup.game && root.accessory
+            ? root.automatic(root.setup.ports[root.seat].automatic)
+            : value == SetupChoice.transfer ? @tr("Transfer Pak, no cartridge") : root.label(value, 0);
+    }
+
+    pure function pak-name(port: SetupPort) -> string {
+        return root.setup.game && port.pak == SetupChoice.auto ? root.automatic(port.automatic)
+            : port.pak == SetupChoice.transfer && port.cartridge != ""
+            ? @tr("Transfer Pak · {}", port.cartridge) : root.label(port.pak, port.number);
+    }
+
+    private property <string> chosen: root.inserted || root.configured == SetupChoice.numbered
+        ? root.pak-name(root.setup.ports[root.seat]) : root.option(root.configured);
+    private property <string> selection: root.setup.game
+        ? @tr("Selected for this game · {}", root.chosen) : @tr("Selected · {}", root.chosen);
+
+    // Report the player's plan. Only opening a card can confirm availability.
+    // Gamepads shows the assigned devices.
+    pure function game-context(port: SetupPort) -> string {
+        let next = root.setup.uncertain ? root.feedback(SetupStatus.ready)
+            : root.setup.conflict > 0 ? root.card-conflict : root.plan(port);
+        let note = root.overrides(port);
+        return note == "" ? @tr("{}\n{}", root.current(port), next)
+            : @tr("{}\n{}\n{}", root.current(port), next, note);
+    }
+
+    private property <string> context: root.choice-page && root.setup.game
+        ? root.game-context(root.setup.ports[root.seat]) : "";
+    private property <string> choice-help: root.game-boy-pick ? root.selection : root.hint();
+
     private property <[SetupChoice]> options: root.memory
-        ? [SetupChoice.auto,SetupChoice.standard,SetupChoice.expansion]
-        : root.connection ? [SetupChoice.auto,SetupChoice.connected,SetupChoice.empty]
-        : root.setup.game ? [SetupChoice.auto,SetupChoice.no-pak,SetupChoice.controller,SetupChoice.rumble]
-        : [SetupChoice.auto,SetupChoice.no-pak,SetupChoice.controller,SetupChoice.rumble,SetupChoice.transfer];
+        ? [SetupChoice.auto, SetupChoice.standard, SetupChoice.expansion]
+        : root.connection && root.setup.game
+        ? [SetupChoice.inherit, SetupChoice.auto, SetupChoice.connected, SetupChoice.empty]
+        : root.connection ? [SetupChoice.auto, SetupChoice.connected, SetupChoice.empty]
+        : root.setup.game
+        ? [SetupChoice.inherit, SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble]
+        : [SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble, SetupChoice.transfer];
 
     focus-on-click: false;
     focus-on-tab-navigation: false;
@@ -395,11 +465,13 @@ export component SetupPanel inherits FocusScope {
                 alignment: start;
                 message := Detail {
                     // A disabled Save button is beyond the last keyboard stop.
-                    color: root.defaults-unreadable || (root.cards && root.setup.receipt.failed) ? Theme.error : Theme.secondary;
+                    color: root.defaults-unreadable || (root.cards && root.setup.receipt.failed) ? Theme.error
+                        : root.choice-page ? Theme.text : Theme.secondary;
                     text: root.defaults-unreadable ? @tr("Couldn’t read the defaults. {}", root.feedback(root.setup.status))
                         : root.cards ? root.card-hint()
                         : root.cheats ? root.cheat-hint()
-                        : root.overview || root.game-boy-pick ? root.feedback(root.setup.status) : root.hint();
+                        : root.overview || root.game-boy-pick ? root.feedback(root.setup.status)
+                        : root.choice-page ? root.selection : root.hint();
                     // Speak the result while the search field has focus.
                     accessible-live-region: root.cheats && root.setup.searching
                         ? AccessibleLiveness.polite : AccessibleLiveness.off;
@@ -428,19 +500,10 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.import-cards, 0, SetupChoice.auto, token); }
                 }
-                if !root.overview && !root.cards && !root.cheats && !root.repair && root.setup.game : Setting {
+                for value in root.choice-page ? root.options : [] : Setting {
                     enabled: !root.busy;
-                    text: @tr("Use profile");
-                    viewport: root.viewport;
-                    reveal(top, size) => { root.reveal(top, size); }
-                    key: root.setup.key;
-                    clicked(token) => { root.action(SetupAction.choose, root.seat, SetupChoice.inherit, token); }
-                }
-                for value in root.overview || root.cards || root.cheats || root.repair ? [] : root.options : Setting {
-                    enabled: !root.busy;
-                    text: value == SetupChoice.auto && root.setup.game && !root.connection
-                        ? root.automatic(root.setup.ports[root.seat].automatic)
-                        : value == SetupChoice.transfer ? @tr("Transfer Pak, no cartridge") : root.label(value, 0);
+                    text: root.option(value);
+                    chosen: root.configured == value && !root.inserted;
                     viewport: root.viewport;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
@@ -522,6 +585,14 @@ export component SetupPanel inherits FocusScope {
                     clicked(token) => { root.action(SetupAction.game-boy, root.seat, SetupChoice.transfer, token); }
                 }
 
+                if root.context != "" : Detail {
+                    text: root.context;
+                    color: root.setup.uncertain || root.setup.conflict > 0 ? Theme.error : Theme.text;
+                }
+                if root.choice-page : Detail {
+                    text: root.choice-help;
+                }
+
                 if root.overview && root.setup.game : Detail {
                     text: @tr("Active memory · {}", root.label(root.setup.expanded ? SetupChoice.expansion : SetupChoice.standard, 0));
                     color: Theme.text;
@@ -556,18 +627,22 @@ export component SetupPanel inherits FocusScope {
                     clicked(token) => { root.action(SetupAction.ask-repair, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && root.setup.conflict > 0 : Detail {
-                    text: @tr("Card {} is set for controllers {} and {}. Change one Pak before reopening.", root.setup.conflict, root.setup.first, root.setup.second);
+                    text: root.card-conflict;
                     color: Theme.error;
                 }
-                if root.overview && !root.setup.game : Setting {
-                    enabled: !root.busy;
-                    text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
-                    preferred: root.focus-target == SetupAction.memory;
-                    viewport: root.viewport;
-                    accessible-description: message.text;
-                    reveal(top, size) => { root.reveal(top, size); }
-                    key: root.setup.key;
-                    clicked(token) => { root.action(SetupAction.memory, 0, SetupChoice.auto, token); }
+                // Keep the focused memory row at a different item index from
+                // the first choice. Slint 1.19 can reuse its accessibility ID.
+                if root.overview && !root.setup.game : VerticalLayout {
+                    Setting {
+                        enabled: !root.busy;
+                        text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
+                        preferred: root.focus-target == SetupAction.memory;
+                        viewport: root.viewport;
+                        accessible-description: message.text;
+                        reveal(top, size) => { root.reveal(parent.y + top, size); }
+                        key: root.setup.key;
+                        clicked(token) => { root.action(SetupAction.memory, 0, SetupChoice.auto, token); }
+                    }
                 }
                 for index in root.overview ? 4 : 0 : group := VerticalLayout {
                     private property <SetupPort> seat: root.setup.ports[index];
@@ -589,10 +664,7 @@ export component SetupPanel inherits FocusScope {
                     }
                     Setting {
                         text: root.setup.available
-                            ? @tr("Pak {} · {}", index + 1, root.setup.game && group.seat.pak == SetupChoice.auto
-                                ? root.automatic(group.seat.automatic)
-                                : group.seat.pak == SetupChoice.transfer && group.seat.cartridge != ""
-                                ? @tr("Transfer Pak · {}", group.seat.cartridge) : root.label(group.seat.pak, group.seat.number))
+                            ? @tr("Pak {} · {}", index + 1, root.pak-name(group.seat))
                             : @tr("Pak {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
                         preferred: root.focus-target == SetupAction.accessory && root.seat == index;
@@ -603,12 +675,10 @@ export component SetupPanel inherits FocusScope {
                         clicked(token) => { root.action(SetupAction.accessory, index, SetupChoice.auto, token); }
                     }
                     if root.setup.game && root.setup.available && !root.setup.uncertain : Detail {
-                        text: @tr("Next launch · {} · {}", root.label(group.seat.next-mode, 0),
-                            root.label(group.seat.next-pak, group.seat.next-card));
+                        text: root.plan(group.seat);
                     }
                     if group.seat.override-mode || group.seat.override-pak : Detail {
-                        text: group.seat.override-mode && group.seat.override-pak ? @tr("Window overrides the connection and Pak.")
-                            : group.seat.override-mode ? @tr("Window overrides the connection.") : @tr("Window overrides the Pak.");
+                        text: root.overrides(group.seat);
                     }
                 }
 
@@ -763,7 +833,8 @@ export component SetupPanel inherits FocusScope {
         bottom := Setting {
             enabled: !root.busy;
             text: root.overview ? @tr("Done") : root.repair ? @tr("Cancel") : @tr("Back");
-            accessible-description: message.text;
+            accessible-description: root.context != "" ? @tr("{}\n{}\n{}", message.text, root.context, root.choice-help)
+                : root.choice-page ? @tr("{}\n{}", message.text, root.choice-help) : message.text;
             preferred: root.focus-target == SetupAction.back;
             key: root.setup.key;
             clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }

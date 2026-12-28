@@ -552,6 +552,192 @@ fn setup_tap(ui: &AppWindow, key: slint::platform::Key) {
 }
 
 #[test]
+fn setup_marks_the_configured_choice_even_when_focus_moves() {
+    use SetupChoice as Choice;
+    use SetupPage as Page;
+    use slint::platform::Key;
+    use std::{cell::RefCell, rc::Rc};
+
+    let ui = compact_setup();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(14.);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    ui.on_setup_action(move |action, port, value, key| {
+        seen.borrow_mut().push((action, port, value, key));
+    });
+    let start = ui.get_setup();
+    let show = |page, game: bool, seat: SetupPort| {
+        ui.set_screen(Screen {
+            home: !game,
+            paused: game,
+            ..Default::default()
+        });
+        ui.set_setup(SetupView {
+            game,
+            ..start.clone()
+        });
+        draw(&ui, false);
+        let mut ports = vec![SetupPort::default(); 4];
+        ports[2] = seat;
+        ui.set_setup(SetupView {
+            page,
+            game,
+            memory: Choice::Standard,
+            port: if page == Page::Memory { 0 } else { 2 },
+            key: "open".into(),
+            ports: ModelRc::new(VecModel::from(ports)),
+            ..start.clone()
+        });
+        draw(&ui, false);
+        inside(&ui, "Back");
+    };
+    let selected = |expected: &[&str]| {
+        let marked = ElementHandle::find_by_element_type_name(&ui, "Setting")
+            .filter_map(|row| row.accessible_label())
+            .filter(|label| label.contains("Selected"))
+            .collect::<Vec<_>>();
+        assert_eq!(marked, expected);
+    };
+    let seat = SetupPort {
+        mode: Choice::Inherit,
+        pak: Choice::NoPak,
+        active_mode: Choice::Connected,
+        active_pak: Choice::Rumble,
+        next_mode: Choice::Auto,
+        next_pak: Choice::NoPak,
+        automatic: Choice::NoPak,
+        ..Default::default()
+    };
+    show(Page::Memory, false, seat.clone());
+    capture(&ui, "setup-memory");
+    selected(&["Standard (4 MB) · Selected"]);
+    setup_tap(&ui, Key::Return);
+    assert_eq!(calls.borrow_mut().pop().unwrap().0, SetupAction::Back);
+
+    show(Page::Connection, true, seat.clone());
+    selected(&["Use profile · Selected"]);
+    setup_tap(&ui, Key::Tab);
+    setup_tap(&ui, Key::Tab);
+    within_scroll(&ui, "SetupPanel", "Auto");
+    selected(&["Use profile · Selected"]);
+    capture(&ui, "setup-inherited");
+    assert!(calls.borrow().is_empty());
+    setup_tap(&ui, Key::Return);
+    assert_eq!(
+        &*calls.borrow(),
+        &[(SetupAction::Choose, 2, Choice::Auto, "open".into())]
+    );
+
+    show(Page::Accessory, true, seat.clone());
+    selected(&["No accessory · Selected"]);
+    button(&ui, "Use profile");
+    button(&ui, "Rumble Pak");
+
+    // Neither of these settings has its own choice button.
+    let card = SetupPort {
+        pak: Choice::Numbered,
+        number: 3,
+        override_pak: true,
+        ..seat.clone()
+    };
+    show(Page::Accessory, true, card);
+    selected(&[]);
+    capture(&ui, "setup-card");
+    let back = || button(&ui, "Back").accessible_description().unwrap();
+    let summary = back();
+    assert!(summary.starts_with("Selected for this game · Card 3"));
+    assert!(summary.contains("Active setup · Connected · Rumble Pak"));
+    assert!(summary.contains("Next launch · Auto · No accessory"));
+    assert!(summary.contains("Window overrides the Pak"));
+    for uncertain in [true, false] {
+        ui.set_setup(SetupView {
+            uncertain,
+            conflict: if uncertain { 0 } else { 3 },
+            first: 1,
+            second: 3,
+            ..ui.get_setup()
+        });
+        draw(&ui, false);
+        assert!(!back().contains("Next launch"));
+        assert!(back().contains(if uncertain {
+            "earlier settings"
+        } else {
+            "controllers 1 and 3"
+        }));
+    }
+
+    let mut transfer = SetupPort {
+        pak: Choice::Transfer,
+        ..seat
+    };
+    show(Page::Accessory, false, transfer.clone());
+    selected(&["Transfer Pak, no cartridge · Selected"]);
+    transfer.cartridge = "Example.gb".into();
+    show(Page::Accessory, false, transfer);
+    capture(&ui, "setup-cartridge");
+    selected(&[]);
+    button(&ui, "Transfer Pak, no cartridge");
+    assert!(back().contains("Example.gb"));
+    ui.set_setup(SetupView {
+        focus: SetupAction::GameBoy,
+        status: SetupStatus::PickerFailed,
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    assert!(back().contains("Couldn’t open the file chooser"));
+    assert!(back().contains("Example.gb"));
+    selected(&[]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn compact_setup_shows_the_chosen_pak_in_both_directions() {
+    use slint::platform::Key;
+    let ui = compact_setup();
+    let start = ui.get_setup();
+    for mode in ["long", "rtl"] {
+        pseudolocale(&ui, mode).unwrap();
+        ui.set_setup(start.clone());
+        draw(&ui, true);
+        ui.set_setup(SetupView {
+            page: SetupPage::Accessory,
+            key: "pak".into(),
+            ports: ModelRc::new(VecModel::from(vec![
+                SetupPort {
+                    pak: SetupChoice::Transfer,
+                    ..Default::default()
+                };
+                4
+            ])),
+            ..start.clone()
+        });
+        draw(&ui, true);
+        capture(&ui, &format!("setup-{mode}-start"));
+        let back = if mode == "rtl" {
+            "\u{200f}⟦Båçk··⟧"
+        } else {
+            "⟦Båçk··⟧"
+        };
+        inside(&ui, back);
+        for _ in 0..2 {
+            tap_key(&ui, Key::Backtab);
+            draw(&ui, true);
+        }
+        capture(&ui, &format!("setup-{mode}-choice"));
+        let marked = ElementHandle::find_by_element_type_name(&ui, "Setting")
+            .filter_map(|button| button.accessible_label())
+            .find(|name| name.contains("Šéléçtéd"))
+            .unwrap();
+        assert!(marked.contains("çårtrîdgé"));
+        within_scroll(&ui, "SetupPanel", &marked);
+        inside(&ui, back);
+    }
+    ui.hide().unwrap();
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
 fn compact_setup_keeps_the_focused_action_in_view() {
     use slint::platform::Key;
     let ui = compact_setup();
