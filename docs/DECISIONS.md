@@ -685,7 +685,7 @@ The product's are Rust, so its packages need no Clang. Both engines are kept, an
 runtime. Compiled CPU code, kits, native builds and enhancements stay where D33 put them.
 
 **Two contracts, named.** D23's guest-fidelity contract still governs the exact machine, which stays
-the reference for tests, diagnostics and disputed behavior. The base runtime will declare its own
+the reference for tests, diagnostics and disputed behavior. The base runtime declares its own
 coarser timing as a named, versioned profile ([#2230](https://github.com/boburning/pinch64/issues/2230)), so a
 game may take a slightly different course on it. A guest fault on it is a defect and not an accepted
 cost of speed.

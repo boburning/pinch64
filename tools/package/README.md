@@ -144,8 +144,8 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   compares the resulting packages byte for byte. The indexed profile also
   holds the instrumented build's ID, which follows the build path, so the
   script digests the profile's text form. No private game, recording or stored
-  profile is an input. The package `MANIFEST.json` records the images, that
-  digest and the `llvm-profdata` version under `profile_guided`. The
+  profile is an input. The package `MANIFEST.json` records the images, the
+  engines, that digest and the `llvm-profdata` version under `profile_guided`. The
   instrumented build adds a second full release build and training time. The
   script deletes its build tree and raw profiles after merging. The candidate
   and release workflows build both players this way. Guest results must not
