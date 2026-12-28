@@ -264,21 +264,23 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 
 - **Research machine.** The Linux x86-64 headless `hybrid` feature adds
   [a separate workspace member](../research/pinch64-hybrid/machine/Cargo.toml)
-  next to the interpreters. It uses the same runtime, build and test
-  dependencies as the interpreter-only core, plus the local interpreter
-  library. Keep these in sync when updating the core. Check both lockfiles
+  next to the interpreters. Keep its runtime and build dependencies in sync
+  with the interpreter-only core. It also uses the local interpreter library.
+  It copies the core's unit tests, which need only `proptest` as a dev-dependency.
+  The integration tests stay in the core. Check both lockfiles
   and run Cargo Deny with `--workspace` for the research manifest. Its
   [build script](../research/pinch64-hybrid/machine/build.rs) reads the
   checked-out core sources and gives both snapshot fingerprints a separate
   domain. This keeps the research adapter out of the ordinary core graph.
 - **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
   `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the
-  snapshot fingerprints. The one of the snapshot's layout reads the core's own
-  source with `syn`, `quote` and `proc-macro2`, in the versions that
-  `serde_derive` already builds. They run only in the build script and in the
-  test of its rules, and `syn` parses Rust's whole syntax with its `full`
-  feature. An update of them that prints code differently makes the player
-  refuse earlier states once. The snapshot trailer is a CRC-32 rather than a
+  snapshot fingerprints. The [layout parser](../crates/pinch64-core/build/layout.rs)
+  reads the core's source with `syn`, `quote` and `proc-macro2`, in the versions
+  that `serde_derive` already builds. The build script and its
+  [integration test](../crates/pinch64-core/tests/snapshot_layout.rs)
+  inherit the same [workspace dependencies](../Cargo.toml), including `syn`'s
+  `full` feature for Rust syntax. If an update changes the printed layout,
+  older states fail the check. The snapshot trailer is a CRC-32 rather than a
   SHA-256 because it only detects damage and a state may be encoded every
   frame for rewind. `crc32fast` was already locked for ZIP loading and adds no
   crate to the core graph (`cfg-if` already comes with `sha2`); like `sha2`, it
