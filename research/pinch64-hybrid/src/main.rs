@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Opt-in headless research tools. No generated code runs here.
+//! Opt-in headless research tools. Only the tests execute generated code.
 
 #![forbid(unsafe_code)]
 

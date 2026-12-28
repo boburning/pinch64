@@ -9,19 +9,11 @@ use pinch64_hybrid_machine::{
     ExecutionExit, Kernel, Machine, PhysicalAddress, RunRequest, Turn, VirtualAddress,
 };
 
+mod loaded;
 mod mapped;
+mod words;
 
-const ENTRY: u64 = 0xffff_ffff_8000_0400;
-const CACHED_STORE: &[u32] = &[
-    0x4008_8000,
-    0x3908_0001,
-    0x4088_8000,
-    0,
-    0, // Config.K0 = 3
-    0x3c09_8000,
-    0x240a_2468,
-    0xad2a_2000, // cached store at 0x2000
-];
+use words::{Boundary, CACHED_STORE, ENTRY, Expect, advance, boundary_words, halfway_program};
 
 fn load(words: &[u32], prefix: u64) -> (Machine, exact::Machine) {
     let bytes = words
@@ -50,18 +42,6 @@ fn load(words: &[u32], prefix: u64) -> (Machine, exact::Machine) {
     advance(&mut control, prefix);
     assert_eq!(m.state_digest(), control.state_digest());
     (m, control)
-}
-
-fn advance(machine: &mut exact::Machine, count: u64) {
-    let r = machine.run(exact::RunRequest {
-        stop_at: None,
-        event_at: None,
-        instruction_budget: count,
-    });
-    assert_eq!(
-        (r.retired, r.exit),
-        (count, exact::ExecutionExit::BudgetExhausted)
-    );
 }
 
 fn registers(kernel: &Kernel, control: &exact::Machine) {
@@ -245,25 +225,7 @@ fn a_ready_timer_interrupt_precedes_the_next_burst() {
 }
 
 fn halfway_sum(mode: u32) -> (Machine, exact::Machine) {
-    load(
-        &[
-            0x3c08_2400,
-            0x4088_6000, // CU1 and FR
-            0x3c09_3f80,
-            0x4489_1000, // f2 = 1
-            0x3c0a_3380,
-            0x448a_2000, // f4 = 2^-24
-            0x240b_0000 | mode,
-            0x44cb_f800, // CTC1 t3,FCSR
-            0x4604_1180, // ADD.S f6,f2,f4
-            0x400c_7800, // MFC0 t4,PRId
-            0x4404_3000,
-            0x4445_f800, // MFC1 a0,f6 and CFC1 a1,FCSR
-            0x44c0_f800, // CTC1 zero,FCSR
-            0x4446_f800, // CFC1 a2,FCSR
-        ],
-        8,
-    )
+    load(&halfway_program(mode), 8)
 }
 
 #[test]
@@ -599,76 +561,18 @@ fn a_timer_ready_at_the_bad_target_precedes_fetch() {
 
 #[test]
 fn word_and_hilo_boundaries_match_exact_or_explicitly_step() {
-    // The VR4300 has measured, non-MIPS32 behavior for mixed-width shifts,
-    // MULT's signed 35-bit RT and DIV's full-width divisor. Keep plain
-    // architectural expectations alongside the exact-machine comparison.
-    #[derive(Debug)]
-    enum Expect {
-        Register(u64),
-        HiLo(u64, u64),
-        StepHiLo(u64, u64),
-        Overflow,
-        Reserved,
-        Unsupported,
-    }
     use Expect::*;
-    const fn special(rs: u32, rt: u32, rd: u32, sa: u32, fun: u32) -> u32 {
-        rs << 21 | rt << 16 | rd << 11 | sa << 6 | fun
-    }
-    fn literal(reg: u32, value: u64) -> [u32; 6] {
-        let lui = |half: u64| 0x3c00_0000 | reg << 16 | half as u16 as u32;
-        let ori = |half: u64| 0x3400_0000 | reg << 21 | reg << 16 | half as u16 as u32;
-        [
-            lui(value >> 48),
-            ori(value >> 32),
-            special(0, reg, reg, 16, 0x38),
-            ori(value >> 16),
-            special(0, reg, reg, 16, 0x38),
-            ori(value),
-        ]
-    }
-    let neg = |x: i64| x as u64;
-    // Cases are a table rather than individually repeated machine setups.
-    #[rustfmt::skip]
-    let cases = [
-        ("SRA full source", 0, 0x1_0000_0000, special(0, 9, 2, 1, 3), Register(0xffff_ffff_8000_0000)),
-        ("SRL low word", 0, 0x1_0000_0000, special(0, 9, 2, 1, 2), Register(0)),
-        ("SRAV full source", 1, 0x1_0000_0000, special(8, 9, 2, 0, 7), Register(0xffff_ffff_8000_0000)),
-        ("SRLV low word", 1, 0x1_0000_0000, special(8, 9, 2, 0, 6), Register(0)),
-        ("ADDU low word", 0x1234_5678_7fff_ffff, 1, special(8, 9, 2, 0, 0x21), Register(0xffff_ffff_8000_0000)),
-        ("SUBU low word", 0x8765_4321_0000_0000, 1, special(8, 9, 2, 0, 0x23), Register(u64::MAX)),
-        ("DADDU wrap", u64::MAX, 1, special(8, 9, 2, 0, 0x2d), Register(0)),
-        ("DSUBU wrap", 0, 1, special(8, 9, 2, 0, 0x2f), Register(u64::MAX)),
-        ("MULT full RS", 0x1_0000_0001, 2, special(8, 9, 0, 0, 0x18), HiLo(2, 2)),
-        ("MULT signed 35-bit RT", 2, 0x4_0000_0001, special(8, 9, 0, 0, 0x18), HiLo(neg(-8), 2)),
-        ("MULTU low words", 0xdead_beef_ffff_ffff, 2, special(8, 9, 0, 0, 0x19), HiLo(1, neg(-2))),
-        ("DIV full divisor", 25, 0x1_0000_0002, special(8, 9, 0, 0, 0x1a), HiLo(25, 0)),
-        ("DIV signed", neg(-7), 2, special(8, 9, 0, 0, 0x1a), HiLo(neg(-1), neg(-3))),
-        ("DIVU low words", u64::MAX, 2, special(8, 9, 0, 0, 0x1b), HiLo(1, 0x7fff_ffff)),
-        ("DMULT signed", neg(-1), 2, special(8, 9, 0, 0, 0x1c), HiLo(neg(-1), neg(-2))),
-        ("DMULTU wide", u64::MAX, 2, special(8, 9, 0, 0, 0x1d), HiLo(1, neg(-2))),
-        ("DDIV signed", neg(-7), 2, special(8, 9, 0, 0, 0x1e), HiLo(neg(-1), neg(-3))),
-        ("DDIVU wide", u64::MAX, 2, special(8, 9, 0, 0, 0x1f), HiLo(1, 0x7fff_ffff_ffff_ffff)),
-        ("DIV zero fallback", neg(-7), 0, special(8, 9, 0, 0, 0x1a), StepHiLo(neg(-7), 1)),
-        // Pinned Thar0/N64-IntegerMulDiv-Test ba98a31f, as in reference_hi_lo.
-        ("DIV measured mismatched signs", 18, 0x0000_0000_ffff_fffe, special(8, 9, 0, 0, 0x1a), StepHiLo(0x5555_5568, 0xffff_ffff_aaaa_aaab)),
-        // The exact interpreter intentionally refuses this unresolved boundary.
-        ("DIV unresolved mismatched signs", 32, 0xffff_ffe8_0000_0030, special(8, 9, 0, 0, 0x1a), Unsupported),
-        ("DIVU low zero fallback", 25, 0x1_0000_0000, special(8, 9, 0, 0, 0x1b), StepHiLo(25, u64::MAX)),
-        ("DDIV overflow fallback", 0x8000_0000_0000_0000, u64::MAX, special(8, 9, 0, 0, 0x1e), StepHiLo(0, 0x8000_0000_0000_0000)),
-        ("ADD overflow", 0x7fff_ffff, 1, special(8, 9, 2, 0, 0x20), Overflow),
-        ("reserved SPECIAL2", 0, 0, 0x7000_0000, Reserved),
-    ];
-    for (name, a, b, instruction, expect) in cases {
-        let mut words = literal(8, a).to_vec();
-        words.extend(literal(9, b));
-        words.extend([
-            special(8, 0, 0, 0, 0x11),
-            special(9, 0, 0, 0, 0x13),
-            0x2402_55aa,
-        ]);
-        let prefix = words.len() as u64;
-        words.extend([instruction, 0x0000_000d]); // Refuse the next word if reached.
+
+    for Boundary {
+        name,
+        a,
+        b,
+        instruction,
+        expect,
+        words,
+    } in boundary_words()
+    {
+        let prefix = words.len() as u64 - 2;
         let (m, mut control) = load(&words, prefix);
         let mut kernel = Kernel::take_over(m).unwrap();
         let before = kernel.observe_cpu();
