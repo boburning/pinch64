@@ -5559,6 +5559,17 @@ for one receipt on Done. Check a card conflict separately and keep its warning.
 With double text at 420 × 400, leave the fourth port by Escape or controller
 Back. Keep the invoking row fully in view and reopen it on the first press.
 
+For Pause, capture
+`surface_tests::visibility_tests::pause_shows_gamepads_with_the_reconnect_hint`
+and
+`surface_tests::visibility_tests::the_page_shows_the_picture_of_the_current_state`.
+Check the first page, the reconnect instruction with Gamepads and the
+question beside the preview. Try disconnecting and reconnecting a controller
+with Pause on disconnect set. Check that you still have to resume. In the
+native player, follow an exposed part of the picture through Pause, Game
+setup, Gamepads and Resume. Check a screenshot and state preview separately
+for the original colors.
+
 For Game progress, compare the slot date, result and focused action after
 saving and after Cancel. Scroll the warning to the end before dismissing it.
 On the native player, listen for a single warning on each visit and the

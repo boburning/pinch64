@@ -28,20 +28,25 @@ export component SessionPanel inherits FocusScope {
     callback look-at-recent(int);
     // The height that this panel could have.
     in property <length> room;
-    // The picture of the current slot's state, also while asking to replace
-    // it, or of the game to switch to stands beside the title. The panel grows
-    // by what it needs over the title's one line, so the list and its rows never give up room for it.
-    // A window with little room to grow has a smaller one, or none. A narrow
-    // one has none either, so the title keeps its line.
+    // Show as many actions as fit on the first pause page. The other
+    // pages keep their height, plus space for a state or game preview.
+    private property <length> page-height: 440px;
+    private property <length> menu-height: heading.preferred-height + body.spacing + items.preferred-height;
+    out property <length> content-height: root.pause-menu
+        ? root.menu-height + 2 * body.padding : root.page-height + root.picture-room;
+    // Give a wrapped title the full space beside the preview. Only count
+    // one line towards its height so the list never pays for wrapping.
+    private property <length> title-size: clamp(1.2rem, 22px, 30px);
     private property <bool> pictured: root.screen.paused
         && (root.switch-page || (root.progress.showing && (!root.asking || root.progress.question == Question.replace)))
-        && root.room >= 440px + 48px && root.width >= 440px;
-    out property <length> picture-room: root.pictured ? min(root.room - 440px, 98px) : 0px;
-    // With enlarged text a temporary slot can take three lines. In a
-    // short panel reclaim space above and below the list, keeping the
-    // full warning, action targets and horizontal insets. The preview
-    // adds its own height and must not take space back from the list.
-    private property <bool> compact-progress: root.progress.showing && root.height - root.picture-room < 14rem;
+        && root.room >= root.page-height + 48px && root.width >= 440px;
+    private property <length> picture-room: root.pictured
+        ? min(root.room - root.page-height, 125px - root.title-size) : 0px;
+    private property <length> picture-height: root.pictured ? root.picture-room + root.title-size : 0px;
+    private property <length> picture-width: root.pictured ? (root.picture-height - 2px) * 4 / 3 + 2px : 0px;
+    // With enlarged text a temporary slot can take three lines. The
+    // preview adds its own height and must not take it back from the list.
+    private property <bool> compact-progress: root.progress.showing && min(root.room, root.page-height) < 14rem;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
@@ -61,6 +66,7 @@ export component SessionPanel inherits FocusScope {
     private property <bool> asking: progress.question != Question.none;
     // The first page, without a question or another page over it.
     private property <bool> menu: !root.asking && !root.progress.showing && root.progress.settings == SettingsPage.none;
+    private property <bool> pause-menu: root.menu && root.screen.paused;
     private property <bool> picture-page: !root.asking && root.progress.settings == SettingsPage.picture;
     private property <bool> speed-page: !root.asking && root.progress.settings == SettingsPage.speed;
     private property <bool> starting-page: !root.asking && root.progress.settings == SettingsPage.starting;
@@ -171,10 +177,10 @@ export component SessionPanel inherits FocusScope {
     }
 
     if root.pictured : Rectangle {
-        x: root.width - self.width - 18px;
-        y: 18px;
-        width: (self.height - 2px) * 4 / 3 + 2px;
-        height: root.picture-room + 27px;
+        x: root.width - self.width - body.padding;
+        y: body.padding-top;
+        width: root.picture-width;
+        height: root.picture-height;
         background: #000000;
         border-width: 1px;
         border-color: Theme.control-line;
@@ -202,16 +208,22 @@ export component SessionPanel inherits FocusScope {
             color: #ffffff;
         }
     }
-    VerticalLayout {
-        y: root.picture-room;
-        height: root.height - root.picture-room;
+    body := VerticalLayout {
+        // Measure within the stage, without changing its minimum size.
+        y: 0px;
+        height: root.height;
         padding: 18px;
-        padding-top: root.compact-progress ? 8px : 18px;
+        // Give up vertical padding before scrolling. Keep the full
+        // warnings, action targets and horizontal insets.
+        padding-top: root.pause-menu ? clamp((root.room - root.menu-height) / 2, 10px, self.padding)
+            : root.compact-progress ? 8px : self.padding;
         padding-bottom: self.padding-top;
-        spacing: root.compact-progress ? 8px : 12px;
+        spacing: root.pause-menu || root.compact-progress ? 8px : 12px;
         HorizontalLayout {
-            padding-right: root.pictured ? 178px : 0px;
-            Text {
+            padding-right: root.pictured ? root.picture-width + 12px : 0px;
+            height: max(root.picture-height, heading.preferred-height);
+            heading := Text {
+                vertical-alignment: center;
                 horizontal-stretch: 1;
                 min-width: 0px;
                 horizontal-alignment: Theme.reading;
@@ -234,7 +246,7 @@ export component SessionPanel inherits FocusScope {
                     : root.alert ? @tr("{} · Check clock", root.session-title)
                     : root.session-title;
                 color: Theme.text;
-                font-size: clamp(1.2rem, 22px, 30px);
+                font-size: root.title-size;
                 font-weight: 700;
                 wrap: word-wrap;
                 accessible-role: text;
@@ -271,7 +283,9 @@ export component SessionPanel inherits FocusScope {
                 padding-bottom: 4px;
                 padding-left: 4px;
                 padding-right: 18px;
-                spacing: 8px;
+                // Keep the actions in one tab order. A wider gap marks
+                // game options, controls and preferences in the long menu.
+                spacing: root.pause-menu ? 4px : 8px;
                 alignment: start;
                 // Keep the warning and question actions at different item
                 // indices from Save. Slint 1.19 can recycle a focused
@@ -353,7 +367,7 @@ export component SessionPanel inherits FocusScope {
                     }
                     clicked => { root.request(Intent.save-details); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: root.card-alert ? @tr("Review card warning…") : @tr("Resume");
                     description: root.card-alert ? root.card-notice : root.save-hint;
                     enabled: root.idle && (root.card-alert || root.screen.can-resume);
@@ -366,7 +380,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(root.card-alert ? Intent.review-card : Intent.resume); }
                 }
-                if root.menu && root.screen.paused && root.progress.left-off != "" : MenuButton {
+                if root.pause-menu && root.progress.left-off != "" : MenuButton {
                     caption: @tr("Continue where you left off · {}", root.progress.left-off);
                     enabled: root.idle && root.screen.can-resume;
                     viewport: scroll.bounds;
@@ -414,6 +428,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.switch-games); }
                 }
+                if root.pause-menu : Rectangle { height: items.spacing; }
                 if root.menu : MenuButton {
                     caption: @tr("Game progress…");
                     enabled: root.idle;
@@ -422,7 +437,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.progress); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: @tr("Game setup…");
                     enabled: root.idle;
                     preferred: root.return-to-setup;
@@ -430,7 +445,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.setup); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: @tr("Paks…");
                     enabled: root.idle;
                     preferred: root.return-to-paks;
@@ -438,7 +453,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.paks); }
                 }
-                if root.menu && root.screen.paused && root.screen.cheats : MenuButton {
+                if root.pause-menu && root.screen.cheats : MenuButton {
                     caption: @tr("Cheats…");
                     enabled: root.idle;
                     // The list starts on a cheat, past its own explanation.
@@ -448,7 +463,8 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.cheats); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : Rectangle { height: items.spacing; }
+                if root.pause-menu : MenuButton {
                     caption: @tr("Controls…");
                     enabled: root.idle;
                     preferred: root.return-to-controls;
@@ -456,7 +472,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.controls); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: @tr("Keyboard…");
                     enabled: root.idle;
                     preferred: root.return-to-keyboard;
@@ -464,7 +480,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.keyboard); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;
@@ -472,14 +488,15 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.gamepads); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : Rectangle { height: items.spacing; }
+                if root.pause-menu : MenuButton {
                     caption: VolumeText.row(root.screen.volume, root.screen.muted);
                     enabled: root.idle;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.volume); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: TextSizeText.row(root.screen.text-size);
                     enabled: root.idle && root.screen.text-size-editable;
                     preferred: !root.returning && root.progress.focus == Intent.text-size;
@@ -487,7 +504,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.text-size); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: @tr("Picture…");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.picture;
@@ -495,7 +512,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.picture); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: @tr("Speed and rewind…");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.speed;
@@ -503,7 +520,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.speed); }
                 }
-                if root.menu && root.screen.paused : MenuButton {
+                if root.pause-menu : MenuButton {
                     caption: @tr("Starting and pausing…");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.starting;
