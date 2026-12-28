@@ -195,8 +195,9 @@ jobs:
       contents: write
     steps:
       # GitHub can refuse this token a tag on a commit whose workflow files have
-      # since changed on main. That can happen during the builds, so create the
-      # tag first. A failed run keeps its number reserved.
+      # since changed on main. Create it before the builds, so main can't change
+      # them meanwhile and a refusal costs no build. A run that fails later
+      # keeps its number reserved.
       # A pushed tag already exists. The call fails if another run made the tag.
       - name: Create the tag on the planned commit
         if: github.event_name != 'push'
@@ -204,8 +205,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           TAG: ${{ needs.plan.outputs.tag }}
+          PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}
           REPOSITORY: ${{ github.repository }}
-        run: gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+        run: |
+          set -euo pipefail
+          # Publish refuses an earlier attempt's plan, so don't build for one.
+          if [[ $PLAN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Request a fresh plan on main instead of rerunning this job."
+            exit 1
+          fi
+          gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
 
   linux:
     name: Build and check the Linux x64 core
@@ -309,7 +318,7 @@ jobs:
             "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-player-windows" \
             > "$RUNNER_TEMP/assets.txt"
           (cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)
-      - name: Create the tag and the release
+      - name: Create the release for the tag
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.plan.outputs.commit }}

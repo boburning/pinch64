@@ -781,10 +781,17 @@ class ReleaseWorkflow(unittest.TestCase):
         create = 'gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT"'
         self.assertIn(create, reserve)
         self.assertIn("if: github.event_name != 'push'", reserve)
+        self.assertIn("if: needs.plan.outputs.build == 'true'", reserve)
+        self.assertIn("contents: write", reserve)
+        attempt = 'if [[ $PLAN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]'
+        self.assertLess(reserve.index(attempt), reserve.index(create))
         self.assertEqual(workflow.count(create), 1)
         for job in ("linux", "windows", "player-linux", "player-windows"):
             block = workflow.split(f"\n  {job}:\n")[1].split("\n\n")[0]
             self.assertIn("needs: [plan, reserve]", block)
+        before, after = workflow.split("\n  publish:\n")[1].split("gh release create ")
+        for part in (before, after):
+            self.assertIn('if [[ $tagged != "$COMMIT" ]]', part)
 
 
 if __name__ == "__main__":
