@@ -120,10 +120,13 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   headless diagnostic without rendering on the benchmark images that
   `tools/bench/roms.py` generates, 45 fields each, by name from their
   directory so the build path cannot change the counts, with `PINCH64_*`
-  overrides removed. It merges the profiles in name order and leaves out
-  functions whose symbol names contain `cranelift` or `RandomState`, whose
-  counts vary between runs. `--verify` repeats the training and is what
-  shows the result is reproducible. The indexed profile also holds the
+  overrides removed. It merges the raw profiles in name order on one
+  thread. In a parallel merge, the number of available CPUs can change
+  how LLVM groups calls to generated RSP code, changing the profile digest
+  even for identical raw files. The merge excludes functions with
+  `cranelift` or `RandomState` in their names because their counts vary
+  between runs. `--verify` repeats the training and compares the resulting
+  packages byte for byte. The indexed profile also holds the
   instrumented build's ID, which follows the build path, so the script
   digests the profile's text form. No private game, recording or stored
   profile is an input. The package `MANIFEST.json` records the images,
