@@ -35,7 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_inputs import (
     Failure,
-    ZBUS_SOURCE,
+    PATCHED_SOURCES,
     build_variables,
     collect,
     crates,
@@ -449,6 +449,7 @@ directory = "vendor"
 
 
 def source_note(commit, module_commit):
+    patch_notes = ", ".join(f"`{path}/PINCH64.md`" for path in PATCHED_SOURCES.values())
     return f"""\
 # Pinch64 source
 
@@ -461,8 +462,8 @@ player built from commit `{commit}` of {REPOSITORY}. It contains:
 - `vendor/`: every crates.io package in `Cargo.lock`, with
   `.cargo/config.toml` selecting them.
 
-For commits with the Linux player's local zbus patch, see
-`{ZBUS_SOURCE}/PINCH64.md` for its upstream revision and local changes.
+For commits with the desktop player's local patches, see
+{patch_notes} for upstream revisions and local changes.
 
 Build the core without the network, using the Rust toolchain that
 `rust-toolchain.toml` names, a C and C++ compiler and Git, which the build
