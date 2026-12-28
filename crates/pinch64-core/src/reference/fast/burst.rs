@@ -326,7 +326,10 @@ impl Burst<'_> {
     fn next_is_ready(&mut self, pc: u64, word: Word) -> bool {
         let branch = matches!(word.entry(), 1..=7 | 0x14..=0x17 | 0x48 | 0x49)
             || word.opcode() == 0x11 && word.rs() == 8;
-        if branch || word.opcode() >= 0x20 && !ends_page(pc) {
+        // CACHE has no wait that depends on the next instruction. Even
+        // checking its availability could publish output before a refusal.
+        let peek = word.opcode() >= 0x20 && word.opcode() != 0x2f;
+        if branch || peek && !ends_page(pc) {
             let _ = self.fetch(pc.wrapping_add(4));
         }
         self.publish.is_none()
@@ -1028,6 +1031,8 @@ impl Burst<'_> {
     /// only the records of lines held can change.
     #[inline(never)]
     fn cache(&mut self, word: Word) -> Done {
+        // Refuse an uncovered selector before even translating its operand.
+        require(crate::integer_ir::supported_cache_op(word.rt()))?;
         let address = self.address(word, 4)?;
         let physical = if sign(address as u32) == address && address as u32 >> 30 == 2 {
             address as u32 & 0x1fff_ffff
