@@ -370,7 +370,7 @@ machine until December 28, 2026. On December 15 it ran three retail games about
 8 to 11% faster than the interpreter
 ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7731641400)).
 After the interpreter improved it used 1.09 to 1.15 times the interpreter's
-CPU time instead, and it was [removed](#native-cpu-speed-measured-and-removed). Commit `ad549bd9` still contains it.
+CPU time instead, and it was [removed](#native-cpu-speed-measured-and-removed). Commit `499d59dd` still contains it.
 
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing
@@ -730,7 +730,7 @@ not reopen the question.
 The owner decided on December 28, 2026 to remove the compiled CPU path, without
 waiting for the native builds proposal's code generator comparison.
 [D33](DECISIONS.md#d33-delivery-boundaries) gives the reasons. Commit
-[`ad549bd9`](https://github.com/boburning/pinch64/tree/ad549bd9847b5cc2c057f33ef945e1f918127d4f)
+[`499d59dd`](https://github.com/boburning/pinch64/tree/499d59dd764be6f14f6d3f9b3826501f5c0f5213)
 contains its last version. This section keeps what it measured.
 
 These historical rules governed the measured block, trace,
