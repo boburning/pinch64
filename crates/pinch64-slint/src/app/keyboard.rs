@@ -279,6 +279,9 @@ impl super::Desktop {
         key: SharedString,
     ) {
         if !self.keyboard.showing()
+            // Reset can queue a second save while the observation still
+            // shows the first receipt. Keep Back disabled across both.
+            || self.keyboard.view.status == Status::Saving
             || self.picking
             || self.closing
             || !available(&self.view)
@@ -585,6 +588,56 @@ mod tests {
         assert_eq!(editor.view.status, Status::Saved);
         player.finish().unwrap();
         assert!(!profile.exists());
+    }
+
+    #[cfg(slint_inspection)]
+    #[test]
+    fn back_between_reset_writes_keeps_the_second_result_visible() {
+        use crate::app::Desktop;
+        use crate::app::setup::folder::tests::{connect, press};
+        use std::time::{Duration, Instant};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path();
+        let initial = SpeedSettings::default()
+            .bind(Control::Rewind, key::F12)
+            .unwrap();
+        initial.save(profile, SpeedSettings::default()).unwrap();
+        let (ui, app) = connect(profile, false, None);
+        press(&ui, "Controls…");
+        press(&ui, "Change keys…");
+
+        // Someone else changed the speed keys. The game-key reset will
+        // succeed but the speed reset must not overwrite this newer file.
+        let newer = initial.bind(Control::Rewind, b';').unwrap();
+        newer.save(profile, initial).unwrap();
+        press(&ui, "Reset all keys");
+        let started = Instant::now();
+        let observe = || {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(2));
+            app.borrow_mut().observe(&ui, false);
+        };
+        while app.borrow().view.pending == Pending::SavingSettings {
+            observe();
+        }
+        let shown = ui.get_keyboard();
+        assert!(app.borrow().keyboard.resetting_speed);
+        assert_eq!(app.borrow().view.pending, Pending::None);
+        assert_eq!(shown.status, Status::Saving);
+        ui.invoke_keyboard_action(KeyboardAction::Back, 0, shown.key.clone());
+        assert_eq!(ui.get_keyboard(), shown);
+        while ui.get_keyboard().status == Status::Saving {
+            observe();
+        }
+        let result = ui.get_keyboard();
+        assert!(result.showing && !result.controls);
+        assert_eq!(result.status, Status::SpeedFailed);
+        assert_eq!(SpeedSettings::load(profile).unwrap(), newer);
+        press(&ui, "Done");
+        assert!(ui.get_showing_controls());
+        Desktop::finish(app).unwrap();
     }
 
     #[test]

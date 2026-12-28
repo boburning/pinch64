@@ -1751,7 +1751,7 @@ fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
     let title = ElementHandle::find_by_accessible_label(&ui, "Key for Rewind")
         .next()
         .unwrap();
-    let hint = ElementHandle::find_by_accessible_label(&ui, "Scroll with PgUp/PgDn or D-pad")
+    let hint = ElementHandle::find_by_accessible_label(&ui, "Scroll · PgUp/PgDn, D-pad")
         .next()
         .unwrap();
     let top = title.absolute_position().y;

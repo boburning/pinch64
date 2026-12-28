@@ -872,6 +872,34 @@ fn compact_keyboard_has_full_translated_actions_and_visible_focus() {
                 "keyboard-compact-long-capture"
             },
         );
+        // Even on a short page, keep at least an em in common so both
+        // page boundaries cannot cut through the same word.
+        let prompt = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::feedback-text")
+            .next()
+            .unwrap();
+        let scroll = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        let bottom = scroll.absolute_position().y + scroll.size().height;
+        for page in 1..=32 {
+            let before = prompt.absolute_position().y;
+            if before + prompt.size().height <= bottom + 1. {
+                break;
+            }
+            app::menu::navigate(
+                &ui,
+                pinch64_player::Phase::Paused,
+                pinch64_player::Pending::None,
+                vec![pinch64_player::MenuCommand::ScrollDown],
+            );
+            draw(&ui, true);
+            let after = prompt.absolute_position().y;
+            assert!(before > after);
+            assert!(scroll.size().height - (before - after) >= ui.get_text_size());
+            assert_eq!(ui.get_keyboard().capture, 20);
+            capture(&ui, &format!("keyboard-paged-{mode}-{page}"));
+        }
+        assert!(prompt.absolute_position().y + prompt.size().height <= bottom + 1.);
         view.capture = 0;
         view.status = KeyboardStatus::Failed;
         ui.set_keyboard(view.clone());

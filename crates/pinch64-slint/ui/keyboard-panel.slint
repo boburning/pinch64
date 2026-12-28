@@ -297,7 +297,10 @@ export component KeyboardPanel inherits FocusScope {
         if (event.modifiers.control || event.modifiers.alt
                 || event.modifiers.shift || event.modifiers.meta
                 || (event.text != Key.PageUp && event.text != Key.PageDown)) { return reject; }
-        let step = max(1px, scroll.visible-height * 0.8);
+        // Leave a full line in common. In a short viewport, a fixed
+        // percentage can clip the same line on both successive pages.
+        let line = max(1rem, notice.font-metrics.ascent - notice.font-metrics.descent);
+        let step = max(1px, min(scroll.visible-height * 0.8, scroll.visible-height - line - 2px));
         scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
             scroll.content-y + (event.text == Key.PageUp ? step : -step)));
         return accept;
@@ -335,7 +338,7 @@ export component KeyboardPanel inherits FocusScope {
                 y: title.preferred-height;
                 font-weight: 400;
                 color: Theme.secondary;
-                text: @tr("Scroll with PgUp/PgDn or D-pad");
+                text: @tr("Scroll · PgUp/PgDn, D-pad");
             }
             short-title := KeyboardHeading {
                 visible: root.brief;
