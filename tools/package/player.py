@@ -282,6 +282,27 @@ def check_trainer_graph(source, env):
         raise Failure(f"training changes player crate features: {changed[0]}")
 
 
+def drop_generated_targets(text):
+    """Remove call targets without a name from a text profile.
+
+    They are generated RSP code, which the profile tells apart by address. An
+    allocator may or may not reuse the address of released code, so their grouping
+    varies between runs. The compiler cannot use a target without a name."""
+    def site(match):
+        count, rows = int(match[1]), match[3].splitlines(keepends=True)
+        kept = [row for row in rows if not row.startswith(b"** External Symbol **:")]
+        if len(kept) == len(rows):
+            return match[0]
+        if count != len(rows):
+            raise Failure("unexpected call targets in the training profile")
+        return b"%d%s%s" % (len(kept), match[2], b"".join(kept))
+
+    data = re.sub(rb"(?m)^(\d+)(\r?\n)((?:[^\r\n]+:\d+\r?\n)+)", site, text.read_bytes())
+    if b"** External Symbol **" in data:
+        raise Failure("unexpected call targets in the training profile")
+    text.write_bytes(data)
+
+
 def train(source, work, env, offline):
     """Build an instrumented player and headless trainer in one feature graph,
     run the trainer on the public images and merge one profile."""
@@ -331,6 +352,7 @@ def train(source, work, env, offline):
     # RSP code differently depending on how many CPUs are available.
     run([str(profdata), "merge", "--text", "--num-threads=1", f"--no-function={PROFILE_EXCLUDE}",
          "-o", str(text), *profiles], source, clean)
+    drop_generated_targets(text)
     run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
     # The instrumented build is a second full release tree. Keep only the profile.
     for directory in (target, raw):

@@ -587,6 +587,28 @@ class ProfileGuided(TemporaryFiles):
             self.assertEqual(player.train(self.source, Path(other), self.env, offline=False)[1],
                              info)
 
+    def test_training_drops_only_calls_into_generated_code(self):
+        # Two runs of the same work: the second reused the address of released code.
+        profile = (
+            b"run\n# Func Hash:\n7\n# Num Counters:\n1\n# Counter Values:\n90\n"
+            b"# Num Value Kinds:\n1\n# ValueKind = IPVK_IndirectCallTarget:\n0\n"
+            b"# NumValueSites:\n3\n%s2\nfile.rs:named:5\nother:1\n0\n\n"
+        )
+        external = b"** External Symbol **:"
+        first = b"3\nnamed:70\n" + external + b"12\n" + external + b"8\n"
+        second = b"2\nnamed:70\n" + external + b"20\n"
+        expected = profile % b"1\nnamed:70\n"
+        path = self.root / "player.proftext"
+        for site in (first, second):
+            for newline in (b"\n", b"\r\n"):
+                path.write_bytes((profile % site).replace(b"\n", newline))
+                player.drop_generated_targets(path)
+                self.assertEqual(path.read_bytes(), expected.replace(b"\n", newline))
+        for broken in (b"4" + second[1:], b"** External Symbol **:3\n"):
+            path.write_bytes(profile % broken)
+            with self.assertRaises(player.Failure):
+                player.drop_generated_targets(path)
+
     def test_training_refuses_a_graph_that_changes_player_features(self):
         changed = TREE.replace("native-rsp (*)", "native-rsp,native-cpu") + \
             "pinch64-headless v0.1.0 (/src/crates/pinch64-headless)|rdp\n"

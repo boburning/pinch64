@@ -135,7 +135,9 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   functions with `cranelift` or `RandomState` in their names because their
   counts vary between runs, and the renderer's (`pinch64_host::render`,
   `pinch64_rdp`) because training never calls them: a count of zero would have
-  them built as code that hardly runs. `--verify` repeats the training and
+  them built as code that hardly runs. Calls into generated RSP code are removed after the merge:
+  the profile tells that code apart by address, and an allocator may or may not
+  reuse a released one. `--verify` repeats the training and
   compares the resulting packages byte for byte. The indexed profile also
   holds the instrumented build's ID, which follows the build path, so the
   script digests the profile's text form. No private game, recording or stored

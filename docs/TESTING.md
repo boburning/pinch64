@@ -2174,8 +2174,9 @@ written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
 `actions[]`, and `script_out` with `--route-script-out`).
 `--no-vi-gamma-dither` adds `vi_gamma_dither`, always `false`.
 `--discard-draws` adds `draws_discarded`, always `true`: RDP commands and their
-timing ran without a renderer, so memory that the guest draws into, and the
-state digest with it, differ from a `--render` run.
+timing ran without a renderer. Memory that the guest draws into, and the state
+digest with it, can differ from a `--render` run, and so can a guest that reads
+its pixels back.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore
