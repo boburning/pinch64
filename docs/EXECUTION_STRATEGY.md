@@ -11,7 +11,9 @@ host or performance support.
 
 The [December 23 status](IMPLEMENTATION_PLAN.md#december-23-status) sets the
 current work under [D33](DECISIONS.md#d33-delivery-boundaries). E21 and the parallel
-base runtime gate are headless research only, apart from the [December 26 amendment](DECISIONS.md#december-26-committed-direction). E20's December 20–22 checkpoints
+base runtime gate are headless research only, apart from the [December 26 amendment](DECISIONS.md#december-26-committed-direction).
+The gate passed on December 28, and [D34](DECISIONS.md#d34-delivery-boundaries) makes the base runtime
+the first beta's standalone default once its condition is met. E20's December 20–22 checkpoints
 closed as superseded, not as passed. Its comparisons below retain their original scope.
 
 ## Feasibility and intended outcome
@@ -966,7 +968,7 @@ RSP, audio and graphics work. The CPU block/unit speed campaign remains
 consumer and a changed measured premise.
 
 From December 23 the current native work is the **per-game factory test** and
-the base runtime's gate, under [D33](DECISIONS.md#d33-delivery-boundaries) and
+the base runtime's gate, which passed on December 28 ([D34](DECISIONS.md#d34-delivery-boundaries)), under [D33](DECISIONS.md#d33-delivery-boundaries) and
 the [plan's status](IMPLEMENTATION_PLAN.md#december-23-status). No further
 recognizers or compiled CPU units are added to the ordinary machine under #10,
 and the native CPU path stays frozen with its coverage. The next two

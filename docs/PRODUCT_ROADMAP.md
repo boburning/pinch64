@@ -78,7 +78,8 @@ while sharing content identity, knowledge, diagnostics, tests and qualified prod
 services. The target remains one original-ROM application. Prototype the candidate
 through a coarse headless session adapter, then extract the shared player interfaces
 its proof actually needs. D33 authorizes headless research and, from its [December 26 amendment](DECISIONS.md#december-26-committed-direction), landing the research runtime in `main` as an opt-in headless mode; it does not adopt a second production
-engine or commit to a general rewrite.
+engine or commit to a general rewrite. [D34](DECISIONS.md#d34-delivery-boundaries) separately adopts the
+base runtime as the first beta's standalone default, once its condition is met.
 
 Optional cache and known-code preparation remain M3-08/09 within their current
 machine contract. Preparation for the new proof initially belongs to #3/#4.
@@ -300,6 +301,7 @@ independently wherever their consumed contracts already hold.
 
 **Shared execution research.** Follow the [current sequence](IMPLEMENTATION_PLAN.md#december-23-status)
 through #3/#4 under [D33](DECISIONS.md#d33-delivery-boundaries).
+The base runtime moves into the product under [D34](DECISIONS.md#d34-delivery-boundaries).
 E20's checkpoints remain historical, closed as superseded rather than passed.
 Whole-M5 closure, optional persistence, a production-JIT speedup and completion of
 E17/E18 are not prerequisites. Keep measured default-player improvements active

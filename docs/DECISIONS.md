@@ -39,17 +39,18 @@ result; they are not an obligation to ship every candidate.
 | D20 | Structured, reproducible agent investigation tools | Approved staged scope; detailed APIs open | M2-07 owns local session control, observations and reproducible failures; existing M4/M5 owners qualify their integrations. Reuse delivered cases/input tools. Stage richer divergence and reduction by demonstrated usefulness. [Delivery map](AGENT_TESTING.md). |
 | D21 | Optional persistent compilation and AOT over the same N64 machine | Approved architecture and staged roadmap | Interpreter, IR, JIT, and cached/precompiled code obey one guest-state, time, memory, and device contract. Start with qualified demand compilation, then evaluate persistent reuse and known-code preparation. Missing compiled coverage returns safely to ordinary execution. M6-01/02 retain broader analysis and native delivery; D29/D30 define their early research entry points and runtime ownership. |
 | D22 | Automatic performance and quality control outside the guest machine | Approved architecture and staged roadmap | Preserve canonical state and intended guest timing; prioritize full-speed execution, healthy audio, presentation deadlines, and bounded latency before maximizing permitted quality. Use measured pressure, qualified backend-advertised controls, reversible trials, and slower recovery. No automatic guest clock/timing/accuracy changes or execution-runtime switching. Live resolution requires state/history and transition-cost qualification; otherwise select it at startup. Local hints, session adjustments, and manual preferences remain distinct. |
-| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | Preserve data/safety and one guest-fidelity contract; target sustained native-resolution 1× play, stable audio/delivery and low added latency before optional quality. Choose measured, maintainable implementations and bounded resource costs. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims stay separately scoped. Apply the [accepted defaults](ARCHITECTURE.md#engineering-tradeoffs), [host evidence boundaries](TESTING.md#current-host-verification-scope), and [decision authority](DEVELOPMENT.md#resolving-tradeoffs). |
+| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | Preserve data/safety and one guest-fidelity contract, kept by the exact machine ([D34](#d34-delivery-boundaries) lets the first beta's default runtime declare coarser timing); target sustained native-resolution 1× play, stable audio/delivery and low added latency before optional quality. Choose measured, maintainable implementations and bounded resource costs. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims stay separately scoped. Apply the [accepted defaults](ARCHITECTURE.md#engineering-tradeoffs), [host evidence boundaries](TESTING.md#current-host-verification-scope), and [decision authority](DEVELOPMENT.md#resolving-tradeoffs). |
 | D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
 | D25 | Documented N64 peripherals through the shared machine | Approved objective and staged roadmap | Qualify observed guest behavior by game mode at its bus and observation boundary, with explicit media/state and host commit boundaries. Default to evidence-based hardware selection through one shared resolver within the declared beta scope. Keep host capabilities and external effects separate. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive and explain effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. Reuse D22 and D24–D26, preserve beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 | D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
 | D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; December 20 preparation/runtime priority; December 23 factory test (D33) | Original-ROM play should benefit from increasingly automatic preparation and qualified mixed execution without player-supplied symbols, source or per-game port projects. Validated imported, shipped, inferred and learned facts may assist it. The December 20 sequence prioritized reusable native gameplay and frozen transfer under #3/#4. From December 23 the #3/#4 result is the [factory test](#d33-delivery-boundaries); a transfer claim still needs the frozen test. Account separately for manual facts and behavioral patches. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
-| D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed | Preserve E17/E18 evidence. The December 20 E20 proof called for independently reusing components, running useful prepared-native gameplay, freezing for a different workload, then deciding adoption. By December 22 one candidate had failed its frozen transfer, and [a second had passed its own separately declared one with little gain from native code](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel); neither has passed the E20 checkpoints. The owner's decision recorded on December 23 closed those checkpoints as superseded, not as passed; [D33](#d33-delivery-boundaries) replaces them. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
+| D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed by it; [D34](#d34-delivery-boundaries) adopts the base runtime for the first beta | Preserve E17/E18 evidence. The December 20 E20 proof called for independently reusing components, running useful prepared-native gameplay, freezing for a different workload, then deciding adoption. By December 22 one candidate had failed its frozen transfer, and [a second had passed its own separately declared one with little gain from native code](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel); neither has passed the E20 checkpoints. The owner's decision recorded on December 23 closed those checkpoints as superseded, not as passed; [D33](#d33-delivery-boundaries) replaces them. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
+| D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Not yet delivered: the exact machine stays the default in `main` and in every preview until the [condition for switching it on](#condition-for-switching-it-on) is met. That condition is the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes first. The exact machine stays the reference, one setting away, and the only choice for network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -139,7 +140,8 @@ Live resolution changes remain conditional on renderer evidence. A fixed-scale o
 
 Any future automatic runtime selection at launch needs a separate product
 decision covering content, features, progress and recovery. It is not D22 quality
-control; experimental native sessions are selected explicitly.
+control; experimental native sessions are selected explicitly. [D34](#d34-delivery-boundaries) is that decision
+for the first beta's base runtime.
 
 ## D23 delivery boundaries
 
@@ -428,7 +430,8 @@ state. It does not prescribe a separate runtime's live execution layout or requi
 per-instruction state materialization. A D30 runtime must identify its own
 checkpoint state, version/identity and restoration contract before claiming that
 feature. Current machine snapshots retain their completeness and independence
-from generated artifacts; no cross-runtime compatibility is implied, and
+from generated artifacts; no cross-runtime compatibility is implied
+([D34](#d34-delivery-boundaries) says what the base runtime must show), and
 between builds only the exception below.
 
 The player, and libretro for a load that the frontend reports as ordinary,
@@ -509,9 +512,10 @@ Closed or stopped:
 Unchanged:
 
 - **D23 and D30.** Nothing here adopts a production runtime or changes the guest-fidelity contract.
-  The owner intends coarse timing in the player only as a named, opt-in mode. Approval is recorded
-  after its gate's result, as [reconsidering a choice](#reconsidering-a-choice) requires. Exact stays
-  the default. Whether the beta may ship that mode is open.
+  On December 23 the owner intended coarse timing in the player only as a named, opt-in mode, to be
+  approved after its gate's result, as [reconsidering a choice](#reconsidering-a-choice) requires, and
+  left open whether the beta may ship it. [D34](#d34-delivery-boundaries) decided that on December 28.
+  Exact stays the default until D34's condition is met.
 - **Publication.** No kit publishes a code map, a patch or a route derived from a commercial ROM.
   Such maps stay in private sessions under the [private-input rules](../tools/bench/README.md#private-test-inputs).
   Revisit if deriving the map on the player's device proves too slow, or if phase A shows that
@@ -565,7 +569,7 @@ second round was running. By the proposal's [outcome table](audits/2026-12-22-na
 A4 chooses between the factory at scale and a small, hand-picked catalogue. So phase A's remaining
 question is scope, and the second round answers it. It did on December 27
 ([scope](#december-27-catalogue-scope)). The base runtime's gate and the D23 and D30
-approval are separate and still open.
+approval were separate and still open then. Both came on December 28 ([D34](#d34-delivery-boundaries)).
 
 Authorized from that date, as ordinary reviewed work in `main`:
 
@@ -588,7 +592,8 @@ Still waiting, each for the result or decision named:
 - **A corpus-wide bring-up run and automatic preparation in the player:** the
   [December 27 scope](#december-27-catalogue-scope) and the evidence it names.
 - **Anything a player runs:** the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
-  and the owner's D23 and D30 approval, which follows that gate. Exact stays the default.
+  and the owner's D23 and D30 approval, which follows that gate. Exact stays the default. The gate
+  passed and the owner decided on December 28: [D34](#d34-delivery-boundaries).
 - **The kit format, Build in the app, a second renderer and an adopted recompilation stack:** their
   own decisions, as before.
 
@@ -639,7 +644,93 @@ game, so no trend is claimed before twenty games.
 
 Nothing else is authorized. The [December 26 authorizations](#december-26-committed-direction)
 stand, and anything a player runs still waits for the base runtime's gate and the owner's D23 and
-D30 approval.
+D30 approval. Both came on December 28 ([D34](#d34-delivery-boundaries)).
+
+## D34 delivery boundaries
+
+On December 28, 2026 the owner chose, from three options, that the first PC beta runs games on the
+faster runtime by default, with the exact machine one setting away
+([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8149921067)). The options
+not taken were a setting that is off at first, and a beta without it. This is the D23 and D30 approval
+that [D33](#d33-delivery-boundaries) left open for the base runtime. The
+[base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) had passed the
+same day, headless on a cloud machine
+([result on #1896](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349)).
+
+The owner decided the default, for games started in the standalone player, and the setting. The
+option chosen also said that more games are checked first, because a fault reaches everyone. The rest
+of this section, including the condition, is the project's working policy for carrying that out. Ordinary
+review can tighten it. Loosening it returns to the owner.
+
+**What is adopted** is the base runtime: the game's own code on an interpreted CPU with coarser
+timing, and RSP code compiled by the Cranelift compiler that the player and the libretro core already
+ship. It needs no per-game knowledge. The research version's interpreters are C, built with Clang.
+Rust versions are tried first. If C stays, Clang becomes a package build input and
+[Dependencies](DEPENDENCIES.md) says so. Both engines are kept, and #4 owns the upkeep of the
+runtime. Compiled CPU code, kits, native builds and enhancements stay where D33 put them.
+
+**Two contracts, named.** D23's guest-fidelity contract still governs the exact machine, which stays
+the reference for tests, diagnostics and disputed behavior. The base runtime will declare its own
+coarser timing as a named, versioned profile ([#2230](https://github.com/boburning/pinch64/issues/2230)), so a
+game may take a slightly different course on it. A guest fault on it is a defect and not an accepted
+cost of speed.
+
+**Moving a running game.** A game may start on the exact machine, move to the runtime, and move back.
+The rule for that follows whether the runtime can run what the game does, never how fast the host is,
+and holds no list of titles. D22 does not switch engines. What the player reports follows each move.
+
+**What a player gets once it is on.**
+
+- A setting that runs games on the exact machine, and a guide that says when to use it.
+- A report of the engine a game really runs on. Where the runtime does not cover a host or a feature,
+  the exact machine runs instead and the reason is available. It covers x86-64 at first.
+- Cartridge saves that work with both engines.
+- Save states that name the engine and timing profile that made them. One that names neither comes from
+  the exact machine. Loading one on the other engine,
+  or under another timing profile, works once that case is qualified. Otherwise it is refused with a reason before
+  anything changes.
+- The exact machine for two-player rooms, any other network play and input recordings.
+
+**Libretro.** The decision covers games started in the standalone player. The libretro core will offer
+the runtime as a core option, and its default stays exact. Changing that needs its own check and
+decision.
+
+**Early drawing** is not part of this decision. The [early hand-off of drawing commands](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
+stays parked and off until the owner decides on it, as [D33](#d33-delivery-boundaries) says. If it is
+adopted for the beta, the check in point 1 runs with it.
+
+### Condition for switching it on
+
+The runtime moves into the product in reviewed slices that leave the exact machine the default. The
+last slice changes only the default, and it merges when all of this holds:
+
+1. **The wider check of games passes** on one frozen `main` commit, with the features and settings
+   that ship. At least 90 different games count as checked, more than in the [earlier check of 89
+   games and scenes](https://github.com/boburning/pinch64/issues/4#issuecomment-8142508180). Editions
+   of one game count once. A game counts when it has run for more than two minutes of guest time on
+   the runtime and did not run mostly on the exact machine. Before the scored run, the number of
+   games, a digest of the private list, the pass rule and the rerun rule are posted on
+   [#4](https://github.com/boburning/pinch64/issues/4) and independently reviewed. The result reports
+   the time spent on the exact machine. After a change to the runtime, the rerun rule decides what is
+   checked again.
+2. **The exact machine is one setting away**, the guide explains it, and the player shows the engine
+   in use.
+3. **Checks in `main` cover both engines.** The slices leave the exact machine's results unchanged.
+   Save states, Continue, Switch games, rewind, cartridge saves and reset work with the runtime. The
+   rules above are tested: states between the engines in both directions, states under another timing
+   profile, states from earlier previews, cartridge saves carried between the engines, and the exact
+   machine for rooms, other network play and input recordings. A running game moves to the runtime
+   and back without losing input, sound, pending work or save data, and the reported engine follows.
+   Capture and restore include pending work, as D30's [continuation
+   proof](TESTING.md#native-continuation-before-adoption) asks.
+4. **The Windows and Linux packages** contain the same runtime, and a game really runs on it from
+   each package, on Windows with a hardware graphics driver.
+
+If the interpreters are rewritten, the runtime must meet the gate's speed limits again before the
+default changes. Speed on real hardware is evidence for the release under
+[#15](https://github.com/boburning/pinch64/issues/15) and not part of this condition. If the check of
+games does not pass and the faults cannot be repaired, the default stays exact and the choice returns
+to the owner.
 
 ## Graphics portability
 
