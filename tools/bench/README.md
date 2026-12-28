@@ -1601,8 +1601,9 @@ it takes effect.
 The guests check the link and resume PC of a blocked load in a call slot,
 an overwrite after a texture load, SP DMA waiting for a fill, and successive
 RSP and CPU submissions. Compare two deferred fills with immediate drawing
-on the ordinary fast engine, including the pipe counter and the guest's
-wait for the DP interrupt.
+on the ordinary fast engine. Check that a pause between two cache misses
+keeps the first fill's cost for the next device catch-up, then compare the
+pipe counter and the guest's wait for the DP interrupt.
 
 The diagnostic supplies no renderer, save, restore or return to ordinary
 play. Full timing and device ordering, renderer integration, continuation,

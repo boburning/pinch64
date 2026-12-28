@@ -384,7 +384,7 @@ fn ordinary_fills(
     cpu: &[u32],
     fills: [(&[[u32; 2]], u32); 2],
     hidden: &[u8],
-) -> (exact::Machine, u64) {
+) -> (exact::Machine, [u8; 32], u64) {
     let mut ordinary = exact::Machine::start_cartridge_ipl3(
         exact::CartridgeImage::from_bytes(cartridge(cpu)).unwrap(),
     )
@@ -424,13 +424,21 @@ fn ordinary_fills(
             })
             .unwrap();
     }
+    // One cold load beside the drawing, before the next device access.
+    let cut = ordinary.run(exact::RunRequest {
+        instruction_budget: 2,
+        ..run
+    });
+    assert_eq!(cut.exit, exact::ExecutionExit::BudgetExhausted);
+    assert_eq!(cut.retired, 2);
+    let after_load = ordinary.state_digest();
     let control = ordinary.run(run);
     assert_eq!(
         control.exit,
         exact::ExecutionExit::UnsupportedInstruction { word: STOP }
     );
 
-    (ordinary, control.retired)
+    (ordinary, after_load, control.retired)
 }
 
 // Two fills of the same area. Only the second ends with SYNC_FULL.
@@ -457,6 +465,9 @@ fn batched(height: u32) -> (u64, u64) {
     send(&mut cpu, &second);
     let through_draws = cpu.len() as u64;
     cpu.extend([
+        0x3c0b_8030,
+        0x8d73_0000, // cold data line outside the drawing footprint
+        0x8d74_0010, // next line, after the host pause
         0x8d09_0008,
         0x3129_0020, // DP in MI_INTR
         0x1120_fffd,
@@ -467,7 +478,8 @@ fn batched(height: u32) -> (u64, u64) {
     ]);
     let pairs = (WIDTH * height / 2) as usize;
     let hidden = [3, 0].repeat(pairs);
-    let (ordinary, remaining) = ordinary_fills(&cpu, [(first, COLOR), (&second, SECOND)], &hidden);
+    let (ordinary, after_load, remaining) =
+        ordinary_fills(&cpu, [(first, COLOR), (&second, SECOND)], &hidden);
 
     let mut c = guest(&cpu, true);
     let r = c.run(budget(through_draws));
@@ -475,6 +487,10 @@ fn batched(height: u32) -> (u64, u64) {
         (r.exit, r.retired),
         (ExecutionExit::BudgetExhausted, through_draws)
     );
+    let fills = c.stats().data_fills;
+    let cut = c.run(budget(2));
+    assert_eq!((cut.exit, cut.retired), (ExecutionExit::BudgetExhausted, 2));
+    assert_eq!(c.stats().data_fills, fills + 1);
     assert!(c.pending_draw().unwrap().is_none());
     let before = c.observe_cpu();
     assert!(c.publish_rdp_output());
@@ -500,7 +516,16 @@ fn batched(height: u32) -> (u64, u64) {
     })
     .unwrap();
     assert_eq!(c.observe_cpu(), before);
-    assert_eq!(c.run(budget(100_000)), stopped(remaining));
+    // The debt for the first fill belongs to the next device catch-up.
+    // It is still in the fast engine's digest across this host publication.
+    assert_eq!(c.state_digest(), after_load);
+    let next = c.run(budget(1));
+    assert_eq!(
+        (next.exit, next.retired),
+        (ExecutionExit::BudgetExhausted, 1)
+    );
+    assert_eq!(c.stats().data_fills, fills + 2);
+    assert_eq!(c.run(budget(100_000)), stopped(remaining - 1));
     assert_eq!(c.observe_cpu().register(16), Some(u64::from(SECOND)));
     assert_eq!(
         c.observe_cpu().time.ticks(),
