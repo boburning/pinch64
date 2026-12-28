@@ -328,6 +328,44 @@ request budget while the VI is blank. It reports fields, not drawn frames,
 and uses the live input sample. Stepped audio is dropped. Saves are written
 through, so it does not isolate effects, and it records no movie.
 
+## Native builds
+
+Native builds ([D33](DECISIONS.md#d33-delivery-boundaries)) are another way to
+run the same machine. They add no enhancement of their own and inherit this
+roadmap unchanged: the same owners, opt-in rules and qualification apply
+whichever engine runs the game.
+
+- **Host-only enhancements** (resolution, output scaling, filtering, shaders,
+  capture, fast-forward, input and progress) sit outside the CPU engine. A
+  native build keeps guest-visible results identical to the interpreted
+  runtime, so these need no separate design. Each claim still needs evidence
+  on the engine it is made for.
+- **Game modifications** (M6-25 widescreen, FPS and control patches, cheats)
+  change the game's content. A patched game is different exact content: its
+  code map and compiled functions are prepared from the patched content
+  through the M6-19 patch workflow, and a build made for the unpatched game is
+  not reused for it.
+- **Exact timing is the only timing mode for native builds today.** The owner
+  decided on December 28, 2026
+  ([recorded on #2299](https://github.com/boburning/pinch64/issues/2299#issuecomment-8160437389))
+  to make exact-preserving compiled code cheaper first. A looser named profile
+  ([#2230](https://github.com/boburning/pinch64/issues/2230)) is revisited only
+  if that falls short of the mark recorded there. Removing slowdown by scaling
+  guest costs is guest overclocking, which stays the deferred experiment
+  described under [Speed, input and progress](#speed-input-and-progress).
+- **Higher frame rates and a wider view** depend on the game or on scene
+  information, as [Smoothness](#smoothness-display-modes-and-capture) and
+  [program analysis](#where-program-analysis-can-help) say. A faster CPU
+  engine does not supply either. A code map may help M6-01 find transforms or
+  anchors; that is a research question, not a commitment.
+- **An exact engine gives modifications a reference.** A patch's declared
+  effect can be checked by running patched and unpatched content on the same
+  routes and comparing guest state outside the declared change. This is an
+  option for M6-25 evidence, not a new requirement.
+
+Nothing here authorizes a second renderer, an adopted recompilation stack or a
+universal enhancement switch.
+
 ## Qualification and completion
 
 Use [enhancement qualification](TESTING.md#enhancement-qualification) and the

@@ -1102,6 +1102,14 @@ then qualifies the release with it.
    native build's time goes. No trial has shown a reliable CPU saving. Its
    answer informs what the catalogue is for. Within that, games are still
    chosen by how cheaply they can be brought up.
+   Done on December 28: at the pinned revision the native build used more
+   emulation-thread time than the interpreted runtime in three games of five.
+   The first speed item follows in
+   [#2299](https://github.com/boburning/pinch64/issues/2299): make compiled
+   game code cheaper than interpreting it, with guest-visible results
+   unchanged. No speed claim is made for native builds before its gate passes.
+   [Enhancements](ENHANCEMENTS.md#native-builds) apply to native builds as to
+   any engine.
 2. [#2127](https://github.com/boburning/pinch64/issues/2127): land the runtime
    in `main` with a trial in CI on a public test cartridge, before more
    catalogue games are brought up.
