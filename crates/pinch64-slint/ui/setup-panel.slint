@@ -338,14 +338,16 @@ export component SetupPanel inherits FocusScope {
     private property <string> repair-effect: @tr("If it used a Controller Pak, choose that card again or it may not find its progress. The file stays in the profile folder under another name. Saves and cards don’t change.");
     private property <bool> can-start: root.setup.unnamed || root.setup.cheats-on > 0;
 
+    private property <string> pak-hint: @tr("Auto uses a verified accessory. Without one, controller 1 gets the game’s own card if progress can’t go on the cartridge, or else a Rumble Pak if the game is known to use one. Empty ports use no Pak.");
+
     pure function hint() -> string {
         return root.repair ? (root.setup.fault == SetupFault.newer
                 ? @tr("A newer version of Pinch64 saved this game’s connections and Paks. To keep using them, cancel and update Pinch64. Otherwise the game will follow the profile here and in the newer version. {}", root.repair-effect)
                 : @tr("This game’s saved connections and Paks are damaged. The game will follow the profile, and you can choose its own again. {}", root.repair-effect))
             : root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
-            : root.setup.game ? @tr("Auto uses a verified accessory. Without one, controller 1 gets the game’s own card if progress can’t go on the cartridge, or else a Rumble Pak if the game is known to use one. Controller Pak uses the matching numbered card. Empty ports use no Pak.")
-            : @tr("Auto uses a verified accessory. Without one, controller 1 gets the game’s own card if progress can’t go on the cartridge, or else a Rumble Pak if the game is known to use one. Controller Pak uses the matching numbered card. Empty ports use no Pak. A Transfer Pak lasts for this window; its Game Boy save stays in the profile’s gameboy folder.");
+            : root.setup.game ? root.pak-hint
+            : @tr("{}\nA Transfer Pak lasts for this window. Its Game Boy save stays in the profile’s gameboy folder.", root.pak-hint);
     }
 
     private property <ActionViewport> viewport: scroll.bounds;
@@ -367,8 +369,7 @@ export component SetupPanel inherits FocusScope {
     pure function option(value: SetupChoice) -> string {
         return value == SetupChoice.auto && root.setup.game && root.accessory
             ? root.automatic(root.setup.ports[root.seat].automatic)
-            : value == SetupChoice.controller && root.configured == SetupChoice.numbered
-            ? @tr("Controller Pak (Card {})", root.seat + 1)
+            : value == SetupChoice.controller ? @tr("Controller Pak (Card {})", root.seat + 1)
             : value == SetupChoice.transfer ? @tr("Transfer Pak, no cartridge") : root.label(value, 0);
     }
 

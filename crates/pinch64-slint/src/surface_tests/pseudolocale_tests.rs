@@ -670,6 +670,18 @@ fn setup_marks_the_configured_choice_even_when_focus_moves() {
         }));
     }
 
+    // The port-based setting still identifies its card after reopening.
+    show(
+        Page::Accessory,
+        true,
+        SetupPort {
+            pak: Choice::Controller,
+            ..seat.clone()
+        },
+    );
+    selected(&["Controller Pak (Card 3) · Selected"]);
+    assert!(back().starts_with("Selected for this game · Controller Pak (Card 3)"));
+
     let mut transfer = SetupPort {
         pak: Choice::Transfer,
         ..seat
