@@ -50,7 +50,7 @@ result; they are not an obligation to ship every candidate.
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
-| D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026, simplified the same day. Not yet delivered: the exact machine stays the default in `main` until the [condition for previews](#condition-for-switching-it-on) is met. The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
+| D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Not yet delivered: the exact machine stays the default in `main` until the [condition for previews](#condition-for-switching-it-on) is met. The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -661,9 +661,17 @@ The owner decided the default, for games started in the standalone player. The o
 that more games are checked first, because a fault reaches everyone.
 
 Later that day the owner found this too complicated for a player that nobody uses yet, and left the
-choice of a simpler form to the project. It is this: **the player has no engine setting**, and
-**previews switch on before the wider check**, which stays a condition for the beta. If testing shows
-that players need a setting, it can come back. The rest of this section, including the conditions, is
+choice of a simpler form to the project ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8155178483)).
+The project chose this:
+
+- **The player has no engine setting.** The cost, which the owner was told, is that a player has no
+  switch to try when a game misbehaves. If testing shows that players need one, it can come back.
+- **Previews switch on before the wider check**, and before a run on Windows with a hardware graphics
+  driver. Both stay conditions for the beta.
+- A running game need not be able to move between the engines, and the libretro core need not offer the
+  runtime.
+
+The rest of this section, including the conditions, is
 the project's working policy for carrying that out. Ordinary review can tighten it. Loosening it
 returns to the owner.
 
@@ -680,19 +688,20 @@ coarser timing as a named, versioned profile ([#2230](https://github.com/boburni
 game may take a slightly different course on it. A guest fault on it is a defect and not an accepted
 cost of speed.
 
-**Moving a running game.** A game may start on the exact machine, move to the runtime, and move back.
-The rule for that follows whether the runtime can run what the game does, never how fast the host is,
+**Moving a running game.** If the player supports it, a game may start on the exact machine, move to
+the runtime, and move back. The rule for that follows whether the runtime can run what the game does, never how fast the host is,
 and holds no list of titles. D22 does not switch engines. What the player reports follows each move.
 
 **The exact machine** aims at the console's timing and is the closest match the project has. It is not a
-perfect one, so text for players calls it accurate, never exact. Speed work that only helps the exact
-machine stops. Work that both engines share goes on.
+perfect one, so the interface and the guide call it accurate, never exact. New speed work that only
+helps the exact machine stops now. Repairs of its correctness, and of speed it loses, go on, and so
+does work that both engines share.
 
 **What a player gets once it is on.**
 
 - Every game on the runtime. The player itself takes the exact machine where the runtime doesn't cover
   the host or a feature. The runtime covers x86-64 at first.
-- The engine that really ran a game, in the diagnostics report. A developer can force either engine
+- The engine that really runs a game, and why if it is the exact machine, in the diagnostics report. A developer can force either engine
   to compare a fault. That is no setting, and the guide doesn't offer it.
 - Cartridge saves that work with both engines.
 - Save states that name the engine and timing profile that made them. One that names neither comes from
@@ -702,8 +711,8 @@ machine stops. Work that both engines share goes on.
 - The exact machine for two-player rooms, any other network play and input recordings.
 
 **Libretro.** The decision covers games started in the standalone player. The libretro core may
-later offer the runtime as a core option, and its default stays exact. Changing that needs its own check and
-decision.
+later offer the runtime as a core option, and its default stays exact. Changing that needs its own
+check and decision.
 
 **Early drawing** is not part of this decision. The [early hand-off of drawing commands](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
 stays parked and off until the owner decides on it, as [D33](#d33-delivery-boundaries) says. If it is
@@ -727,6 +736,9 @@ slice changes only the default.
    work, as D30's [continuation proof](TESTING.md#native-continuation-before-adoption) asks.
 3. **The Windows and Linux packages** contain the same runtime, and a game really runs on it from each
    package.
+4. **The diagnostics report names the engine that runs**, and why if it is the exact machine.
+5. **The runtime with its Rust interpreter meets the gate's speed limits**, which the version with the C
+   one met. Any later rewrite of an interpreter meets them again before it replaces the old one.
 
 **The beta** also needs:
 
@@ -741,10 +753,12 @@ slice changes only the default.
    checked again.
 2. **The Windows package runs a game on the runtime with a hardware graphics driver.**
 
-If the interpreters are rewritten, the runtime must meet the gate's speed limits again before the
-default changes. Speed on real hardware is evidence for the release under
-[#15](https://github.com/boburning/pinch64/issues/15) and not part of these conditions. If the check of
-games does not pass and the faults cannot be repaired, the beta's default returns to the owner.
+Speed on real hardware is evidence for the release under
+[#15](https://github.com/boburning/pinch64/issues/15) and not part of these conditions.
+
+If the check of games does not pass and the faults cannot be repaired, the beta does not ship with the
+runtime as its default, and the choice returns to the owner. A fault that threatens progress in a
+preview is repaired before the next preview, or that preview goes back to the exact machine.
 
 ## Graphics portability
 
