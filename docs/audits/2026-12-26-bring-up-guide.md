@@ -736,8 +736,10 @@ python3 -I tools/bench/map_key.py MAP.toml $IMAGE KEY.json      # keyed game onl
   IMAGE`; a call without the image does not run.
 - A share says nothing about code that the route and script did not run. Say
   how far into the game they went.
-- Exit status: 0 pass, 1 fail, 2 unusable input. `map_share.py` also has 3,
-  unscored.
+- Exit status: 0 pass, 1 fail, 2 unusable input. Both `map_share.py` and
+  `map_key.py` also have 3, unscored. In `map_key.py` this means positive
+  `by_address_only`: retain the diagnostic JSON but mark the clause not
+  shown, not pass or fail.
 - A2 and A3 come from 4.4 and 4.5, all at one commit.
 
 **Answer key.** Check this **before** a game is chosen as keyed: does its
@@ -822,7 +824,7 @@ Then record the outcome row. Corrections are added, not written over.
 | Starts in the middle of functions, all absent | `call_elsewhere` starts of an older builder | Use a current `map_build.py` | [#2034](https://github.com/boburning/pinch64/pull/2034) |
 | Share low with many `excluded` where overlays share addresses | Older reader excluded by address alone | Use `map_share.py` version 3 or later | [#2033](https://github.com/boburning/pinch64/pull/2033) |
 | Every start in loaded modules counts absent | Key lists fixed-address code only | Use a version 2 key with modules | [#2035](https://github.com/boburning/pinch64/pull/2035) |
-| `by_address_only` above zero | Key function without words matches any map section | Do not gate on that result | [#2036](https://github.com/boburning/pinch64/issues/2036) |
+| `map_key.py` exits 3 (`by_address_only` above zero) | Key function without words matches any map section | Keep diagnostic counts; clause not shown, do not gate | [#2036](https://github.com/boburning/pinch64/issues/2036) |
 | "No wrong library name" passes trivially | The maps carry no library names | Say so beside the verdict | [#1895](https://github.com/boburning/pinch64/issues/1895) |
 | Exploration ends with a `pinch64 run ended with status 1`, no manifest | Guest halt under random input: stick held over a controller reset | Stop before the failing round and record the halt | [#2030](https://github.com/boburning/pinch64/issues/2030) |
 | Low `share_with_idle` on a route record | Old record version places no idle lap | Read `share`. Record with a current build | Round one |
