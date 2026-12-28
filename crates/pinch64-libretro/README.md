@@ -7,11 +7,14 @@ diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 
 ## Install the cartridge core in RetroArch
 
-**Upgrading?** Close RetroArch and back up the current core, saves and
-states together before replacing the core. RetroArch can keep an earlier
-**allow rollback** choice across updates. A compatible older state can then
-replace newer progress. Before opening a game, turn off **Load State
-Automatically**. Then [check save protection for that game](#protect-saves-from-state-loads).
+**Upgrading?** Save in the game first and check [which save states this
+version can load](#states-from-another-version). Close RetroArch and back
+up the current core, saves and states together before replacing the core.
+
+RetroArch can keep an earlier **allow rollback** choice across updates.
+A compatible older state can then replace newer progress. Before opening
+a game, turn off **Load State Automatically**. Then
+[check save protection for that game](#protect-saves-from-state-loads).
 
 **Downloaded core.** Extract the RetroArch core ZIP for your operating system
 and architecture from [Releases](https://github.com/boburning/pinch64/releases).
@@ -470,12 +473,16 @@ version**. The emulated console may have changed in between, so if the game
 goes wrong, reset it and go on from the game's own save. If the versions
 store the console differently, the state is refused and the running game
 stays as it is. No version promises to load older states, so save in the
-game too before you update. Up to and including Preview 17, the core loads
-only cartridge states from the same core sources and features. The newer
-console state layout means that this build also refuses cartridge states from
-Preview 17 and earlier. Ordinary in-game saves are separate. A state of a
-program loaded without a cartridge image depends on that program and the
-state's format instead, and shows no such notice.
+game too before you update.
+
+Through Preview 17, loading a cartridge state required the same core
+sources and features. Preview 18 added support for ordinary loads across
+builds with the same layout. **This build can't load cartridge states from
+Preview 18 or earlier** because the layout has changed. Ordinary in-game
+saves are separate.
+
+A state of a program loaded without a cartridge image depends on that
+program and the state's format instead, and shows no such notice.
 
 [Save protection](#protect-saves-from-state-loads), cheats and Paks are
 checked as for any other state. The frontend must report an ordinary load
