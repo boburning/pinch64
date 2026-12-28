@@ -731,10 +731,90 @@ fn compact_setup_shows_the_chosen_pak_in_both_directions() {
             .unwrap();
         assert!(marked.contains("çårtrîdgé"));
         within_scroll(&ui, "SetupPanel", &marked);
-        inside(&ui, back);
+        for width in [960., 420.] {
+            ui.window().set_size(LogicalSize::new(width, 400.));
+            draw(&ui, true);
+            within_scroll(&ui, "SetupPanel", &marked);
+            inside(&ui, back);
+        }
     }
     ui.hide().unwrap();
     slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
+fn compact_setup_returns_to_the_visible_port_after_back() {
+    use slint::platform::Key;
+    use std::{cell::RefCell, rc::Rc};
+
+    let ui = compact_setup();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    ui.on_setup_action(move |action, port, _, key| seen.borrow_mut().push((action, port, key)));
+    ui.set_text_size(24.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let overview = SetupView {
+        game: true,
+        port: 3,
+        expanded: true,
+        storage: Storage::Sram,
+        bytes: 32768,
+        ports: ModelRc::new(VecModel::from(vec![
+            SetupPort {
+                active_mode: SetupChoice::Auto,
+                active_pak: SetupChoice::NoPak,
+                next_mode: SetupChoice::Auto,
+                next_pak: SetupChoice::NoPak,
+                automatic: SetupChoice::NoPak,
+                ..Default::default()
+            };
+            4
+        ])),
+        ..ui.get_setup()
+    };
+    for (page, focus, row) in [
+        (
+            SetupPage::Connection,
+            SetupAction::Connection,
+            "Controller 4 · Use profile",
+        ),
+        (
+            SetupPage::Accessory,
+            SetupAction::Accessory,
+            "Pak 4 · Use profile",
+        ),
+    ] {
+        ui.set_setup(SetupView {
+            page,
+            focus,
+            key: "open".into(),
+            ..overview.clone()
+        });
+        draw(&ui, false);
+        setup_tap(&ui, Key::Tab);
+        ui.set_setup(SetupView {
+            focus,
+            key: "back".into(),
+            ..overview.clone()
+        });
+        draw(&ui, false);
+        draw(&ui, false);
+        capture(
+            &ui,
+            if page == SetupPage::Connection {
+                "setup-return-port"
+            } else {
+                "setup-return-pak"
+            },
+        );
+        within_scroll(&ui, "SetupPanel", row);
+        setup_tap(&ui, Key::Return);
+        assert_eq!(calls.take(), [(focus, 3, "back".into())]);
+    }
+    ui.hide().unwrap();
 }
 
 #[test]

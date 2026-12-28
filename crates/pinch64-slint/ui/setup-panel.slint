@@ -455,6 +455,8 @@ export component SetupPanel inherits FocusScope {
         }
         scroll := ActionList {
             content-height: items.preferred-height;
+            // Wrapping the selection or another option can move a focused row.
+            follow: root.choice-page ? items.preferred-height : 0px;
             items := VerticalLayout {
                 width: scroll.visible-width;
                 padding-top: 4px;
@@ -500,14 +502,19 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.import-cards, 0, SetupChoice.auto, token); }
                 }
-                for value in root.choice-page ? root.options : [] : Setting {
-                    enabled: !root.busy;
-                    text: root.option(value);
-                    chosen: root.configured == value && !root.inserted;
-                    viewport: root.viewport;
-                    reveal(top, size) => { root.reveal(top, size); }
-                    key: root.setup.key;
-                    clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
+                // Slint 1.19 can reuse a removed component's accessibility ID.
+                // Keep the choices at a different item index from the overview
+                // rows so the reader doesn't announce one in place of the other.
+                for value in root.choice-page ? root.options : [] : VerticalLayout {
+                    Setting {
+                        enabled: !root.busy;
+                        text: root.option(value);
+                        chosen: root.configured == value && !root.inserted;
+                        viewport: root.viewport;
+                        reveal(top, size) => { root.reveal(parent.y + top, size); }
+                        key: root.setup.key;
+                        clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
+                    }
                 }
                 if root.repair : Setting {
                     enabled: !root.busy;
@@ -630,19 +637,15 @@ export component SetupPanel inherits FocusScope {
                     text: root.card-conflict;
                     color: Theme.error;
                 }
-                // Keep the focused memory row at a different item index from
-                // the first choice. Slint 1.19 can reuse its accessibility ID.
-                if root.overview && !root.setup.game : VerticalLayout {
-                    Setting {
-                        enabled: !root.busy;
-                        text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
-                        preferred: root.focus-target == SetupAction.memory;
-                        viewport: root.viewport;
-                        accessible-description: message.text;
-                        reveal(top, size) => { root.reveal(parent.y + top, size); }
-                        key: root.setup.key;
-                        clicked(token) => { root.action(SetupAction.memory, 0, SetupChoice.auto, token); }
-                    }
+                if root.overview && !root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
+                    preferred: root.focus-target == SetupAction.memory;
+                    viewport: root.viewport;
+                    accessible-description: message.text;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.memory, 0, SetupChoice.auto, token); }
                 }
                 for index in root.overview ? 4 : 0 : group := VerticalLayout {
                     private property <SetupPort> seat: root.setup.ports[index];
@@ -651,11 +654,14 @@ export component SetupPanel inherits FocusScope {
                         text: @tr("Controller {} · {}", index + 1, root.current(group.seat));
                         color: Theme.text;
                     }
+                    // Reveal both return targets before Slint can start scrolling.
+                    // Otherwise a large last port can finish above the viewport.
                     Setting {
                         text: root.setup.available ? @tr("Controller {} · {}", index + 1, root.label(group.seat.mode, 0))
                             : @tr("Controller {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available;
                         preferred: root.focus-target == SetupAction.connection && root.seat == index;
+                        focus-gained => { self.request-view(); }
                         viewport: root.viewport;
                         accessible-description: message.text;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
@@ -668,6 +674,7 @@ export component SetupPanel inherits FocusScope {
                             : @tr("Pak {} · Unavailable", index + 1);
                         enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
                         preferred: root.focus-target == SetupAction.accessory && root.seat == index;
+                        focus-gained => { self.request-view(); }
                         viewport: root.viewport;
                         accessible-description: message.text;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
