@@ -23,12 +23,27 @@ export struct ActionViewport {
 export component ActionList inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
     in property <length> follow;
+    // Passive information before a menu's first usable action is long
+    // enough that keeping that action in view can hide some of the text.
+    // Measured in the list's content coordinates, independent of scroll.
+    in property <bool> has-notice;
+    in property <length> notice-bottom;
+    out property <bool> notice-overflow: root.has-notice && root.notice-bottom > root.visible-height + 1px;
     out property <ActionViewport> bounds: {
         scrollable: true,
         top: root.absolute-position.y,
         height: root.visible-height,
         follow: root.follow,
     };
+
+    // Keep half a viewport in common, even with unusually tall text, and
+    // retain the same focus. The first activation still only reveals a
+    // hidden button; the scrolling key itself cannot activate it.
+    public function read-page(forward: bool) {
+        let step = max(1px, self.visible-height / 2);
+        self.content-y = min(0px, max(self.visible-height - self.content-height,
+            self.content-y + (forward ? -step : step)));
+    }
 
     public function reveal(position: length, size: length) {
         root.reveal-row(position - root.bounds.top - root.content-y, size);

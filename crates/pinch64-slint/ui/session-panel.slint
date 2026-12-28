@@ -15,6 +15,17 @@ component Explanation inherits Text {
     accessible-label: self.text;
 }
 
+// A conditional first action measures the notices that precede it. Do
+// not use the whole menu's height: ordinary small menus scroll too.
+component NoticeAnchor inherits MenuButton {
+    in property <bool> notice-anchor;
+    callback notice-end(length);
+    private property <length> bottom: self.y + self.height;
+    init => { if (self.notice-anchor) { self.notice-end(self.bottom); } }
+    changed bottom => { if (self.notice-anchor) { self.notice-end(self.bottom); } }
+    changed notice-anchor => { if (self.notice-anchor) { self.notice-end(self.bottom); } }
+}
+
 export component SessionPanel inherits FocusScope {
     in property <Screen> screen;
     in property <string> reconnect-hint;
@@ -101,6 +112,7 @@ export component SessionPanel inherits FocusScope {
     // The first page, without a question or another page over it.
     private property <bool> menu: !root.asking && !root.progress.showing && root.progress.settings == SettingsPage.none;
     private property <bool> pause-menu: root.menu && root.screen.paused;
+    in property <bool> main-notices;
     private property <bool> picture-page: !root.asking && root.progress.settings == SettingsPage.picture;
     private property <bool> speed-page: !root.asking && root.progress.settings == SettingsPage.speed;
     private property <bool> starting-page: !root.asking && root.progress.settings == SettingsPage.starting;
@@ -213,6 +225,13 @@ export component SessionPanel inherits FocusScope {
             scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -next * line));
             return accept;
         }
+        if (root.menu && root.idle && scroll.has-notice && !event.modifiers.control
+                && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
+                && (event.text == Key.PageUp || event.text == Key.PageDown
+                    || (scroll.notice-overflow && (event.text == Key.UpArrow || event.text == Key.DownArrow)))) {
+            scroll.read-page(event.text == Key.PageDown || event.text == Key.DownArrow);
+            return accept;
+        }
         return reject;
     }
     Rectangle {
@@ -313,6 +332,7 @@ export component SessionPanel inherits FocusScope {
         }
         scroll := ActionList {
             content-height: items.preferred-height;
+            has-notice: root.menu && root.main-notices;
             // Saving can insert a result and wrap the slot date above the
             // focused button without changing focus.
             follow: root.progress.showing && !root.asking ? items.preferred-height : 0px;
@@ -399,7 +419,9 @@ export component SessionPanel inherits FocusScope {
                 }
                 // Keep the warning in the heading. A wrapped button outside
                 // the list can leave no space for Resume or Retry.
-                if root.alert : MenuButton {
+                if root.alert : NoticeAnchor {
+                    notice-anchor: root.idle;
+                    notice-end(bottom) => { scroll.notice-bottom = bottom; }
                     caption: root.screen.save-blocked ? @tr("Review save problem…") : @tr("Cartridge clock problem…");
                     description: root.screen.status;
                     preferred: !root.returning && root.progress.focus == Intent.save-details;
@@ -416,7 +438,9 @@ export component SessionPanel inherits FocusScope {
                     }
                     clicked => { root.request(Intent.save-details); }
                 }
-                if root.pause-menu : MenuButton {
+                if root.pause-menu : NoticeAnchor {
+                    notice-anchor: root.idle && !root.alert && (root.card-alert || root.screen.can-resume);
+                    notice-end(bottom) => { scroll.notice-bottom = bottom; }
                     caption: root.card-alert ? @tr("Review card warning…") : @tr("Resume");
                     description: root.card-alert ? root.card-notice : root.save-hint;
                     enabled: root.idle && (root.card-alert || root.screen.can-resume);
@@ -434,7 +458,9 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.continue-game); }
                 }
-                if root.menu && root.screen.can-retry : MenuButton {
+                if root.menu && root.screen.can-retry : NoticeAnchor {
+                    notice-anchor: root.idle && !root.alert && !(root.pause-menu && (root.card-alert || root.screen.can-resume));
+                    notice-end(bottom) => { scroll.notice-bottom = bottom; }
                     caption: @tr("Retry");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.retry;
@@ -442,7 +468,9 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.retry); }
                 }
-                if root.menu : MenuButton {
+                if root.menu : NoticeAnchor {
+                    notice-anchor: root.idle && !root.alert && !(root.pause-menu && (root.card-alert || root.screen.can-resume)) && !root.screen.can-retry;
+                    notice-end(bottom) => { scroll.notice-bottom = bottom; }
                     caption: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.fullscreen;

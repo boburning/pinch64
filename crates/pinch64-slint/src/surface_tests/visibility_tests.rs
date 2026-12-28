@@ -709,6 +709,389 @@ fn check_end(over_bar: bool) {
 }
 
 #[test]
+fn long_pause_menu_notices_are_readable_without_a_pointer() {
+    main_menu_notices_are_readable_without_a_pointer(false, false);
+}
+
+#[test]
+fn long_home_menu_notices_are_readable_without_a_pointer() {
+    main_menu_notices_are_readable_without_a_pointer(true, false);
+}
+
+#[test]
+fn long_translated_pause_notices_are_readable_without_a_pointer() {
+    main_menu_notices_are_readable_without_a_pointer(false, true);
+}
+
+fn main_menu_notices_are_readable_without_a_pointer(home: bool, translated: bool) {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    if translated {
+        pseudolocale(&ui, "long").unwrap();
+    }
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(28.);
+    let (phase, list_id, action, intent, first, last) = if home {
+        let status = ["Couldn’t read this game. Check the file and try again."; 8].join("\n");
+        ui.set_screen(Screen {
+            home: true,
+            status: status.clone().into(),
+            ..Default::default()
+        });
+        (
+            Phase::Home,
+            "AppWindow::home",
+            "Open game",
+            Intent::OpenGame,
+            status.clone(),
+            status,
+        )
+    } else {
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            pad_missing: true,
+            primary_missing: true,
+            no_audio: true,
+            rejected_write: true,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            focus: Intent::Resume,
+            ready: true,
+            ..Default::default()
+        });
+        (Phase::Paused, "SessionPanel::scroll", "Resume", Intent::Resume,
+                "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. You can also open Gamepads.".to_owned(),
+                "The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you check your progress after reopening.".to_owned())
+    };
+    let action = if translated {
+        "⟦Réšümé··⟧"
+    } else {
+        action
+    };
+    let first = if translated {
+        "réçöññéçt".to_owned()
+    } else {
+        first
+    };
+    let last = if translated {
+        "réöpéñîñg".to_owned()
+    } else {
+        last
+    };
+    let notices = |needle: &str| {
+        i_slint_backend_testing::ElementQuery::from_root(&ui)
+            .match_descendants()
+            .find_all()
+            .into_iter()
+            .find(|e| {
+                e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text)
+                    && e.accessible_label().as_deref().is_some_and(|label| {
+                        if translated {
+                            label.contains(needle)
+                        } else {
+                            label == needle
+                        }
+                    })
+            })
+    };
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, list_id)
+        .next()
+        .unwrap();
+    within_list(&ui, list_id, action);
+    assert!(ui.get_menu_has_notices());
+    let row = button(&ui, action);
+    let origin = || row.absolute_position().y - list.absolute_position().y;
+    let extent = list.size().height;
+    let start = origin();
+    assert!(start >= -1. && start + row.size().height <= extent + 1.);
+    // Modified page keys are not menu commands.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    keystroke(&ui, Key::PageUp);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert!((origin() - start).abs() <= 1.);
+    assert!(requests.borrow().is_empty());
+    // A held action must not fire on release after reading begins.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    keystroke(&ui, Key::PageUp);
+    assert!(
+        origin() > start + 1.,
+        "Page Up did not read earlier text on {list_id}"
+    );
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    assert!(requests.borrow().is_empty());
+    // The page steps must overlap and reach the first line. The list
+    // viewport sweeps a continuous interval in content coordinates.
+    let route = |command| app::menu::navigate(&ui, phase, Pending::None, vec![command]);
+    let read_to_top = |ascend: &dyn Fn()| {
+        let mut previous = origin();
+        for _ in 0..64 {
+            ascend();
+            draw(&ui);
+            let next = origin();
+            assert!(
+                next >= previous - 1. && next - previous < extent,
+                "gap or reversal on {list_id}: {previous} -> {next}"
+            );
+            if (next - previous).abs() <= 1. {
+                return;
+            }
+            previous = next;
+        }
+        panic!("did not reach top");
+    };
+    read_to_top(&|| route(MenuCommand::ScrollUp));
+    let first = notices(&first).expect("first notice can be seen");
+    assert!(
+        first.absolute_position().y >= list.absolute_position().y - 1.
+            && first.absolute_position().y < list.absolute_position().y + extent,
+        "first line not visible"
+    );
+    assert!(
+        origin() >= extent,
+        "focused action unexpectedly visible while reading earlier text"
+    );
+    assert!(requests.borrow().is_empty());
+    let mut previous = origin();
+    let mut reached_end = false;
+    for _ in 0..64 {
+        if let Some(end) = notices(&last) {
+            let bottom = end.absolute_position().y + end.size().height - list.absolute_position().y;
+            if bottom > 0. && bottom <= extent + 1. {
+                reached_end = true;
+                break;
+            }
+        }
+        route(MenuCommand::ScrollDown);
+        draw(&ui);
+        let next = origin();
+        assert!(
+            next <= previous + 1. && previous - next < extent,
+            "gap or reversal on {list_id}: {previous} -> {next}"
+        );
+        previous = next;
+    }
+    assert!(reached_end, "last notice line never visible on {list_id}");
+    assert!(requests.borrow().is_empty());
+    // A fresh activation on the hidden action only reveals it. Release
+    // and activate again; then the same action, not its neighbour, acts.
+    read_to_top(&|| keystroke(&ui, Key::UpArrow));
+    route(MenuCommand::Activate);
+    assert!(requests.borrow().is_empty());
+    within_list(&ui, list_id, action);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [intent]);
+    // A roomier layout can fit the same notices and first action; return
+    // to ordinary vertical focus navigation without any extra stop. At
+    // compact size, removing the underlying notice (for example, after
+    // reconnecting and fixing audio) must do the same, not resume play.
+    let neighbour = if home {
+        Intent::Setup
+    } else {
+        Intent::Fullscreen
+    };
+    ui.window().set_size(LogicalSize::new(1060., 1800.));
+    draw(&ui);
+    route(MenuCommand::ScrollDown);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [neighbour]);
+    route(MenuCommand::ScrollUp);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [intent]);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    draw(&ui);
+    route(MenuCommand::ScrollUp);
+    draw(&ui);
+    ui.set_screen(Screen {
+        home,
+        paused: !home,
+        can_resume: !home,
+        ..Default::default()
+    });
+    draw(&ui);
+    assert!(
+        requests.borrow().is_empty(),
+        "clearing notice activated a command"
+    );
+    assert!(!ui.get_menu_has_notices());
+    route(MenuCommand::ScrollDown);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [neighbour]);
+    route(MenuCommand::ScrollUp);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [intent]);
+    ui.hide().unwrap();
+    if translated {
+        slint::select_bundled_translation("").unwrap();
+    }
+}
+
+#[test]
+fn main_menu_reading_keeps_controller_routing_current_before_a_frame() {
+    testing_backend();
+    for (home, short_notice) in [(true, false), (false, false), (true, true), (false, true)] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(28.);
+        let ordinary = Screen {
+            home,
+            paused: !home,
+            can_resume: !home,
+            status: if short_notice {
+                "Ready".into()
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        };
+        let long = Screen {
+            status: ["Check progress before starting another action."; 12]
+                .join("\n")
+                .into(),
+            ..ordinary.clone()
+        };
+        ui.set_screen(ordinary.clone());
+        if !home {
+            ui.set_progress(ProgressView {
+                focus: Intent::Resume,
+                ready: true,
+                ..Default::default()
+            });
+        }
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        let weak = ui.as_weak();
+        ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+        ui.show().unwrap();
+        draw(&ui);
+        let phase = if home { Phase::Home } else { Phase::Paused };
+        let (action, next) = if home {
+            (Intent::OpenGame, Intent::Setup)
+        } else {
+            (Intent::Resume, Intent::Fullscreen)
+        };
+        let route = |command| app::menu::navigate(&ui, phase, Pending::None, vec![command]);
+        // Observer projection can change the notice and immediately route
+        // a controller edge; no render or mock time in between.
+        ui.set_screen(long.clone());
+        route(MenuCommand::ScrollUp);
+        draw(&ui);
+        route(MenuCommand::Activate);
+        if requests.borrow().is_empty() {
+            route(MenuCommand::Activate);
+        }
+        assert_eq!(
+            requests.take(),
+            [action],
+            "new long notice changed focused command (home {home})"
+        );
+        assert!(ui.get_menu_has_notices());
+        ui.set_screen(ordinary.clone());
+        route(MenuCommand::ScrollDown);
+        draw(&ui);
+        route(MenuCommand::Activate);
+        assert_eq!(
+            requests.take(),
+            [next],
+            "cleared notice caused stale page routing (home {home})"
+        );
+        // Neither the first action nor its preferred model row is focused
+        // now. Layout measurement and direction dispatch must still keep
+        // this command when another long notice is projected.
+        ui.set_screen(long.clone());
+        route(MenuCommand::ScrollUp);
+        draw(&ui);
+        route(MenuCommand::Activate);
+        if requests.borrow().is_empty() {
+            route(MenuCommand::Activate);
+        }
+        assert_eq!(
+            requests.take(),
+            [next],
+            "long notice moved focus from another row (home {home})"
+        );
+        ui.set_screen(ordinary);
+        route(MenuCommand::ScrollUp);
+        draw(&ui);
+        route(MenuCommand::Activate);
+        assert_eq!(
+            requests.take(),
+            [action],
+            "clearing from another row (home {home})"
+        );
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn home_notice_reading_does_not_steal_folder_navigation() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.set_text_size(28.);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        home: true,
+        status: ["Couldn’t read this game. Check the file and try again."; 8]
+            .join("\n")
+            .into(),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    assert!(ui.get_menu_has_notices());
+    // The in-app picker owns Up/Down while it covers Home, even before
+    // Home's long notice has been removed from the underlying model.
+    ui.set_folder_rows(ModelRc::new(VecModel::from(vec![
+        StandardListViewItem::from("Alpha"),
+        StandardListViewItem::from("Beta"),
+    ])));
+    ui.set_folders(FolderView {
+        showing: true,
+        folder: "/games".into(),
+        title: "Choose a game".into(),
+        files: true,
+        count: 2,
+        selected: 0,
+        status: FolderStatus::Ready,
+        key: "1".into(),
+        ..Default::default()
+    });
+    assert!(!ui.get_menu_has_notices());
+    draw(&ui);
+    let route = |command| app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+    route(MenuCommand::ScrollDown);
+    draw(&ui);
+    let row = ElementHandle::find_by_accessible_label(&ui, "2 of 2. Beta")
+        .next()
+        .unwrap();
+    assert_eq!(row.accessible_item_selected(), Some(true));
+    route(MenuCommand::ScrollUp);
+    draw(&ui);
+    let row = ElementHandle::find_by_accessible_label(&ui, "1 of 2. Alpha")
+        .next()
+        .unwrap();
+    assert_eq!(row.accessible_item_selected(), Some(true));
+    ui.hide().unwrap();
+}
+
+#[test]
 fn opening_pause_with_long_notices_keeps_resume_in_view() {
     let ui = compact();
     ui.set_screen(Screen {
