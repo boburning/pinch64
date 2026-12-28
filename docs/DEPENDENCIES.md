@@ -190,6 +190,12 @@ all-target audit include additional platform code, including the Apple
 Skia path. The small `tiny-skia` Rust rasterizer is a separate dependency.
 The service, core, headless and libretro graphs exclude Slint.
 
+On the Apple Skia path, `bindgen` 0.73.2 passes a `syn::File` to
+`prettyplease` 0.3.0. Both need `syn` 3. Even a targeted update of an
+unrelated crate can [move only bindgen to syn 2](https://github.com/rust-lang/rust-bindgen/issues/3448)
+and break compilation. Check those two edges when the lock changes.
+Other crates can still use `syn` 2.
+
 Choose [Slint's GPLv3 option](https://github.com/slint-ui/slint/blob/v1.19.1/LICENSE.md).
 Preserve the GPL-3.0-only notices when distributing the combined GPLv3
 player and its corresponding source. Pinch64's own sources remain under
