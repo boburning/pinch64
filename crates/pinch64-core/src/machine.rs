@@ -230,8 +230,6 @@ pub struct Machine {
     pub(crate) stall_ticks_skipped: u64,
     /// Host policy, not guest state: see [`Self::set_rdp_deferral`].
     pub(crate) rdp_deferral: bool,
-    /// Host policy, not guest state: see [`Self::set_rdp_offers`].
-    pub(crate) rdp_offers: Option<usize>,
     /// Whether the running request may defer RDP output.
     pub(crate) rdp_defer_active: bool,
     /// Host scheduling, not guest state: an RSP clocked ahead of the CPU
@@ -239,11 +237,6 @@ pub struct Machine {
     pub(crate) rsp_lead: crate::reference::RspLead,
     /// Host policy and code, not guest state: see [`Self::set_native_rsp`].
     pub(crate) rsp_blocks: crate::rsp::Blocks,
-    /// Research engine and its host-side maps, not guest state.
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) flat: Option<Box<crate::reference::flat::Flat>>,
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) flat_mode: crate::reference::flat::FlatMode,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -322,14 +315,9 @@ impl Machine {
             idle_ticks_skipped: 0,
             stall_ticks_skipped: 0,
             rdp_deferral: false,
-            rdp_offers: None,
             rdp_defer_active: false,
             rsp_lead: Default::default(),
             rsp_blocks: Default::default(),
-            #[cfg(feature = "flat-runtime")]
-            flat: None,
-            #[cfg(feature = "flat-runtime")]
-            flat_mode: Default::default(),
         }
     }
 
@@ -403,14 +391,6 @@ impl Machine {
     #[cfg(feature = "native-rsp")]
     pub fn rsp_prepared(&self) -> crate::RspPrepared {
         self.rsp_blocks.prepared()
-    }
-
-    /// Host policy: compile RSP blocks on another thread from here on. The
-    /// interpreter runs a block until its code is there. Guest behavior is
-    /// unchanged.
-    #[cfg(all(feature = "native-rsp", feature = "flat-runtime"))]
-    pub fn compile_rsp_in_background(&mut self) -> std::io::Result<()> {
-        self.rsp_blocks.compile_in_background()
     }
 
     /// Read the compiler counters from [`Self::rsp_block_stats`] without

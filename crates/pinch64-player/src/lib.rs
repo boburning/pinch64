@@ -22,8 +22,6 @@ macro_rules! report_error {
 pub mod artwork;
 mod audio;
 pub mod internet;
-#[cfg(feature = "measure")]
-mod measure;
 mod player;
 mod progress;
 mod reopen;
@@ -65,7 +63,7 @@ pub use player::{
     PakChoice, PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence,
     Problem, Recovery, Revision, RewindStop, Rewinding, RoomCopy, RoomInternet, RoomKnock,
     RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView, SetupStep, Slow, SlowCause,
-    StateResult, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
+    StateResult, SwitchIdentity, SwitchRefusal, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,

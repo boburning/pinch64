@@ -685,18 +685,123 @@ fn check_end(over_bar: bool) {
     );
     within_scroll(&ui, "SessionPanel", label);
 
-    ui.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Space.into(),
-    });
-    hide();
-    wheel(&ui, &list, over_bar, 100_000.);
-    within_scroll(&ui, "SessionPanel", label);
-    ui.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Space.into(),
-    });
-    assert!(requests.borrow().is_empty(), "revived a held action");
+    for resize in [false, true] {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Space.into(),
+        });
+        hide();
+        if resize {
+            // Slint reveals the focused row when the window is resized.
+            ui.window().set_size(LogicalSize::new(420., 416.));
+            draw(&ui);
+        } else {
+            wheel(&ui, &list, over_bar, 100_000.);
+        }
+        within_scroll(&ui, "SessionPanel", label);
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Space.into(),
+        });
+        assert!(requests.borrow().is_empty(), "revived a held action");
+    }
     activate();
     assert_eq!(requests.take(), [Intent::EndGame]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn opening_pause_with_long_notices_keeps_resume_in_view() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        pad_missing: true,
+        no_audio: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.window().take_snapshot().unwrap();
+    within_scroll(&ui, "SessionPanel", "Resume");
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Resume");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_new_pause_action_takes_one_press_before_the_next_scroll_frame() {
+    use MenuCommand::{Activate, Next, Previous};
+    use i_slint_backend_testing::{MotionPreference, set_motion_preference};
+
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let seen = reports.clone();
+    ui.on_report_action(move |action, _| seen.borrow_mut().push(action));
+    ui.show().unwrap();
+    draw(&ui);
+
+    // The callbacks log actions without replacing the page. Do not
+    // advance mock time between a move and the following press.
+    for motion in [MotionPreference::NoPreference, MotionPreference::Reduced] {
+        set_motion_preference(motion);
+        keystroke(&ui, Key::Backtab);
+        within_scroll(&ui, "SessionPanel", "Diagnostics…");
+        tap_key(&ui, Key::Tab);
+        ui.window().take_snapshot().unwrap();
+        if motion == MotionPreference::NoPreference {
+            capture(&ui, "pause-wrap");
+        }
+        within_scroll(&ui, "SessionPanel", "Resume");
+        tap_key(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::Resume]);
+
+        tap_key(&ui, Key::Backtab);
+        within_scroll(&ui, "SessionPanel", "Diagnostics…");
+        tap_key(&ui, Key::Space);
+        assert_eq!(reports.take(), [ReportAction::Show]);
+
+        for command in [Next, Previous, Next] {
+            app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command, Activate]);
+        }
+        assert_eq!(reports.take(), [ReportAction::Show]);
+        assert_eq!(requests.take(), [Intent::Resume, Intent::Resume]);
+        draw(&ui);
+        within_scroll(&ui, "SessionPanel", "Resume");
+    }
+
+    // Reactivation keeps the same target. Leave the user's scroll
+    // position alone until a fresh press asks to reveal Diagnostics.
+    keystroke(&ui, Key::Backtab);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, false, 100_000.);
+    window_activation(&ui, false);
+    draw(&ui);
+    window_activation(&ui, true);
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Resume");
+    keystroke(&ui, Key::Return);
+    assert!(reports.borrow().is_empty());
+    within_scroll(&ui, "SessionPanel", "Diagnostics…");
+    keystroke(&ui, Key::Return);
+    assert_eq!(reports.take(), [ReportAction::Show]);
     ui.hide().unwrap();
 }
 
@@ -771,6 +876,7 @@ fn show_save_warning(ui: &AppWindow) -> Rc<RefCell<Vec<Intent>>> {
 fn enlarging_text_keeps_the_focused_save_action_ready() {
     let ui = compact();
     let requests = show_save_warning(&ui);
+    within_scroll(&ui, "SessionPanel", "Review save problem…");
     ui.set_text_size(56.);
     draw(&ui);
     draw(&ui);
@@ -801,10 +907,13 @@ fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
     let starts_in_view = || {
         let y = review.absolute_position().y;
         assert!(y >= top - 1. && y < top + list.size().height);
+        if review.size().height <= list.size().height {
+            within_scroll(&ui, "SessionPanel", label);
+        }
     };
     starts_in_view();
 
-    // Return before Resume's scroll has settled.
+    // Move back without waiting for another frame.
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Tab.into(),
     });
@@ -895,6 +1004,69 @@ fn restart_keeps_the_resume_instruction_visible_on_a_compact_desktop() {
         keystroke(&ui, Key::Return);
         assert_eq!(requests.take(), [Intent::Back]);
     }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn canceling_end_keeps_resume_in_sight_with_end_game() {
+    cancel_end(24., 0, "end-canceled");
+}
+
+#[test]
+fn canceling_after_reading_a_long_warning_reveals_end_game() {
+    // Cancel partway through the message, without scrolling back up.
+    cancel_end(42., 15, "end-read-canceled");
+}
+
+fn cancel_end(size: f32, steps: usize, frame: &str) {
+    let ui = compact();
+    ui.set_text_size(size);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        question: Question::EndUnkept,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |intent| log.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    if steps > 0 {
+        let detail = button(&ui, "Cancel").accessible_description().unwrap();
+        let text = ElementHandle::find_by_accessible_label(&ui, &detail)
+            .next()
+            .unwrap();
+        for _ in 0..steps {
+            keystroke(&ui, Key::DownArrow);
+        }
+        assert!(
+            text.absolute_position().y < 0.,
+            "did not scroll into the warning"
+        );
+    }
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::Back]);
+    ui.set_progress(ProgressView {
+        focus: Intent::EndGame,
+        ..Default::default()
+    });
+    let check = || {
+        within_scroll(&ui, "SessionPanel", "End game");
+        within_scroll(&ui, "SessionPanel", "Resume");
+    };
+    ui.window().take_snapshot().unwrap();
+    check();
+    capture(&ui, frame);
+    draw(&ui);
+    check();
+    assert!(requests.borrow().is_empty());
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::EndGame]);
     ui.hide().unwrap();
 }
 
@@ -1297,11 +1469,10 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         return_focus: true,
         ..Default::default()
     });
-    draw(&ui);
-    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
-        .next()
-        .unwrap();
     let check = |name| {
+        let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+            .next()
+            .unwrap();
         let action = button(&ui, name);
         let offset = slint::LogicalPosition::new(
             action.absolute_position().x - list.absolute_position().x,
@@ -1329,9 +1500,12 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Settings…",
         "Diagnostics…",
     ] {
+        // Check both the first frame and the settled position.
+        ui.window().take_snapshot().unwrap();
+        check(name);
         draw(&ui);
         check(name);
-        keystroke(&ui, Key::Tab);
+        tap_key(&ui, Key::Tab);
     }
     ui.hide().unwrap();
 }
@@ -3480,7 +3654,7 @@ fn the_other_games_say_how_they_would_open() {
     ])));
     let chosen = Rc::new(RefCell::new(Vec::new()));
     let seen = chosen.clone();
-    ui.on_switch_game(move |row| seen.borrow_mut().push(row));
+    ui.on_switch_game(move |row, continues| seen.borrow_mut().push((row, continues)));
     let looked = Rc::new(RefCell::new(Vec::new()));
     let seen = looked.clone();
     ui.on_look_at_recent(move |row| seen.borrow_mut().push(row));
@@ -3517,7 +3691,7 @@ fn the_other_games_say_how_they_would_open() {
         keystroke(&ui, Key::Tab);
         assert_eq!(looked.take(), [2]);
         keystroke(&ui, Key::Space);
-        assert_eq!(chosen.take(), [1, 2]);
+        assert_eq!(chosen.take(), [(1, true), (2, false)]);
         for (label, usable) in [
             ("Alpha.z64 · Continue", true),
             ("Beta.z64 · From its beginning", true),
@@ -3540,7 +3714,7 @@ fn the_other_games_say_how_they_would_open() {
     }
     chosen.take();
     keystroke(&ui, Key::Space);
-    assert_eq!(chosen.take(), [2]);
+    assert_eq!(chosen.take(), [(2, false)]);
     show(SettingsPage::None, true, true);
     // A game that isn't there doesn't take the focus.
     for (row, first) in [(0, false), (1, true)] {
@@ -3550,7 +3724,7 @@ fn the_other_games_say_how_they_would_open() {
     }
     show(SettingsPage::Switch, true, true);
     keystroke(&ui, Key::Space);
-    assert_eq!(chosen.take(), [2]);
+    assert_eq!(chosen.take(), [(2, false)]);
     show(SettingsPage::None, true, true);
     // Back takes the focus from a game that goes missing, each time.
     let backs = Rc::new(RefCell::new(0));

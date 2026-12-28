@@ -6,8 +6,6 @@
 
 #[path = "build/layout.rs"]
 mod layout;
-#[path = "build/research_cfg.rs"]
-mod research_cfg;
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -50,7 +48,6 @@ fn main() {
         hash.update(name.as_bytes());
         hash.update((text.len() as u64).to_le_bytes());
         hash.update(text.as_bytes());
-        let text = research_cfg::without_research_cfg(&text);
         // Tests define types and constants of their own.
         let mut parts = name.trim_end_matches(".rs").split('/');
         if !parts.any(|part| part.ends_with("tests")) {

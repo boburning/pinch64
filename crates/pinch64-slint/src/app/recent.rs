@@ -240,6 +240,18 @@ impl Recents {
         self.going_on_look = Some(Job::start((), self.wake.clone(), find));
     }
 
+    pub(super) fn going_on_pending(&self) -> bool {
+        self.going_on_look.is_some()
+    }
+
+    /// This offered point failed a closer check. A new look can offer it
+    /// again; for now only a new, explicit choice of Beginning may use it.
+    pub(super) fn refuse_left_off(&mut self, game: &Played) {
+        let refused = look(game);
+        self.going_on.retain(|(offered, _)| *offered != refused);
+        self.project();
+    }
+
     /// The game of a row that offers to go on from where it ended last, and
     /// the digest that it was played with.
     pub(super) fn left_off(&self, row: usize) -> Option<(Played, [u8; 32])> {

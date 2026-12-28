@@ -4997,16 +4997,6 @@ stepping where that check would publish. Loop regions with possible
 uncached transfers, including conditional paths, remain ineligible until
 publication and revalidation.
 
-With `PINCH64_RDP_AHEAD=N` the machine also offers deferred RSP submissions
-(`Machine::set_rdp_offers`): from `N` undrained command doublewords on, or an
-eighth of that at a list's end, `run` stops with `RdpOutputPending` although
-the output could stay deferred. The host hands the commands to the GPU and
-defers the output further, so the GPU draws while the guest runs on. Nothing
-the commands touch can change before publication, so the moment of drawing
-changes no result. A later part sends only the changed bytes that the batch
-reads, and leaves other pages for the next sync. There is still one readback
-at publication. It is off by default.
-
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
 convert, scissor, primitive depth, other modes, the fill, fog, blend,

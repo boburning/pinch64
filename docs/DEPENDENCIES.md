@@ -174,8 +174,10 @@ The two selected desktop graphs use Winit with FemtoVG/WGPU and software.
 Automatic initialization leaves the software startup override available.
 The Linux file chooser uses the desktop portal and requires a running
 session bus and a file chooser backend such as GTK. The `rfd` Wayland feature
-uses the compositor’s xdg-foreign-v2 exporter to associate a native parent;
-without the exporter, it requests an unparented portal dialog. X11 requires
+uses the compositor’s xdg-foreign-v2 exporter to associate a native parent.
+The desktop shares one registry on its owned Wayland display and renews
+the export for each picker. Without the exporter, it requests an unparented
+portal dialog. X11 requires
 `libxkbcommon-x11` at runtime. Fontconfig development files support the
 Linux build. Use the native chooser on Windows. The player reads and follows
 the portal's `org.freedesktop.appearance` contrast preference on Linux and
@@ -225,7 +227,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers | No defaults; `xdg-portal`, `wayland` on Linux | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
-| `zbus` 5.19.0 with [local backport](../third_party/zbus-5.19.0/PINCH64.md) | `pinch64-slint` | Linux desktop contrast preference and change notifications, and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.0/zbus/) |
+| `zbus` 5.19.1 | `pinch64-slint` | Linux desktop contrast preference and change notifications, and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.1/zbus/) |
 | `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
 | `async-io` 2.7.0, `x11rb` 0.14.0, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad | Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
 | `windows` and `windows-core` 0.101.0 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_SystemServices`, `Win32_System_Threading`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
@@ -509,9 +511,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   grants additional permissions for embedded code and GPLv2 linking.
   Preserve its license and notices with redistribution.
   M5-05 verifies the notices and corresponding source for the actual package,
-  including linked native code and runtime libraries. The temporary Cargo patches
-  are [zbus](../third_party/zbus-5.19.0/PINCH64.md) and
-  [rfd](../third_party/rfd-0.18.0/PINCH64.md).
+  including linked native code and runtime libraries. The temporary Cargo patch
+  is [rfd](../third_party/rfd-0.18.0/PINCH64.md).
   There are no Cargo git sources. Three files are derived.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
   [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
@@ -579,17 +580,20 @@ RUSTFLAGS="-W unused-crate-dependencies" cargo check --locked --workspace --all-
 ```
 
 The Linux player, Slint, AccessKit Unix and both AT-SPI callers still
-require zbus 5. The [desktop backport](../third_party/zbus-5.19.0/PINCH64.md)
-applies the header decoding fix for [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html)
-to all five. Cargo Deny does not apply registry advisories to a local path.
+require zbus 5. They share 5.19.1, the first 5.x release with the fix for
+[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+Track the move to zbus 6 in [#2200](https://github.com/boburning/pinch64/pull/2200).
 The desktop player also carries the [rfd 0.18.0 cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
-for the observed native Wayland export lifetime defect (#2261); the Windows
-backend is unchanged and only Linux enables Wayland. After the online check,
-[CI](../tools/ci/local_patches.py) verifies each single resolved source, tree hash
+for the native Wayland export lifetime defect (#2261) and registry reuse
+([#2275](https://github.com/boburning/pinch64/issues/2275)). Only Linux enables
+Wayland. The Windows backend is unchanged. Remove the patch on a compatible
+upstream #2261 fix and recheck #2275 separately. Cargo Deny does not apply
+registry advisories to a local path. After the online check,
+[CI](../tools/ci/local_patches.py) verifies the single resolved source, tree hash
 and the upstream entries in the same RustSec database, including the absence
 of any rfd notice in the reviewed revision. Reassess any changed or new notice
-before updating those hashes. Track removal in [#2200](https://github.com/boburning/pinch64/pull/2200)
-and [#2261](https://github.com/boburning/pinch64/issues/2261).
+before updating those hashes. Track removal in
+[#2261](https://github.com/boburning/pinch64/issues/2261).
 
 On the M0-04 graph, with RustSec advisory database revision `3fb8d8a`
 (2026-12-07), cargo-deny reported `advisories ok, bans ok, licenses ok,
@@ -2020,15 +2024,14 @@ release archive. CI verifies both archives before executing them.
 Confirm coverage and artifact updates in the live dashboard and actual diffs when
 coverage changes.
 
-Renovate scans the [zbus backport](../third_party/zbus-5.19.0/PINCH64.md) and
-[rfd cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
-but skips routine proposals from their manifests. CI pins the copied declarations,
-and Cargo treats these excluded crates as separate workspaces. Even an in-range
+Renovate scans the [rfd cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
+but skips routine proposals from its manifest. CI pins the copied declarations,
+and Cargo treats this excluded crate as a separate workspace. Even an in-range
 update there targets a different lockfile. Use Monday workspace maintenance or
 a targeted update from the repository root for compatible versions. Keep
 vulnerability alerts enabled and check fixes against the full workspace graph.
-Remove the relevant file-specific rule with the patch in [#2200](https://github.com/boburning/pinch64/pull/2200)
-or [#2261](https://github.com/boburning/pinch64/issues/2261).
+Remove the file-specific rule with the patch in
+[#2261](https://github.com/boburning/pinch64/issues/2261).
 
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler

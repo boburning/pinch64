@@ -1352,6 +1352,16 @@ fn report_preview(ui: &AppWindow) {
     assert_eq!(ui.get_report().content, report.content);
     button(ui, "Close report").invoke_accessible_default_action();
     assert_eq!(ui.get_report().step, ReportStep::Closed);
+    // The compact page now shows the action we returned to immediately.
+    // Tab through the remaining commands to bring the first row back.
+    within_list(ui, "AppWindow::home", "Diagnostics…");
+    if ui.get_open_with().state != OpenWithState::Unavailable {
+        tap_key(ui, Key::Tab);
+    }
+    tap_key(ui, Key::Tab);
+    within_list(ui, "AppWindow::home", "Check for updates");
+    tap_key(ui, Key::Tab);
+    within_list(ui, "AppWindow::home", "Open game");
     inside(ui, "Open game");
 }
 

@@ -23,7 +23,7 @@ export component SessionPanel inherits FocusScope {
     in property <image> state-picture;
     in property <RecentPicture> recent-picture;
     in property <[SwitchGame]> switch-games;
-    callback switch-game(int);
+    callback switch-game(int, bool);
     pure callback game-name(string, string, string) -> string;
     callback look-at-recent(int);
     // The height that this panel could have.
@@ -218,10 +218,10 @@ export component SessionPanel inherits FocusScope {
         padding-top: root.pause-menu ? clamp((root.room - root.menu-height) / 2, 10px, self.padding)
             : root.compact-progress ? 8px : self.padding;
         padding-bottom: self.padding-top;
-        // Count the font’s extra line height towards the space below
-        // Paused. Leave a gap even if a warning takes a second line.
-        spacing: root.pause-menu ? max(4px, root.title-size + 12px - heading.preferred-height)
-            : root.compact-progress ? 8px : 12px;
+        // Count the font’s extra line height toward the gaps in a tight
+        // menu. Leave room for a three-line date and its result together.
+        spacing: root.pause-menu || root.compact-progress
+            ? max(4px, root.title-size + 12px - heading.preferred-height) : 12px;
         HorizontalLayout {
             padding-right: root.pictured ? root.picture-width + 12px : 0px;
             height: max(root.picture-height, heading.preferred-height);
@@ -267,6 +267,12 @@ export component SessionPanel inherits FocusScope {
             // Saving can insert a result and wrap the slot date above the
             // focused button without changing focus.
             follow: root.progress.showing && !root.asking ? items.preferred-height : 0px;
+            // A failed save can return from a page that was scrolled.
+            // Show its reason too, as far as the new focus allows.
+            function show-first(top: length, size: length) {
+                self.content-y = 0px;
+                self.reveal-row(top, size);
+            }
             // A raw content-y write leaves Slint's smooth scroll running.
             // Start at the opposite end so even a rapid return to the
             // current row makes an instant scroll cancel that animation.
@@ -350,16 +356,7 @@ export component SessionPanel inherits FocusScope {
                     preferred: !root.returning && root.progress.focus == Intent.save-details;
                     enabled: root.idle;
                     viewport: scroll.bounds;
-                    // A wrapped warning can already be taller than the list
-                    // when it receives initial focus. Slint only scrolls
-                    // focused rows that fit.
-                    // The first line is as for Resume below.
-                    init => {
-                        if (self.preferred) { scroll.content-y = 0px; }
-                        if (self.has-focus && self.height > scroll.visible-height) {
-                            scroll.reveal-row(self.y, self.height);
-                        }
-                    }
+                    init => { if (self.preferred) { scroll.show-first(self.y, self.height); } }
                     // Follow text reflow above the row, not wheel scrolling.
                     changed y => {
                         if (self.has-focus) { scroll.reveal-row(self.y, self.height); }
@@ -375,9 +372,7 @@ export component SessionPanel inherits FocusScope {
                     description: root.card-alert ? root.card-notice : root.save-hint;
                     enabled: root.idle && (root.card-alert || root.screen.can-resume);
                     preferred: !root.returning && root.progress.focus == Intent.resume;
-                    // A failed save can come from a page that was scrolled.
-                    // Keep its reason above this row in view.
-                    init => { if (self.preferred) { scroll.content-y = 0px; } }
+                    init => { if (self.preferred) { scroll.show-first(self.y, self.height); } }
                     primary: true;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
@@ -411,6 +406,16 @@ export component SessionPanel inherits FocusScope {
                         : root.screen.save-blocked ? @tr("Retry save and end") : @tr("End game");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.end-game;
+                    // A scrolled warning and this menu share the viewport.
+                    // Discard the old offset on return, then show Resume
+                    // too if it fits once the menu has its full height.
+                    init => { if (self.preferred) { scroll.show-first(self.y, self.height); } }
+                    changed viewport => {
+                        if (self.preferred && self.has-focus && self.y + scroll.content-y >= 0px
+                            && self.y + self.height <= scroll.visible-height) {
+                            scroll.content-y = 0px;
+                        }
+                    }
                     viewport: scroll.bounds;
                     // A quick refusal can rewrap the status above Retry
                     // without a focus change. Watch the row in the layout
@@ -535,14 +540,6 @@ export component SessionPanel inherits FocusScope {
                     caption: @tr("Diagnostics…");
                     enabled: root.idle;
                     preferred: root.return-to-report;
-                    // Wrap from the first command directly to the end.
-                    // Leave intermediate rows to Slint. A second scroll on
-                    // focus can carry a wrapped button out of view.
-                    changed has-focus => {
-                        if (self.has-focus && self.height <= scroll.visible-height) {
-                            scroll.show-end();
-                        }
-                    }
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.diagnostics(); }
@@ -578,7 +575,7 @@ export component SessionPanel inherits FocusScope {
                     changed has-focus => { if (self.has-focus) { root.look-at-recent(other.row); } }
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.switch-game(other.row); }
+                    clicked => { root.switch-game(other.row, other.game.continues); }
                 }
                 if root.speed-page : SpeedRows {
                     screen: root.screen;

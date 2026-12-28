@@ -56,8 +56,6 @@ pub use cartridge::{
     BootTelevision, CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader,
     CartridgeImage, CartridgeImageError, EepromMode, SaveBoard, SaveDevice, SaveSource,
 };
-#[cfg(feature = "flat-runtime")]
-pub use diagnostic::SharedRam;
 pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]
 pub use dp::RdpDrawRegisters;
@@ -83,10 +81,6 @@ pub use machine::{
 pub use rdp_footprint::rdp_texture_load_span;
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
-#[cfg(feature = "flat-runtime")]
-pub use reference::flat;
-#[cfg(feature = "flat-runtime")]
-pub use rsp_divider::{Divider, RECIPROCAL, RECIPROCAL_SQUARE_ROOT};
 pub use snapshot::{SnapshotBuild, schema as snapshot_schema};
 
 pub use disk_drive::{DiskDriveIpl, DiskDriveIplError, IPL_BYTES as DISK_DRIVE_IPL_BYTES};
@@ -98,8 +92,6 @@ pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]
 pub use rsp::{RspBlockStats, RspCompilationStats, RspIssueStats, RspPrepared};
 pub use rsp::{RspExit, RspRunReport};
-#[cfg(all(feature = "native-rsp", feature = "flat-runtime"))]
-pub use rsp::{RspProgram, rsp_word_operations};
 pub use sc64::{
     Sc64AttachError, Sc64UsbOutput, Sc64UsbPacket, SdCardImage, SdCardImageError, SdCardWrites,
     SdCardWritesError,

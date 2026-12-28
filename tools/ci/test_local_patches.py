@@ -17,19 +17,19 @@ class PatchedDependency(unittest.TestCase):
         self.packages = []
         self.files = {}
         self.db = self.root / "advisory-db-test" / "crates"
-        (self.db / "zbus").mkdir(parents=True)
-        self.notice = self.db / "zbus/notice.md"
-        self.notice.write_bytes(b"known")
+        self.notice = self.db / "rfd/notice.md"
         inventory = {}
         for (name, version), directory in local_patches.PATCHED_SOURCES.items():
             self.packages.append({"name": name, "version": version, "source": None})
+            (self.db / name).mkdir(parents=True)
+            (self.db / name / "notice.md").write_bytes(b"known")
             source = self.root / directory
             source.mkdir(parents=True)
             self.files[name] = source / "lib.rs"
             self.files[name].write_bytes(b"fixed")
             inventory[name, version] = (
                 hashlib.sha256(b"lib.rs\0" + hashlib.sha256(b"fixed").digest()).hexdigest(),
-                {"notice.md": hashlib.sha256(b"known").hexdigest()} if name == "zbus" else {},
+                {"notice.md": hashlib.sha256(b"known").hexdigest()},
             )
         reviewed = patch.object(local_patches, "PATCHES", inventory)
         reviewed.start()
@@ -55,7 +55,7 @@ class PatchedDependency(unittest.TestCase):
 
     def test_new_changed_or_missing_known_advisories_need_review(self):
         self.check()
-        extra = self.db / "zbus/new.md"
+        extra = self.db / "rfd/new.md"
         extra.write_bytes(b"new")
         with self.assertRaises(local_patches.Failure):
             self.check()
@@ -71,8 +71,12 @@ class PatchedDependency(unittest.TestCase):
             self.check()
 
     def test_missing_empty_advisory_directory_is_distinct_from_missing_database(self):
+        folder = self.notice.parent
+        self.notice.unlink()
+        folder.rmdir()
+        tree, _ = local_patches.PATCHES[local_patches.RFD]
+        local_patches.PATCHES[local_patches.RFD] = (tree, {})
         self.check()  # rfd had no advisory directory at the reviewed revision.
-        folder = self.db / "rfd"
         folder.mkdir()
         self.check()
         (folder / "new.md").write_bytes(b"new")
@@ -80,14 +84,12 @@ class PatchedDependency(unittest.TestCase):
             self.check()
         (folder / "new.md").unlink()
         folder.rmdir()
-        self.notice.unlink()
-        self.notice.parent.rmdir()
-        self.db.rmdir()
+        self.db.rename(self.root / "elsewhere")
         with self.assertRaises(local_patches.Failure):
             self.check()
 
     def test_all_package_patches_must_have_a_review_record(self):
         self.check()
-        with patch.object(local_patches, "PATCHES", {local_patches.ZBUS: local_patches.PATCHES[local_patches.ZBUS]}):
+        with patch.object(local_patches, "PATCHES", {}):
             with self.assertRaises(local_patches.Failure):
                 self.check()

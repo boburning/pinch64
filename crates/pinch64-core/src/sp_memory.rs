@@ -10,18 +10,18 @@ pub(crate) struct SpLocalMemory {
     #[serde(with = "crate::snapshot::bytes")]
     banks: Box<[u8; 2 * BANK_BYTES]>,
     /// Host bookkeeping for compiled RSP blocks; not guest state.
-    #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+    #[cfg(feature = "native-rsp")]
     #[serde(skip, default = "ImemGeneration::fresh")]
     imem: ImemGeneration,
 }
 
 /// Names one IMEM content. Every IMEM change takes a value no memory has
 /// held, so an equal generation means equal IMEM, also across clones.
-#[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+#[cfg(feature = "native-rsp")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ImemGeneration(u64);
 
-#[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+#[cfg(feature = "native-rsp")]
 impl ImemGeneration {
     fn fresh() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -29,18 +29,11 @@ impl ImemGeneration {
     }
 }
 
-#[cfg(feature = "flat-runtime")]
-impl ImemGeneration {
-    pub(crate) fn value(self) -> u64 {
-        self.0
-    }
-}
-
 impl Clone for SpLocalMemory {
     fn clone(&self) -> Self {
         Self {
             banks: self.banks.clone(),
-            #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+            #[cfg(feature = "native-rsp")]
             imem: self.imem,
         }
     }
@@ -49,13 +42,13 @@ impl Clone for SpLocalMemory {
     fn clone_from(&mut self, source: &Self) {
         // Local RSP clocks can change DMEM while the same IMEM is
         // reused across many consecutive lead checkpoints.
-        #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+        #[cfg(feature = "native-rsp")]
         if self.imem == source.imem {
             self.banks[..BANK_BYTES].copy_from_slice(&source.banks[..BANK_BYTES]);
             return;
         }
         self.banks.copy_from_slice(source.banks.as_slice());
-        #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+        #[cfg(feature = "native-rsp")]
         {
             self.imem = source.imem;
         }
@@ -66,7 +59,7 @@ impl Default for SpLocalMemory {
     fn default() -> Self {
         Self {
             banks: Box::new([0; 2 * BANK_BYTES]),
-            #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+            #[cfg(feature = "native-rsp")]
             imem: ImemGeneration::fresh(),
         }
     }
@@ -139,17 +132,11 @@ impl SpLocalMemory {
     }
 
     /// The DMEM bank, for compiled RSP blocks.
-    #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+    #[cfg(feature = "native-rsp")]
     pub(crate) fn dmem_mut(&mut self) -> &mut [u8; BANK_BYTES] {
         (&mut self.banks[..BANK_BYTES])
             .try_into()
             .expect("DMEM bank")
-    }
-
-    /// Both banks, for an engine that writes only DMEM.
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) fn flat_banks(&mut self) -> &mut [u8; 2 * BANK_BYTES] {
-        &mut self.banks
     }
 
     /// One or more consecutive eight-byte beats within one bank.
@@ -162,7 +149,7 @@ impl SpLocalMemory {
     }
 
     /// The current IMEM content's generation.
-    #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+    #[cfg(feature = "native-rsp")]
     pub(crate) fn imem_generation(&self) -> ImemGeneration {
         self.imem
     }
@@ -170,11 +157,11 @@ impl SpLocalMemory {
     /// Record a possible change at this bank offset. Callers' accesses stay
     /// aligned within one bank, so the start offset names the bank.
     fn touch(&mut self, offset: usize) {
-        #[cfg(any(feature = "native-rsp", feature = "flat-runtime"))]
+        #[cfg(feature = "native-rsp")]
         if offset >= BANK_BYTES {
             self.imem = ImemGeneration::fresh();
         }
-        #[cfg(not(any(feature = "native-rsp", feature = "flat-runtime")))]
+        #[cfg(not(feature = "native-rsp"))]
         let _ = offset;
     }
 

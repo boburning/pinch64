@@ -294,14 +294,6 @@ impl RdpFootprint {
         }
     }
 
-    /// Pages that a guest load must not touch directly, and pages that a store
-    /// must not: a superset, by page, of what [`Self::blocks`] refuses.
-    #[cfg(feature = "flat-runtime")]
-    pub(crate) fn guarded_page_words(&self, word: usize) -> (u64, u64) {
-        let write = self.write.get(word).copied().unwrap_or(0);
-        (write, write | self.read.get(word).copied().unwrap_or(0))
-    }
-
     /// Whether every byte of `range` lies in a page the commands may write.
     pub(crate) fn writes_cover(&self, range: &Range<usize>) -> bool {
         range.is_empty()

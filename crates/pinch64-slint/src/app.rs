@@ -116,6 +116,8 @@ pub struct Desktop {
     /// The gamepads open once Home has been drawn.
     gamepads_due: bool,
     picking: bool,
+    #[cfg(target_os = "linux")]
+    wayland_dialogs: Arc<std::sync::OnceLock<rfd::WaylandDisplay>>,
     closing: bool,
     ending: bool,
     message: SharedString,
@@ -132,6 +134,7 @@ pub struct Desktop {
     reopen: reopen::Reopen,
     /// The game to switch to once the open one has ended.
     next: Option<switch::Next>,
+    switch_check: Option<switch::Check>,
     /// Display settings could be read, so they can be edited.
     display_readable: bool,
     /// The pause menu row whose setting is being saved.
@@ -207,6 +210,7 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ArchiveLimit => text.get_archive_limit(),
         Problem::ArchiveNoGame => text.get_archive_no_game(),
         Problem::ArchiveChanged => text.get_archive_changed(),
+        Problem::SwitchChanged => text.get_switch_changed(),
         Problem::ReadPatch => text.get_read_patch(),
         Problem::OtherPatch => text.get_other_patch(),
         Problem::ReadCheats => text.get_read_cheats(),
@@ -356,6 +360,8 @@ impl Desktop {
             awaiting_window: launch.game.is_some(),
             gamepads_due: true,
             picking: false,
+            #[cfg(target_os = "linux")]
+            wayland_dialogs: folders::wayland_dialogs(),
             closing: false,
             ending: false,
             message: SharedString::default(),
@@ -369,6 +375,7 @@ impl Desktop {
             launch_readable: settings.launch,
             reopen,
             next: None,
+            switch_check: None,
             display_readable: settings.display,
             row_saving: None,
             settings: settings::Settings::default(),
@@ -537,11 +544,11 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
-        ui.on_switch_game(move |row| {
+        ui.on_switch_game(move |row, continues| {
             if let (Some(state), Some(ui), Ok(row)) =
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
             {
-                state.borrow_mut().switch_to(&ui, row);
+                state.borrow_mut().switch_to(&ui, row, continues);
             }
         });
         let (state, window) = weak();
@@ -888,6 +895,7 @@ impl Desktop {
         if acts(event) {
             self.reopen.give_up();
             self.previous = None;
+            self.cancel_automatic_switch();
         }
         if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
             self.ensure_timer(ui);
@@ -1120,6 +1128,9 @@ impl Desktop {
             || self.rooms.showing() && intent != Intent::CancelOpen
         {
             return;
+        }
+        if intent == Intent::Back {
+            self.cancel_switch_check();
         }
         self.clear_panel_focus();
         if let Some(accepted) = self.room_request(ui, intent) {
@@ -1381,6 +1392,19 @@ impl Desktop {
         let closes = self.progress.asks(Question::CloseUnkept);
         if let Some(action) = self.progress.review_action(&self.view, key, now) {
             self.message = SharedString::default();
+            if !closes
+                && self.next.is_some()
+                && matches!(
+                    action,
+                    Action::Return {
+                        discard_programming: true
+                    } | Action::End { lose_place: true }
+                )
+            {
+                self.confirm_switch_end(ui, action);
+                self.observe(ui, false);
+                return;
+            }
             let copying = matches!(action, Action::CopySaves { .. });
             if self.request_shown(action) {
                 // The window goes on closing once the game has ended.
@@ -1400,6 +1424,7 @@ impl Desktop {
     }
 
     fn close(&mut self, ui: &AppWindow) {
+        self.cancel_switch_check();
         if self.picking || self.diagnostics.working() {
             return;
         }
@@ -1666,6 +1691,7 @@ impl Desktop {
         if !self.view.menu_commands.is_empty() {
             self.reopen.give_up();
             self.previous = None;
+            self.cancel_automatic_switch();
         }
         self.follow_going_on();
         self.advance_quick(ui);
@@ -1829,6 +1855,12 @@ impl Desktop {
             text.get_cut_off_game_stopped()
         } else if view.problem != Problem::None {
             problem_message(ui, view.problem)
+        } else if self
+            .switch_check
+            .as_ref()
+            .is_some_and(switch::Check::active)
+        {
+            text.get_switch_checking()
         } else {
             self.volume_status(ui)
         };

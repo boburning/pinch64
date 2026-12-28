@@ -137,8 +137,6 @@ struct SnapshotState<Ram> {
     dirty_refill: u8,
     index_writeback: u8,
     sp_status_write: u8,
-    #[cfg(feature = "flat-runtime")]
-    flat_mode: crate::reference::flat::FlatMode,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -244,63 +242,11 @@ impl Snapshot {
     }
 }
 
-#[cfg(feature = "flat-runtime")]
-type Page = Arc<[u8; 4096]>;
-
-/// The RDRAM of a [`Machine::thin_snapshot`], with its hidden bits.
-#[cfg(feature = "flat-runtime")]
-#[derive(Clone, Default)]
-pub struct SharedRam {
-    ram: Vec<Page>,
-    hidden: Vec<Page>,
-}
-
-#[cfg(feature = "flat-runtime")]
-fn share(bytes: &[u8], last: &[Page]) -> Vec<Page> {
-    let (pages, rest) = bytes.as_chunks();
-    assert!(rest.is_empty(), "RDRAM has whole pages");
-    let mut last = last.iter();
-    pages
-        .iter()
-        .map(|page| match last.next() {
-            Some(same) if **same == *page => same.clone(),
-            _ => Arc::new(*page),
-        })
-        .collect()
-}
-
-#[cfg(feature = "flat-runtime")]
-impl Snapshot {
-    /// Give a [`Machine::thin_snapshot`] its RDRAM.
-    pub fn fill(&mut self, ram: &SharedRam) {
-        let joined = |pages: &[Page]| {
-            let mut bytes = Vec::with_capacity(pages.len() * 4096);
-            for page in pages {
-                bytes.extend_from_slice(&page[..]);
-            }
-            bytes.into_boxed_slice()
-        };
-        self.state.ram = joined(&ram.ram);
-        if let Some(hidden) = &mut self.state.hidden_rdram {
-            *hidden = joined(&ram.hidden);
-        }
-    }
-}
-
 impl SnapshotState<Box<[u8]>> {
     /// Whether decoded state has the parts, buffer sizes and save board of
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
-        // Within a slice, devices can be behind the CPU.
-        #[cfg(feature = "flat-runtime")]
-        let in_step = !self.flat_mode.engaged();
-        #[cfg(not(feature = "flat-runtime"))]
-        let in_step = true;
-        #[cfg(feature = "flat-runtime")]
-        if !self.flat_mode.valid() {
-            return false;
-        }
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
             || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
@@ -309,15 +255,14 @@ impl SnapshotState<Box<[u8]>> {
                 self.cpu.time.ticks(),
                 self.cpu_stall.is_some() && self.rsp.is_some(),
             )
-            || in_step
-                && self
-                    .dp
-                    .as_ref()
-                    .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
-            || in_step
-                && self.vi.as_ref().is_some_and(|vi| {
-                    !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some())
-                })
+            || self
+                .dp
+                .as_ref()
+                .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
+            || self
+                .vi
+                .as_ref()
+                .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
         {
             return false;
         }
@@ -1038,31 +983,23 @@ impl Machine {
 
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
-            state: self.capture_state(Box::from),
+            state: self.capture_state(),
         }
     }
 
     /// Encode the same bytes as `self.snapshot().to_bytes()` without
     /// making an intermediate copy of RDRAM or its hidden bits.
     pub fn snapshot_bytes(&self) -> Vec<u8> {
-        self.capture_state(|bytes| bytes).encode()
+        self.capture_state::<&[u8]>().encode()
     }
 
-    /// When the guest can next observe the DPC.
-    fn dpc_time(&self) -> crate::GuestTime {
-        #[cfg(feature = "flat-runtime")]
-        return self.flat_mode.dpc_time(self.cpu.time);
-        #[cfg(not(feature = "flat-runtime"))]
-        self.cpu.time
-    }
-
-    fn capture_state<'a, Ram>(&'a self, ram: impl Fn(&'a [u8]) -> Ram) -> SnapshotState<Ram> {
+    fn capture_state<'a, Ram: From<&'a [u8]>>(&'a self) -> SnapshotState<Ram> {
         SnapshotState {
             cpu: self.cpu,
             hi_lo: self.hi_lo,
             cop1: self.cop1,
             cop2_latch: self.cop2_latch,
-            ram: ram(&self.ram),
+            ram: Ram::from(self.ram.as_ref()),
             devices: self.devices.clone(),
             cop0: self.cop0,
             icache: self.icache.clone(),
@@ -1079,19 +1016,17 @@ impl Machine {
             cartridge_ai: self.cartridge_ai.clone(),
             vi: self.vi.clone(),
             mi: self.mi,
-            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.dpc_time())),
+            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.cpu.time)),
             hidden_rdram: self
                 .hidden_rdram
                 .as_ref()
-                .map(|hidden| ram(hidden.values())),
+                .map(|hidden| Ram::from(hidden.values())),
             ri: self.ri,
             cpu_stall: self.cpu_stall,
             store_buffer: self.store_buffer.remaining(self.cpu.time.ticks()),
             dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
             index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
             sp_status_write: self.sp_status_write.remaining(self.cpu.time.ticks()),
-            #[cfg(feature = "flat-runtime")]
-            flat_mode: self.flat_mode.clone(),
         }
     }
 
@@ -1099,8 +1034,6 @@ impl Machine {
         self.restore_except_rdram(snapshot);
         self.ram.clone_from(&snapshot.state.ram);
         self.replace_hidden_rdram(snapshot.state.hidden_rdram.clone());
-        #[cfg(feature = "flat-runtime")]
-        self.flat_restored(snapshot.state.flat_mode.clone());
     }
 
     /// Restore a one-use checkpoint, taking over both RDRAM buffers.
@@ -1108,21 +1041,6 @@ impl Machine {
         self.restore_except_rdram(&snapshot);
         self.ram = snapshot.state.ram;
         self.replace_hidden_rdram(snapshot.state.hidden_rdram);
-        #[cfg(feature = "flat-runtime")]
-        self.flat_restored(snapshot.state.flat_mode.clone());
-    }
-
-    /// Research only: a snapshot whose RDRAM is apart and shares the pages
-    /// that have not changed since `last`. [`Snapshot::fill`] it before use.
-    #[cfg(feature = "flat-runtime")]
-    pub fn thin_snapshot(&self, last: &SharedRam) -> (Snapshot, SharedRam) {
-        let hidden = self.hidden_rdram.as_ref().map(|hidden| hidden.values());
-        let ram = SharedRam {
-            ram: share(&self.ram, &last.ram),
-            hidden: share(hidden.unwrap_or_default(), &last.hidden),
-        };
-        let state = self.capture_state(|_| Box::default());
-        (Snapshot { state }, ram)
     }
 
     fn replace_hidden_rdram(&mut self, bytes: Option<Box<[u8]>>) {
@@ -1265,8 +1183,6 @@ impl Machine {
             crate::icache::InstructionCache::hash_state(self.icache.as_deref(), &mut hash);
             crate::dcache::DataCache::hash_state(self.dcache.as_deref(), &mut hash);
         }
-        #[cfg(feature = "flat-runtime")]
-        self.flat_mode.hash_state(self.cpu.time, &mut hash);
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());
         }
@@ -1286,7 +1202,7 @@ impl Machine {
             ri.hash_state(&mut hash);
         }
         if let Some(dp) = &self.dp {
-            dp.hash_state(&mut hash, self.dpc_time());
+            dp.hash_state(&mut hash, self.cpu.time);
         }
         if let Some(hidden) = &self.hidden_rdram {
             hash.update(b"HRDR\0");

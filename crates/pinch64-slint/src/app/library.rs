@@ -842,8 +842,8 @@ impl Desktop {
                 let formats = vec!["png", "jpg", "jpeg"];
                 folders::ask(&weak, &parent, title, Want::File(formats)).await
             } else {
-                rfd::AsyncFileDialog::new()
-                    .set_parent(&parent.window().window_handle())
+                folders::dialog(&weak, &parent)
+                    .await
                     .set_title(title.as_str())
                     .add_filter(kind.as_str(), &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"])
                     .pick_file()

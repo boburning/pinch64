@@ -178,8 +178,8 @@ async fn destination(
             .await
             .map(Destination::Folder);
     }
-    let file = rfd::AsyncFileDialog::new()
-        .set_parent(&ui.window().window_handle())
+    let file = folders::dialog(state, ui)
+        .await
         .set_title(text.get_report_title().as_str())
         .add_filter(text.get_report_filter().as_str(), &["json"])
         .set_file_name("Pinch64-report.json")

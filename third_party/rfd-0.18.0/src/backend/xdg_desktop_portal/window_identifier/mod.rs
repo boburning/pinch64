@@ -1,7 +1,5 @@
 use std::fmt;
 
-use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum WindowIdentifier {
@@ -21,20 +19,21 @@ impl std::fmt::Display for WindowIdentifier {
 }
 
 impl WindowIdentifier {
-    pub async fn from_raw_handle(
-        window_handle: &RawWindowHandle,
-        display_handle: Option<&RawDisplayHandle>,
-    ) -> Option<Self> {
+    pub fn from_dialog(dialog: &crate::FileDialog) -> Option<Self> {
         use raw_window_handle::RawWindowHandle::{Xcb, Xlib};
         #[cfg(feature = "wayland")]
         use raw_window_handle::{
             RawDisplayHandle::Wayland as DisplayHandle, RawWindowHandle::Wayland,
         };
-        match (window_handle, display_handle) {
+        match (dialog.parent?, dialog.parent_display) {
             #[cfg(feature = "wayland")]
             (Wayland(wl_handle), Some(DisplayHandle(wl_display))) => unsafe {
-                Self::from_wayland_raw(wl_handle.surface.as_ptr(), wl_display.display.as_ptr())
-                    .await
+                WaylandWindowIdentifier::from_raw(
+                    wl_handle.surface.as_ptr(),
+                    wl_display.display.as_ptr(),
+                    dialog.wayland_parent.as_ref(),
+                )
+                .map(Self::Wayland)
             },
             (Xlib(x_handle), _) => Some(Self::from_xid(x_handle.window)),
             (Xcb(x_handle), _) => Some(Self::from_xid(x_handle.window.get().into())),
@@ -44,16 +43,6 @@ impl WindowIdentifier {
 
     pub fn from_xid(xid: std::os::raw::c_ulong) -> Self {
         Self::X11(WindowIdentifierType::X11(xid))
-    }
-
-    #[cfg(feature = "wayland")]
-    pub async unsafe fn from_wayland_raw(
-        surface_ptr: *mut std::ffi::c_void,
-        display_ptr: *mut std::ffi::c_void,
-    ) -> Option<Self> {
-        WaylandWindowIdentifier::from_raw(surface_ptr, display_ptr)
-            .await
-            .map(Self::Wayland)
     }
 }
 
@@ -86,4 +75,6 @@ impl fmt::Display for WindowIdentifierType {
 mod wayland;
 
 #[cfg(feature = "wayland")]
-pub use self::wayland::WaylandWindowIdentifier;
+pub(crate) use self::wayland::WaylandParent;
+#[cfg(feature = "wayland")]
+pub use self::wayland::{WaylandDisplay, WaylandWindowIdentifier};

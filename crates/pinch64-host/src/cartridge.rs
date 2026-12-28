@@ -704,12 +704,6 @@ impl SnapshotHeader {
 }
 
 impl CartridgeSnapshot {
-    /// Research only: give a [`CartridgeSession::thin_snapshot`] its RDRAM.
-    #[cfg(feature = "flat-runtime")]
-    pub fn fill(&mut self, ram: &pinch64_core::SharedRam) {
-        self.machine.fill(ram);
-    }
-
     /// Persistent bytes for this checkpoint. They name the cartridge image,
     /// PIF ROM and Game Boy ROMs by digest. Change its tag when this envelope or
     /// the meaning of the renderer continuation changes.
@@ -1091,9 +1085,6 @@ fn insert_fresh_disk(machine: &mut Machine, disk: Option<DiskImage>) {
     }
 }
 
-#[cfg(feature = "flat-runtime")]
-type MakeFlatEngine = fn() -> Box<dyn pinch64_core::flat::FlatEngine>;
-
 /// One booted cartridge, with or without a 64DD, or 64DD with no cartridge,
 /// and its instance-owned machine.
 pub struct CartridgeSession {
@@ -1124,17 +1115,6 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
-    #[cfg(feature = "flat-runtime")]
-    flat_engine: Option<(MakeFlatEngine, pinch64_core::flat::Contract)>,
-    #[cfg(feature = "flat-runtime")]
-    flat_request: u64,
-    #[cfg(feature = "flat-runtime")]
-    flat_waits_for_rsp: bool,
-    #[cfg(feature = "flat-runtime")]
-    flat_held: bool,
-    /// Research only: no renderer, and RDP output changes nothing.
-    #[cfg(feature = "flat-runtime")]
-    blind: bool,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1315,16 +1295,6 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
-            #[cfg(feature = "flat-runtime")]
-            flat_engine: None,
-            #[cfg(feature = "flat-runtime")]
-            flat_request: u64::MAX,
-            #[cfg(feature = "flat-runtime")]
-            flat_waits_for_rsp: false,
-            #[cfg(feature = "flat-runtime")]
-            flat_held: false,
-            #[cfg(feature = "flat-runtime")]
-            blind: false,
             #[cfg(feature = "rdp")]
             pictures: true,
             #[cfg(feature = "rdp")]
@@ -1335,99 +1305,6 @@ impl CartridgeSession {
             cheats_started: false,
             gameshark_button: false,
         }
-    }
-
-    /// Research only: run the guest CPU on engines this makes, one for each
-    /// machine the session starts or restores.
-    #[cfg(feature = "flat-runtime")]
-    pub fn set_flat_engine(
-        &mut self,
-        engine: MakeFlatEngine,
-        contract: pinch64_core::flat::Contract,
-    ) {
-        self.flat_engine = Some((engine, contract));
-    }
-
-    /// Research only: what makes another session of the same media, hardware
-    /// and accessories, without a renderer, on the thread that calls it. That
-    /// one can run this one's snapshots.
-    #[cfg(feature = "flat-runtime")]
-    pub fn twin(&self) -> impl FnOnce() -> Result<Self, CartridgeLoadError> + Send + 'static {
-        let (media, hardware) = (self.media(), self.hardware);
-        let save = self.save().map(Box::from);
-        let (accessory, extras) = (self.pak_copy(), self.extra_copies());
-        let flat_engine = self.flat_engine;
-        move || {
-            let machine = Self::start(media, save, hardware, accessory, Boot::Any)?;
-            let mut twin = Self::with_machine(hardware, machine);
-            for (port, accessory) in (1..).zip(extras) {
-                if accessory.is_some() {
-                    assert!(twin.set_extra_accessory(port, accessory));
-                }
-            }
-            twin.flat_engine = flat_engine;
-            Ok(twin)
-        }
-    }
-
-    /// Research only: from now on, complete RDP output without drawing
-    /// anything, and take snapshots of sessions with a renderer. For a session
-    /// without one, whose snapshots nobody uses.
-    #[cfg(all(feature = "flat-runtime", feature = "rdp"))]
-    pub fn draw_nothing(&mut self) -> bool {
-        self.blind =
-            !self.renderer_attached() && self.machine.set_rdp_output(pinch64_core::RdpOutput::Host);
-        self.blind
-    }
-
-    /// Research only: a snapshot that shares the pages of RDRAM that have not
-    /// changed since `last`. [`CartridgeSnapshot::fill`] it before use.
-    #[cfg(feature = "flat-runtime")]
-    pub fn thin_snapshot(
-        &self,
-        last: &pinch64_core::SharedRam,
-    ) -> Option<(CartridgeSnapshot, pinch64_core::SharedRam)> {
-        let header = self.snapshot_header()?;
-        let (machine, ram) = self.machine.thin_snapshot(last);
-        let snapshot = CartridgeSnapshot {
-            cartridge_sha256: self.cartridge_sha256(),
-            header,
-            machine,
-        };
-        Some((snapshot, ram))
-    }
-
-    /// Research only: have the ordinary machine wait for each RSP block it
-    /// compiles, as it does without a flat engine.
-    #[cfg(feature = "flat-runtime")]
-    pub fn set_flat_waits_for_rsp(&mut self, waits: bool) {
-        self.flat_waits_for_rsp = waits;
-    }
-
-    /// Research only: ask the machine for at most this many instructions at
-    /// once. The guest must not notice.
-    #[cfg(feature = "flat-runtime")]
-    pub fn set_flat_request(&mut self, instructions: u64) {
-        self.flat_request = instructions;
-    }
-
-    /// Research only: see `Machine::hold_flat`. It also counts for an engine
-    /// that the session starts later.
-    #[cfg(feature = "flat-runtime")]
-    pub fn hold_flat(&mut self, held: bool) {
-        self.flat_held = held;
-        self.machine.hold_flat(held);
-    }
-
-    #[cfg(feature = "flat-runtime")]
-    pub fn flat_stats(&mut self) -> Option<pinch64_core::flat::FlatStats> {
-        self.machine.flat_engine().map(|(_, stats)| stats)
-    }
-
-    /// Research only: the engine that runs the guest now, for its counters.
-    #[cfg(feature = "flat-runtime")]
-    pub fn flat_engine(&mut self) -> Option<&mut dyn pinch64_core::flat::FlatEngine> {
-        self.machine.flat_engine().map(|(engine, _)| engine)
     }
 
     /// Whether local RSP windows run compiled blocks. Guest behavior is the
@@ -1909,11 +1786,6 @@ impl CartridgeSession {
         self.machine.cartridge_image().expect("a booted image")
     }
 
-    #[cfg(all(test, feature = "rdp"))]
-    pub(crate) fn renderer_mut(&mut self) -> &mut Renderer {
-        self.renderer.as_mut().expect("an attached renderer")
-    }
-
     fn media(&self) -> BootMedia {
         let drive = self.machine.disk_drive_ipl().map(|ipl| DriveMedia {
             ipl: ipl.clone(),
@@ -2044,33 +1916,13 @@ impl CartridgeSession {
         let mut rendered = false;
         #[cfg(feature = "rdp")]
         let defer = self.renderer.as_ref().is_some_and(Renderer::defers);
-        #[cfg(all(feature = "rdp", feature = "flat-runtime"))]
-        let defer = defer || self.blind;
         #[cfg(feature = "rdp")]
         self.machine.set_rdp_deferral(defer);
-        #[cfg(feature = "rdp")]
-        self.machine
-            .set_rdp_offers(self.renderer.as_ref().and_then(Renderer::offers));
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
-        #[cfg(feature = "flat-runtime")]
-        if let Some((engine, contract)) = self.flat_engine
-            && !self.machine.has_flat_engine()
-        {
-            // Also after a reset, which starts a new machine.
-            self.machine.set_flat_engine(engine(), contract);
-            self.machine.hold_flat(self.flat_held);
-            #[cfg(feature = "native-rsp")]
-            if !self.flat_waits_for_rsp {
-                // Without the thread, blocks compile on demand.
-                let _ = self.machine.compile_rsp_in_background();
-            }
-        }
         loop {
-            let budget = remaining - carried;
-            #[cfg(feature = "flat-runtime")]
-            let budget = budget.min(self.flat_request);
-            let report = run(&mut self.machine, budget).expect("the cartridge profile has a VI");
+            let report = run(&mut self.machine, remaining - carried)
+                .expect("the cartridge profile has a VI");
             let retired = report.retired + std::mem::take(&mut carried);
             remaining = remaining.saturating_sub(retired);
             if retired > 0 {
@@ -2127,8 +1979,6 @@ impl CartridgeSession {
                         stalled_at = None;
                     }
                 }
-                #[cfg(feature = "flat-runtime")]
-                ExecutionExit::BudgetExhausted if remaining > 0 && budget == self.flat_request => {}
                 ExecutionExit::BudgetExhausted => {
                     #[cfg(feature = "rdp")]
                     match self.publish_deferred() {
@@ -2146,11 +1996,17 @@ impl CartridgeSession {
                 }
                 #[cfg(feature = "rdp")]
                 ExecutionExit::RdpOutputPending => {
-                    let progress =
-                        match self.complete_output((EXTEND_DRAWS && !defer).then_some(remaining)) {
-                            Ok(progress) => progress,
-                            Err(error) => return self.halt(Halt::Render(error)),
-                        };
+                    let renderer = self
+                        .renderer
+                        .as_mut()
+                        .expect("only an attached renderer selects host RDP output");
+                    let progress = match renderer.complete(
+                        &mut self.machine,
+                        (EXTEND_DRAWS && !defer).then_some(remaining),
+                    ) {
+                        Ok(progress) => progress,
+                        Err(error) => return self.halt(Halt::Render(error)),
+                    };
                     rendered = true;
                     if progress.joined {
                         remaining = remaining.saturating_sub(progress.retired);
@@ -2183,34 +2039,14 @@ impl CartridgeSession {
         if !self.machine.publish_rdp_output() {
             return Ok(false);
         }
-        match self.complete_output(None) {
-            Ok(_) => Ok(true),
-            Err(error) => Err(self.halt(Halt::Render(error))),
-        }
-    }
-
-    #[cfg(feature = "rdp")]
-    fn complete_output(
-        &mut self,
-        draw_budget: Option<u64>,
-    ) -> Result<pinch64_core::RdpDrawProgress, RenderError> {
-        #[cfg(feature = "flat-runtime")]
-        if self.blind {
-            self.machine.take_rdp_commands();
-            self.machine
-                .complete_rdp(&[])
-                .map_err(RenderError::Completion)?;
-            return Ok(Default::default());
-        }
         let renderer = self
             .renderer
             .as_mut()
-            .expect("only an attached renderer selects host RDP output");
-        if self.machine.rdp_output_offered() {
-            renderer.begin(&mut self.machine)?;
-            return Ok(Default::default());
+            .expect("only an attached renderer defers RDP output");
+        match renderer.complete(&mut self.machine, None) {
+            Ok(_) => Ok(true),
+            Err(error) => Err(self.halt(Halt::Render(error))),
         }
-        renderer.complete(&mut self.machine, draw_budget)
     }
 
     fn present(&mut self) -> CartridgeField {
@@ -2521,7 +2357,7 @@ impl CartridgeSession {
         // Name another identity before a wait that would not help.
         snapshot.check_cheats(self)?;
         #[cfg(feature = "rdp")]
-        if snapshot.rendered() && device.is_none() && !self.draws_nothing() {
+        if snapshot.rendered() && device.is_none() {
             return Err(RestoreError::NoRenderDevice);
         }
         self.prepare_restore_with(
@@ -2532,13 +2368,6 @@ impl CartridgeSession {
                 Renderer::rebuild_after(retired, device, bytes, scale, state, continuation)
             },
         )
-    }
-
-    fn draws_nothing(&self) -> bool {
-        #[cfg(feature = "flat-runtime")]
-        return self.blind;
-        #[cfg(not(feature = "flat-runtime"))]
-        false
     }
 
     fn prepare_restore_with(
@@ -2566,13 +2395,11 @@ impl CartridgeSession {
             return Err(RestoreError::OtherAccessories);
         }
         snapshot.check_cheats(self)?;
-        if snapshot.rendered() != self.renderer_attached() && !self.draws_nothing() {
+        if snapshot.rendered() != self.renderer_attached() {
             return Err(RestoreError::OtherRenderer);
         }
         #[cfg(feature = "rdp")]
-        if let Some(continuation) = snapshot.header.renderer
-            && !self.draws_nothing()
-        {
+        if let Some(continuation) = snapshot.header.renderer {
             let state = snapshot
                 .machine
                 .rdp_state()

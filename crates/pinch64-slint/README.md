@@ -1406,8 +1406,14 @@ profile folder, then end the game and open it again.
 
 To change to another game, choose **Switch games…** in the pause menu. It lists
 your other recent games, with a picture of the selected one, and says whether it
-plays on where you left off or starts from its beginning. The open game ends
-first, as with **End game**, so you can also switch back later. A line at the
+plays on where you left off or starts from its beginning. Pinch64 first checks
+the selected game and any offered point while the current game stays paused.
+**Back** cancels the check. If the files or point cannot be used, choose again;
+the current game is still open. Opening the other game checks its media,
+hardware and state again, including the checked image and selected cheat
+codes. An archive with several unknown games still asks which one to open
+after End game. The open game ends as with **End game**, so you
+can also switch back later. A line at the
 top says whether you can continue it later. You can't in the first minute of
 play, during a save or with a Game Boy cartridge in a Transfer Pak. If its
 progress can't be written, or you cancel a question about the end, you stay in

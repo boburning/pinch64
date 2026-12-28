@@ -24,6 +24,8 @@ pub struct FileDialog {
     pub(crate) title: Option<String>,
     pub(crate) parent: Option<RawWindowHandle>,
     pub(crate) parent_display: Option<RawDisplayHandle>,
+    #[cfg(all(rfd_unixlike, feature = "xdg-portal", feature = "wayland"))]
+    pub(crate) wayland_parent: Option<crate::backend::xdg_desktop_portal::WaylandParent>,
     pub(crate) can_create_directories: Option<bool>,
     pub(crate) show_hidden_files: Option<bool>,
     pub(crate) format_label: Option<String>,
@@ -102,6 +104,10 @@ impl FileDialog {
         mut self,
         parent: &W,
     ) -> Self {
+        #[cfg(all(rfd_unixlike, feature = "xdg-portal", feature = "wayland"))]
+        {
+            self.wayland_parent = None;
+        }
         self.parent = parent.window_handle().ok().map(|x| x.as_raw());
         self.parent_display = parent.display_handle().ok().map(|x| x.as_raw());
         self
@@ -212,6 +218,24 @@ pub struct AsyncFileDialog {
 }
 
 impl AsyncFileDialog {
+    #[cfg(all(rfd_unixlike, feature = "xdg-portal", feature = "wayland"))]
+    /// Borrow the display's registry and own the current window for this dialog only.
+    pub fn set_wayland_parent<W>(
+        self,
+        display: &crate::WaylandDisplay,
+        window: std::sync::Arc<W>,
+    ) -> Self
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
+        let mut dialog = self.set_parent(&*window);
+        dialog.file_dialog.wayland_parent = Some(crate::backend::xdg_desktop_portal::WaylandParent {
+            display: display.clone(),
+            _window: window,
+        });
+        dialog
+    }
+
     /// New file dialog builder
     pub fn new() -> Self {
         Default::default()

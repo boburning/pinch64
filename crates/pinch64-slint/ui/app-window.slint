@@ -67,6 +67,11 @@ export global PlayerMessages {
     out property <string> game-boy-filter: @tr("Game Boy and Game Boy Color ROMs");
     out property <string> recovery-failed: @tr("Couldn’t start recovery. Choose the copy again.");
     out property <string> open-failed: @tr("Couldn’t start opening this game.");
+    out property <string> switch-checking: @tr("Checking the other game. Back cancels the switch.");
+    out property <string> switch-wait: @tr("Wait for the current check, then choose again. This game is still open.");
+    out property <string> switch-choice-changed: @tr("The list has changed or is still being checked. Choose the game again.");
+    out property <string> switch-changed: @tr("The other game’s files no longer match the remembered game. Check them and try again.");
+    out property <string> switch-point: @tr("The other game’s saved point can no longer be used. Choose again. This game is still open.");
     out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
     out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
     out property <string> boot: @tr("Couldn’t start this cartridge. Try a supported N64 cartridge image, ZIP or 7z file.");
@@ -466,7 +471,7 @@ export component AppWindow inherits Window {
     in property <[RecentGame]> recent-games;
     in property <RecentPicture> recent-picture;
     in property <[SwitchGame]> switch-games;
-    callback switch-game(int);
+    callback switch-game(int, bool);
     private property <string> recent-picture-name: PlayerMessages.game-name(root.recent-picture.game, root.recent-picture.patch, root.recent-picture.cheats);
     // The pointer or the focus came to a recent game.
     callback look-at-recent(int);
@@ -1114,7 +1119,7 @@ export component AppWindow inherits Window {
                         recent-picture: root.recent-picture;
                         switch-games: root.switch-games;
                         game-name(game, patch, cheats) => { PlayerMessages.game-name(game, patch, cheats) }
-                        switch-game(row) => { root.switch-game(row); }
+                        switch-game(row, continues) => { root.switch-game(row, continues); }
                         look-at-recent(row) => { root.look-at-recent(row); }
                         room: stage.height - 24px;
                         return-to-report: root.report.return-focus;

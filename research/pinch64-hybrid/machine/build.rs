@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../../crates/pinch64-core/build/layout.rs"]
 mod layout;
-#[path = "../../../crates/pinch64-core/build/research_cfg.rs"]
-mod research_cfg;
 
 const CORE: &str = "../../../crates/pinch64-core/src";
 
@@ -30,7 +28,7 @@ fn sources(path: &Path, files: &mut Vec<PathBuf>) {
 
 fn main() {
     println!(
-        "cargo:rustc-check-cfg=cfg(feature, values(\"flat-runtime\", \"native-cpu\", \"native-rsp\", \"rdp-output-window\"))"
+        "cargo:rustc-check-cfg=cfg(feature, values(\"native-cpu\", \"native-rsp\", \"rdp-output-window\"))"
     );
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let modules = out.join("core");
@@ -66,7 +64,6 @@ fn main() {
                 .split('/')
                 .any(|p| p.ends_with("tests"))
             {
-                let text = research_cfg::without_research_cfg(&text);
                 definitions.add(&format!("src/{name}"), &text).unwrap();
             }
             let dest = modules.join(path);
