@@ -7,6 +7,14 @@
 mod ffi;
 mod tables;
 
+/// Whether the interpreter can run on this host. A cartridge can check
+/// before handing over the CPU. Every actual call also checks the host.
+pub fn supported() -> bool {
+    is_x86_feature_detected!("sse3")
+        && is_x86_feature_detected!("ssse3")
+        && is_x86_feature_detected!("sse4.1")
+}
+
 /// Where to continue once the word at PC has retired. A branch that falls
 /// through also has a delay slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

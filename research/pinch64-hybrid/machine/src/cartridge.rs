@@ -2,8 +2,8 @@
 
 //! A diagnostic on a real cartridge machine. Compiled only in the research
 //! copy of reference::fast. Use that copy's takeover, scheduling, reference
-//! steps and device handling, with C for the CPU bursts. This is one
-//! part of the interpreted base for the C2 trial.
+//! steps and device handling, with C for CPU bursts and optionally for
+//! local RSP words. This is part of the interpreted base for the C2 trial.
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
@@ -14,7 +14,7 @@ use crate::{
 };
 use pinch64_hybrid::{Access, Exit, Interpreter, Page};
 
-/// Host observations of the C interpreter alone. Fills and waits take
+/// Host observations of the C CPU interpreter. Fills and waits take
 /// guest time but do not retire instructions. A step request may also
 /// stop the machine without retiring anything.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -32,6 +32,20 @@ pub(super) struct Cpu {
     interpreter: Interpreter,
     stats: InterpreterStats,
     inexact_missing: bool,
+    rsp_retired: Option<u64>,
+}
+
+// None selects the original Rust path. Some(0) leaves the next word for
+// the scheduler's reference step, including any device effects.
+pub(super) fn rsp_words(
+    map: Option<&mut PageMap>,
+    rsp: &mut crate::rsp::Rsp,
+    words: u64,
+) -> Option<u64> {
+    let total = map?.research.as_mut()?.rsp_retired.as_mut()?;
+    let ran = rsp.interpret_cartridge(words);
+    *total += ran;
+    Some(ran)
 }
 
 // The exact machine still executes every refused instruction. Only an
@@ -149,7 +163,20 @@ impl CartridgeCpu {
     /// Request a handoff from an exact IPL3 cartridge. The exact CPU runs
     /// until a safe boundary at an eligible RDRAM instruction. Refusal
     /// returns the original machine intact, without changing host policy.
-    pub fn request(mut machine: Machine) -> Result<Self, Box<Machine>> {
+    pub fn request(machine: Machine) -> Result<Self, Box<Machine>> {
+        Self::enter(machine, false)
+    }
+
+    /// Also interpret local RSP words in C once the CPU changes hands.
+    /// A host without the required instructions keeps the input machine.
+    pub fn request_with_rsp(machine: Machine) -> Result<Self, Box<Machine>> {
+        if !pinch64_hybrid::rsp::supported() {
+            return Err(Box::new(machine));
+        }
+        Self::enter(machine, true)
+    }
+
+    fn enter(mut machine: Machine, with_rsp: bool) -> Result<Self, Box<Machine>> {
         if machine.cartridge.is_none()
             || machine.disk_drive.is_some()
             || machine.hidden_rdram.is_none()
@@ -170,6 +197,7 @@ impl CartridgeCpu {
             interpreter: Interpreter::new(bytes),
             stats: InterpreterStats::default(),
             inexact_missing: false,
+            rsp_retired: with_rsp.then_some(0),
         });
         machine.fast_map = Some(map);
         machine.set_engine(Engine::Fast);
@@ -192,13 +220,22 @@ impl CartridgeCpu {
             .map(|_| self.machine.engine_since())
     }
 
-    pub fn stats(&self) -> InterpreterStats {
+    fn cpu(&self) -> &Cpu {
         self.machine
             .fast_map
             .as_ref()
             .and_then(|m| m.research.as_ref())
             .expect("exclusive cartridge")
-            .stats
+    }
+
+    pub fn stats(&self) -> InterpreterStats {
+        self.cpu().stats
+    }
+
+    /// Words actually retired in the C RSP interpreter. Excludes reference
+    /// steps and skipped poll laps. None for a CPU-only request.
+    pub fn rsp_retired(&self) -> Option<u64> {
+        self.cpu().rsp_retired
     }
 
     pub fn observe_cpu(&self) -> CpuObservation {
