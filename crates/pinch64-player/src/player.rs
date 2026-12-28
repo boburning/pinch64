@@ -915,8 +915,8 @@ impl EngineChoice {
     const DEFAULT: Self = Self::Default(Engine::Exact);
 
     fn at_launch() -> Self {
-        let forced = std::env::var("PINCH64_ENGINE").ok();
-        forced.map_or(Self::DEFAULT, |name| Self::named(&name))
+        let forced = std::env::var_os("PINCH64_ENGINE");
+        forced.map_or(Self::DEFAULT, |name| Self::named(&name.to_string_lossy()))
     }
 
     fn named(name: &str) -> Self {
@@ -1478,9 +1478,13 @@ impl Output {
     }
 
     /// The session changes engines within a field, and with a loaded state.
+    /// The package check reads this line.
     fn observe_engine(&mut self, session: &CartridgeSession) {
-        if let Some(engine) = &mut self.engine {
+        if let Some(engine) = &mut self.engine
+            && engine.running != session.engine()
+        {
             engine.running = session.engine();
+            report_error!("The game now runs on the {:?} engine", engine.running);
         }
     }
 

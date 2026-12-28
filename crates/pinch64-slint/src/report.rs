@@ -315,8 +315,7 @@ fn worker(session: &mut Value, view: &Observation) {
     });
     session["timing_reason"] = json!(match view.engine.map(|engine| engine.chosen) {
         None => "room",
-        Some(chosen) if chosen.engine() == Engine::Fast && running == Engine::Exact =>
-            "fast_not_started",
+        Some(chosen) if chosen.engine() != running => "not_switched",
         Some(EngineChoice::Forced(_)) => "developer",
         Some(EngineChoice::Default(_)) => "default",
     });

@@ -247,7 +247,12 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         (
             Some((Default(Engine::Fast), Engine::Exact)),
             "exact",
-            "fast_not_started",
+            "not_switched",
+        ),
+        (
+            Some((Default(Engine::Exact), Engine::Fast)),
+            "fast",
+            "not_switched",
         ),
         (
             Some((Forced(Engine::Exact), Engine::Exact)),

@@ -549,8 +549,9 @@ chooser. The report stays local. Review it before sharing.
   `exact`, or `fast` while the [fast engine](../../docs/ARCHITECTURE.md#fast-engine)
   runs the game. `timing_reason` says why: `default` is the player's own
   choice, `developer` a forced one (see below), `room` a game with other
-  players, and `fast_not_started` a game that the fast engine is to run
-  but has not taken over yet.
+  players, and `not_switched` a game that has yet to reach the chosen
+  engine, at its start or after loading a state from the other one. The fast
+  engine also takes the place of a `native` `cpu_engine`.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.
 - Read `outcome` and `failure_category` before comparing sessions.
@@ -844,9 +845,9 @@ To compare a fault on both engines, set `PINCH64_ENGINE=accurate` or
 setting offers it, and rooms use the exact engine whatever it says. Without
 it the player chooses (`EngineChoice::DEFAULT`), today the exact engine until
 the [conditions for previews](../../docs/DECISIONS.md#condition-for-switching-it-on)
-are met. The variable also decides the engine of the player's own tests, so
-`PINCH64_ENGINE=fast cargo test -p pinch64-player --lib` runs them on the
-fast one.
+are met. The player writes a line to standard error when a game changes
+engines. The variable also decides the engine of the progress tests:
+`PINCH64_ENGINE=fast cargo test -p pinch64-player --lib -- player::progress_tests`.
 
 ### Audio delivery
 

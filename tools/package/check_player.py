@@ -237,11 +237,19 @@ def check_renderer(output):
         raise Failure("Did not observe the Slint software renderer")
 
 
+def check_engine(output, chosen):
+    """Check that the game ran on the engine that PINCH64_ENGINE chose."""
+    fast = b"The game now runs on the Fast engine" in output.splitlines()
+    if chosen not in ("accurate", "fast") or fast != (chosen == "fast"):
+        raise Failure(f"The game did not run on the {chosen} engine")
+
+
 def player_env():
-    # The engine to check stays the caller's choice.
     env = {key: value for key, value in os.environ.items()
-           if key == "PINCH64_ENGINE" or not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_",
+           if not key.startswith(("SLINT_", "PINCH64_", "SDL_", "WGPU_", "LD_", "WAYLAND_",
                                   "APPIMAGE", "APPDIR", "FUSERMOUNT_PROG"))}
+    if engine := os.environ.get("PINCH64_ENGINE"):
+        env["PINCH64_ENGINE"] = engine
     env.update(SDL_AUDIO_DRIVER="dummy", SLINT_BACKEND="winit-software",
                SLINT_DEBUG_PERFORMANCE="refresh_lazy,console")
     return env
@@ -294,6 +302,9 @@ def boot(binary, directory, session, timeout=120):
                 raise Failure("Progress changed on close")
             check_renderer((directory / "boot.log").read_bytes())
             print("Observed the Slint software renderer")
+            if engine := env.get("PINCH64_ENGINE"):
+                check_engine((directory / "boot.log").read_bytes(), engine)
+                print(f"Observed the {engine} engine")
             return red
         finally:
             if player.poll() is None:

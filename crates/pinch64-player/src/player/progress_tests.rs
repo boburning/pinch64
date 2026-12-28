@@ -4869,8 +4869,8 @@ fn a_game_starts_where_the_player_chose_for_it() {
     player.finish().unwrap();
 }
 
-/// Counts in memory with code that it first copies there. The fast engine
-/// takes no code from the cartridge.
+/// Counts in memory, so its state shows how far it ran, with code that it
+/// first copies there as games do.
 fn copied_game(profile: &Path) -> Active {
     let mut code = guest::vi_ntsc(0x2000);
     code.push(0x3c08_a030); // lui t0, 0xa030
