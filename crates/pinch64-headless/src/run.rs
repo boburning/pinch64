@@ -129,6 +129,9 @@ pub struct RunOptions<'a> {
     pub render: bool,
     /// Launch-only rendering scale, 1 or 2. See `pinch64_rdp::RenderScale`.
     pub render_scale: u32,
+    /// Whether RDP work completes without drawing.
+    #[cfg(feature = "rdp")]
+    pub discard_draws: bool,
     /// Whether scanouts add the VI's gamma dither noise where the guest
     /// asks for it. Display only: no state file or movie holds it.
     pub vi_gamma_dither: bool,
@@ -1134,6 +1137,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             options.rdp_draws,
             options.format,
         )?;
+    }
+    #[cfg(feature = "rdp")]
+    if options.discard_draws && !session.discard_draws() {
+        return Err(String::from("--discard-draws: the RDP is already in use"));
     }
     // The session now has the hardware, media, cheats and renderer that a
     // state is checked against.
@@ -2384,7 +2391,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if options.render_scale != 1 {
                 json["render_scale"] = options.render_scale.into();
             }
-            // Present only when switched off, so other reports stay as they were.
+            // Present only when used, so other reports stay as they were.
+            #[cfg(feature = "rdp")]
+            if options.discard_draws {
+                json["draws_discarded"] = true.into();
+            }
             if !options.vi_gamma_dither {
                 json["vi_gamma_dither"] = false.into();
             }

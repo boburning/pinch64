@@ -489,13 +489,14 @@ class Rebuild(TemporaryFiles):
 
 
 class ProfileGuided(TemporaryFiles):
-    """Training builds one feature graph and runs only generated public images."""
+    """Training builds one feature graph and runs only public images."""
 
     def setUp(self):
         super().setUp()
         self.source = self.root / "src"
         self.sysroot = self.root / "toolchain"
         name = "llvm-profdata.exe" if player.WINDOWS else "llvm-profdata"
+        self.write(Path("src") / player.TRAINING_SCENE, b"scene")
         self.profdata = self.write(f"toolchain/lib/rustlib/{player.TARGET}/bin/{name}")
         self.env = {"CARGO_ENCODED_RUSTFLAGS": "--remap-path-prefix=/a=/b", "PATH": "x",
                     "PINCH64_NATIVE_RSP": "0", "llvm_profile_file": "elsewhere"}
@@ -551,24 +552,32 @@ class ProfileGuided(TemporaryFiles):
         runs = [(c, e) for c, e in self.commands if c[1:3] == ["cartridge", "run"]]
         # A bare name from the image directory: argument parsing counts follow
         # the path length, which differs between the build and verify trees.
-        self.assertEqual([c[-1] for c, _ in runs], ["a.z64", "b.z64"])
+        self.assertEqual([c[-1] for c, _ in runs], ["a.z64", "b.z64", "training.z64"])
+        self.assertEqual((self.root / "pgo-images/training.z64").read_bytes(), b"scene")
+        self.assertEqual([c[c.index("--fields") + 1] for c, _ in runs],
+                         [str(n) for n in (45, 45, player.SCENE_FIELDS)])
         for cmd, _ in runs:
             self.assertEqual(self.directories[tuple(cmd)], self.root / "pgo-images")
         for cmd, env in runs:
             self.assertIn("pinch64-headless", cmd[0])
+            # Hosted Windows runners have no Vulkan device.
             self.assertNotIn("--render", cmd)
+            self.assertIn("--discard-draws", cmd)
             self.assertEqual(Path(env["LLVM_PROFILE_FILE"]).name, Path(cmd[-1]).stem + ".profraw")
         merge, index = [c for c, _ in self.commands if c[1:2] == ["merge"]]
         self.assertEqual(merge[0], str(self.profdata))
         self.assertIn("--text", merge)
         self.assertIn("--num-threads=1", merge)
-        self.assertIn("--no-function=cranelift|RandomState", merge)
+        exclude = next(a for a in merge if a.startswith("--no-function="))
+        # Renderer functions have no counts in training and are not cold.
+        self.assertEqual(exclude, "--no-function=cranelift|RandomState|"
+                                  "pinch64_host6render|pinch64_rdp")
         self.assertEqual([Path(f).name for f in merge[merge.index("-o") + 2:]],
-                         ["a.profraw", "b.profraw"])
+                         ["a.profraw", "b.profraw", "training.profraw"])
         text = self.root / "player.proftext"
         self.assertEqual(index[1:], ["merge", "-o", str(merged), str(text)])
         self.assertEqual(merged, self.root / "player.profdata")
-        self.assertEqual(info["inputs"], ["a.z64", "b.z64"])
+        self.assertEqual(info["inputs"], ["a.z64", "b.z64", "training.z64"])
         self.assertEqual(info["profile_text_sha256"], hashlib.sha256(b"merged").hexdigest())
         self.assertEqual(info["llvm_profdata"], "LLVM version 23.1.5-rust")
         # The source-archive rebuild is offline; its manifest must still match.
