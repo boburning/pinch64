@@ -105,12 +105,13 @@ of these:
   [December 28 direction](../DECISIONS.md#december-28-speed-direction-for-native-builds).
   Report each game's cost with the order and basis of choice and its route
   depth, and say which games were brought up with isolated roles.
-- Stop a game when its bring-up passes 12 agent session hours on this clock,
-  and report its cost and the cause on
-  [#3](https://github.com/boburning/pinch64/issues/3). Resume only after that
-  report gives a reason and a new limit. Keep a stopped game in the cost
-  report. If the log shows the same main cause in two or more games, improve
-  this guide or the tools before starting another.
+- Stop a game when its bring-up passes 12 agent session hours on this clock.
+  Put its cost and the cause in the private cost log. Post an unnamed note on
+  [#3](https://github.com/boburning/pinch64/issues/3) that a game passed the
+  limit, with the kind of cause. Resume only after that note gives a reason
+  and a new limit. Keep a stopped game in the cost report. If the log shows
+  the same main cause in two or more games, improve this guide or the tools
+  before starting another.
 - Shared tool work is logged apart, as the gate says. A change to this guide
   is shared tool work. Note which game prompted it.
 - Making an answer key and the scoring runs are logged apart too, per game,

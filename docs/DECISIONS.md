@@ -688,14 +688,15 @@ The owner decided on December 28, 2026, as recorded on
   library routines are recognized by name, and changes no build. A native build still needs nothing
   recognized. #2338 also holds a design question that the owner agreed to look at now: where a
   native build is made, and with what compiler. Nothing is built for it.
-- **Catalogue cost** ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8166048833)). Bring-up cost for catalogue games is reported and is
-  not a gate. The comparison of the last ten games' median cost with the first ten's, which the
-  December 27 scope took from phase B's gate, is removed, and so is the stop rule that depended on
-  it. Games are chosen by how cheaply they can be brought up, so later games are expected to be
-  harder in themselves. The ratio mixes that with any change in the bring-up work, and a ratio
-  that does not fall would not show that the work is no cheaper. Each game's cost is still logged
-  and reported with the order and basis of choice and the game's route depth. The rest of phase
-  B's gate is unchanged.
+- **Catalogue cost**
+  ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8166048833)).
+  Bring-up cost for catalogue games is reported and is not a gate. The comparison of the last ten
+  games' median cost with the first ten's, which the December 27 scope took from phase B's gate,
+  is removed, and so is the stop rule that depended on it. Games are chosen by how cheaply they can
+  be brought up, so later games are expected to be harder in themselves. The ratio mixes that with
+  any change in the bring-up work, and a ratio that does not fall would not show that the work is
+  no cheaper. Each game's cost is still logged and reported with the order and basis of choice and
+  the game's route depth. The rest of phase B's gate is unchanged.
 
 Not recorded as an owner decision: the current target for CPU code is to build every function
 ahead of time and to enter a function's compiled form only after enough recent visits. It is a
@@ -707,9 +708,10 @@ removed one. Ordinary review can tighten them. Loosening them returns to the own
 - **One game.** Phase A's 12 agent session hours was a limit on the median of five games. Here it
   is used as a limit for each game, on the
   [guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock). A game that passes it is
-  stopped, and its cost and the cause are reported on
-  [#3](https://github.com/boburning/pinch64/issues/3). Work on it resumes only after that report
-  gives a reason and a new limit. A stopped game stays in the cost report.
+  stopped. Its cost and the cause go in the private cost log, and an unnamed note on
+  [#3](https://github.com/boburning/pinch64/issues/3) says that a game passed the limit and gives
+  the kind of cause. Work on it resumes only after that note gives a reason and a new limit. A
+  stopped game stays in the cost report.
 - **Repeated cause.** If the cost log shows the same main cause in two or more games, the guide or
   the tools are improved before another game is started.
 
