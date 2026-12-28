@@ -5,13 +5,13 @@ members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desk
 # from the headless pinch64.
 default-members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-sdl"]
 # Compile the research interpreter only with an explicit headless opt-in.
-# The patched third-party library belongs to its desktop dependency graph.
-exclude = ["research/pinch64-hybrid", "research/pinch64-hybrid-runtime", "third_party/zbus-5.19.0"]
+# The patched third-party libraries belong to their desktop dependency graphs.
+exclude = ["research/pinch64-hybrid", "research/pinch64-hybrid-runtime", "third_party/zbus-5.19.0", "third_party/rfd-0.18.0"]
 resolver = "3"
 
-# Temporary RUSTSEC-2026-0724 backport for all five Linux desktop callers.
-# See third_party/zbus-5.19.0/PINCH64.md for provenance and removal.
+# Temporary desktop dependency repairs; see each PINCH64.md for provenance and removal.
 [patch.crates-io]
+rfd = { path = "third_party/rfd-0.18.0" }
 zbus = { path = "third_party/zbus-5.19.0" }
 
 [workspace.package]
