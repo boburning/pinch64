@@ -45,6 +45,7 @@ fn full_pull_with_low_reserve_does_not_interrupt_pcm() {
         assert_eq!(pulls.low_after_pull, 1);
         assert_eq!(pulls.short_pulls, 0);
         assert_eq!(pulls.missing_frames, 0);
+        assert_eq!(pulls.first_short_pull, None);
         assert_eq!(
             pull_frames(&buffer, remaining + 16),
             vec![PCM; remaining + 16],
@@ -133,7 +134,9 @@ fn dry_restart_requires_continuous_playback() {
     for (reason, finish) in intervals {
         let buffer = available_buffer();
         let mut mixer = Mixer::default();
+        buffer.begin_paced_request();
         mixer.deliver(&buffer, &batches);
+        buffer.finish_paced_request(1);
         let queued = buffer.queue.lock().unwrap().frames.len();
         assert_eq!(pull_frames(&buffer, queued + 1).len(), queued);
 
@@ -143,6 +146,9 @@ fn dry_restart_requires_continuous_playback() {
         assert_eq!(pulls.requests, 1);
         assert_eq!(pulls.short_pulls, 1);
         assert_eq!(pulls.missing_frames, 1);
+        let first = pulls.first_short_pull.unwrap();
+        assert_eq!((first.pull, first.worker_request), (1, 1));
+        assert!(!first.during_request);
         mixer.deliver(&buffer, &batches);
 
         let target = Sound::TARGET_QUEUE as usize;
@@ -157,6 +163,7 @@ fn dry_restart_requires_continuous_playback() {
         assert_eq!(resumed.requests, 3);
         assert_eq!(resumed.short_pulls, 1);
         assert_eq!(resumed.missing_frames, 1);
+        assert_eq!(resumed.first_short_pull, Some(first), "{reason}");
     }
 }
 
@@ -518,11 +525,24 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
     let low = buffer.snapshot();
     assert_eq!(low.queued_frames, 2);
     assert_eq!(low.pulls.requests, 2);
+    assert_eq!(low.pulls.first_short_pull, None);
+    // The next worker request starts with two frames left in the queue.
+    buffer.finish_paced_request(33);
+    buffer.begin_paced_request();
     assert_eq!(pull(5), 2);
+    buffer.finish_paced_request(34);
     let drained = buffer.snapshot();
     assert_eq!(drained.queued_frames, 0);
     assert_eq!(drained.pulls.requests, 3);
     assert_eq!(drained.pulls.missing_frames, 3);
+    let first = ShortPull {
+        pull: 3,
+        requested_frames: 5,
+        supplied_frames: 2,
+        worker_request: 34,
+        during_request: true,
+    };
+    assert_eq!(drained.pulls.first_short_pull, Some(first));
     mixer.deliver(&buffer, &[batch(4)]);
     assert!(!buffer.low_reserve());
     let health = buffer.snapshot().pulls;
@@ -545,8 +565,16 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
         assert!(!buffer.low_reserve());
     }
     assert_eq!(buffer.snapshot().pulls.requests, 6);
+    assert_eq!(buffer.snapshot().pulls.first_short_pull, Some(first));
     buffer.begin_session();
-    assert_eq!(buffer.queue.lock().unwrap().pulls.requests, 0);
+    assert_eq!(buffer.snapshot().pulls.requests, 0);
+    assert_eq!(buffer.snapshot().pulls.first_short_pull, None);
+    buffer.begin_paced_request();
+    mixer.deliver(&buffer, &[batch(4)]);
+    assert!(pull(13_000) < 13_000);
+    let next = buffer.snapshot().pulls.first_short_pull.unwrap();
+    assert_eq!((next.pull, next.worker_request), (1, 1));
+    assert!(next.during_request);
 }
 
 #[test]
@@ -609,6 +637,7 @@ fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
     assert_eq!(mixer.health.batches, 0);
     assert_eq!(mixer.health.dropped_frames, 0);
     let pulls = buffer.snapshot().pulls;
+    assert_eq!(pulls.first_short_pull, None);
     assert_eq!(
         (pulls.requests, pulls.short_pulls, pulls.trimmed_frames),
         (0, 0, 0)
