@@ -130,6 +130,7 @@ def metadata(source, env, *args):
     research = {
         "pinch64-hybrid": "research/pinch64-hybrid",
         "pinch64-hybrid-machine": "research/pinch64-hybrid/machine",
+        "pinch64-flat": "research/pinch64-hybrid-runtime",
     }
     for pkg in graph["packages"]:
         if pkg["source"] is not None:
