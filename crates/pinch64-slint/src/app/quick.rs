@@ -27,6 +27,22 @@ const FIRST_KEYS: Duration = Duration::from_secs(10);
 /// The same for what to do about slow games.
 const SOFTWARE: Duration = Duration::from_secs(10);
 
+pub(super) struct Notice {
+    pub(super) text: SharedString,
+    pub(super) until: Instant,
+    slot: bool,
+}
+
+impl Notice {
+    fn new(text: SharedString, time: Duration) -> Self {
+        Self {
+            text,
+            until: Instant::now() + time,
+            slot: false,
+        }
+    }
+}
+
 /// Where these two are among the keyboard's controls.
 const A: usize = 8;
 const START: usize = 17;
@@ -281,7 +297,7 @@ impl super::Desktop {
                 return true;
             }
             Plan::NoState => {
-                self.tell(text.invoke_no_state(self.state_slot()));
+                self.tell_slot(text.invoke_no_state(self.state_slot()));
                 return true;
             }
             Plan::Request(run) => (run.first_action(), run),
@@ -334,7 +350,7 @@ impl super::Desktop {
                     self.quick = stage(Stage::Acting);
                 }
             }
-            Next::Saved => self.tell(text.invoke_state_saved(self.state_slot())),
+            Next::Saved => self.tell_slot(text.invoke_state_saved(self.state_slot())),
             Next::Loaded if run.resumes && self.can_resume() => {
                 if self.player.request(Action::Resume) {
                     self.quick = stage(Stage::Resuming);
@@ -357,6 +373,7 @@ impl super::Desktop {
                 self.tell(not_continued(&text, self.view.state_result));
             }
             Next::Explain => {
+                self.retire_slot_notice();
                 self.progress.page = progress::Page::Progress;
                 self.progress.select(Intent::Back);
             }
@@ -415,8 +432,23 @@ impl super::Desktop {
             self.view.state_saved.as_ref().into(),
             self.view.slot_unkept,
         );
-        self.tell(label);
+        self.tell_slot(label);
         true
+    }
+
+    fn tell_slot(&mut self, text: SharedString) {
+        self.tell(text);
+        if let Some(notice) = &mut self.notice {
+            notice.slot = true;
+        }
+    }
+
+    /// Game progress names the slot itself. Clear the old announcement
+    /// before observing a possible write failure. A quick return to play
+    /// must not bring an obsolete slot label back over the game either.
+    pub(super) fn retire_slot_notice(&mut self) {
+        self.told.0 = SharedString::default();
+        self.notice.take_if(|notice| notice.slot);
     }
 
     /// The current state slot as the player shows it.
@@ -536,14 +568,14 @@ impl super::Desktop {
 
     /// Only on the screen, over the game or in a room's menu.
     pub(super) fn show_notice(&mut self, text: SharedString) {
-        self.notice = Some((text, Instant::now() + NOTICE));
+        self.notice = Some(Notice::new(text, NOTICE));
     }
 
     pub(super) fn tell_for(&mut self, text: SharedString, time: Duration) {
         self.say(text.clone());
         let room = self.view.phase == Phase::Paused && self.view.room.is_some();
         if self.view.phase == Phase::Playing || room {
-            self.notice = Some((text, Instant::now() + time));
+            self.notice = Some(Notice::new(text, time));
         } else {
             self.notice = None;
             self.message = text;
@@ -554,7 +586,7 @@ impl super::Desktop {
     /// compare comes back after any other.
     pub(super) fn notice(&mut self) -> SharedString {
         match &self.notice {
-            Some((text, until)) if Instant::now() < *until => text.clone(),
+            Some(notice) if Instant::now() < notice.until => notice.text.clone(),
             _ => {
                 self.notice = None;
                 self.rooms.to_compare().unwrap_or_default()
@@ -766,6 +798,34 @@ mod tests {
             desktop.view.phase = Phase::Playing;
             desktop.advance_quick(&ui);
             assert!(desktop.notice().contains("Double resolution"));
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
+    }
+
+    #[test]
+    fn progress_retires_the_slot_even_on_a_quick_return_to_play() {
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let (ui, app) = super::super::setup::folder::tests::connect(&profile, false, None);
+        {
+            let desktop = &mut *app.borrow_mut();
+            desktop.view.phase = Phase::Playing;
+            assert!(desktop.start_quick(&ui, Intent::QuickLoad));
+            assert_eq!(desktop.notice(), "No state in slot 1");
+            desktop.retire_slot_notice();
+            assert!(desktop.told.0.is_empty() && desktop.notice().is_empty());
+
+            // A later warning or volume notice has its own lifetime.
+            assert!(desktop.start_quick(&ui, Intent::QuickLoad));
+            desktop.tell(ui.global::<PlayerMessages>().get_state_unkept());
+            desktop.retire_slot_notice();
+            assert!(desktop.notice().contains("Check the profile folder"));
+            assert!(desktop.start_quick(&ui, Intent::QuickLoad));
+            desktop.show_notice("Volume 90%".into());
+            desktop.retire_slot_notice();
+            assert_eq!(desktop.notice(), "Volume 90%");
             desktop.view.phase = Phase::Home;
         }
         super::super::Desktop::finish(app).unwrap();

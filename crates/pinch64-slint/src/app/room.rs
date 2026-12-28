@@ -767,8 +767,8 @@ impl Desktop {
         }
         // The menu has this line itself.
         let players = &self.rooms.view.players;
-        if open && self.notice.as_ref().is_some_and(|(it, _)| it == players) {
-            self.notice = None;
+        if open {
+            self.notice.take_if(|notice| notice.text == players);
         }
         self.rooms.pauses = self.view.room.as_ref().map_or(0, |room| room.pauses);
         self.menu.invalidate();
@@ -1072,9 +1072,7 @@ impl Desktop {
             } else {
                 // The menu shows it. Only say it, unless the menu does too,
                 // with why the game stands still.
-                if self.notice.as_ref().is_some_and(|(it, _)| *it == told) {
-                    self.notice = None;
-                }
+                self.notice.take_if(|notice| notice.text == told);
                 if begins && !opens {
                     self.told = (told, !self.told.1);
                 }

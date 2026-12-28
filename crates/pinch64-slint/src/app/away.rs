@@ -126,8 +126,8 @@ impl super::Desktop {
     fn hold_notice(&mut self, now: Instant) {
         let since = self.away.held.take();
         if self.away.hides_menu() {
-            if let (Some(since), Some((_, until))) = (since, &mut self.notice) {
-                *until += now.duration_since(since);
+            if let (Some(since), Some(notice)) = (since, &mut self.notice) {
+                notice.until += now.duration_since(since);
             }
             self.away.held = Some(now);
         }
@@ -313,7 +313,7 @@ mod tests {
                 primary_missing: false,
             };
             let left = Instant::now();
-            desktop.notice.as_mut().unwrap().1 = left + Duration::from_millis(200);
+            desktop.notice.as_mut().unwrap().until = left + Duration::from_millis(200);
             desktop.hold_notice(left);
             // News waits too.
             desktop.unwritable = Some("Nothing is saved".into());
@@ -331,9 +331,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(250));
             let back = Instant::now();
             desktop.hold_notice(back);
-            let rest = desktop.notice.as_ref().unwrap().1 - back;
+            let rest = desktop.notice.as_ref().unwrap().until - back;
             assert_eq!(rest, Duration::from_millis(200));
-            desktop.notice.as_mut().unwrap().1 = back + Duration::from_secs(60);
+            desktop.notice.as_mut().unwrap().until = back + Duration::from_secs(60);
             desktop.away.stage = Stage::Resuming;
             desktop.view.phase = Phase::Playing;
             desktop.project(&ui);

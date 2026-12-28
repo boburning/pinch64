@@ -79,6 +79,7 @@ export struct ProgressView {
     // Whether that state could not be written, so it ends with the game.
     unkept: bool,
     has-state: bool,
+    replacement-canceled: bool,
     // When the game ended last, if it can go on from there.
     left-off: string,
     // Whether the last load can be undone, or was, so it can be redone.

@@ -140,7 +140,7 @@ pub struct Desktop {
     /// A quick save or load in progress.
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
-    notice: Option<(SharedString, Instant)>,
+    notice: Option<quick::Notice>,
     /// The player's first game started and has not said its keys yet.
     first_keys: bool,
     /// The player was told why games run slowly without a graphics card.
@@ -626,7 +626,11 @@ impl Desktop {
             if let (Some(state), Some(ui), Ok(key)) =
                 (state.upgrade(), window.upgrade(), token.parse::<u64>())
             {
-                state.borrow_mut().confirm(&ui, key);
+                // An expired delay alone cannot approve a still disabled action.
+                let shown = ui.get_progress();
+                if shown.ready && shown.key == token {
+                    state.borrow_mut().confirm(&ui, key);
+                }
             }
         });
         let state = Rc::downgrade(&desktop);
@@ -1068,8 +1072,15 @@ impl Desktop {
 
     /// Request an action with what the window shows.
     fn request_shown(&mut self, action: Action) -> bool {
-        self.player
-            .request_with(action, shown_picture(&self.picture))
+        let capture = matches!(action, Action::CaptureState)
+            && self.progress.page == progress::Page::Progress;
+        let accepted = self
+            .player
+            .request_with(action, shown_picture(&self.picture));
+        if accepted && capture {
+            self.progress.save = progress::SaveFeedback::Requested;
+        }
+        accepted
     }
 
     /// Ask before the game ends without the point to continue from. A window
@@ -1142,6 +1153,16 @@ impl Desktop {
         }
         let stopped = matches!(self.view.phase, Phase::Paused | Phase::Interrupted)
             && self.view.pending == Pending::None;
+        if stopped && (intent == Intent::Progress || self.progress.page == progress::Page::Progress)
+        {
+            self.retire_slot_notice();
+            self.progress.save = if intent == Intent::Back && self.progress.asks(Question::Replace)
+            {
+                progress::SaveFeedback::Canceled
+            } else {
+                progress::SaveFeedback::None
+            };
+        }
         if intent != Intent::Controls {
             self.message = SharedString::default();
             self.volume.clear_note();
@@ -1701,7 +1722,7 @@ impl Desktop {
             self.ensure_timer(ui);
         }
         self.ask_unkept_end(ui);
-        self.project(ui);
+        self.project_sample(ui, devices);
         self.menu.sample(
             devices,
             self.focused && !self.native_picker() && !self.closing,
@@ -1751,6 +1772,10 @@ impl Desktop {
     }
 
     fn project(&mut self, ui: &AppWindow) {
+        self.project_sample(ui, false);
+    }
+
+    fn project_sample(&mut self, ui: &AppWindow, devices: bool) {
         // The list covers a question about lost progress, the game that the
         // other player of a room went on with, and a player that stopped.
         let covers = self.losing()
@@ -1978,7 +2003,8 @@ impl Desktop {
             if self.progress.page == progress::Page::SaveDetails {
                 progress.details = feedback::details(ui, &self.profile, view);
             }
-            self.menu.project(ui, progress);
+            self.menu
+                .project(ui, progress, devices.then_some(&view.menu_commands));
             if self.state_picture != view.state_picture {
                 self.state_picture.clone_from(&view.state_picture);
                 ui.set_state_picture(self.state_picture.as_ref().map_or_else(
