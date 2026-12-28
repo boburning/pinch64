@@ -25,7 +25,7 @@ and its evidence limits explicit.
 
 | When work competes | What should change the next decision |
 | --- | --- |
-| Verify the desktop player | Follow the [Slint acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix) under #370. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
+| Verify the desktop player | Follow [current frontend qualification](TESTING.md#frontend-integration-qualification) and [D34](DECISIONS.md#d34-delivery-boundaries) for engine selection. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
 | Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |
 | Prove ordinary play | Start package, compatibility and sustained trials together. Follow the first failure from Open to the next session. A guest timing error that changes input, sound or rendering can outrank another speed improvement. |
 | Improve execution in parallel | Follow [the time lost during play](IMPLEMENTATION_PLAN.md#gameplay-efficiency). Favor changes that help several games or make a larger improvement possible. Test the unchanged candidate on an unfamiliar engine and retain ordinary execution. |
@@ -167,8 +167,8 @@ desktop player for Windows and Linux. Its [guide](../crates/pinch64-slint/README
 owns current setup and controls. The [Rust service](../crates/pinch64-player/README.md)
 owns the session, command results and recovery.
 
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the
-[cutover and acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix).
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) records the
+completed [cutover and acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix).
 M5-05 verifies delivered packages. M4-05 owns later Android integration.
 Keep the SDL desktop and Kotlin Android diagnostics available. Follow the
 [frontend stages](FRONTEND.md#delivery-through-existing-work-packages)

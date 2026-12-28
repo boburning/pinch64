@@ -8,12 +8,11 @@ primary desktop integration target. Linux has its own package and host
 checks. Android follows with separate platform qualification. The SDL3
 desktop and Kotlin Android diagnostics remain runnable.
 
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) tracks the
-[cutover](SLINT_MIGRATION.md) and its [acceptance matrix](SLINT_MIGRATION.md#6-final-acceptance-matrix).
 Use the [standalone contract](ARCHITECTURE.md#standalone-ui-and-presentation)
 for ownership and the [qualification record](TESTING.md#frontend-integration-qualification)
-for tested scope. Keep earlier Qt measurements attached to their original
-builds.
+for tested scope. The [decision checkpoint](#decision-checkpoint) links the
+completed desktop migration and its evidence. Keep earlier Qt measurements
+attached to their original builds.
 
 ## Product design and brand sources
 
@@ -123,7 +122,7 @@ See the [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/compr
 
 ## Rationale and alternatives
 
-The selected migration removes the application C ABI and Qt SDK/deployment
+The migration removed the application C ABI and Qt SDK/deployment
 boundary while retaining the working Rust services and player behavior.
 The [implementation contract](SLINT_MIGRATION.md#3-slint-specific-implementation-contract)
 records the audited build, input, lifecycle and presentation requirements.
@@ -160,10 +159,10 @@ the conditional native-image probe against the CPU-frame baseline.
 
 | Stage | Owner and dependencies | Completion |
 | --- | --- | --- |
-| Migrate the integrated desktop player | [M4-09 / #370](https://github.com/boburning/pinch64/issues/370), consuming existing M2/M3 and M4 services. | Execute [W0–W6](SLINT_MIGRATION.md#5-work-packages-and-execution-order), proving the real game view, audio, input/modal ownership and lifecycle before the remaining screens. Complete [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) and retire the active Qt product in one final integration change. |
-| Retain and complete the normal journey | M4-09 with M4-01/02/03/04 and M4-08. | Port existing Open, play, pause, return, progress/Pak, imports/exports and recovery behavior through the same Rust services. Preserve offline/account-free direct open. Optional M6 features do not become migration prerequisites. |
-| Prepare and deliver Android | [M4-05 / #12](https://github.com/boburning/pinch64/issues/12), with existing platform owners. | Use the shared Rust/Slint direction while qualifying Android's own build, activity, storage, lifecycle, audio and input contracts. Build/model checks and optional AVD execution retain their evidence limits; missing Android coverage does not gate the desktop cutover. |
-| Deliver and maintain packages | [M5-05 / #41](https://github.com/boburning/pinch64/issues/41), with M5-04 performance evidence. | Replace active Qt delivery wiring with Slint packages, source/notices and installed-artifact verification. Preserve published Qt source obligations. Keep existing zero-cost channels and current CI gates until their replacements are delivered. |
+| Maintain the integrated desktop player | [M4-09 / #370](https://github.com/boburning/pinch64/issues/370), using M2/M3 and M4 services. | Recheck affected behavior in the real game view, including audio, input, modal ownership and lifecycle. Preserve the [cutover evidence](#decision-checkpoint). |
+| Preserve the normal journey | M4-09 with M4-01/02/03/04 and M4-08. | Keep Open, play, pause, return, progress/Pak, imports/exports and recovery on the same Rust services. Direct open works offline without an account or optional M6 features. |
+| Prepare and deliver Android | [M4-05 / #12](https://github.com/boburning/pinch64/issues/12), with existing platform owners. | Qualify Android's own build, activity, storage, lifecycle, audio and input contracts under the shared Rust/Slint direction. Keep build, model and optional AVD evidence distinct from device results. Android acceptance stays separate from desktop. |
+| Deliver and maintain packages | [M5-05 / #41](https://github.com/boburning/pinch64/issues/41), with M5-04 performance evidence. | Verify installed Slint packages, matching source and notices. Preserve published Qt and ICU sources. Keep existing zero-cost channels and current CI gates until their replacements are delivered. |
 
 The [package and updater plan](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
 owns the $0 delivery routes, direct Android APK identity and native installation
@@ -225,15 +224,17 @@ Its measurements remain dated evidence. The retired Slint probe remains a
 [research archive](../frontend/slint-qualification/README.md), not production
 scaffolding or a reason to repeat framework selection.
 
-Keep one desktop product UI. Preserve useful Rust changes and verification
-records under [#370](https://github.com/boburning/pinch64/issues/370).
-Retire the Qt application, bridge and delivery wiring together. Maintain
-current build and release instructions alongside implementation changes.
+[#1577](https://github.com/boburning/pinch64/pull/1577) integrated the single
+Slint desktop player and retired the Qt application, bridge and delivery
+wiring. The [W0–W6 plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+and [A01–A20 matrix](SLINT_MIGRATION.md#6-final-acceptance-matrix) describe
+the cutover. [#370 records its completion](https://github.com/boburning/pinch64/issues/370#issuecomment-7881362762).
+Maintain current build and release instructions alongside implementation changes.
 
-Record actual adopted versions, host/backend, engine configuration, operations
-and results against the migration acceptance. Distinguish implemented, tested,
-merged and released. Correct plan details when source evidence requires it;
-keep blocked host checks visible and finish independent work.
+Record actual versions, host/backend, engine configuration, operations and
+results against the applicable [qualification checks](TESTING.md#frontend-integration-qualification).
+Distinguish implemented, tested, merged and released. Correct plans against
+source evidence, keep blocked host checks visible and finish independent work.
 
 Do not require zero-copy presentation by name. Existing CPU scanout can be a
 useful first integration, but qualify its measured copies/readbacks, latency,

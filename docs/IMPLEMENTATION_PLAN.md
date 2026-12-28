@@ -19,16 +19,16 @@ supersede earlier additional-device milestone gates. [AGENTS.md](../AGENTS.md)
 and [development policy](DEVELOPMENT.md) govern authorized work, review,
 verification, integration and cleanup.
 
-## Current frontend work — December 18, 2026
+## Desktop player
 
 The December 18 [D13 decision](DECISIONS.md#d13-frontend-delivery-boundaries)
 selects a single Slint desktop player for Windows and Linux.
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the
-[integrated player journey](SLINT_MIGRATION.md#6-final-acceptance-matrix).
-Follow [W0–W6](SLINT_MIGRATION.md#5-work-packages-and-execution-order) for the
-cutover. Keep the game view, window input and native dialogs in the
+Keep the game view, window input and native dialogs in the
 [Slint frontend](../crates/pinch64-slint/README.md) and session, progress and
 recovery policy in the [Rust player service](../crates/pinch64-player/README.md).
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) records the
+completed [cutover](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+and [acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix).
 
 M5-05 owns verification of the [delivered packages](../tools/package/README.md#standalone-player-candidate).
 M4-05 owns later Android integration. Coordinate changes to the shared service
@@ -516,7 +516,7 @@ and state application, with recoverable progress belonging to the right owner.
 
 - **Desktop.** M4-09 qualifies ordinary play on the integrated Slint player
   with the shared session, save and settings owners. Follow
-  the [cutover plan](SLINT_MIGRATION.md), [frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
+  the [player guide](../crates/pinch64-slint/README.md), [frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
   and [player-facing and host boundaries](ARCHITECTURE.md#player-workflows-and-host-boundaries).
 - **Android.** Prepare the bridge, loading, renderer and lifecycle boundaries
   under M1-04/M3-06/M4-05. Qualify file grants, input/touch, surface recreation,
@@ -1231,9 +1231,9 @@ issues. The [December 9](audits/2026-12-09-roadmap.md) and
 [December 11](audits/2026-12-11-architecture.md#delivery-and-experiments)
 assessments preserve earlier evidence.
 
-**Use the integrated desktop player.** Use the integrated Slint player
-under #370 for standalone trials. Coordinate shared contracts with one
-integration owner. Shared service and libretro work can proceed independently.
+**Use the integrated Slint player for standalone trials.**
+Coordinate shared contracts with one integration owner. Shared service and
+libretro work can proceed independently.
 Use the delivered Slint packages for #41 and the installed-player announcement
 checks under #1264.
 
