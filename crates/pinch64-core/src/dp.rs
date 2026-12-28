@@ -463,8 +463,7 @@ impl std::fmt::Debug for RdpCommands {
 // A saved state holds one list of words per command.
 impl serde::Serialize for RdpCommands {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let commands: Vec<_> = self.iter().collect();
-        commands.serialize(serializer)
+        serializer.collect_seq(self.iter())
     }
 }
 

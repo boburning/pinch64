@@ -242,6 +242,7 @@ int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
 // Enqueues several commands in order, as p64_rdp_enqueue does each. `words`
 // holds every command's word count followed by its words, at most
 // P64_RDP_BATCH_WORDS in all. Rejects the whole batch if one command is invalid.
+// The worker's queue (4,096 words) must hold a whole batch.
 #define P64_RDP_BATCH_WORDS 512
 int p64_rdp_enqueue_batch(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
 // Ends the current pass in FIFO order. With submit set, the worker also
