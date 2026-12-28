@@ -1909,6 +1909,11 @@ impl CartridgeSession {
         self.machine.cartridge_image().expect("a booted image")
     }
 
+    #[cfg(all(test, feature = "rdp"))]
+    pub(crate) fn renderer_mut(&mut self) -> &mut Renderer {
+        self.renderer.as_mut().expect("an attached renderer")
+    }
+
     fn media(&self) -> BootMedia {
         let drive = self.machine.disk_drive_ipl().map(|ipl| DriveMedia {
             ipl: ipl.clone(),

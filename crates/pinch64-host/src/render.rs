@@ -2988,6 +2988,47 @@ mod tests {
     }
 
     #[test]
+    fn drawing_ahead_survives_restores_and_context_rotation_at_double_scale() {
+        use crate::CartridgeSession;
+        use pinch64_core::ControllerState;
+
+        let rom = multi_submission_rom(true);
+        let run = |ahead| {
+            let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+            let renderer = Renderer::scaled(RdpDevice::Own, false, RenderScale::Double).unwrap();
+            assert!(session.attach_renderer(renderer));
+            BEGUN.set([0; 2]);
+            let fields: Vec<_> = (0..5)
+                .map(|index| {
+                    let renderer = session.renderer_mut();
+                    renderer.defer = true;
+                    renderer.ahead = ahead;
+                    // The next publication fills the context, and the one after
+                    // begins in a new one.
+                    renderer.publications_in_context = PUBLICATIONS_PER_CONTEXT - 1;
+                    let field = session.run_field(ControllerState::default());
+                    let frame = session.take_frame();
+                    let digest = session.machine().state_digest();
+                    if index % 2 == 1 {
+                        let snapshot = session.snapshot().unwrap();
+                        session.restore(&snapshot).unwrap();
+                    }
+                    (field, frame, digest)
+                })
+                .collect();
+            (fields, BEGUN.get())
+        };
+        let (fields, begun) = run(None);
+        assert_eq!(begun, [0; 2]);
+        assert!(fields.windows(2).any(|pair| pair[0].1 != pair[1].1));
+        let (ahead, [first, later]) = run(Some(1));
+        assert!(first > 0 && later > 0, "nothing was drawn ahead");
+        for (index, (ahead, field)) in ahead.iter().zip(&fields).enumerate() {
+            assert!(ahead == field, "field {index} differs");
+        }
+    }
+
+    #[test]
     fn publication_combines_changes_only_across_matching_storage() {
         // Two distant pixels with a long unchanged tail. Offset the
         // target so addresses and offsets into the readback differ.
