@@ -642,6 +642,9 @@ pub(crate) struct Dpc {
     buffers: Option<Box<WriteBuffers>>,
     /// A deferred submission must be published before a refused access retries.
     publish_requested: bool,
+    /// The pending output could stay deferred. It only stopped the machine so
+    /// that the host can begin drawing it ([`crate::Machine::set_rdp_offers`]).
+    offered: bool,
     /// FREEZE's hold on work scheduled before it set.
     hold: freeze::Hold,
     /// Time that other RDRAM traffic took from the work in progress.
@@ -663,6 +666,9 @@ pub(crate) type DmaSpan = (u32, u64, Access);
 pub(crate) struct Deferral {
     pub(crate) ram_bytes: usize,
     pub(crate) dma: [Option<DmaSpan>; 6],
+    /// Undrained command doublewords from which an RSP's submission is offered
+    /// to the host.
+    pub(crate) offer: Option<usize>,
 }
 
 /// How a write's RDRAM-accessing commands become visible to the guest.
@@ -1060,7 +1066,23 @@ impl Dpc {
                                 !self.footprint.blocks_span(start, bytes, access)
                             })
                 });
-            self.stage = if defer {
+            // A list's end is worth offering early: nothing may follow it soon.
+            self.offered = defer
+                && submitter == Submitter::Rsp
+                && rdram_access
+                && deferral
+                    .and_then(|deferral| deferral.offer)
+                    .is_some_and(|enough| {
+                        let enough = if plan.syncs.is_empty() {
+                            enough
+                        } else {
+                            enough / 8
+                        };
+                        capture_size >= enough
+                    });
+            self.stage = if self.offered {
+                OutputStage::Pending { tail_owed: false }
+            } else if defer {
                 OutputStage::Deferred
             } else {
                 OutputStage::Pending {
@@ -1068,7 +1090,8 @@ impl Dpc {
                 }
             };
         }
-        if deferred && rdram_access {
+        // The host may have drained the deferred commands to draw ahead.
+        if deferred && rdram_access && !self.capture.commands.is_empty() {
             self.capture
                 .submission_boundaries
                 .push(self.capture.commands.len());
@@ -1691,6 +1714,7 @@ impl crate::Machine {
         let dp = self.dp.as_mut().expect("pending");
         dp.footprint = RdpFootprint::default();
         dp.publish_requested = false;
+        dp.offered = false;
         if let Some(tmem) = tmem {
             dp.state.tmem.copy_from_slice(tmem);
         }
@@ -1741,6 +1765,7 @@ impl crate::Machine {
                     pi: self.pi.as_ref(),
                     si: self.cartridge_si.as_ref(),
                     ai: self.cartridge_ai.as_ref(),
+                    offer: self.rdp_offers,
                 }),
             },
         ))
@@ -1755,6 +1780,33 @@ impl crate::Machine {
     /// applies.
     pub fn set_rdp_deferral(&mut self, enabled: bool) {
         self.rdp_deferral = enabled;
+    }
+
+    /// Host policy: stop with [`crate::ExecutionExit::RdpOutputPending`] when
+    /// the RSP has submitted `doublewords` that the host has not taken, or an
+    /// eighth of it with a list's end, although the output could stay
+    /// deferred. The host can then begin drawing and let the guest run on
+    /// ([`Self::defer_offered_rdp_output`]), or finish the submission as ever.
+    /// Guest behavior is the same either way.
+    pub fn set_rdp_offers(&mut self, doublewords: Option<usize>) {
+        self.rdp_offers = doublewords;
+    }
+
+    /// Whether pending output was only offered, see [`Self::set_rdp_offers`].
+    pub fn rdp_output_offered(&self) -> bool {
+        self.dp.as_ref().is_some_and(|dp| dp.offered)
+    }
+
+    /// Lets the guest run on while the host draws offered output, which stays
+    /// unpublished like any deferred output. Returns `false`, without effect,
+    /// if none was offered.
+    pub fn defer_offered_rdp_output(&mut self) -> bool {
+        let Some(dp) = self.dp.as_mut().filter(|dp| dp.offered) else {
+            return false;
+        };
+        dp.offered = false;
+        dp.stage = OutputStage::Deferred;
+        true
     }
 
     /// Whether submitted RDP output awaits publication while the guest runs.
@@ -1776,6 +1828,14 @@ impl crate::Machine {
         self.dp.as_ref()?.footprint_writes_cover(&range)
     }
 
+    /// Whether the unpublished commands may read or write any byte of physical
+    /// `range`, as bounded when they could be deferred.
+    pub fn rdp_footprint_touches(&self, range: &std::ops::Range<usize>) -> bool {
+        self.dp
+            .as_ref()
+            .is_some_and(|dp| dp.footprint.blocks(range, Access::Write))
+    }
+
     /// What a submission from the CPU or the RSP needs to stay deferred, if
     /// deferral is active and the RDP sees identity-decoded RDRAM.
     pub(crate) fn rdp_deferral_context(&self, sp_dma: [Option<DmaSpan>; 2]) -> Option<Deferral> {
@@ -1786,6 +1846,7 @@ impl crate::Machine {
             pi: self.pi.as_ref(),
             si: self.cartridge_si.as_ref(),
             ai: self.cartridge_ai.as_ref(),
+            offer: None,
         }
         .deferral(self.ram.len(), sp_dma)
     }
@@ -1839,6 +1900,7 @@ pub(crate) struct DeviceDma<'a> {
     pi: Option<&'a crate::pi::Pi>,
     si: Option<&'a crate::m1::Si>,
     ai: Option<&'a crate::m1::Ai>,
+    offer: Option<usize>,
 }
 
 impl DeviceDma<'_> {
@@ -1854,6 +1916,7 @@ impl DeviceDma<'_> {
                 ai,
                 ai_queued,
             ],
+            offer: self.offer,
         })
     }
 }
@@ -2329,6 +2392,7 @@ mod capture_capacity_witness {
         let deferral = Deferral {
             ram_bytes: 8 << 20,
             dma: [None; 6],
+            offer: None,
         };
         let new_dpc = || Dpc {
             output: RdpOutput::Host,
@@ -2371,6 +2435,73 @@ mod capture_capacity_witness {
         assert!(
             !joined.take_capture().incomplete,
             "no accepted list loses commands"
+        );
+    }
+
+    #[test]
+    fn only_deferrable_rsp_output_is_offered() {
+        const FILL: [u64; 5] = [
+            0xff10_013f_0010_0000,
+            0xef30_0000_0000_0000,
+            0xed00_0000_0050_03c0,
+            0xf64f_c3bc_0000_0000,
+            0xe700_0000_0000_0000,
+        ];
+        const SYNC_FULL: u64 = 0xe900_0000_0000_0000;
+        let list = [&FILL[..], &FILL, &FILL, &[SYNC_FULL]].concat();
+        let submit = |dp: &mut Dpc, words: std::ops::Range<u32>, submitter: Submitter, dma| {
+            let deferral = Deferral {
+                ram_bytes: 8 << 20,
+                dma: [dma, None, None, None, None, None],
+                offer: Some(8),
+            };
+            for (register, word) in [(0, words.start), (4, words.end)] {
+                assert!(dp.write(
+                    register,
+                    8 * word,
+                    GuestTime::from_ticks(10),
+                    |at, _| Some(list[at as usize / 8].to_be_bytes()),
+                    submitter.into(),
+                    Some(&deferral),
+                ));
+            }
+            (dp.stage, dp.offered)
+        };
+        let new_dpc = || Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        const PENDING: OutputStage = OutputStage::Pending { tail_owed: false };
+        // From eight undrained doublewords on, counted again after a drain.
+        let mut dp = new_dpc();
+        let deferred = (OutputStage::Deferred, false);
+        assert_eq!(submit(&mut dp, 0..5, Submitter::Rsp, None), deferred);
+        assert_eq!(
+            submit(&mut dp, 5..10, Submitter::Rsp, None),
+            (PENDING, true)
+        );
+        assert_eq!(dp.take_capture().commands.len(), 10);
+        (dp.stage, dp.offered) = deferred;
+        assert_eq!(submit(&mut dp, 10..15, Submitter::Rsp, None), deferred);
+        assert!(dp.take_capture().submission_boundaries.is_empty());
+        // An eighth is enough at a list's end.
+        let mut dp = new_dpc();
+        assert_eq!(submit(&mut dp, 0..5, Submitter::Rsp, None), deferred);
+        dp.take_capture();
+        assert_eq!(
+            submit(&mut dp, 13..16, Submitter::Rsp, None),
+            (PENDING, true)
+        );
+        // A CPU store's tick is not over, and a DMA from the image would see
+        // the output missing.
+        assert_eq!(
+            submit(&mut new_dpc(), 0..16, Submitter::Cpu, None),
+            deferred
+        );
+        let dma = Some((0x10_0000, 8, Access::Read));
+        assert_eq!(
+            submit(&mut new_dpc(), 0..16, Submitter::Rsp, dma),
+            (PENDING, false)
         );
     }
 }

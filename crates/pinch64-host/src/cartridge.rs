@@ -2043,6 +2043,9 @@ impl CartridgeSession {
         let defer = defer || self.blind;
         #[cfg(feature = "rdp")]
         self.machine.set_rdp_deferral(defer);
+        #[cfg(feature = "rdp")]
+        self.machine
+            .set_rdp_offers(self.renderer.as_ref().and_then(Renderer::offers));
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
         #[cfg(feature = "flat-runtime")]
@@ -2198,6 +2201,10 @@ impl CartridgeSession {
             .renderer
             .as_mut()
             .expect("only an attached renderer selects host RDP output");
+        if self.machine.rdp_output_offered() {
+            renderer.begin(&mut self.machine)?;
+            return Ok(Default::default());
+        }
         renderer.complete(&mut self.machine, draw_budget)
     }
 

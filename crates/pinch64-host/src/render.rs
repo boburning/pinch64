@@ -39,6 +39,9 @@ mod readback;
 // without splitting a capture or making ordinary fields rotate per submission.
 const PUBLICATIONS_PER_CONTEXT: usize = 256;
 
+/// What the machine reports writes by.
+const PAGE_BYTES: usize = 4096;
+
 /// VI registers in address order, as `Machine::video_registers` reports them.
 const VI_REGISTERS: [ViRegister; 14] = [
     ViRegister::Control,
@@ -136,6 +139,27 @@ pub struct Renderer {
     /// ([`Machine::set_rdp_deferral`]). `PINCH64_RDP_DEFER=0` publishes each
     /// submission at once, for comparison.
     defer: bool,
+    /// Begin drawing while the guest runs on, from this many command
+    /// doublewords ([`Machine::set_rdp_offers`]). Off unless
+    /// `PINCH64_RDP_AHEAD` gives the number.
+    ahead: Option<usize>,
+    /// Commands the GPU has and the machine still defers.
+    begun: Option<Begun>,
+    /// Pages the guest wrote that [`Self::sync_beside`] left for the next sync.
+    owed: Vec<Range<u32>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a first and a later part of a publication were drawn ahead.
+    static BEGUN: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
+/// Submitted commands whose effects have not been read back.
+struct Begun {
+    targets: Vec<Range<usize>>,
+    /// See [`Renderer::sync`].
+    filtered: bool,
 }
 
 impl Renderer {
@@ -207,6 +231,12 @@ impl Renderer {
             delivered: false,
             publications_in_context: 0,
             defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
+            ahead: std::env::var("PINCH64_RDP_AHEAD")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .filter(|&doublewords| doublewords > 0),
+            begun: None,
+            owed: Vec::new(),
         }
     }
 
@@ -365,6 +395,11 @@ impl Renderer {
         self.defer
     }
 
+    /// When the machine should offer deferred output for [`Self::begin`].
+    pub(crate) fn offers(&self) -> Option<usize> {
+        self.ahead.filter(|_| self.defer)
+    }
+
     pub(crate) fn frame(&self) -> Option<&Scanout> {
         self.frame.as_ref()
     }
@@ -416,8 +451,13 @@ impl Renderer {
         let written = machine.take_rdram_writes_for_rdp();
         let check_storage = written.is_none();
         let full = 0..self.rdram.len() as u32;
+        let mut owed = std::mem::take(&mut self.owed);
         let ranges = match written {
-            Some(ranges) if self.synced => ranges,
+            Some(ranges) if self.synced && owed.is_empty() => ranges,
+            Some(ranges) if self.synced => {
+                owed.extend(ranges);
+                merge_ranges(owed)
+            }
             _ => vec![full.clone()],
         };
         for range in &ranges {
@@ -526,6 +566,127 @@ impl Renderer {
         Ok(())
     }
 
+    /// Draw the offered submission while the guest runs on. Until its output is
+    /// published nothing changes what the commands read or write, so when they
+    /// are drawn changes no pixel.
+    pub(crate) fn begin(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        #[cfg(test)]
+        let continued = self.begun.is_some();
+        let mut begun = match self.begun.take() {
+            Some(begun) => {
+                self.sync_beside(machine)?;
+                begun
+            }
+            None => {
+                if self.publications_in_context == PUBLICATIONS_PER_CONTEXT {
+                    self.rotate_frame_context()?;
+                }
+                Begun {
+                    filtered: self.sync(machine)?,
+                    targets: Vec::new(),
+                }
+            }
+        };
+        let capture = Self::take_capture(machine)?;
+        begun.targets.extend(self.enqueue_capture(&capture)?);
+        self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+        #[cfg(test)]
+        BEGUN.with(|begun_parts| {
+            let mut parts = begun_parts.get();
+            parts[usize::from(continued)] += 1;
+            begun_parts.set(parts);
+        });
+        self.begun = Some(begun);
+        let deferred = machine.defer_offered_rdp_output();
+        debug_assert!(deferred, "only offered output is begun");
+        Ok(())
+    }
+
+    /// Publish what [`Self::begin`] drew and the commands after it.
+    fn finish_begun(&mut self, machine: &mut Machine, begun: Begun) -> Result<(), RenderError> {
+        self.sync_beside(machine)?;
+        let capture = Self::take_capture(machine)?;
+        let mut targets = begun.targets;
+        targets.extend(self.enqueue_capture(&capture)?);
+        let targets = merge_ranges(targets);
+        self.publish(machine, targets, begun.filtered)?;
+        self.published();
+        Ok(())
+    }
+
+    /// Send the guest's writes since the last sync that the unpublished commands
+    /// may read, while the GPU may still draw the first of them. What those
+    /// draw is newer than the machine's bytes there, which the guest cannot
+    /// have changed, so send exactly the changed ones. Other pages wait for the
+    /// next [`Self::sync`], which saves waiting for the GPU.
+    fn sync_beside(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        match machine.take_rdram_writes_for_rdp() {
+            Some(written) => self.owed.extend(written),
+            None => self.owed.push(0..self.rdram.len() as u32),
+        }
+        self.owed = merge_ranges(std::mem::take(&mut self.owed));
+        let (mut runs, mut hidden_runs) = (Vec::new(), Vec::new());
+        let mut left = Vec::new();
+        for page in self.owed.iter().flat_map(|range| {
+            range
+                .clone()
+                .step_by(PAGE_BYTES)
+                .map(|start| start..range.end.min(start + PAGE_BYTES as u32))
+        }) {
+            let bytes = page.start as usize..page.end as usize;
+            if !machine.rdp_footprint_touches(&bytes) {
+                left.push(page);
+                continue;
+            }
+            let values = hidden_range(&bytes);
+            if !machine.read_rdram_for_rdp(page.start, &mut self.scratch[bytes.clone()])
+                || !machine
+                    .read_hidden_rdram_for_rdp(page.start, &mut self.hidden_scratch[values.clone()])
+            {
+                return Err(RenderError::UnmappedRdram);
+            }
+            runs.extend(
+                changed_runs(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
+                    .map(|run| bytes.start + run.start..bytes.start + run.end),
+            );
+            hidden_runs.extend(
+                changed_runs(
+                    &self.hidden[values.clone()],
+                    &self.hidden_scratch[values.clone()],
+                )
+                .map(|run| values.start + run.start..values.start + run.end),
+            );
+        }
+        self.owed = merge_ranges(left);
+        if runs.is_empty() && hidden_runs.is_empty() {
+            return Ok(());
+        }
+        let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+        for run in &runs {
+            access
+                .write(run.start, &self.scratch[run.clone()])
+                .expect("renderer RDRAM has the machine's size");
+        }
+        access.finish().map_err(RenderError::Renderer)?;
+        for run in runs {
+            self.rdram[run.clone()].copy_from_slice(&self.scratch[run]);
+        }
+        for run in hidden_runs {
+            self.rdp
+                .write_hidden_rdram(run.start, &self.hidden_scratch[run.clone()])
+                .map_err(RenderError::Renderer)?;
+            self.hidden[run.clone()].copy_from_slice(&self.hidden_scratch[run]);
+        }
+        Ok(())
+    }
+
+    fn published(&mut self) {
+        self.publications_in_context += 1;
+        if let Some(draws) = &mut self.draws {
+            draws.publications += 1;
+        }
+    }
+
     /// Publish the pending submission and a following draw if it can share the
     /// same readback while preserving the machine's memory dependencies.
     pub(crate) fn complete(
@@ -533,6 +694,10 @@ impl Renderer {
         machine: &mut Machine,
         draw_budget: Option<u64>,
     ) -> Result<RdpDrawProgress, RenderError> {
+        if let Some(begun) = self.begun.take() {
+            self.finish_begun(machine, begun)?;
+            return Ok(RdpDrawProgress::default());
+        }
         // The previous publication retired its GPU work and released all
         // mappings. Rotate before taking more commands so a failure leaves
         // the new submission pending. This never advances the VI.
@@ -564,10 +729,7 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets, filtered)?;
-        self.publications_in_context += 1;
-        if let Some(draws) = &mut self.draws {
-            draws.publications += 1;
-        }
+        self.published();
         Ok(progress)
     }
 
@@ -1194,6 +1356,19 @@ fn append_data_writes<'a>(
 }
 
 const COMPARE_BYTES: usize = 64;
+
+/// The same ranges, in order and without overlaps.
+fn merge_ranges<T: Copy + Ord>(mut ranges: Vec<Range<T>>) -> Vec<Range<T>> {
+    ranges.sort_unstable_by_key(|range| range.start);
+    ranges.dedup_by(|next, last| {
+        let joins = next.start <= last.end;
+        if joins {
+            last.end = last.end.max(next.end);
+        }
+        joins
+    });
+    ranges
+}
 
 /// The smallest range holding every difference between `before` and `after`.
 fn changed_span(before: &[u8], after: &[u8]) -> Option<Range<usize>> {
@@ -2438,7 +2613,11 @@ mod tests {
     /// different bytes if it skipped publication.
     /// The guest waits for each pending DPC start like on hardware, though
     /// the modeled RDP completes each list at its submission.
-    fn multi_submission_rom() -> Vec<u8> {
+    ///
+    /// With `rsp`, the RSP submits each list. Before the second list the CPU
+    /// writes an unrelated page and a texture that this list loads and copies.
+    fn multi_submission_rom(rsp: bool) -> Vec<u8> {
+        const TEXTURE: u32 = 0x0014_0000;
         const FB: u32 = 0x0010_0000;
         const Z: u32 = 0x0012_0000;
         const LISTS: u32 = 0x1000;
@@ -2463,6 +2642,14 @@ mod tests {
                 [0x2e00_0000, 0x4000_0000],
                 [0x3a00_0000, 0x00ff_00ff], // starts green; the CPU changes it each iteration
                 [0x360a_00a0, 0x0002_0020],
+                [0x2700_0000, 0],
+                [0x2600_0000, 0],
+                [0x3d10_003f, TEXTURE],     // RGBA16, width 64
+                [0x3510_0800, 0],           // tile 0, four-word lines
+                [0x3400_0000, 0x0003_c03c], // texels 0..=15 of rows 0..=15
+                [0x2f20_0000, 0],           // Copy cycle
+                [0x2407_c0bc, 0x0004_0080], // to columns 16..=31 of rows 32..=47
+                [0, 0x1000_0400],
             ],
             vec![
                 [0x2700_0000, 0],
@@ -2503,6 +2690,28 @@ mod tests {
         }
         let fill_color = LISTS + 8 * 8 + 4;
         let primitive_color = LISTS + 0x100 + 4 * 8 + 4;
+        if rsp {
+            code.push(0x3c08_a400); // lui t0, DMEM
+            for (index, word) in [
+                0x8c08_0000, // lw t0, 0(zero)
+                0x8c09_0004, // lw t1, 4(zero)
+                0x4088_4000, // mtc0 t0, DPC_START
+                0x4089_4800, // mtc0 t1, DPC_END
+                0x0000_000d, // break
+                0,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                store(&mut code, 0x1000 + 4 * index as u32, word);
+            }
+            code.extend([
+                0x3c0e_a400, // lui t6, DMEM
+                0x3c0f_a404, // lui t7, SP registers
+                0x3c18_a408, // lui t8, SP_PC
+                0x3c19_a014, // lui t9, the texture
+            ]);
+        }
         let looped = code.len();
         code.push(0x3c08_a410); // lui t0, DPC
         code.push(0x3c0a_a010); // lui t2, uncached FB
@@ -2519,9 +2728,34 @@ mod tests {
                 0x1520_fffd, // bnez t1, back to the load
                 0,
             ]);
-            store(&mut code, 0x00, address);
-            address += 8 * list.len() as u32;
-            store(&mut code, 0x04, address);
+            let end = address + 8 * list.len() as u32;
+            if rsp {
+                if index == 1 {
+                    code.extend([
+                        0x8f29_0104, // lw t1, a texel pair of row 2
+                        0x2529_1235, // addiu t1, t1, 0x1235
+                        0xaf29_0104, // sw t1, back
+                        0xaf29_4000, // sw t1, four pages on
+                    ]);
+                }
+                code.push(0x3c08_a400); // lui t0, DMEM
+                store(&mut code, 0x00, address);
+                store(&mut code, 0x04, end);
+                code.push(0xaf00_0000); // sw zero, SP_PC
+                code.push(0x3c08_a404); // lui t0, SP registers
+                store(&mut code, 0x10, 5); // clear HALT and BROKE
+                code.extend([
+                    0x8de9_0010, // lw t1, SP_STATUS
+                    0x3129_0001, // andi t1, t1, HALT
+                    0x1120_fffd, // beqz t1, back to the load
+                    0,
+                    0x3c08_a410, // lui t0, DPC
+                ]);
+            } else {
+                store(&mut code, 0x00, address);
+                store(&mut code, 0x04, end);
+            }
+            address = end;
             address = address.next_multiple_of(0x100);
         }
         code.extend([
@@ -2535,11 +2769,11 @@ mod tests {
             0x0181_6021,                   // addu t4, t4, at
             0xad6c_0000 | primitive_color, // sw t4, the primitive color
         ]);
-        // Pace the iterations to dozens per field.
+        // Pace the iterations to dozens per field, or fewer.
         code.extend([
-            0x240d_2000, // addiu t5, zero, 0x2000
-            0x25ad_ffff, // addiu t5, t5, -1
-            0x15a0_fffe, // bnez t5, back
+            0x240d_2000 | u32::from(rsp) << 14, // addiu t5, zero, 0x2000 or 0x6000
+            0x25ad_ffff,                        // addiu t5, t5, -1
+            0x15a0_fffe,                        // bnez t5, back
             0,
         ]);
         let back = looped as i32 - code.len() as i32 - 1;
@@ -2563,7 +2797,7 @@ mod tests {
         use crate::CartridgeSession;
         use pinch64_core::ControllerState;
 
-        let rom = multi_submission_rom();
+        let rom = multi_submission_rom(false);
         let run = |pending: bool| {
             let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
             session.set_pending_pictures(pending);
@@ -2601,7 +2835,7 @@ mod tests {
         use crate::{CartridgeField, CartridgeSession};
         use pinch64_core::ControllerState;
 
-        let rom = multi_submission_rom();
+        let rom = multi_submission_rom(false);
         let run = |defer, run_field: &mut dyn FnMut(&mut CartridgeSession) -> CartridgeField| {
             let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
             let mut renderer = Renderer::new().unwrap();
@@ -2674,6 +2908,52 @@ mod tests {
                 draws.publications,
                 native.stats().retired,
             );
+        }
+    }
+
+    #[test]
+    fn drawing_ahead_renders_the_same_fields_with_no_more_publications() {
+        use crate::{CartridgeField, CartridgeSession};
+        use pinch64_core::ControllerState;
+
+        let rom = multi_submission_rom(true);
+        let run = |defer, ahead| {
+            let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = defer;
+            renderer.ahead = ahead;
+            renderer.enable_draw_counts();
+            assert!(session.attach_renderer(renderer));
+            BEGUN.set([0; 2]);
+            let fields: Vec<_> = (0..8)
+                .map(|_| {
+                    let field = session.run_field(ControllerState::default());
+                    let time = session.machine().observe_cpu().time;
+                    (field, time, session.take_frame())
+                })
+                .collect();
+            let digest = session.machine().state_digest();
+            let publications = session.take_rdp_draws().unwrap().publications;
+            (fields, digest, publications, BEGUN.get())
+        };
+        let (fields, digest, _, _) = run(false, None);
+        let shown: Vec<_> = fields
+            .iter()
+            .filter(|(field, ..)| *field == CartridgeField::Field)
+            .collect();
+        assert!(shown.len() >= 4 && shown.windows(2).any(|pair| pair[0].2 != pair[1].2));
+        let (deferred, deferred_digest, publications, begun) = run(true, None);
+        assert_eq!(begun, [0; 2]);
+        assert!(deferred == fields && deferred_digest == digest);
+        for ahead in [1, 12, 20] {
+            let (drawn, drawn_digest, drawn_publications, [first, later]) = run(true, Some(ahead));
+            assert!(first > 0, "nothing was drawn ahead from {ahead}");
+            assert!(later > 0 || ahead > 1, "no second part was drawn ahead");
+            for (index, (drawn, field)) in drawn.iter().zip(&fields).enumerate() {
+                assert!(drawn == field, "field {index} differs ahead from {ahead}");
+            }
+            assert_eq!(drawn_digest, digest);
+            assert_eq!(drawn_publications, publications);
         }
     }
 
