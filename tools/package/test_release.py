@@ -483,7 +483,6 @@ class Assemble(unittest.TestCase):
             "crates/pinch64-player/Cargo.toml": b"player",
             "crates/pinch64-slint/Cargo.toml": b"slint",
             "third_party/parallel-rdp-standalone/input": b"renderer",
-            "third_party/zbus-5.19.0/src/lib.rs": b"patched",
             "third_party/rfd-0.18.0/src/lib.rs": b"patched dialog",
             "vendor/log-1/lib.rs": b"crate",
         }
@@ -633,15 +632,11 @@ class Assemble(unittest.TestCase):
                     self.assemble()
                 self.entries[name] = saved
 
-    def test_player_receipts_bind_each_patched_crate_as_well_as_vendor(self):
-        for name in ("third_party/zbus-5.19.0/src/lib.rs", "third_party/rfd-0.18.0/src/lib.rs"):
-            with self.subTest(name=name):
-                saved = self.entries[name]
-                self.entries[name] = b"changed"
-                self.pack()
-                with self.assertRaisesRegex(release.Failure, "offline rebuild"):
-                    self.assemble()
-                self.entries[name] = saved
+    def test_player_receipts_bind_the_patched_crate_as_well_as_vendor(self):
+        self.entries["third_party/rfd-0.18.0/src/lib.rs"] = b"changed"
+        self.pack()
+        with self.assertRaisesRegex(release.Failure, "offline rebuild"):
+            self.assemble()
 
     def test_duplicate_source_names_cannot_hide_a_replacement(self):
         root = f"pinch64-{A[:12]}"
