@@ -633,7 +633,7 @@ pub struct Observation {
     /// failure.
     pub state_unkept: u32,
     /// How often [`Action::End`] left this game open because the point where
-    /// it would have ended could not be written.
+    /// it would have ended could not be captured or written.
     pub unkept_ends: u32,
     /// Whether that is so for the current slot.
     pub slot_unkept: bool,
@@ -801,7 +801,7 @@ pub enum Action {
         discard_programming: bool,
     },
     /// End the game like [`Action::Return`], but only once the point where it
-    /// ends is written, if it leaves one. Otherwise it stays open, and
+    /// ends is captured and written, if it leaves one. Otherwise it stays open, and
     /// [`Observation::unkept_ends`] counts that. An end refused in play
     /// pauses the game.
     End {
@@ -4190,6 +4190,8 @@ type Left = (State, Option<Arc<StatePicture>>);
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
+    #[cfg(test)]
+    refuse_capture: Option<Arc<AtomicBool>>,
     #[cfg(feature = "native-cpu")]
     native: pinch64_core::NativeCpu,
     progress: Progress,
@@ -4401,6 +4403,8 @@ impl Active {
             active: Self {
                 presence,
                 session,
+                #[cfg(test)]
+                refuse_capture: None,
                 #[cfg(feature = "native-cpu")]
                 native: pinch64_core::NativeCpu::default(),
                 progress,
@@ -4574,6 +4578,14 @@ impl Active {
 
     /// This point of the session, unless it can't be saved here.
     fn point(&self) -> Option<State> {
+        #[cfg(test)]
+        if self
+            .refuse_capture
+            .as_ref()
+            .is_some_and(|refuse| refuse.load(Ordering::Relaxed))
+        {
+            return None;
+        }
         Some(self.point_of(self.session.snapshot()?))
     }
 
@@ -4768,8 +4780,8 @@ impl Active {
         }
     }
 
-    /// Keep where the game ends, once its progress is written. False if the
-    /// write failed, which can work later.
+    /// Keep where the game ends, once its progress is written. False if
+    /// capture or writing failed, which can work later.
     fn keep_left_off(&mut self) -> bool {
         let time = self.session.machine().observe_cpu().time;
         let kept = time.ticks() < KEEPS_END_TICKS || self.keep_end();
@@ -4780,8 +4792,8 @@ impl Active {
         kept
     }
 
-    /// The point is only a convenience, so anything in the way leaves the
-    /// earlier one. Home says so if it was expected.
+    /// A halted game or unfinished save leaves the earlier point. Otherwise
+    /// an unavailable capture or failed write must be reported to the caller.
     fn keep_end(&self) -> bool {
         if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
             return true;
@@ -4789,8 +4801,7 @@ impl Active {
         if let Some(state) = self.point() {
             return self.state_files.keep_left_off(&state, self.picture_now());
         }
-        self.state_files.lost_end();
-        true
+        false
     }
 
     fn keep_undo(&mut self, before: Option<Left>, next: UndoLoad) {

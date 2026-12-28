@@ -90,6 +90,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         native: pinch64_core::NativeCpu::default(),
         presence: [Presence::Empty; gamepad::PORTS],
         session,
+        refuse_capture: None,
         progress,
         states: Default::default(),
         undo: None,
@@ -3880,6 +3881,123 @@ fn a_game_stays_open_until_its_end_is_written_or_given_up() {
     assert!(player.request(Action::Pause));
     wait_for(&mut player, &idle);
     assert_eq!(ended(player, Action::End { lose_place: false }), 0);
+}
+
+#[test]
+fn a_game_stays_open_when_its_end_cannot_be_captured() {
+    let scratch = Scratch::new("end-capture-unavailable");
+    let mut first = waiting_game(&scratch.0);
+    let expected_save = vec![0x31; first.session.save().unwrap().len()];
+    first
+        .session
+        .reset_with_save(expected_save.clone().into_boxed_slice())
+        .unwrap();
+    assert!(first.sync_save());
+    play_a_minute(&mut first);
+    assert!(first.prepare_return(false));
+    assert!(first.keep_left_off());
+    let mark = first.state_files.end_mark();
+    let state = mark.with_extension("state");
+    let save = fs::read_dir(scratch.0.join("saves"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sav"))
+        .unwrap();
+    drop(first);
+    let kept = || fs::read(&state).unwrap();
+    let ordinary_saved = || assert_eq!(fs::read(&save).unwrap(), expected_save);
+    let first = kept();
+    let refuse_capture = Arc::new(AtomicBool::new(true));
+    let open = || {
+        refuse_capture.store(true, Ordering::Relaxed);
+        let profile = scratch.0.clone();
+        let refuse_capture = refuse_capture.clone();
+        let (begun, ready) = mpsc::channel();
+        let player = Player::spawn(move |exchange, requests| {
+            let mut active = waiting_game(&profile);
+            assert_eq!(active.resume(), StateResult::Loaded);
+            assert!(active.session.machine().observe_cpu().time.ticks() >= KEEPS_END_TICKS);
+            assert!(active.session.halted().is_none());
+            assert!(!active.session.machine().cartridge_save_busy());
+            assert!(active.point().is_some());
+            // Inject an unavailable capture at the same boundary as a refused host snapshot.
+            active.refuse_capture = Some(refuse_capture);
+            assert!(active.point().is_none());
+            let active = {
+                let mut output = exchange.output.lock().unwrap();
+                let active = opened(active).publish(&mut output);
+                output.retire_frame(&active.session);
+                output.inspect_progress(&active.session, None);
+                output.phase = Phase::Paused;
+                active
+            };
+            begun.send(()).unwrap();
+            run(exchange, requests, &|| {}, Some(active))
+        })
+        .unwrap();
+        ready.recv_timeout(ADVANCE_TIMEOUT).unwrap();
+        assert!(mark.exists());
+        player
+    };
+    let idle = |view: &Observation| view.pending == Pending::None;
+    let refused = |player: &mut Player, times| {
+        assert!(player.request(Action::End { lose_place: false }));
+        let view = wait_for(player, &idle);
+        assert_eq!((view.phase, view.unkept_ends), (Phase::Paused, times));
+        assert_eq!((view.problem, view.state_unkept), (Problem::None, 0));
+        assert!(!view.save_blocked);
+        ordinary_saved();
+        view.guest_ticks
+    };
+    let end = |mut player: Player, action| {
+        assert!(player.request(action));
+        let home = wait_for(&mut player, &|view| view.phase == Phase::Home);
+        assert_eq!(home.unkept_ends, 0);
+        player.finish().unwrap();
+        assert!(!mark.exists());
+        ordinary_saved();
+        home.state_unkept
+    };
+    let mut player = open();
+    assert!(player.request(Action::CaptureState));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(view.state_result, StateResult::CaptureUnavailable);
+    assert!(!view.has_state);
+    let ticks = refused(&mut player, 1);
+    assert!(mark.exists());
+    assert_eq!(refused(&mut player, 2), ticks);
+    assert!(mark.exists());
+    assert_eq!(kept(), first);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.guest_ticks > ticks);
+    assert!(!player.request(Action::End { lose_place: true }));
+    assert!(refused(&mut player, 3) > ticks);
+    assert_eq!(kept(), first);
+    refuse_capture.store(false, Ordering::Relaxed);
+    assert_eq!(end(player, Action::End { lose_place: false }), 0);
+    let second = kept();
+    assert_ne!(first, second);
+    let mut player = open();
+    refused(&mut player, 1);
+    assert!(mark.exists());
+    assert_eq!(end(player, Action::End { lose_place: true }), 0);
+    assert_eq!(kept(), second);
+    assert_ne!(
+        end(
+            open(),
+            Action::Return {
+                discard_programming: false,
+            },
+        ),
+        0
+    );
+    assert_eq!(kept(), second);
+    let player = open();
+    player.finish().unwrap();
+    assert!(!mark.exists());
+    ordinary_saved();
+    assert_eq!(kept(), second);
+    assert_eq!(kept_state(&scratch.0), state);
 }
 
 #[test]

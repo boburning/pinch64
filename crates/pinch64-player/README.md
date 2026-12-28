@@ -418,10 +418,11 @@ its state.
 `left_off_picture` reads it while no game is open, by the digest of the game
 after any patch, and from the game's cheats folder if it was played with cheats.
 
-`Action::End` ends a game only once that point is written, if the game leaves
-one. After a failed write the game stays open, paused, and `unkept_ends` counts it.
-`lose_place` then ends it anyway. After `Action::Return`, Home reports a point
-that couldn't be written.
+`Action::End` ends a game only once that point is captured and written, if
+the game leaves one. After a failed capture or write the game stays open,
+paused, and `unkept_ends` counts it. The player can retry or resume;
+`lose_place` ends it anyway while ordinary progress checks still apply.
+After `Action::Return`, Home reports a point that couldn't be kept.
 
 `can_go_on` says, by the same digest, whether to offer that point while no game
 is open. It reads only the head of the state and compares file times, so it

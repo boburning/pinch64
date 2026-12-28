@@ -3657,10 +3657,15 @@ fn desktop_controls_on_the_semantic_backend() {
         for label in ["Cancel", confirm] {
             inside(&ui, label);
             let detail = button(&ui, label).accessible_description().unwrap();
-            assert!(
-                detail.contains("you can’t continue from here later"),
-                "{detail}"
-            );
+            for message in [
+                "couldn’t keep your place",
+                "you can’t continue from here later",
+                "Cancel and resume the game",
+                "check free space and the profile folder",
+                "Saves from inside the game are already written.",
+            ] {
+                assert!(detail.contains(message), "{detail}");
+            }
         }
     }
     progress.question = Question::Replace;
