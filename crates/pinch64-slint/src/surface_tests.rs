@@ -498,9 +498,31 @@ fn tap_key(ui: &AppWindow, key: slint::platform::Key) {
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
 
-/// The gamepads that Home's page names, in any order of ports.
-fn home_gamepads(ui: &AppWindow) {
-    let before = ui.get_gamepads();
+// Exercise synthetic device states in a window without the desktop timer.
+// Advancing mock time in a connected window can replace them with real SDL data.
+fn home_gamepads() {
+    let ui = &AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    let before = GamepadView {
+        showing: true,
+        home: true,
+        key: "1".into(),
+        focus_row: -1,
+        reconnect: -1,
+        selected: -1,
+        commands: [GamepadCommand {
+            key: "1".into(),
+            action: GamepadAction::TogglePause,
+            index: 0,
+        }]
+        .into(),
+        ..Default::default()
+    };
     let none = "No gamepad found. Connect one and it appears here.";
     let tilt = "Tilt a left stick to identify its gamepad.";
     let shown = |label: &str| {
@@ -587,27 +609,43 @@ fn home_gamepads(ui: &AppWindow) {
     });
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
     assert!(shown(moved));
-    ui.set_gamepads(before);
+    ui.hide().unwrap();
 }
 
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
     let tap = |key| tap_key(ui, key);
+    // Read attached devices before capturing a command. The real handler
+    // polls again on activation and rejects commands from an earlier layout.
+    ui.invoke_observe(true);
     inside(ui, "Gamepads…");
     button(ui, "Gamepads…").invoke_accessible_default_action();
     assert_eq!(ui.get_gamepads().page, GamepadPage::Home);
     inside(ui, "Close");
-    inside(ui, "Pause on disconnect · Off");
-    home_gamepads(ui);
     assert!(
         ElementHandle::find_by_accessible_label(ui, "Open game")
             .next()
             .is_none()
     );
-    let stale = ui.get_gamepads().commands.row_data(1).unwrap();
+    // With no devices the two actions must fit without scrolling. Attached
+    // devices can push the last action below the viewport on either visit.
+    let toggle_in_view = |label| {
+        inside(ui, label);
+        within_scroll(ui, "GamepadPanel", label);
+    };
+    let page = ui.get_gamepads();
+    let commands = page.commands;
+    if !page.devices.iter().any(|d| d.connected) && page.unknown.row_count() == 0 {
+        assert_eq!(commands.row_count(), 2);
+        toggle_in_view("Pause on disconnect · Off");
+    }
+    assert_eq!(commands.row_data(0).unwrap().action, GamepadAction::Edit);
+    let stale = commands.row_data(commands.row_count() - 1).unwrap();
     assert_eq!(stale.action, GamepadAction::TogglePause);
-    tap(Key::Tab);
-    tap(Key::Tab);
+    for _ in 0..commands.row_count() {
+        tap(Key::Tab);
+    }
+    toggle_in_view("Pause on disconnect · Off");
     let active = |state| window_activation(ui, state);
     let down = || {
         ui.window().dispatch_event(WindowEvent::KeyPressed {
@@ -640,9 +678,12 @@ fn gamepad_controls(ui: &AppWindow) {
     assert!(!ui.get_gamepads().showing);
     inside(ui, "Gamepads…");
     tap(Key::Return);
-    inside(ui, "Pause on disconnect · On");
+    if ui.get_gamepads().commands.row_count() > 2 {
+        tap(Key::Backtab);
+    }
+    toggle_in_view("Pause on disconnect · On");
     button(ui, "Pause on disconnect · On").invoke_accessible_default_action();
-    inside(ui, "Pause on disconnect · Off");
+    toggle_in_view("Pause on disconnect · Off");
     button(ui, "Close").invoke_accessible_default_action();
     inside(ui, "Open game");
 }
@@ -3223,6 +3264,7 @@ fn desktop_controls_on_the_semantic_backend() {
     recovery_actions();
     card_confirmation();
     mounted_card_controls();
+    home_gamepads();
     let ui = AppWindow::new().unwrap();
     let profile = std::env::temp_dir().join(format!("pinch64-ui-test-{}", std::process::id()));
     assert!(!profile.exists());
@@ -3282,7 +3324,7 @@ fn desktop_controls_on_the_semantic_backend() {
     // Room for the Controls row without scrolling.
     ui.window().set_size(LogicalSize::new(420., 480.));
     home_controls(&ui);
-    // Room for every row of Gamepads… too, also with Windows's font.
+    // Room for the Gamepads page without devices, also with Windows's font.
     ui.window().set_size(LogicalSize::new(420., 560.));
     gamepad_controls(&ui);
     ui.window().set_size(LogicalSize::new(420., 400.));

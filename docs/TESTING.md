@@ -5543,6 +5543,22 @@ fresh profile assign F2 to Fast-forward twice. Each attempt should identify
 Quick save and leave Tab in place. Listen as you tab through unrelated
 mappings. Verify a successful swap separately.
 
+For Game setup, run the capture command with just
+`surface_tests::pseudolocale_tests::setup_marks_the_configured_choice_even_when_focus_moves`,
+`surface_tests::pseudolocale_tests::setup_announces_a_saved_choice_on_done_without_repeating_it_on_other_ports`,
+`surface_tests::pseudolocale_tests::compact_setup_returns_to_the_visible_port_after_back`
+and
+`surface_tests::pseudolocale_tests::compact_setup_shows_the_chosen_pak_in_both_directions`.
+Compare the checkmark with the focus ring. In the player, choose 4 MB
+and reopen Console memory. A reader should announce the selection on
+Back without first reading Auto. Move to another option and cancel.
+While paused, compare Use profile with an explicit choice that gives
+the same result. Verify the active setup and the next launch separately.
+After a successful save, tab from Done through the other ports. Listen
+for one receipt on Done. Check a card conflict separately and keep its warning.
+With double text at 420 × 400, leave the fourth port by Escape or controller
+Back. Keep the invoking row fully in view and reopen it on the first press.
+
 For Game progress, compare the slot date, result and focused action after
 saving and after Cancel. Scroll the warning to the end before dismissing it.
 On the native player, listen for a single warning on each visit and the

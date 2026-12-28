@@ -1206,6 +1206,11 @@ including games passed on the command line. **Use built-in setup** selects
 Auto memory, connections and accessories and turns off pause on disconnect.
 Save those choices to make them permanent.
 
+Open a memory, connection or Pak choice to check the **Selected** line.
+A checkmark stays with the matching option as you move focus. If you
+chose a specific card or cartridge, its name or number appears above the
+options. Use **Back** to leave the choice unchanged.
+
 In Game setup, use Tab and Shift+Tab to move between actions. Up and Down
 scroll the instructions and move focus to Done or Back. While paused, use
 Left and Right on the D-pad to move between actions and Up and Down to read, or
