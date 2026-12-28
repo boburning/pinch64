@@ -706,6 +706,15 @@ impl Pi {
         Some(address & 0x3f)
     }
 
+    /// The measured nominal read-service class: address, status and timing
+    /// registers. Keep length, latch and unavailable words at the old cost.
+    pub(crate) fn has_nominal_read_service(&self, physical: PhysicalAddress) -> bool {
+        matches!(
+            Self::offset(physical),
+            Some(0x00 | 0x04 | 0x10 | 0x14..=0x30)
+        ) && self.read_word(physical).is_some()
+    }
+
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         match Self::offset(physical)? {
             0x00 if self

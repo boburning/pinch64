@@ -131,18 +131,20 @@ fn pi_poll_slot_interlocks_with_both_fields_of_the_next_load() {
         let mut control = Machine::new(ENTRY);
         control.restore(&candidate.snapshot());
         let start = candidate.cpu.time.ticks();
-        // Two laps of four retirements, 38 PI stall ticks and one LD
-        // interlock each. The third LW retires with its stall still owed.
+        // At tick 1 the first PI load owes 22 service + one use clock.
+        // The next LW also interlocks with the slot LD, shifting its
+        // issue phase to 2 and reducing its service to 21 clocks. Two
+        // laps plus the next LD interlock and LW retirement take 56.
         let expected = RunReport {
             exit: ExecutionExit::BudgetExhausted,
             retired: 9,
         };
         assert_eq!(control.run_integer_ir(request(9)).run, expected);
-        assert_eq!(control.cpu.time.ticks(), start + 87);
+        assert_eq!(control.cpu.time.ticks(), start + 56);
         assert_eq!(candidate.run(request(9)), expected);
-        assert_eq!(candidate.cpu.time.ticks(), start + 87);
+        assert_eq!(candidate.cpu.time.ticks(), start + 56);
         assert_eq!(candidate.cpu.pc, POLL_TEST);
-        assert_eq!(candidate.cpu_stall.unwrap().pending, 38);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, 22);
         assert_eq!(candidate.state_digest(), control.state_digest());
     }
 }
@@ -166,9 +168,11 @@ fn long_branch_into_pi_poll_preserves_the_slot_load_interlock() {
         ExecutionExit::BudgetExhausted,
         7,
     );
-    // Incoming branch and slot, one 43-clock lap, then the next LW.
-    assert_eq!(candidate.cpu.time.ticks(), start + 46);
-    assert_eq!(candidate.cpu_stall.unwrap().pending, 38);
+    // Incoming branch and slot put the first LW at tick 3 (21+1
+    // service/use clocks). After one 26-clock lap, the slot LD adds
+    // one interlock before the next LW retires at tick 31.
+    assert_eq!(candidate.cpu.time.ticks(), start + 30);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 22);
 }
 
 #[test]
@@ -178,12 +182,14 @@ fn pi_status_poll_preserves_stalls_and_resamples_after_dma_completion() {
     control.restore(&candidate.snapshot());
     let start = candidate.cpu.time.ticks();
 
-    // Six full polls consume 252 ticks and retire 24 instructions. The next
-    // LW retires on tick 253 and owes 38 stall ticks. With one address strobe
-    // and four halfwords, PI takes 79 + 4*23 RCP clocks. Setup and writeback
-    // add 34 half CPU ticks, for 274 CPU ticks from DMA issue to publication.
+    // Each warm poll issues at phase 1: 4 retirements + 22 service
+    // clocks + 1 use wait = 27 clocks. The tenth LW issues at offset
+    // 243, the eleventh at 270. The DMA deadline is unchanged: 79 +
+    // 4*23 RCP clocks plus setup/writeback = 274 CPU ticks. That LW
+    // sampled the busy value before the deadline; the next poll at
+    // offset 297 sees the published result, with its service still owed.
     for (offset, retired, stall, status, v0) in
-        [(263, 25, 28, 1, 1), (274, 0, 17, 8, 1), (295, 4, 38, 8, 8)]
+        [(263, 37, 4, 1, 1), (274, 4, 20, 8, 1), (298, 4, 23, 8, 8)]
     {
         let at = GuestTime::from_ticks(start + offset);
         check_run(
@@ -222,7 +228,7 @@ fn pi_status_poll_preserves_stalls_and_resamples_after_dma_completion() {
         ExecutionExit::ReachedPc,
         3,
     );
-    assert_eq!(candidate.cpu.time.ticks(), start + 336);
+    assert_eq!(candidate.cpu.time.ticks(), start + 324);
     assert_eq!(candidate.cpu.pc, AFTER);
     assert_eq!(candidate.cpu.gpr[2], 0);
 }
@@ -242,10 +248,12 @@ fn pi_status_poll_delivers_dma_interrupt_after_the_current_stall() {
         &mut control,
         request(100),
         ExecutionExit::InterruptDelivered,
-        25,
+        41,
     );
+    // The eleventh load retires at offset 271 and owes 23 clocks;
+    // the DMA interrupt at offset 274 waits for that service.
     assert!(candidate.idle_ticks_skipped() > 0);
-    assert_eq!(candidate.cpu.time.ticks(), start + 291);
+    assert_eq!(candidate.cpu.time.ticks(), start + 294);
     assert_eq!(candidate.cpu_stall.unwrap().pending, 0);
     assert_eq!(candidate.cpu.gpr[2], 1);
     assert_eq!(candidate.cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
@@ -523,11 +531,11 @@ fn full_ai_poll_resamples_after_the_last_stereo_frame() {
 
 #[test]
 fn status_load_stalls_consume_the_local_rsp_lead() {
-    // PI includes a cached load in its slot. SI has four NOPs and
-    // 44 cold fetch clocks. Each taken PI poll costs 4 + 38 clocks and
-    // each SI or VI poll 4 + 21 or 22 + 1, by phase.
+    // PI includes an unchanged cached load in its slot. SI has four
+    // NOPs and 44 cold fetch clocks. Each nominal PI, SI or VI poll
+    // costs 4 + 21 or 22 + 1, by phase.
     for (mut candidate, prefix, period, retired, pending) in [
-        (pi_poll(), 0, 42, 17, 30),
+        (pi_poll(), 0, 27, 17, 15),
         (si_poll(), 48, 26, 21, 17),
         (vi_poll(1, 0), 0, 27, 17, 15),
     ] {

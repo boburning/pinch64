@@ -262,3 +262,183 @@ fn si_status_reads_match_the_console_bracket() {
         }
     }
 }
+
+const PI: u64 = UNCACHED_CODE + 0x0460_0000;
+
+/// A warm, isolated PI-register body with the PRP1 five observation
+/// slots, neutral/consuming XOR, and common close. Measure guest CPU
+/// clocks (the console disambiguates both Count halves), not host time.
+fn pi_register_body(skip: u64, slots: [Option<u32>; 5], consume: bool) -> (usize, u64) {
+    let mut program = [0; 21];
+    program[6] = 0xbe74_0020; // Fill I, 32(s3)
+    program[7] = 0xbe74_0040; // Fill I, 64(s3)
+    for (index, offset) in slots.into_iter().enumerate() {
+        if let Some(offset) = offset {
+            program[14 + index] = 0x8d00_0000 | ((10 + index as u32) << 16) | offset;
+        }
+    }
+    // XOR t7,zero,zero, or XOR t7,t6,zero immediately after slot 4.
+    program[19] = if consume { 0x01c0_7826 } else { 0x0000_7826 };
+    let mut m = stall_probe(CACHED_CODE + 4 * skip, &program);
+    m.cpu.gpr[19] = CACHED_CODE;
+    m.cpu.gpr[8] = PI;
+    assert_eq!(run_probe(&mut m, 14 - skip).retired, 14 - skip);
+    assert_eq!(pending_stall(&m), 0);
+    let start = m.cpu.time.ticks();
+    let pi = m.pi.as_ref().unwrap();
+    assert_eq!(pi.read_word(PhysicalAddress(0x0460_0010)).unwrap() & 3, 0);
+    let values = slots.map(|offset| {
+        offset.map(|offset| pi.read_word(PhysicalAddress(0x0460_0000 + offset)).unwrap())
+    });
+    assert_eq!(run_probe(&mut m, 7).retired, 7);
+    assert_eq!(pending_stall(&m), 0);
+    for (index, value) in values.into_iter().enumerate() {
+        if let Some(value) = value {
+            assert_eq!(m.cpu.gpr[10 + index], u64::from(value));
+        }
+    }
+    if consume {
+        assert_eq!(m.cpu.gpr[15], m.cpu.gpr[14]);
+    }
+    ((start % 6) as usize, m.cpu.time.ticks() - start)
+}
+
+#[test]
+fn pi_register_reads_match_the_console_single_and_pair_clock_contrasts() {
+    // Accu64 PAR1/PRP1 measured warmed reads after a completed DMA and
+    // its acknowledged IRQ, with zero fresh-versus-aged nominal shift.
+    // PDR1 also measured the timing-register port. The independent
+    // fixture here uses the isolated idle register path, not contention.
+    // PRP1 aligns a single three-phase rotation using the head STATUS
+    // controls, then predicts every pair without refitting the phase.
+    let mut singles = [0; 6];
+    let mut skips = [0; 6];
+    for skip in 0..6 {
+        let (phase, dry) = pi_register_body(skip, [None; 5], false);
+        assert_eq!(dry, 7);
+        assert_eq!(singles[phase], 0, "duplicate phase {phase}");
+        let (observed, clocks) =
+            pi_register_body(skip, [Some(0x10), None, None, None, None], false);
+        assert_eq!(observed, phase);
+        singles[phase] = clocks;
+        skips[phase] = skip;
+    }
+    let nominal = [29, 28, 28]; // seven dry clocks + 22/21/21
+    let rotation = (0..3)
+        .find(|&r| (0..6).all(|phase| singles[phase] == nominal[(phase + r) % 3]))
+        .unwrap_or_else(|| panic!("PI STATUS single-read clocks: {singles:?}"));
+    let pairs = [[50, 49, 50], [51, 50, 49], [50, 49, 49], [50, 49, 50]];
+    for (phase, skip) in skips.into_iter().enumerate() {
+        let column = (phase + rotation) % 3;
+        for offset in [0, 4, 0x10, 0x14, 0x20, 0x30, 0x50] {
+            assert_eq!(
+                pi_register_body(skip, [Some(offset), None, None, None, None], false),
+                (phase, nominal[column])
+            );
+        }
+        // The mirror uses the same inferred port service. Unmeasured
+        // length and external latch words retain the 38-clock cost.
+        for offset in [8, 0x0c, 0x34, 0x38] {
+            assert_eq!(
+                pi_register_body(skip, [Some(offset), None, None, None, None], false),
+                (phase, 45)
+            );
+        }
+        for (first, second) in [(0x10, 0x10), (0, 4), (4, 0)] {
+            for (gap, expected) in pairs.iter().enumerate() {
+                let mut slots = [None; 5];
+                slots[0] = Some(first);
+                slots[gap + 1] = Some(second);
+                assert_eq!(
+                    pi_register_body(skip, slots, false),
+                    (phase, expected[column]),
+                    "phase {phase}, gap {gap}"
+                );
+            }
+        }
+        assert_eq!(
+            pi_register_body(skip, [Some(0), Some(4), Some(0x10), None, None], false),
+            (phase, [72, 71, 71][column])
+        );
+        let slots = [None, None, None, None, Some(0x20)];
+        let (_, neutral) = pi_register_body(skip, slots, false);
+        assert_eq!(pi_register_body(skip, slots, true), (phase, neutral + 1));
+    }
+}
+
+#[test]
+fn a_pi_read_service_resumes_across_an_event_and_restore() {
+    // Back-to-back status port reads with the same register
+    // selected through a mirror. Stop inside the first nominal service,
+    // then compare exact and restored integer IR without charging it twice.
+    let mut m = stall_probe(CACHED_CODE, &[0, 0x8d09_0010, 0x8d0a_0050, 0]);
+    m.cpu.gpr[8] = PI;
+    assert_eq!(run_probe(&mut m, 2).retired, 2);
+    let first = m.cpu.time.ticks() - 1;
+    let status = u64::from(
+        m.pi.as_ref()
+            .unwrap()
+            .read_word(PhysicalAddress(0x0460_0010))
+            .unwrap(),
+    );
+    assert_eq!(m.cpu.gpr[9], status);
+    let at = GuestTime::from_ticks(first + 13);
+    let request = RunRequest {
+        instruction_budget: 2,
+        event_at: Some(at),
+        stop_at: None,
+    };
+    assert_eq!(
+        m.run(request),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0
+        }
+    );
+    assert!((9..=10).contains(&pending_stall(&m)));
+    let saved = crate::Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap();
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    assert!((22..=23).contains(&(m.cpu.time.ticks() - 1 - first)));
+    assert_eq!(m.cpu.gpr[9], status);
+    assert_eq!(m.cpu.gpr[10], status);
+    let expected = m.state_digest();
+    m.restore(&saved);
+    assert_eq!(
+        m.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            event_at: None,
+            stop_at: None
+        })
+        .ir_retired,
+        1
+    );
+    assert_eq!(m.state_digest(), expected);
+}
+
+#[test]
+fn fast_engine_pi_word_uses_the_shared_exact_service() {
+    // A fast RDRAM burst ends before an MMIO access. Its exact step
+    // inherits the corrected service, not a new fast-specific override.
+    let mut program = vec![0; 260];
+    program[257] = 0x8d09_0010; // LW t1, PI_STATUS(t0)
+    let mut m = stall_probe(CACHED_CODE + 0x400, &program);
+    m.cpu.gpr[8] = PI;
+    m.set_engine(crate::Engine::Fast);
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    assert_eq!(m.engine(), crate::Engine::Fast);
+    let status = u64::from(
+        m.pi.as_ref()
+            .unwrap()
+            .read_word(PhysicalAddress(0x0460_0010))
+            .unwrap(),
+    );
+    let start = m.cpu.time.ticks();
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    assert_eq!(m.engine(), crate::Engine::Fast);
+    assert_eq!(m.cpu.gpr[9], status);
+    assert_eq!(
+        m.cpu.time.ticks() - start,
+        [22, 23, 22][(start % 3) as usize]
+    );
+    assert_eq!(pending_stall(&m), 0);
+}
