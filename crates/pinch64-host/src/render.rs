@@ -585,21 +585,27 @@ impl Renderer {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         let flushes = self.boundary_flushes(capture);
-        let mut boundaries = capture.submission_boundaries.iter().zip(flushes).peekable();
-        for (index, command) in capture.commands.iter().enumerate() {
-            let mut flush = false;
-            while let Some((_, needed)) = boundaries.next_if(|&(&boundary, _)| boundary == index) {
-                flush |= needed;
-            }
-            if flush {
-                self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
-            }
+        let mut commands = capture.commands.iter().inspect(|command| {
             self.targets.observe(command);
-            self.rdp.command(command).map_err(RenderError::Command)?;
             if let Some(draws) = &mut self.draws {
                 draws.observe((command[0] >> 24) & 0x3f, self.targets.color);
             }
+        });
+        let mut sealed = None;
+        let mut sent = 0;
+        for (&boundary, flush) in capture.submission_boundaries.iter().zip(flushes) {
+            // Nothing follows a boundary at the end of the capture.
+            if !flush || sealed == Some(boundary) || boundary == capture.commands.len() {
+                continue;
+            }
+            self.rdp
+                .commands(commands.by_ref().take(boundary - sent))
+                .map_err(RenderError::Command)?;
+            sent = boundary;
+            self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
+            sealed = Some(boundary);
         }
+        self.rdp.commands(commands).map_err(RenderError::Command)?;
         Ok(self.targets.take(self.rdram.len()))
     }
 
@@ -2280,7 +2286,7 @@ mod tests {
             .collect();
         let renderer = Renderer::new().unwrap();
         let flushes = renderer.boundary_flushes(&RdpCapture {
-            commands,
+            commands: commands.iter().collect(),
             submission_boundaries: vec![5, 5, 6],
             incomplete: false,
         });

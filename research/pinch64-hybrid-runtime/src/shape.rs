@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pinch64_core::RdpCapture;
+use pinch64_core::{RdpCapture, RdpCommands};
 
 unsafe extern "C" {
     /// How many times a view was widened.
@@ -290,18 +290,15 @@ impl Layer {
             .map(|piece| piece.at)
             .collect();
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
-        let mut out = Vec::with_capacity(capture.commands.len());
-        for (at, command) in std::mem::take(&mut capture.commands)
-            .into_iter()
-            .enumerate()
-        {
+        let mut out = RdpCommands::default();
+        for (at, command) in capture.commands.iter().enumerate() {
             while let Some(boundary) = boundaries.next_if(|boundary| **boundary == at) {
                 *boundary = out.len();
             }
-            self.state.observe(&command);
+            self.state.observe(command);
             if chosen.contains(&at) {
                 let picture = self.picture(self.state.width());
-                draw_squeezed(&command, &self.state, picture, &mut out);
+                draw_squeezed(command, &self.state, picture, &mut out);
             } else {
                 out.push(command);
             }
@@ -327,7 +324,7 @@ impl Layer {
 
     /// Find the pieces of the flat layer in `commands`, which follow what
     /// `self` has seen. Leaves `self.state` alone.
-    fn flat_layer(&mut self, commands: &[Box<[u32]>]) -> Vec<Piece> {
+    fn flat_layer(&mut self, commands: &RdpCommands) -> Vec<Piece> {
         let mut state = self.state;
         let mut pieces = Vec::new();
         // Pieces drawn on the current scene, each with its triangles so far.
@@ -504,19 +501,18 @@ fn mark_spanning(pieces: &mut [Piece]) -> Vec<Area> {
 }
 
 /// Add `command` squeezed, with what it needs around it.
-fn draw_squeezed(command: &[u32], state: &State, picture: (i32, i32), out: &mut Vec<Box<[u32]>>) {
+fn draw_squeezed(command: &[u32], state: &State, picture: (i32, i32), out: &mut RdpCommands) {
     let copies = opcode(command) == RECTANGLE && state.cycle() == COPY_CYCLE;
     let (Some(squeezed), Some(scissor)) = (squeezed(command, state, picture), state.scissor) else {
-        out.push(command.into());
+        out.push(command);
         return;
     };
-    let pair = |high: u32, low: u32| -> Box<[u32]> { Box::new([high, low]) };
     let edges = |[high, low]: [u32; 2]| {
         let edge = |word: u32| {
             let x = squeeze((word >> 12 & 0xfff) as i32, picture) as u32;
             word & !0xff_f000 | x << 12
         };
-        pair(edge(high), edge(low))
+        [edge(high), edge(low)]
     };
     let (left, right) = state.window();
     // Parts outside the picture must stay hidden.
@@ -529,29 +525,29 @@ fn draw_squeezed(command: &[u32], state: &State, picture: (i32, i32), out: &mut 
         || area.left < left
         || area.right > right;
     if narrow {
-        out.push(edges(scissor));
+        out.push(&edges(scissor));
     }
     if copies {
         // Copying cannot scale. Draw the texel as it is, and keep the test
         // of its one-bit alpha.
         let [high, low] = state.modes;
-        out.push(pair(SYNC_PIPE << 24, 0));
-        out.push(pair(MODES << 24 | high & 0xc000 | 0x0cf0, 0x0200 | low & 1));
-        out.push(pair(0xfcff_ffff, 0xfffc_f279));
-        out.push(pair(BLEND_COLOR << 24, 0x80));
-        out.push(squeezed);
-        out.push(pair(SYNC_PIPE << 24, 0));
-        out.push(pair(high, low));
-        out.push(pair(COMBINE << 24 | state.combine[0], state.combine[1]));
-        out.push(pair(
+        out.push(&[SYNC_PIPE << 24, 0]);
+        out.push(&[MODES << 24 | high & 0xc000 | 0x0cf0, 0x0200 | low & 1]);
+        out.push(&[0xfcff_ffff, 0xfffc_f279]);
+        out.push(&[BLEND_COLOR << 24, 0x80]);
+        out.push(&squeezed);
+        out.push(&[SYNC_PIPE << 24, 0]);
+        out.push(&[high, low]);
+        out.push(&[COMBINE << 24 | state.combine[0], state.combine[1]]);
+        out.push(&[
             BLEND_COLOR << 24 | state.blend_color[0],
             state.blend_color[1],
-        ));
+        ]);
     } else {
-        out.push(squeezed);
+        out.push(&squeezed);
     }
     if narrow {
-        out.push(pair(scissor[0], scissor[1]));
+        out.push(&scissor);
     }
 }
 
@@ -681,11 +677,11 @@ mod tests {
 
     fn reshape(layer: &mut Layer, commands: Vec<Box<[u32]>>) -> Vec<Box<[u32]>> {
         let mut capture = RdpCapture {
-            commands,
+            commands: commands.iter().collect(),
             ..RdpCapture::default()
         };
         layer.reshape(&mut capture, true);
-        capture.commands
+        capture.commands.iter().map(Into::into).collect()
     }
 
     /// Left and right edges, in pixels, of the rectangles in a list.
@@ -770,11 +766,11 @@ mod tests {
         ]);
         let mut capture = RdpCapture {
             submission_boundaries: vec![2, list.len() - 1],
-            commands: list,
+            commands: list.iter().collect(),
             incomplete: false,
         };
         Layer::default().reshape(&mut capture, true);
-        let list = capture.commands;
+        let list: Vec<Box<[u32]>> = capture.commands.iter().map(Into::into).collect();
         let at = list.iter().position(|command| opcode(command) == RECTANGLE);
         let at = at.expect("the rectangle");
         assert_eq!(list[at - 3][0] >> 20 & 3, 0);

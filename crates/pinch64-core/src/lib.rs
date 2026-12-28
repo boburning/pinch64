@@ -62,7 +62,7 @@ pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWri
 #[cfg(feature = "rdp-output-window")]
 pub use dp::RdpDrawRegisters;
 pub use dp::{
-    HIDDEN_RDRAM_POWER_ON, RDP_TMEM_BYTES, RdpCapture, RdpCommand, RdpCompletion,
+    HIDDEN_RDRAM_POWER_ON, RDP_TMEM_BYTES, RdpCapture, RdpCommand, RdpCommands, RdpCompletion,
     RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpStateRecord, RdpWrite,
 };
 pub use execution::{
