@@ -47,12 +47,21 @@ pub(super) fn first_start_row(speed: bool, launch: bool, own: bool) -> Intent {
     }
 }
 
+/// Which local action the worker's result can describe on this visit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SaveFeedback {
+    None,
+    Requested,
+    Canceled,
+}
+
 /// Local navigation never owns the guest, its save state or the outcome
 /// of an operation. A confirmation applies only to the observed paused point.
 pub(super) struct Progress {
     pub page: Page,
     pub focus: Intent,
     pub receipt: copies::Receipt,
+    pub save: SaveFeedback,
     serial: u64,
     review: Option<Review>,
 }
@@ -63,6 +72,7 @@ impl Default for Progress {
             page: Page::Menu,
             focus: Intent::Resume,
             receipt: copies::Receipt::Hidden,
+            save: SaveFeedback::None,
             serial: 0,
             review: None,
         }
@@ -96,6 +106,8 @@ pub(super) fn card_warning(view: &Observation) -> Option<CardWarning> {
 
 struct Review {
     warning: Option<CardWarning>,
+    slot: usize,
+    unkept: bool,
     question: Question,
     revision: Revision,
     issued: Instant,
@@ -108,6 +120,10 @@ impl Review {
         self.revision == view.revision
             && available(self.question, view)
             && self.warning == card_warning(view)
+            // Cycling slots and a failed background write need not
+            // change the game revision. Either can change what is lost.
+            && (self.question != Question::Replace
+                || (self.slot == view.state_slot && self.unkept == view.slot_unkept))
     }
 
     fn ready(&self, now: Instant) -> bool {
@@ -245,6 +261,7 @@ impl Progress {
     pub fn select(&mut self, intent: Intent) {
         self.serial += 1;
         self.focus = intent;
+        self.save = SaveFeedback::None;
         self.receipt = copies::Receipt::Hidden;
     }
 
@@ -358,6 +375,8 @@ impl Progress {
         self.review = Some(Review {
             question,
             warning: card_warning(view),
+            slot: view.state_slot,
+            unkept: view.slot_unkept,
             revision: view.revision,
             issued: Instant::now(),
             delay,
@@ -434,6 +453,7 @@ impl Progress {
         if closing || !matches!(view.phase, Phase::Paused | Phase::Interrupted) {
             // Retain the serial across cancellation, End and a new game.
             self.page = Page::Menu;
+            self.save = SaveFeedback::None;
             self.focus = Intent::Resume;
             self.review = None;
         } else if view.phase == Phase::Interrupted && self.page.has_choices() {
@@ -522,11 +542,14 @@ impl Progress {
             warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
+            replacement_canceled: self.save == SaveFeedback::Canceled,
             left_off: view.left_off.as_deref().unwrap_or_default().into(),
             undo: view.undo_load != UndoLoad::Nothing,
             redo: view.undo_load == UndoLoad::Redo,
-            undo_save: view.undo_save != UndoSave::Nothing,
-            redo_save: view.undo_save == UndoSave::Redo,
+            // Finishing a write can enable Undo while the next question
+            // is open. Its hidden row must not interrupt a press on Cancel.
+            undo_save: review.is_none() && view.undo_save != UndoSave::Nothing,
+            redo_save: review.is_none() && view.undo_save == UndoSave::Redo,
             unkept: view.slot_unkept,
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
@@ -549,7 +572,10 @@ impl Progress {
                 Pending::None => match view.state_result {
                     StateResult::Idle => PointStatus::Idle,
                     StateResult::Captured if view.slot_unkept => PointStatus::CapturedUnkept,
-                    StateResult::Captured => PointStatus::Captured,
+                    StateResult::Captured if self.save == SaveFeedback::Requested => {
+                        PointStatus::Captured
+                    }
+                    StateResult::Captured => PointStatus::Idle,
                     StateResult::Loaded => PointStatus::Loaded,
                     StateResult::LoadedOtherVersion => PointStatus::LoadedOtherVersion,
                     StateResult::Undone => PointStatus::Undone,
@@ -665,13 +691,27 @@ mod tests {
     #[test]
     fn a_state_that_could_not_be_kept_says_so_where_it_was_saved() {
         let mut view = paused();
-        let status = |view: &Observation| Progress::default().project(view).status;
+        let mut progress = Progress {
+            page: Page::Progress,
+            save: SaveFeedback::Requested,
+            ..Progress::default()
+        };
         view.state_result = StateResult::Captured;
-        assert_eq!(status(&view), PointStatus::Captured);
+        assert_eq!(progress.project(&view).status, PointStatus::Captured);
+        progress.save = SaveFeedback::Canceled;
+        let canceled = progress.project(&view);
+        assert!(canceled.replacement_canceled);
+        assert_eq!(canceled.status, PointStatus::Idle);
         view.slot_unkept = true;
-        assert_eq!(status(&view), PointStatus::CapturedUnkept);
+        assert_eq!(progress.project(&view).status, PointStatus::CapturedUnkept);
+        progress.select(Intent::Back);
+        assert!(!progress.project(&view).replacement_canceled);
+        assert_eq!(progress.project(&view).status, PointStatus::CapturedUnkept);
+        view.slot_unkept = false;
+        assert_eq!(progress.project(&view).status, PointStatus::Idle);
+        view.slot_unkept = true;
         view.state_result = StateResult::Loaded;
-        assert_eq!(status(&view), PointStatus::Loaded);
+        assert_eq!(progress.project(&view).status, PointStatus::Loaded);
     }
 
     #[test]
@@ -983,6 +1023,8 @@ mod tests {
             review: Some(Review {
                 question,
                 warning: card_warning(view),
+                slot: view.state_slot,
+                unkept: view.slot_unkept,
                 revision: view.revision,
                 issued: at,
                 delay: Duration::from_millis(760),
@@ -1262,6 +1304,59 @@ mod tests {
         ));
         assert!(progress.review_action(&view, key, after).is_none());
         assert_eq!(progress.focus, Intent::EndGame);
+    }
+
+    #[test]
+    fn a_write_enables_undo_without_interrupting_cancel() {
+        use crate::{AppWindow, app::menu::Menu};
+        use pinch64_player::MenuCommand::{Activate, TogglePause};
+        use slint::winit_030::winit::keyboard::ModifiersState;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        let mut view = paused();
+        for (wake, command) in [(false, Activate), (true, TogglePause)] {
+            let mut menu = Menu::default();
+            let mut progress = reviewing(&view, Question::Replace, Instant::now());
+            progress.review.as_mut().unwrap().delay = Duration::MAX;
+            view.undo_save = UndoSave::Nothing;
+            menu.project(&ui, progress.project(&view), Some(&[]));
+            menu.sample(true, true, ModifiersState::empty(), &mut vec![]);
+            // The previous write finishes as this question becomes ready.
+            view.undo_save = UndoSave::Undo;
+            progress.reconcile(&view, false);
+            progress.review.as_mut().unwrap().delay = Duration::ZERO;
+            if wake {
+                menu.project(&ui, progress.project(&view), None);
+            }
+            let mut batch = vec![command];
+            menu.project(&ui, progress.project(&view), Some(&batch));
+            menu.sample(true, true, ModifiersState::empty(), &mut batch);
+            assert_eq!(batch, [command]);
+            assert!(!ui.get_progress().ready);
+            assert!(progress.back());
+            assert!(progress.project(&view).undo_save);
+        }
+    }
+
+    #[test]
+    fn replacement_needs_the_same_slot_and_ability_to_undo() {
+        let now = Instant::now();
+        let ready = now + Duration::from_secs(1);
+        for failed_write in [true, false] {
+            let mut view = paused();
+            let mut progress = reviewing(&view, Question::Replace, now);
+            let key = progress.serial;
+            if failed_write {
+                view.slot_unkept = true;
+            } else {
+                view.state_slot += 1;
+            }
+            assert!(progress.review_action(&view, key, ready).is_none());
+            progress.reconcile(&view, false);
+            assert!(!progress.confirming());
+            assert_eq!(progress.project(&view).focus, Intent::Capture);
+        }
     }
 
     #[test]

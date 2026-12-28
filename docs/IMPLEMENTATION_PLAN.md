@@ -1176,7 +1176,7 @@ including the native CPU freeze.
 | Broader discovery and cross-game recognition | M6-01 #3, E15 | Offline analysis can begin early; executing larger regions consumes relevant compiler/lifetime behavior. Freeze before a withheld workload, reject near matches, and measure incremental benefit and new manual work. |
 | One equivalent native routine | M6-02 #4, E17 | A useful measured routine and applicable machine contract. Compare ordinary compilation, improved compilation and a native equivalent; qualify guards, faults, observers, time and reference continuation. |
 | Authored native services | M6-02 #4, E18 | Consume the delivered authored baseline, generated callbacks, receive-window proof and retail benefit findings. Add missing timer/queue/yield/lifecycle cases only for a changed useful premise; retain scoped dispositions. |
-| Factory test and parallel base runtime gate | M6-01/02 #3/#4, E21 | #3 owns the code map and preparation. #4 owns the native build, runtime and parallel gate. Follow the [December 23 status](#december-23-status). E20’s checkpoints are historical. |
+| Current native delivery and parallel base runtime gate | M6-01/02 #3/#4, E21 | #3 owns the code map and preparation. #4 owns the native build, runtime and parallel gate. Follow the [December 23 status](#december-23-status). E20’s checkpoints are historical. |
 | RSP and game-aware presentation | M3-01 #32, graphics owners, M6-20/25 #420/#499 | Measured workload or presentation need. Preserve distinct RSP semantics and native framebuffer/hidden-state feedback. Verified object/camera information may drive a scoped enhancement; simulation changes retain opt-in ownership. |
 | Player delivery and cumulative reuse | Existing M4/M5 owners | Usable production session slices. Coordinate parallel work on the Slint player, controls, saves, audio, pacing, libretro and packages. Qualify exact features and measure maintenance across game revisions, modified code and compiler/timing changes. |
 
@@ -1188,9 +1188,9 @@ Shared-machine services instead must materialize ordinary guest continuation at
 every exposed boundary and pass reference/IR continuation with substitutions
 disabled. D22 remains a host-quality policy and cannot switch runtimes.
 
-Prioritize the [factory test](#december-23-status), which replaced the bounded
-E20 proof on December 23, and the base runtime's gate, alongside current-cost
-and product/renderer delivery. Reuse completed native/lifetime/diagnostic work; keep existing RSP and
+Follow the [current native-build order](#december-23-status) and the separate
+base runtime's gate alongside current-cost and product/renderer delivery.
+Reuse completed native/lifetime/diagnostic work; keep existing RSP and
 player claims active. If an execution dependency is missing, name and implement
 the smallest needed slice with its current owner. Preserve one integration owner
 for changes to shared state and scheduling. Keep the native CPU path frozen.
@@ -1423,7 +1423,7 @@ do not reopen the frozen native CPU path.
 
 | When | Work and owners | Decision |
 | --- | --- | --- |
-| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) | Run the [factory test and the base runtime's gate](#december-23-status) under [D33](DECISIONS.md#d33-delivery-boundaries). The hybrid's [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824) is recorded on #4. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
+| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) | Follow the [current native-build order and separate base runtime gate](#december-23-status) under [D33](DECISIONS.md#d33-delivery-boundaries). The hybrid's [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824) is recorded on #4. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
 | Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
 | Alongside native work | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), #5 and M5-01 [#38](https://github.com/boburning/pinch64/issues/38) | Exercise [partial RSP replacement and CPU invalidation](TESTING.md#compiled-code-replacement-cases) with authored guests. Test existing boundaries now and linked or pending code as those paths land. |
 | Next recurring failure | M2-07 [#454](https://github.com/boburning/pinch64/issues/454), #38 and M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | [Regroup and replay](AGENT_TESTING.md#reclassifying-a-failure) existing evidence. Retain only fields needed to reproduce or distinguish causes. |

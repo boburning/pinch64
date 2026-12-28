@@ -478,6 +478,11 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     close_unkept(2);
     let key = ui.get_progress().key;
     std::thread::sleep(confirmation_delay().unwrap());
+    // Time alone cannot approve the still disabled Close anyway button.
+    ui.invoke_confirm(key.clone());
+    assert!(!app.borrow().closing && app.borrow().progress.confirming());
+    app.borrow_mut().project_sample(&ui, true);
+    assert!(ui.get_progress().ready);
     ui.invoke_confirm(key);
     assert!(app.borrow().closing);
     until(&|app| still(app, Phase::Home));

@@ -6,7 +6,9 @@
 from the snapshots it has kept. A segment is kept when its retire record
 holds enough pairs of PC and word that no kept record held before. A kept
 segment's end is a snapshot that later rounds start from. The retire
-records of the kept segments are the input of `map_build.py`.
+records of the kept segments are the input of `map_build.py`. `run
+--resume` continues an interrupted run with the identical local recipe,
+replaying completed choices without rerunning the guest.
 
 `script` writes a start script of button presses at fixed fields.
 
@@ -30,21 +32,28 @@ run: for a private game all of them are private.
 Exit status: 0 when the run completed, 2 for usage, an input that cannot
 be used or a `pinch64` run that failed.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import random
 import runpy
+import shutil
 import subprocess
 import sys
+import tempfile
 
 derived = runpy.run_path(str(Path(__file__).with_name("derived_image.py")))
 # One `Refusal` class for this tool and for what it calls there.
 routes, Refusal = derived["routes"], derived["Refusal"]
 FORMAT = "pinch64-explore"
 VERSION = 1
+# Local journal format, separate from the reproducible scorer manifest.
+JOURNAL_VERSION = 1
+JOURNAL_JSON_LIMIT = 64 * 1024
 
 # The controller's buttons as an input script writes them, and how likely
 # a play segment holds each for one dwell.
@@ -146,16 +155,47 @@ def pairs_of(path):
     """The retired pairs of PC and word in a retire record."""
     try:
         record = json.loads(path.read_bytes())
-        return {(pc, word) for pc, word, _ in record["instructions"]}
+        rows = record["instructions"]
+        if not isinstance(rows, list):
+            raise ValueError
+        pairs = set()
+        for pc, word, count in rows:
+            if (type(pc) is not int or type(word) is not int or type(count) is not int
+                    or not 0 <= pc < 2**32 or not 0 <= word < 2**32 or not 0 < count < 2**64):
+                raise ValueError
+            pairs.add((pc, word))
+        return pairs
     except (OSError, ValueError, KeyError, TypeError):
         raise Refusal("a run wrote no readable retire record") from None
+
+
+def resolve_binary(name):
+    """Use one executable for both commands and for the recipe hash.
+
+    A bare name uses the host executable search policy, not an arbitrary
+    local file. An explicit path (including ./name) names that file instead.
+    Keep the original argument string so Path does not erase the ./ prefix.
+    """
+    try:
+        located = shutil.which(name)
+        if located is None:
+            raise OSError
+        binary = Path(located).resolve(strict=True)
+        if not binary.is_file():
+            raise OSError
+        return binary
+    except (OSError, RuntimeError):
+        raise Refusal("could not resolve the pinch64 binary") from None
 
 
 class Runner:
     """Runs `pinch64 cartridge run` for one image with fixed launch options."""
 
-    def __init__(self, binary, image, launch):
+    def __init__(self, binary, image, launch, lock_fd=None):
         self.binary, self.image, self.launch = str(binary), str(image), list(launch)
+        # On POSIX, a worker that outlives an interrupted explorer holds
+        # the same lock until it exits, so resume cannot race its writes.
+        self.worker_options = {} if lock_fd is None else {"pass_fds": (lock_fd,)}
 
     def run(self, fields, script, state, extra):
         command = [self.binary, "cartridge", "run", "--format", "json", *self.launch,
@@ -163,7 +203,8 @@ class Runner:
         if state is not None:
             command += ["--state", str(state)]
         try:
-            done = subprocess.run([*command, self.image], capture_output=True, check=False)
+            done = subprocess.run([*command, self.image], capture_output=True, check=False,
+                                  **self.worker_options)
         except OSError:
             raise Refusal("could not run the pinch64 binary") from None
         if done.returncode != 0:
@@ -189,19 +230,271 @@ def weights(pool):
             for n, node in enumerate(pool)]
 
 
-def explore(runner, work, image_digest, options, start_lines):
-    """Explore and return the manifest. `options` holds `seed`, `rounds`,
-    `tries`, `fields`, `start_fields`, `keep` and `last`."""
+def encoded_json(value):
+    """Canonical encoding for local recipe and receipt comparisons."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def manifest_bytes(result):
+    return (json.dumps(result, indent=1) + "\n").encode("ascii")
+
+
+def file_digest(path, nonempty=False):
+    if path.is_symlink() or not path.is_file() or (nonempty and not path.stat().st_size):
+        raise Refusal("an expected file is missing or incomplete")
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def unique_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate JSON member")
+    return value
+
+
+def read_json(path, what):
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError
+        # Recipe, progress and receipt metadata are small, unlike the
+        # existing manifest and guest retire records.
+        with path.open("rb") as source:
+            data = source.read(JOURNAL_JSON_LIMIT + 1)
+        if len(data) > JOURNAL_JSON_LIMIT:
+            raise ValueError
+        return json.loads(data, object_pairs_hook=unique_object)
+    except (OSError, ValueError, RecursionError):
+        raise Refusal(f"the work directory has no readable {what}") from None
+
+
+def atomic_write(work, name, data):
+    # All temporary output is on the same filesystem as its destination.
+    with tempfile.TemporaryDirectory(prefix=".pending-", dir=work) as pending:
+        temporary = Path(pending) / name
+        temporary.write_bytes(data)
+        temporary.replace(work / name)
+
+
+@contextmanager
+def work_lock(work):
+    """Serialize run/resume writers; a process exit releases the OS lock."""
+    path = work / ".run.lock"
+    if path.is_symlink():
+        raise Refusal("the work directory has an invalid run lock")
+    with path.open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                # The same byte is locked even when the file is empty.
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Refusal("another run is using the work directory") from None
+        # Closing releases the lock, including on an exception. The child
+        # gets this descriptor only on POSIX (see Runner).
+        yield None if os.name == "nt" else lock.fileno()
+
+
+def recipe_for(binary, image_digest, options, start_lines, start_source_digest):
+    """Local, path-free identity. Do not add it to the scorer's manifest."""
+    source = Path(__file__).resolve().parent
+    return {"format": FORMAT, "journal_version": JOURNAL_VERSION,
+            "version": VERSION, "image_sha256": image_digest,
+            "binary_sha256": file_digest(binary, nonempty=True),
+            "options": options,
+            "start_script_sha256": digest(script_text(start_lines).encode("ascii")),
+            "start_source_sha256": start_source_digest,
+            "python": platform.python_version(), "implementation": platform.python_implementation(),
+            "python_sha256": file_digest(Path(sys.executable).resolve(), nonempty=True),
+            "random_sha256": file_digest(Path(random.__file__).resolve(), nonempty=True),
+            "tools": {name: file_digest(source / name, nonempty=True)
+                      for name in ("explore.py", "derived_image.py", "route_compare.py")}}
+
+
+class Journal:
+    """An attempt commits by renaming its complete, sealed directory.
+
+    Read the committed prefix in attempt order. A kept attempt's directory
+    is in nodes; a rejected attempt has just its input and receipt in trials.
+    A pending directory is never evidence, even if its guest run finished.
+    """
+
+    def __init__(self, work, recipe_sha256, total):
+        self.work, self.recipe_sha256 = work, recipe_sha256
+        self.entries = {}
+        self.prepared = False
+        for kind in ("nodes", "trials"):
+            root = work / kind
+            if not root.exists() and not root.is_symlink():
+                continue
+            if root.is_symlink() or not root.is_dir():
+                raise Refusal("the work directory has invalid committed attempts")
+            for folder in root.iterdir():
+                if folder.is_symlink() or not folder.is_dir():
+                    raise Refusal("the work directory has invalid committed attempts")
+                sealed = read_json(folder / "receipt.json", "committed attempt receipt")
+                if not isinstance(sealed, dict) or set(sealed) != {"receipt", "sha256"}:
+                    raise Refusal("a committed attempt receipt is invalid")
+                receipt = sealed["receipt"]
+                if (not isinstance(receipt, dict)
+                        or sealed["sha256"] != digest(encoded_json(receipt))
+                        or receipt.get("recipe_sha256") != recipe_sha256):
+                    raise Refusal("a committed attempt receipt is invalid")
+                attempt = receipt.get("attempt")
+                if type(attempt) is not int or not 0 <= attempt < total or attempt in self.entries:
+                    raise Refusal("the work directory has invalid committed attempts")
+                self.entries[attempt] = (folder, receipt)
+        if any(attempt not in self.entries for attempt in range(len(self.entries))):
+            raise Refusal("the work directory has a gap in committed attempts")
+        # A redundant watermark catches missing tail artifacts. A killed
+        # writer can leave it exactly one attempt behind the atomic rename;
+        # that complete attempt is still committed and never rerun.
+        progress = work / "progress.json"
+        self.progress = None
+        if progress.exists() or progress.is_symlink():
+            value = read_json(progress, "attempt progress")
+            count = value.get("committed") if isinstance(value, dict) else None
+            if type(count) is not int or not 0 <= count <= len(self.entries) <= count + 1:
+                raise Refusal("the work directory has inconsistent attempt progress")
+            last = self.entries[count - 1][1] if count else None
+            if encoded_json(value) != encoded_json(self.progress_value(count, last)):
+                raise Refusal("the work directory has inconsistent attempt progress")
+            self.progress = count
+        elif self.entries or (work / "recipe.json").exists():
+            raise Refusal("the work directory has missing attempt progress")
+        complete = work / "manifest.json"
+        if complete.exists() or complete.is_symlink():
+            if len(self.entries) != total or self.progress != total:
+                raise Refusal("the completed manifest has missing committed attempts")
+
+    def progress_value(self, count, last):
+        return {"recipe_sha256": self.recipe_sha256, "committed": count,
+                "last_receipt_sha256": digest(encoded_json(last)) if last is not None else None}
+
+    def mark_progress(self, count, last):
+        atomic_write(self.work, "progress.json", manifest_bytes(self.progress_value(count, last)))
+        self.progress = count
+
+    def prepare(self):
+        if not self.prepared:
+            # The caller holds the run lock and has verified the committed
+            # prefix. These reserved paths can contain only uncommitted work.
+            for path in self.work.glob(".pending-*"):
+                if path.is_symlink() or not path.is_dir():
+                    raise Refusal("the work directory has an invalid pending attempt")
+                shutil.rmtree(path)
+            count = len(self.entries)
+            if self.progress != count:
+                self.mark_progress(count, self.entries[count - 1][1] if count else None)
+            self.prepared = True
+
+    def destination(self, attempt, kept, next_id):
+        return (self.work / "nodes" / f"{next_id:04d}" if kept else
+                self.work / "trials" / f"{attempt:05d}")
+
+    @staticmethod
+    def artifact_paths(folder, kept, *, receipt, allow_dumps=False):
+        names = ("input.script", "retire.json", "state") if kept else ("input.script",)
+        expected = set(names) | ({"receipt.json"} if receipt else set())
+        actual = {path.name for path in folder.iterdir()}
+        # image may have derived a dump after a completed run. It always
+        # regenerates dumps and they are not journal evidence. A new guest
+        # exploration must not provide extra files, not even these names.
+        if kept and allow_dumps:
+            actual -= {"memory-400000.bin", "memory-800000.bin"}
+        if actual != expected:
+            raise Refusal("an attempt has missing or unexpected files")
+        for name in expected:
+            path = folder / name
+            if path.is_symlink() or not path.is_file() or (name != "input.script" and not path.stat().st_size):
+                raise Refusal("an attempt has missing or incomplete files")
+        return {name: folder / name for name in names}
+
+    @classmethod
+    def files(cls, folder, kept, *, receipt, allow_dumps=False):
+        return {name: file_digest(path, nonempty=name != "input.script") for name, path in
+                cls.artifact_paths(folder, kept, receipt=receipt, allow_dumps=allow_dumps).items()}
+
+    def attempt(self, runner, attempt, parent, style, lines, start, end, covered, next_id, keep):
+        identity = {"recipe_sha256": self.recipe_sha256, "attempt": attempt,
+                    "parent": None if parent is None else parent["id"],
+                    "style": style, "start": start, "end": end - 1}
+        script_sha256 = digest(script_text(lines).encode("ascii"))
+        if attempt in self.entries:
+            folder, receipt = self.entries[attempt]
+            new = receipt.get("new")
+            if type(new) is not int or new < 0:
+                raise Refusal("a committed attempt receipt is invalid")
+            kept = attempt == 0 or new >= keep
+            if folder != self.destination(attempt, kept, next_id):
+                raise Refusal("a committed attempt has an unexpected destination")
+            files = self.files(folder, kept, receipt=True, allow_dumps=True)
+            expected = identity | {"new": new, "node": next_id if kept else None, "files": files}
+            if files["input.script"] != script_sha256 or encoded_json(receipt) != encoded_json(expected):
+                raise Refusal("a committed attempt does not match its receipt and seeded input")
+            found = pairs_of(folder / "retire.json") if kept else set()
+            if kept and new != len(found - covered):
+                raise Refusal("a committed attempt has inconsistent coverage")
+        else:
+            # The entire existing prefix has now been checked. Run on a
+            # new path; interruption before rename cannot commit anything.
+            self.prepare()
+            with tempfile.TemporaryDirectory(prefix=".pending-", dir=self.work) as pending:
+                temporary = Path(pending) / "attempt"
+                record = play(runner, temporary, lines, start, end,
+                              None if parent is None else parent["folder"] / "state")
+                # A zero exit status is not enough. Before using or
+                # discarding any output, validate exactly what the worker
+                # supplied, without hashing the discarded snapshot.
+                self.artifact_paths(temporary, True, receipt=False)
+                found = pairs_of(record)
+                new = len(found - covered)
+                kept = attempt == 0 or new >= keep
+                if not kept:
+                    for name in ("state", "retire.json"):
+                        (temporary / name).unlink()
+                files = self.files(temporary, kept, receipt=False)
+                if files["input.script"] != script_sha256:
+                    raise Refusal("a run changed its input script")
+                receipt = identity | {"new": new, "node": next_id if kept else None, "files": files}
+                with (temporary / "receipt.json").open("xb") as target:
+                    target.write(encoded_json({"receipt": receipt, "sha256": digest(encoded_json(receipt))}) + b"\n")
+                self.artifact_paths(temporary, kept, receipt=True)
+                folder = self.destination(attempt, kept, next_id)
+                folder.parent.mkdir(exist_ok=True)
+                if folder.exists() or folder.is_symlink():
+                    raise Refusal("a committed attempt already occupies the destination")
+                temporary.rename(folder)
+                self.mark_progress(attempt + 1, receipt)
+        return (folder, found, new, files) if kept else (None, set(), new, files)
+
+
+def explore(runner, work, image_digest, options, start_lines, recipe_sha256=None):
+    """Explore and return the same manifest for fresh and resumed runs.
+
+    Replay the random draws and the effect of each committed attempt, not
+    its guest execution. The whole batch of parents is drawn at the start
+    of a round, before any visit or coverage changes in that round.
+    """
     rng = random.Random(options["seed"])
+    if recipe_sha256 is None:
+        # The in-process test runner has no binary or source recipe.
+        recipe_sha256 = digest(encoded_json([image_digest, options, start_lines]))
+    journal = Journal(work, recipe_sha256, 1 + options["rounds"] * options["tries"])
+    folder, covered, new, files = journal.attempt(runner, 0, None, "start", start_lines, 0,
+                                                options["start_fields"], set(), 0, options["keep"])
     # Each node: its lines from boot, the field its snapshot stands before,
     # and how often a later segment started from it.
-    record = play(runner, work / "nodes" / "0000", start_lines, 0, options["start_fields"], None)
-    covered = pairs_of(record)
     nodes = [{"id": 0, "parent": None, "style": "start", "start": 0,
-              "end": options["start_fields"] - 1, "new": len(covered), "lines": start_lines,
-              "visits": 0, "folder": work / "nodes" / "0000"}]
-    trials = fields_run = 0
-    fields_run += options["start_fields"]
+              "end": options["start_fields"] - 1, "new": new, "lines": start_lines,
+              "visits": 0, "folder": folder, "script_sha256": files["input.script"],
+              "record_sha256": files["retire.json"]}]
+    trials = 0
+    fields_run = options["start_fields"]
     for _ in range(options["rounds"]):
         pool = nodes[-options["last"]:] if options["last"] else nodes
         for parent in rng.choices(pool, weights(pool), k=options["tries"]):
@@ -210,28 +503,18 @@ def explore(runner, work, image_digest, options, start_lines):
             start = parent["end"]
             style, added = segment(rng, start, options["fields"])
             lines = [line for line in parent["lines"] if line[0] < start] + added
-            folder = work / "trials" / f"{trials:05d}"
-            record = play(runner, folder, lines, start, start + options["fields"],
-                          parent["folder"] / "state")
+            kept, found, new, files = journal.attempt(runner, trials, parent, style, lines, start,
+                                                       start + options["fields"], covered, len(nodes), options["keep"])
             fields_run += options["fields"]
-            found = pairs_of(record)
-            new = len(found - covered)
-            if new >= options["keep"]:
+            if kept is not None:
                 covered |= found
-                kept = work / "nodes" / f"{len(nodes):04d}"
-                folder.rename(kept)
                 nodes.append({"id": len(nodes), "parent": parent["id"], "style": style,
                               "start": start, "end": start + options["fields"] - 1, "new": new,
-                              "lines": lines, "visits": 0, "folder": kept})
-            else:
-                for name in ("state", "retire.json"):
-                    (folder / name).unlink()
-    listed = []
-    for node in nodes:
-        folder = node["folder"]
-        listed.append({key: node[key] for key in ("id", "parent", "style", "start", "end", "new")}
-                      | {"script_sha256": digest((folder / "input.script").read_bytes()),
-                         "record_sha256": digest((folder / "retire.json").read_bytes())})
+                              "lines": lines, "visits": 0, "folder": kept,
+                              "script_sha256": files["input.script"], "record_sha256": files["retire.json"]})
+    listed = [{key: node[key] for key in ("id", "parent", "style", "start", "end", "new",
+                                          "script_sha256", "record_sha256")} for node in nodes]
+    journal.prepare()
     return {"format": FORMAT, "version": VERSION, "image_sha256": image_digest,
             # The draws are pinned by a test on the versions it runs on,
             # not by a guarantee of Python's: a recipe states this one.
@@ -329,12 +612,13 @@ def main():
     run = commands.add_parser("run", allow_abbrev=False)
     join = commands.add_parser("image", allow_abbrev=False)
     for command in (run, join):
-        command.add_argument("--binary", type=Path, required=True, metavar="PINCH64")
+        command.add_argument("--binary", required=True, metavar="PINCH64")
         command.add_argument("--work", type=Path, required=True, metavar="DIR")
         command.add_argument("--no-render", action="store_true",
                              help="run without --render, for a guest that needs no renderer")
         command.add_argument("--expansion-pak", action="store_true")
         command.add_argument("image", type=Path, metavar="IMAGE")
+    run.add_argument("--resume", action="store_true", help="resume the same recipe in an existing work directory")
     run.add_argument("--seed", default="0")
     run.add_argument("--rounds", default="10")
     run.add_argument("--tries", default="1", help="segments tried in each round")
@@ -388,7 +672,8 @@ def main():
             raise Refusal(f"image: {error}") from None
         launch = ([] if args.no_render else ["--render"]) + (
             ["--expansion-pak"] if args.expansion_pak else [])
-        runner = Runner(args.binary, args.image, launch)
+        binary = resolve_binary(args.binary)
+        runner = Runner(binary, args.image, launch)
         if args.command == "run":
             options = {"seed": count(args.seed, 0, 2**32 - 1, "--seed"),
                        "rounds": count(args.rounds, 0, 100_000, "--rounds"),
@@ -398,20 +683,48 @@ def main():
                        "keep": count(args.keep, 1, 2**32, "--keep"),
                        "last": count(args.last, 0, 100_000, "--last"),
                        "launch": launch}
-            lines = []
+            lines, start_source_digest = [], None
             if args.start_script is not None:
                 try:
-                    text = routes["read_bytes"](args.start_script).decode("ascii")
+                    source = routes["read_bytes"](args.start_script)
+                    text = source.decode("ascii")
                 except (Refusal, ValueError):
                     raise Refusal("start script: could not read it as text") from None
                 lines = read_script(text, options["start_fields"])
-            try:
-                args.work.mkdir()
-            except OSError:
-                raise Refusal("could not create the work directory: it must be new") from None
-            result = explore(runner, args.work, digest(data), options, lines)
-            (args.work / "manifest.json").write_bytes(
-                (json.dumps(result, indent=1) + "\n").encode("ascii"))
+                start_source_digest = digest(source)
+            image_digest = digest(data)
+            recipe = recipe_for(binary, image_digest, options, lines, start_source_digest)
+            recipe_sha256 = digest(encoded_json(recipe))
+            if args.resume:
+                if args.work.is_symlink() or not args.work.is_dir():
+                    raise Refusal("resume needs the existing work directory of a run")
+                if not (args.work / "recipe.json").is_file():
+                    raise Refusal("the work directory has no recipe for resume")
+            else:
+                try:
+                    args.work.mkdir(mode=0o700)
+                except OSError:
+                    raise Refusal("could not create the work directory: it must be new") from None
+            with work_lock(args.work) as lock_fd:
+                if args.resume:
+                    previous = read_json(args.work / "recipe.json", "run recipe")
+                    if encoded_json(previous) != encoded_json(recipe):
+                        raise Refusal("the run recipe does not match: resume requires identical inputs and tools")
+                else:
+                    # Publish the recipe last: once it exists, progress
+                    # exists too, even if no attempt has been started.
+                    initial = {"recipe_sha256": recipe_sha256, "committed": 0, "last_receipt_sha256": None}
+                    atomic_write(args.work, "progress.json", manifest_bytes(initial))
+                    atomic_write(args.work, "recipe.json", manifest_bytes(recipe))
+                runner = Runner(binary, args.image, launch, lock_fd)
+                result = explore(runner, args.work, image_digest, options, lines, recipe_sha256)
+                complete = args.work / "manifest.json"
+                expected = manifest_bytes(result)
+                if complete.exists() or complete.is_symlink():
+                    if complete.is_symlink() or not complete.is_file() or complete.read_bytes() != expected:
+                        raise Refusal("the completed manifest does not match its committed attempts")
+                else:
+                    atomic_write(args.work, "manifest.json", expected)
         else:
             manifest = load_manifest(args.work)
             if manifest.get("image_sha256") != digest(data):
@@ -427,6 +740,11 @@ def main():
         parser.exit(2, f"{error}\n")
     except MemoryError:
         parser.exit(2, "input too large\n")
+    except RecursionError:
+        parser.exit(2, "input too deeply nested\n")
+    except KeyboardInterrupt:
+        parser.exit(2, "run interrupted; use --resume with the same recipe\n" if args.command == "run"
+                    else "interrupted\n")
     except OSError:
         # The message of the error would name a path.
         parser.exit(2, "a file of the work directory could not be read or written\n")

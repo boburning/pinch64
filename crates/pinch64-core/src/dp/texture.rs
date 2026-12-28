@@ -177,6 +177,7 @@ pub(super) struct Transfer {
     /// service or SyncFull drain. Zero without commands.
     pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
+    pub(super) plain: Vec<super::contention::Plain>,
     /// TMEM_BUSY for each modeled 16-bit upload, in order.
     pub(super) uploads: Vec<super::tmem::Busy>,
     /// The pictures beside the new work.
@@ -204,9 +205,10 @@ impl Dpc {
         let scanout = vi.is_some_and(crate::vi::Vi::picture_line);
         plan.scan = vi.and_then(crate::vi::Vi::scan);
         let scan = plan.scan;
-        let drawn = |ticks, start, image| {
-            scan.as_ref()
-                .map_or(ticks, |scan| ticks + scan.draw_ticks(start, ticks, image))
+        let drawn = |ticks, start, image, light| {
+            scan.as_ref().map_or(ticks, |scan| {
+                ticks + scan.draw_ticks(start, ticks, image, light)
+            })
         };
         let mut image = self.state.register(0x3d).map_or(0, |header| header[0]);
         let mut color = self.state.register(0x3f).unwrap_or_default();
@@ -236,8 +238,13 @@ impl Dpc {
                         *edge = *word;
                     }
                     let cost = raster::extra_ticks(&edges, color, modes, scissor);
-                    let cost = drawn(cost, plan.through, color[1]);
+                    let light = opcode < 0x10 && raster::light_triangle(modes);
+                    let cost = drawn(cost, plan.through, color[1], light);
+                    let start = plan.through;
                     plan.through = plan.through.checked_add(cost)?;
+                    if opcode < 0x10 && raster::plain_triangle(modes) {
+                        super::contention::plan_plain(&mut plan.plain, start..plan.through);
+                    }
                 }
                 0x2d => scissor = header,
                 0x2f => modes = header,
@@ -252,7 +259,7 @@ impl Dpc {
                             scissor,
                         )
                     };
-                    let cost = drawn(cost, plan.through, color[1]);
+                    let cost = drawn(cost, plan.through, color[1], false);
                     plan.through = plan.through.checked_add(cost)?;
                 }
                 0x3f => color = header,
@@ -566,6 +573,53 @@ mod tests {
 
     fn within(tick: u64, [low, high]: [u64; 2]) -> bool {
         (2 * low..=2 * high).contains(&tick)
+    }
+
+    #[test]
+    fn a_two_cycle_triangle_without_depth_loses_less_to_the_picture() {
+        // Lines 18 to 255 of a field that began at tick 0.
+        let vi = crate::vi::Vi::showing(0x1_3016, 0x30_0000, 18, true);
+        let end = |draw: [u64; 4], modes: u64, vi| {
+            let list = [
+                &[0xff10_013f_0010_0000, 0xed00_0000_0050_03c0, modes][..],
+                &draw.repeat(4),
+                &[0x2900_0000_0000_0000],
+            ]
+            .concat();
+            let mut dpc = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            let time = GuestTime::from_ticks(100 * 5_958);
+            let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+            let source = Source {
+                submitter: Submitter::Cpu,
+                vi,
+            };
+            assert!(dpc.write(0, 0, time, fetch, source, None));
+            let bytes = 8 * list.len() as u32;
+            assert!(dpc.write(4, bytes, time, fetch, source, None));
+            dpc.next_due().unwrap() - time.ticks()
+        };
+        // Both draw 128 pixels on 128 lines.
+        let triangle = [0x0880_0200_0200_0000, 0, 0, 128 << 48];
+        let rectangle = [0xf620_0200_0000_0000, 0, 0, 0];
+        let texture_rectangle = [0xe420_0200_0000_0000, 0, 0, 0];
+        // The console's sky takes 1.052 times as long, other rows of v88
+        // 1.10 to 1.14.
+        let (sky, others) = (1.04..1.06, 1.10..1.14);
+        for (draw, modes, expected) in [
+            (triangle, 0xef10_0000_0000_0000, &sky),
+            (triangle, 0xef00_0000_0000_0000, &others),
+            (triangle, 0xef10_0000_0000_0010, &others),
+            (triangle, 0xef10_0000_0000_0020, &others),
+            (triangle, 0xef10_0000_0000_0030, &others),
+            (rectangle, 0xef10_0000_0000_0000, &others),
+            (texture_rectangle, 0xef10_0000_0000_0000, &others),
+        ] {
+            let ratio = end(draw, modes, Some(&vi)) as f64 / end(draw, modes, None) as f64;
+            assert!(expected.contains(&ratio), "{draw:x?} {modes:x}: {ratio}");
+        }
     }
 
     /// The service of one load command after its Set Texture Image, or `None`

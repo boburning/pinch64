@@ -79,6 +79,7 @@ export struct ProgressView {
     // Whether that state could not be written, so it ends with the game.
     unkept: bool,
     has-state: bool,
+    replacement-canceled: bool,
     // When the game ended last, if it can go on from there.
     left-off: string,
     // Whether the last load can be undone, or was, so it can be redone.
@@ -233,6 +234,9 @@ export struct Screen {
     resolution: GameResolution,
     display-editable: bool,
     status: string,
+    // Each setting that could not be saved or confirmed flips it, so one that
+    // fails again is news although the words are the same.
+    status-odd: bool,
     copied-folder: string,
     // A launcher's game failed: leaving returns to the launcher.
     launch-failed: bool,

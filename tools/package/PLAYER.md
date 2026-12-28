@@ -30,11 +30,12 @@ by game and computer. You need your own game files. Pinch64 needs no BIOS.
 
 If something doesn't start, see [what you need](#what-you-need) and
 [If the player won't start](#if-the-player-wont-start).
+[Known limits](#known-limits) lists what isn't right yet or isn't tested enough.
 
 ## Coming from an older version
 
-Save inside the game first: save states from Preview 16 and earlier don't load
-in the new version. [Keep progress safe](#keep-progress-safe) has the details.
+Save inside the game first: save states from Preview 17 and earlier don't load
+in this version. [Keep progress safe](#keep-progress-safe) has the details.
 
 Your saves and settings are in a folder called the profile. Close the player
 and back up that whole folder before you start another version, and keep your
@@ -215,10 +216,11 @@ To try an upgrade with existing progress, close the player and work with
 a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
-Save in the game before you upgrade. **Save states from Preview 16 and
-earlier cannot load in the new save-state format.** Keep the old version's
-executable and a full copy of its stopped profile if you rely on those states.
-Later versions can load states from other builds with the same layout, but
+Save in the game before you upgrade. **Save states from Preview 17 and
+earlier cannot load in this version because the stored console state changed.**
+Keep the old version's executable and a full copy of its stopped profile if you
+rely on those states. Ordinary in-game saves are separate.
+Versions can load states from other builds with the same layout, but
 there is no promise that every state will load. If the new version refuses an
 old state or stops offering **Continue where you left off**, use the game's
 own saves to pick up where you last saved.
@@ -296,6 +298,40 @@ Leave Windows' protection on. If **More info** shows no **Run anyway**, or
 Windows says that Smart App Control or your organization blocked Pinch64, this
 preview can't run on that computer. If Windows names a virus or another threat,
 don't run the file, and [report it privately](https://github.com/boburning/pinch64/security/policy).
+
+## Known limits
+
+These problems are known, so you don't need to report them:
+
+- **Steam Deck:** too slow for now. The three games tried there with an earlier
+  version ran at about half speed, with broken sound.
+- **Super Mario 64:** the title screen with Mario's face runs about 5% slow
+  even on the PC described below, and its sound can break off there.
+- **Mario Kart 64:** the sound breaks off a few times, for about 0.05 seconds
+  each, while a course loads and before the race starts.
+- **Some games are less smooth in places than in Preview 17.** Examples are the
+  entrance to the village in Banjo-Tooie and the crowded start in F-Zero X. They
+  show fewer new pictures, and some games may also run slower there. Pinch64's
+  drawing time now follows more of the published measurements of a real N64, but
+  none of them covers these scenes. If you notice it in another game, a report
+  helps. The file screen of Ocarina of Time also shows about half as many new
+  pictures as before, but there recordings of a real N64 show the same.
+- **Nintama Rantarou 64 Game Gallery:** the picture can freeze soon after you
+  start a game in it, while the sound goes on.
+
+These things haven't been tested enough yet, so
+[reports help](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml).
+The end of this guide says what to include.
+
+- **Other computers.** Full speed is checked in a few games on one Windows PC,
+  with a Ryzen 7 5700X and a Radeon RX 9070 XT. A slower processor may not keep
+  up. Graphics cards from other makers, and speed on a Linux desktop, aren't
+  tested.
+- **Later parts of games.** Most games are only tried in their menus and early
+  play.
+- **Real gamepads and vibration.** The tests use simulated gamepads.
+- **Playing over a network.** The tests use one computer or a simulated
+  network, not two real computers.
 
 ## If the player won't start
 

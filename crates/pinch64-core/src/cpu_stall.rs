@@ -6,7 +6,7 @@
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
 
-use crate::ri::RowAccess;
+use crate::{dp::contention::MAX_FILL_WAIT, ri::RowAccess};
 
 // NEC table 3-12 includes the producer's own tick. The whole pipeline
 // waits, including instructions independent of HI and LO.
@@ -157,6 +157,11 @@ pub(crate) const EXPLICIT_INSTRUCTION_FILL: u32 = 44;
 /// Accu64 ID 39: branching into a cold line adds about 22 Count
 /// at every word offset. #1524 finds the same cost on self-invalidation.
 pub(crate) const INSTRUCTION_LINE_FILL: u32 = 44;
+/// Whether `cost` is an instruction line fill's, with or without a wait for the
+/// RDP.
+pub(crate) fn instruction_fill(cost: u32) -> bool {
+    (INSTRUCTION_LINE_FILL..=INSTRUCTION_LINE_FILL + MAX_FILL_WAIT).contains(&cost)
+}
 /// Accu64 #1524 measures 2,300 Count for a warm four-instruction
 /// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
 /// per lap, including the four issue clocks.
@@ -303,10 +308,10 @@ pub(crate) fn clean_store_fill(now: u64, row: Option<RowAccess>) -> u32 {
 }
 
 /// Bounds every data line service: the longest dirty refill wait (half of
-/// `u8::MAX` halves), the longest fill service, a visible picture line and
-/// a refill before a store. Generated blocks reserve it before a fill.
+/// `u8::MAX` halves), the longest fill service, a visible picture line, a
+/// refill before a store and the wait for the RDP. Generated blocks reserve it before a fill.
 pub(crate) const MAX_DATA_LINE_STALL: u32 =
-    (u8::MAX as u32).div_ceil(2) + ISOLATED_STORE_FILL + 1 + REFILL_BEFORE_STORE;
+    (u8::MAX as u32).div_ceil(2) + ISOLATED_STORE_FILL + 1 + REFILL_BEFORE_STORE + MAX_FILL_WAIT;
 
 /// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
@@ -594,7 +599,7 @@ impl DmemRead {
         matches!(
             self.instruction >> 26,
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x31
-        ) && matches!(self.fetch_cost, 0 | UNCACHED_ACCESS | INSTRUCTION_LINE_FILL)
+        ) && (matches!(self.fetch_cost, 0 | UNCACHED_ACCESS) || instruction_fill(self.fetch_cost))
     }
 }
 
@@ -648,6 +653,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_held_read_accepts_a_fetch_that_waited_for_the_rdp() {
+        let read = |fetch_cost| DmemRead {
+            instruction: 0x8c00_0000,
+            fetch_cost,
+        };
+        for cost in [0, 44, 49, 50] {
+            assert!(read(cost).valid(), "{cost}");
+        }
+        assert!(!read(43).valid());
+        assert!(!read(51).valid());
+    }
+
+    #[test]
     fn no_data_line_service_exceeds_the_block_reservation() {
         let rows = [
             None,
@@ -659,13 +677,13 @@ mod tests {
         for now in 0..3 {
             for row in rows {
                 let store = longest_wait + clean_store_fill(now, row);
-                assert!(store <= MAX_DATA_LINE_STALL);
+                assert!(store + MAX_FILL_WAIT <= MAX_DATA_LINE_STALL);
                 for (replacing, picture_line) in [(false, false), (true, true)] {
                     let load = load_fill(now, longest_wait, row, replacing, picture_line);
-                    assert!(load + REFILL_BEFORE_STORE <= MAX_DATA_LINE_STALL);
+                    assert!(load + REFILL_BEFORE_STORE + MAX_FILL_WAIT <= MAX_DATA_LINE_STALL);
                 }
             }
         }
-        const { assert!(DATA_LINE_FILL + DATA_LINE_WRITE_BACK <= MAX_DATA_LINE_STALL) };
+        const { assert!(DATA_LINE_FILL + DATA_LINE_WRITE_BACK + MAX_FILL_WAIT <= MAX_DATA_LINE_STALL) };
     }
 }

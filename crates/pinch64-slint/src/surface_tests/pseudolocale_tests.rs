@@ -14,8 +14,7 @@ fn draw(ui: &AppWindow, translated: bool) {
         .find_all();
     let mut named = 0;
     for element in elements {
-        // ButtonFace paints over a transparent, accessible Fluent button.
-        // Its label and bounds still have to obey the same layout rules.
+        // Keep checking named actions even if their paint changes.
         if element.computed_opacity() == 0.
             && element.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)
         {
@@ -781,6 +780,85 @@ fn check_import(ui: &AppWindow, height: f32, cancel: &str, label: &dyn Fn(&str, 
         // The panel has at least 12 logical pixels of outer margin.
         assert!(y + control.size().height <= height - 11.);
     }
+}
+
+#[test]
+fn compact_keyboard_has_full_translated_actions_and_visible_focus() {
+    use slint::platform::Key;
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for mode in ["long", "rtl"] {
+        let ui = AppWindow::new().unwrap();
+        pseudolocale(&ui, mode).unwrap();
+        let rtl = mode == "rtl";
+        let label = |text: &str| {
+            if rtl {
+                format!("\u{200f}⟦{}⟧", text.replace(' ', " \u{200f}"))
+            } else {
+                format!("⟦{text}⟧")
+            }
+        };
+        ui.set_text_size(35.);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            ..Default::default()
+        });
+        let mut view = KeyboardView {
+            showing: true,
+            readable: true,
+            key: "keyboard".into(),
+            keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from(" "); 32])),
+            ..Default::default()
+        };
+        ui.set_keyboard(view.clone());
+        ui.show().unwrap();
+        draw(&ui, true);
+        let reset = label("Réšét·· åll· kéýš··");
+        let done = label("Döñé··");
+        assert_eq!(center(&ui, &done) < center(&ui, &reset), rtl);
+        let left = label("Léft-håñd··· kéýš··");
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                text: Key::Tab.into(),
+            });
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+                text: Key::Tab.into(),
+            });
+        draw(&ui, true);
+        within_scroll(&ui, "KeyboardPanel", &left);
+        inside(&ui, &left);
+        capture(
+            &ui,
+            if rtl {
+                "keyboard-compact-rtl-focus"
+            } else {
+                "keyboard-compact-long-focus"
+            },
+        );
+        view.capture = 20;
+        ui.set_keyboard(view.clone());
+        draw(&ui, true);
+        let cancel = label("Çåñçél··");
+        inside(&ui, &cancel);
+        inside(&ui, &reset);
+        assert_eq!(button(&ui, &reset).accessible_enabled(), Some(false));
+        capture(
+            &ui,
+            if rtl {
+                "keyboard-compact-rtl-capture"
+            } else {
+                "keyboard-compact-long-capture"
+            },
+        );
+        ui.hide().unwrap();
+    }
+    slint::select_bundled_translation("").unwrap();
 }
 
 #[test]

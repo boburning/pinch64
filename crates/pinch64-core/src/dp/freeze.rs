@@ -148,6 +148,7 @@ impl Dpc {
         }
         self.shift_cmd(|tick| thaw.shift(tick));
         self.shift_tmem(|tick| thaw.shift(tick));
+        self.shift_plain(|tick| thaw.shift(tick));
         self.hold = Hold::None;
     }
 
@@ -163,6 +164,7 @@ impl Dpc {
             self.load_through = u64::MAX;
             // Finished work may or may not have dropped its pictures yet.
             self.scan = None;
+            self.plain.clear();
             self.hold = Hold::Stalled;
         } else if self.load_through > now {
             let at = self.tmem_rise_after(now).map_or(now, |rise| rise - 1);
@@ -535,6 +537,36 @@ mod tests {
             hash.finalize()
         });
         assert_eq!(digests[0], digests[1]);
+    }
+
+    #[test]
+    fn a_stall_forgets_the_triangles_after_its_upload() {
+        // Two cycles without depth, then 128 pixels on each of 128 lines.
+        let triangle = [
+            0xef10_0000_0000_0000,
+            0x0880_0200_0200_0000,
+            0,
+            0,
+            128 << 48,
+        ];
+        let color = [0xff10_013f_0010_0000, 0xed00_0000_0050_03c0];
+        let list = [&color[..], &[IMAGE, TILE, LOAD_SYNC, LOAD_BLOCK], &triangle].concat();
+        let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let submit = |dpc: &mut Dpc, register, value, tick| {
+            let time = GuestTime::from_ticks(tick);
+            assert!(dpc.write(register, value, time, fetch, Submitter::Cpu.into(), None));
+            dpc.stage = crate::dp::OutputStage::Idle;
+        };
+        submit(&mut dpc, 0, 0, 0);
+        submit(&mut dpc, 4, 8 * list.len() as u32, 0);
+        assert_eq!(dpc.plain.len(), 1);
+        let busy = (0..10_000).find(|&at| dpc.tmem_busy(at)).unwrap();
+        submit(&mut dpc, 0x0c, SET_FREEZE, busy);
+        assert!(dpc.stalled() && dpc.valid_completion(busy));
     }
 
     #[test]

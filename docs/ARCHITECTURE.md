@@ -2780,6 +2780,10 @@ retires owes stall ticks for its accesses:
 | I-cache Index Invalidate and Hit Writeback (CACHE 0x00 and 0x18) | 5 |
 | I-cache Hit Invalidate (CACHE 0x10) | 5 on a miss, 7 on a hit |
 
+A demand fill also waits while the RDP works (5 or 6 ticks, see "Memory
+traffic beside the RDP" under [MI and DPC](#mi-and-dpc)). An explicit Fill
+does not.
+
 The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
 measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
 and 1,918–1,922 in IMEM. At two clocks per Count, 1,920 implies 30
@@ -4607,7 +4611,7 @@ these 64ths more:
 
 | VI_CTRL anti-aliasing mode | 640 bytes shown per line | 1,280 bytes | Console, VI on over VI off |
 | --- | ---: | ---: | --- |
-| 0 or 1 | 8 | 24 | 1.10 to 1.14 at 640 ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)), 1.32 to 1.34 at 1,280 ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
+| 0 or 1 | 8 | 24 | 1.10 to 1.14 at 640, skies apart ([v88](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v88_ntsc_001.txt)), 1.32 to 1.34 at 1,280 ([v15](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15_ntsc_001.txt)) |
 | 2, resampling only | 2 | 2 | 1.02 to 1.04 at 1,280 ([v45](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v45_ntsc_001.txt)) |
 | 3, replicated | 0 | 2 | 1.003 to 1.007 at 640 ([v43](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v43_ntsc_001.txt)), 1.034 to 1.038 at 1,280 (v15) |
 
@@ -4621,10 +4625,21 @@ these 64ths more:
 - [FEP1](https://github.com/rcombs/Accu64/blob/d5bf30a7/docs/qualification/graphics-scheduling.md#matched-rgba16-fill-pacing-across-scanout-modes),
   not used for the shares, has eight fills inside a picture. They take 17.1%
   longer than with the pixel type off, and 15.6% here.
-- The kind of draw matters on the console and not here. In v45, with mode 0
-  at 640 bytes, fills and opaque texture take 15% longer in a color image 320
-  pixels wide and 5% in one 640 wide. Depth and blended draws take 9 to 11%.
-  Opaque two-cycle triangles without depth lose 5% ([section on v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)).
+- Two-cycle triangles without depth, such as a sky, take 25/64 of the share in
+  modes 0 and 1. In v88 the 25 of one list lose 5.2% on the console (69,468 and
+  73,060 ticks), and 5 to 6% here inside a picture. The study's [section on
+  v92](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)
+  takes the same share. Sixteen of the 25 are large and opaque and take nearly
+  all of that time, so the number says little about small or blended ones. Mode
+  1, wider pictures and 32-bit color take the same part without a measurement.
+  In one cycle, small triangles without depth lose 5 to 16% in v45, so they keep
+  the whole share. So do rectangles that read the image without depth: the study
+  gives them 0.37 of it, but charges the loads between them more than is done
+  here.
+- Otherwise the kind of draw matters on the console and not here. In v45, with
+  mode 0 at 640 bytes, one-cycle triangles with opaque texture and fills take 15%
+  longer in a color image 320 pixels wide and 5% in one 640 wide. Blended
+  one-cycle triangles and two-cycle ones with depth take 9 to 11%.
   Draws that fail the depth test lose about a third of what passing ones do
   (`rdp_timing_005`, mode 2).
 - `rdp_timing_005` also has mode 2 at 640 bytes inside a picture. Most
@@ -4686,21 +4701,61 @@ part below, 0.053.
   [v59](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v59_ntsc_001.txt).
   The pictures are those of the last DPC write that brought commands, as for
   drawing (above).
+- A transfer takes less from a plain triangle: two cycles, without image read or
+  depth, as a sky often is. A cache fill or writeback then costs 15/64 of the
+  above, or 22/64 while the VI reads the picture, and an RSP DMA 35/64 or 48/64.
+  The shares are those of the study ([CPU](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0073-n64-rdp-a-CPU-cache-line-transfer-costs-the-RDP-less.patch),
+  [RSP](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0072-n64-rdp-an-SP-DMA-costs-the-RDP-less-beside-a-write-.patch)),
+  which gives these RCP clocks beside the 25 triangles without depth of a game
+  list, 16 of them large and plain. The two data fills are to the DRAM row used
+  last and to another:
+
+  | Transfer | Pinch64, VI off | Console, VI off | Pinch64, picture read | Console, picture read |
+  | --- | ---: | ---: | ---: | ---: |
+  | Data cache fill | 2.7 | 1.1, 2.3 | 5.3 | 2.6, 4.7 |
+  | Instruction cache fill | 1.3 | 1.1 | 2.7 | 2.1 |
+  | Data cache fill and writeback | 3.3 | 4.0 | 6.7 | 8.4 |
+
+  An RSP DMA costs the console 19 and 33 there, 0.52 and 0.75 of what the study's
+  model took before (0.55 and 0.75 here). The picture was read in anti-aliasing mode 0
+  and the shares apply in every mode. Other kinds of command take the full
+  cost, though beside loads and state commands a console loses less too.
 - Against a [console
   log](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/bar_tasklog_hw_005_normal_frames.txt)
   of a game's intro that gives no number here, matched frame by frame, drawing
   ends 2 to 9% too early in means of 20 frames over the first 160. Without the
   picture's part it was 7 to 15%. Both were with triangle widths from the
-  middle of the line and the earlier extras. With the widths and extras above, five of those lists
+  middle of the line, the earlier extras and the whole share for skies. With the widths and extras above, five of those lists
   alone with the VI off end between 3% too early and 3% too late in
   [rdp_timing v22](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v22_ntsc_002.txt).
   Texture loads agree within 1% and fills within 2%.
+- The CPU waits too. A demand fill of a cache line that starts beside command
+  work takes 5 CPU cycles longer, or 6 while the VI reads the picture.
+  [task_timing v96](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v96_ntsc_001.txt)
+  times fills at uneven intervals beside two game lists. The study's
+  [report](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)
+  puts the average wait of a data and an instruction fill at 4.8 and 4.6 cycles
+  beside drawing with the VI off, 3.7 and 4.5 beside other commands, and 5.6 to
+  5.95 while the VI reads the picture in anti-aliasing mode 0. A store with a
+  writeback waits like a data fill. So 5 is up to 1.3 too high beside other
+  commands with the VI off.
+- Not used for these values: mode 2 at 1,280 bytes, where a loop with one fill
+  takes this much longer a round, in Count (2 cycles). Here the
+  wait is 3, and the loop adds some of its own: by the study's model about 0.15
+  to 0.35 with a data fill or a store and 0.4 to 0.65 with an instruction fill.
+  That fits beside drawing and is too long beside other commands.
+
+  | The VI reads | Beside drawing | Beside other commands |
+  | --- | ---: | ---: |
+  | The megabyte drawn to ([v100](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v100_ntsc_001.txt)) | 3.28 to 3.53 | 2.87 to 3.30 |
+  | Another one ([v101](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v101_ntsc_001.txt)) | 2.97 to 3.13 | 2.49 to 3.11 |
 - Not included: the kind of command in work, where in RDRAM the transfer lies,
   mode 3 and widths that v56 leaves out, PAL's own factors, instruction fills
   from the megabyte that the VI reads (1.57 times in modes 0 and 1 and 1.24 to
   1.38 in mode 2, in v56), uncached CPU accesses (2.7 for a word store in v42),
   CACHE Fill I, Hit Writeback I and Create Dirty Exclusive, PI, SI and AI DMA,
-  and the time that the CPU and the RSP lose to the RDP. With the VI off and
+  and the time that Fill I, uncached CPU accesses, writebacks without a fill
+  and RSP DMA lose to the RDP. With the VI off and
   mostly loads and state commands in work, the study's patches 0059 and 0060
   have 1.7 to 6.3 for a data fill, 1.7 to 7.1 for an instruction fill and 6.9
   to 7.5 for a fill with its writeback.

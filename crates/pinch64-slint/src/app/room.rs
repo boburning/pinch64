@@ -767,8 +767,8 @@ impl Desktop {
         }
         // The menu has this line itself.
         let players = &self.rooms.view.players;
-        if open && self.notice.as_ref().is_some_and(|(it, _)| it == players) {
-            self.notice = None;
+        if open {
+            self.notice.take_if(|notice| notice.text == players);
         }
         self.rooms.pauses = self.view.room.as_ref().map_or(0, |room| room.pauses);
         self.menu.invalidate();
@@ -1072,9 +1072,7 @@ impl Desktop {
             } else {
                 // The menu shows it. Only say it, unless the menu does too,
                 // with why the game stands still.
-                if self.notice.as_ref().is_some_and(|(it, _)| *it == told) {
-                    self.notice = None;
-                }
+                self.notice.take_if(|notice| notice.text == told);
                 if begins && !opens {
                     self.told = (told, !self.told.1);
                 }
@@ -2656,6 +2654,75 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_that_fails_again_is_said_again() {
+        let rig = Rig::new();
+        let room = RoomView {
+            paused: Some(Asked::Here),
+            ..RoomView::default()
+        };
+        let show = || {
+            rig.see(
+                Phase::Paused,
+                Pending::None,
+                Problem::None,
+                Some(room.clone()),
+            );
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        };
+        // It fails before the menu could see the last message go.
+        let fail = || {
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.message = "Not saved.".into();
+            desktop.message_odd ^= true;
+        };
+        let said = || rig.announced("Not saved.");
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 400.));
+        rig.app.borrow_mut().show_room_menu(true);
+        show();
+        settle();
+        fail();
+        show();
+        settle();
+        assert_eq!(said(), 1);
+
+        let row = || rig.find("Picture…").unwrap().absolute_position().y;
+        let top = row();
+        rig.ui
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(210., 300.),
+                delta_x: 0.,
+                delta_y: -400.,
+            });
+        settle();
+        assert!(row() < top);
+        fail();
+        show();
+        assert_eq!(said(), 0);
+        settle();
+        // The list goes back to it.
+        assert_eq!((said(), row()), (1, top));
+
+        // Back from another page it was said before, however often it failed.
+        for _ in 0..2 {
+            for showing in [true, false] {
+                let mut pads = rig.ui.get_gamepads();
+                (pads.showing, pads.return_focus) = (showing, true);
+                rig.ui.set_gamepads(pads);
+                settle();
+                assert_eq!(said(), 0);
+            }
+            fail();
+            show();
+            settle();
+            assert_eq!(said(), 1);
+        }
+        rig.finish();
+    }
+
+    #[test]
     fn the_menu_of_a_room_leaves_the_game_running() {
         let rig = Rig::new();
         let play = |room: &RoomView| {
@@ -3760,6 +3827,33 @@ mod tests {
         rig.finish();
     }
 
+    #[cfg(target_os = "linux")]
+    struct Pair<'a>(&'a Rig, &'a Rig);
+
+    #[cfg(target_os = "linux")]
+    impl Pair<'_> {
+        /// Let both players go on until this is so.
+        #[track_caller]
+        fn until(&self, done: &dyn Fn() -> bool) {
+            let begun = Instant::now();
+            while !done() {
+                assert!(
+                    begun.elapsed().as_secs() < 60,
+                    "{:?} {:?}",
+                    self.0.ui.get_room(),
+                    self.1.ui.get_room()
+                );
+                for rig in [self.0, self.1] {
+                    rig.app.borrow_mut().observe(&rig.ui, false);
+                }
+                // Elements that the change makes again exist only from here on.
+                i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            settle();
+        }
+    }
+
     /// Two whole players with a renderer. CI has a Vulkan device on Linux.
     #[cfg(target_os = "linux")]
     #[test]
@@ -3772,22 +3866,7 @@ mod tests {
         let scene = game("libdragon-rdp-scene/rdpscene.z64");
         let other = game("libdragon-overlay/overlay.z64");
         let (host, guest) = (Rig::new(), Rig::open());
-        let until = |done: &dyn Fn() -> bool| {
-            let begun = std::time::Instant::now();
-            while !done() {
-                assert!(
-                    begun.elapsed().as_secs() < 60,
-                    "{:?} {:?}",
-                    host.ui.get_room(),
-                    guest.ui.get_room()
-                );
-                for rig in [&host, &guest] {
-                    rig.app.borrow_mut().observe(&rig.ui, false);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            settle();
-        };
+        let pair = Pair(&host, &guest);
         // The chooser that both actions open needs a window system.
         let choose = |rig: &Rig, plan: RoomPlan, game: Option<PathBuf>| {
             let desktop = &mut *rig.app.borrow_mut();
@@ -3845,7 +3924,7 @@ mod tests {
             desktop.observe(&host.ui, false);
         }
         assert!(host.ui.get_game_name().contains(" with "));
-        until(&|| step(&host) == RoomStep::Choose);
+        pair.until(&|| step(&host) == RoomStep::Choose);
         let note = host.ui.global::<PlayerMessages>().get_read_patch();
         assert_eq!(host.ui.get_room().note, note);
         // Cheats come along too. The guest names none.
@@ -3853,7 +3932,7 @@ mod tests {
         std::fs::write(&codes, "802FFFF0 0001").unwrap();
         host.app.borrow_mut().rooms.use_cheats(Some((codes, None)));
         offer(Some(scene.clone()));
-        until(&invited);
+        pair.until(&invited);
         if host.app.borrow().view.problem == Problem::NoGraphicsDriver
             && std::env::var_os("CI").is_none()
         {
@@ -3865,11 +3944,11 @@ mod tests {
         assert_eq!(step(&host), RoomStep::Hosting);
         // Giving up withdraws the invitation.
         host.press("Cancel");
-        until(&|| step(&host) == RoomStep::Choose);
+        pair.until(&|| step(&host) == RoomStep::Choose);
         assert_eq!(host.ui.get_room().invitation, "");
 
         offer(Some(scene.clone()));
-        until(&invited);
+        pair.until(&invited);
         let invitation = host.ui.get_room().invitation;
         guest.press("Play with another player…");
         let join = |game| {
@@ -3881,7 +3960,7 @@ mod tests {
         };
         join(other);
         assert_eq!(step(&guest), RoomStep::Joining);
-        until(&|| step(&guest) == RoomStep::Choose && !host.ui.get_room().note.is_empty());
+        pair.until(&|| step(&guest) == RoomStep::Choose && !host.ui.get_room().note.is_empty());
         assert!(guest.ui.get_room().note.contains("same game file"));
         assert!(host.ui.get_room().note.contains("a different game file"));
         assert_eq!(host.ui.get_room().invitation, invitation);
@@ -3897,13 +3976,15 @@ mod tests {
             )
         };
         let answer = |label: &str| {
-            until(&|| !host.ui.get_room().code.is_empty() && !guest.ui.get_room().code.is_empty());
+            pair.until(&|| {
+                !host.ui.get_room().code.is_empty() && !guest.ui.get_room().code.is_empty()
+            });
             // An answer to an earlier code does nothing.
             for action in [RoomAction::LetIn, RoomAction::TurnAway] {
                 host.ui.invoke_room_action(action, "000 000".into());
             }
             let begun = Instant::now();
-            until(&|| begun.elapsed() > Duration::from_millis(200));
+            pair.until(&|| begun.elapsed() > Duration::from_millis(200));
             assert!(!host.ui.get_room().code.is_empty() && !host.ui.get_room().admitted);
             assert_eq!(host.ui.get_room().code, guest.ui.get_room().code);
             assert!(host.find("Someone nearby wants to join").is_some());
@@ -3914,14 +3995,14 @@ mod tests {
         };
         knock();
         answer("Turn them away");
-        until(&|| step(&guest) == RoomStep::Choose && host.ui.get_room().code.is_empty());
+        pair.until(&|| step(&guest) == RoomStep::Choose && host.ui.get_room().code.is_empty());
         assert!(guest.ui.get_room().note.contains("didn’t let you in"));
         assert_eq!(guest.ui.get_room().code, "");
         assert_eq!(step(&host), RoomStep::Hosting);
         knock();
         answer("Let them in");
         let playing = |rig: &Rig| rig.app.borrow().view.phase == Phase::Playing;
-        until(&|| playing(&host) && playing(&guest));
+        pair.until(&|| playing(&host) && playing(&guest));
         for rig in [&host, &guest] {
             assert!(rig.ui.get_room().playing);
             assert_eq!(step(rig), RoomStep::Closed);
@@ -3948,8 +4029,8 @@ mod tests {
         assert!(guest.ui.get_screen().notice.starts_with(own));
         let quick = Intent::QuickSave;
         guest.app.borrow_mut().room_request(&guest.ui, quick);
-        until(&|| !shown(&guest));
-        until(&|| shown(&guest));
+        pair.until(&|| !shown(&guest));
+        pair.until(&|| shown(&guest));
         let joined = guest.ui.get_room().joined;
         assert!(joined.contains("You joined with"));
         assert_eq!(host.ui.get_room().joined, "");
@@ -3959,7 +4040,7 @@ mod tests {
         for (asks, resumes) in [(&host, &guest), (&guest, &host), (&host, &host)] {
             asks.app.borrow_mut().request(&asks.ui, Intent::Pause);
             assert!(asks.ui.get_room().menu);
-            until(&|| paused(&host) && paused(&guest));
+            pair.until(&|| paused(&host) && paused(&guest));
             for rig in [&host, &guest] {
                 assert!(rig.ui.get_room().menu && !rig.ui.get_game_focused());
                 assert_eq!(rig.ui.get_room().theirs, !std::ptr::eq(rig, asks));
@@ -3967,14 +4048,14 @@ mod tests {
             settle();
             assert!(guest.find(&joined).is_some() && !shown(&guest));
             resumes.press("Resume");
-            until(&|| playing(&host) && playing(&guest));
+            pair.until(&|| playing(&host) && playing(&guest));
             for rig in [&host, &guest] {
                 assert!(!rig.ui.get_room().menu && rig.ui.get_game_focused());
             }
         }
         // Gamepads can move from here, until either player goes on.
         guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
-        until(&|| paused(&host) && paused(&guest));
+        pair.until(&|| paused(&host) && paused(&guest));
         for closes in ["Close", "Resume"] {
             guest.press("Gamepads…");
             assert!(guest.ui.get_gamepads().showing);
@@ -3998,13 +4079,13 @@ mod tests {
                 settle();
             }
         }
-        until(&|| playing(&host) && playing(&guest));
+        pair.until(&|| playing(&host) && playing(&guest));
         assert!(!guest.ui.get_gamepads().showing && !guest.ui.get_room().menu);
         assert!(guest.ui.get_game_focused());
 
         // So can the picture change, for one player alone.
         host.app.borrow_mut().request(&host.ui, Intent::Pause);
-        until(&|| paused(&host) && paused(&guest));
+        pair.until(&|| paused(&host) && paused(&guest));
         guest.press("Picture…");
         let page = |rig: &Rig| rig.find("Back to pause menu").is_some();
         assert!(page(&guest) && !page(&host));
@@ -4012,9 +4093,9 @@ mod tests {
         assert!(guest.find("Game resolution · Original").is_none());
         // The first row has the focus, and keeps it.
         guest.tap(Key::Return);
-        until(&|| guest.find("Picture settings · This game").is_some());
+        pair.until(&|| guest.find("Picture settings · This game").is_some());
         guest.tap(Key::Return);
-        until(&|| guest.find("Picture settings · Every game").is_some());
+        pair.until(&|| guest.find("Picture settings · Every game").is_some());
         for (row, next) in [
             ("Picture size · Fit", "Picture size · Whole multiple"),
             ("Crop edges · Off", "Crop edges · 2%"),
@@ -4023,7 +4104,7 @@ mod tests {
             ("Soften flashing · Off", "Soften flashing · On"),
         ] {
             guest.press(row);
-            until(&|| guest.find(next).is_some());
+            pair.until(&|| guest.find(next).is_some());
         }
         assert!(host.app.borrow().view.display == pinch64_player::DisplaySettings::default());
         // The keys that act elsewhere don't here.
@@ -4044,12 +4125,12 @@ mod tests {
         theirs.save(&profile, ours).unwrap();
         guest.press("Picture size · Whole multiple");
         let failed = guest.ui.global::<PlayerMessages>().get_display_not_saved();
-        until(&|| guest.find(&failed).is_some());
+        pair.until(&|| guest.find(&failed).is_some());
         assert!(!page(&guest) && guest.ui.get_room().menu);
         host.press("Resume");
-        until(&|| playing(&host) && playing(&guest));
+        pair.until(&|| playing(&host) && playing(&guest));
         host.app.borrow_mut().request(&host.ui, Intent::Pause);
-        until(&|| paused(&host) && paused(&guest));
+        pair.until(&|| paused(&host) && paused(&guest));
         let theirs_now = "The other player paused the game. Anyone can resume it.";
         assert!(guest.find(theirs_now).is_some() && guest.find(&failed).is_none());
         ours.save(&profile, theirs).unwrap();
@@ -4092,12 +4173,12 @@ mod tests {
             guest.ui.window().dispatch_event(event);
         }
         // It stays in view, and has the focus.
-        until(&|| guest.find("Text size · 125%").is_some());
+        pair.until(&|| guest.find("Text size · 125%").is_some());
         assert_eq!(guest.ui.get_text_size(), 15.);
         assert_eq!(host.ui.get_text_size(), 0.);
         settle();
         guest.tap(Key::Return);
-        until(&|| guest.find("Text size · 150%").is_some());
+        pair.until(&|| guest.find("Text size · 150%").is_some());
         assert!(paused(&guest) && guest.ui.get_room().menu);
         // One that can't be saved is said at the top, every time.
         let ours = guest.app.borrow().player.text_size();
@@ -4130,13 +4211,13 @@ mod tests {
         settle();
         guest.press("Picture…");
         host.press("Resume");
-        until(&|| playing(&host) && playing(&guest));
+        pair.until(&|| playing(&host) && playing(&guest));
         assert!(!page(&guest) && !guest.ui.get_room().menu && guest.ui.get_game_focused());
         assert!(guest.ui.get_screen().soften_flashing);
         assert!(!host.ui.get_screen().soften_flashing);
 
         guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
-        until(&|| paused(&host) && paused(&guest));
+        pair.until(&|| paused(&host) && paused(&guest));
         guest.press("Restart game…");
         settle();
         assert!(paused(&host) && paused(&guest));
@@ -4145,52 +4226,54 @@ mod tests {
         }
         guest.press("Restart game");
         let restarts = |rig: &Rig| rig.app.borrow().rooms.restarts;
-        until(&|| playing(&host) && playing(&guest) && restarts(&host) + restarts(&guest) == 2);
+        pair.until(&|| {
+            playing(&host) && playing(&guest) && restarts(&host) + restarts(&guest) == 2
+        });
         let told = |rig: &Rig| rig.ui.get_screen().notice.contains("restarted the game");
-        until(&|| told(&host));
+        pair.until(&|| told(&host));
         assert!(!told(&guest));
         // Both draw again.
-        until(&|| {
+        pair.until(&|| {
             [&host, &guest]
                 .iter()
                 .all(|rig| rig.app.borrow().view.picture == pinch64_player::Picture::Shown)
         });
 
         host.app.borrow_mut().request(&host.ui, Intent::Pause);
-        until(&|| paused(&host) && paused(&guest));
+        pair.until(&|| paused(&host) && paused(&guest));
         host.press("End game");
-        until(&|| guest.ui.get_room().departed && !host.ui.get_room().playing);
+        pair.until(&|| guest.ui.get_room().departed && !host.ui.get_room().playing);
         // The game stays paused for the one who is left.
         assert!(paused(&guest) && guest.ui.get_room().menu);
         let gone = "The other player is gone. You can keep playing without them.";
         assert!(guest.find(gone).is_some());
         assert!(guest.find(&joined).is_none() && guest.ui.get_room().joined.is_empty());
         guest.press("Resume");
-        until(&|| playing(&guest));
+        pair.until(&|| playing(&guest));
         guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
-        until(&|| paused(&guest));
+        pair.until(&|| paused(&guest));
         guest.press("End game");
-        until(&|| !guest.ui.get_room().playing);
+        pair.until(&|| !guest.ui.get_room().playing);
 
         // Another room, over a link that is cut.
         host.press("Play with another player…");
         offer(Some(scene.clone()));
-        until(&invited);
+        pair.until(&invited);
         let mut invite: pinch64_player::Invite = host.ui.get_room().invitation.parse().unwrap();
         let (way, cut) = switched(invite.addresses[0]);
         invite.addresses = vec![way];
         guest.press("Play with another player…");
         choose(&guest, RoomPlan::Join(invite), Some(scene.clone()));
-        until(&|| playing(&host) && playing(&guest));
+        pair.until(&|| playing(&host) && playing(&guest));
         let away = |rig: &Rig| rig.ui.get_room().away && rig.ui.get_room().menu;
         cut.store(true, Ordering::Relaxed);
-        until(&|| away(&host) && away(&guest));
+        pair.until(&|| away(&host) && away(&guest));
         for rig in [&host, &guest] {
             assert!(!rig.ui.get_game_focused());
             assert!(rig.find("Connection lost").is_some());
         }
         cut.store(false, Ordering::Relaxed);
-        until(&|| !host.ui.get_room().away && !guest.ui.get_room().away);
+        pair.until(&|| !host.ui.get_room().away && !guest.ui.get_room().away);
         for rig in [&host, &guest] {
             assert!(playing(rig));
             assert!(!rig.ui.get_room().menu);
@@ -4198,14 +4281,14 @@ mod tests {
         }
         // Going on alone also ends a pause.
         host.app.borrow_mut().request(&host.ui, Intent::Pause);
-        until(&|| paused(&host) && paused(&guest));
+        pair.until(&|| paused(&host) && paused(&guest));
         guest.press("Gamepads…");
         cut.store(true, Ordering::Relaxed);
-        until(&|| away(&host) && away(&guest));
+        pair.until(&|| away(&host) && away(&guest));
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
         settle();
         host.press("Play on without them");
-        until(&|| playing(&host) && host.ui.get_room().departed);
+        pair.until(&|| playing(&host) && host.ui.get_room().departed);
         assert!(!host.ui.get_room().menu && host.ui.get_game_focused());
         assert!(paused(&guest) && !guest.ui.get_room().departed);
         // The panel over the menu closes first, and then the keys work there.
@@ -4215,16 +4298,16 @@ mod tests {
         assert!(!guest.ui.get_gamepads().showing);
         assert!(guest.find("Connection lost").is_some());
         guest.tap(Key::Return);
-        until(&|| playing(&guest));
+        pair.until(&|| playing(&guest));
         assert!(guest.ui.get_room().away && !guest.ui.get_room().menu);
         for rig in [&host, &guest] {
             // One that waits cannot pause, but the menu opens.
             rig.app.borrow_mut().request(&rig.ui, Intent::Pause);
-            until(&|| paused(rig) || away(rig));
+            pair.until(&|| paused(rig) || away(rig));
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
             settle();
             rig.press("End game");
-            until(&|| !rig.ui.get_room().playing);
+            pair.until(&|| !rig.ui.get_room().playing);
         }
         for (rig, chose) in [(host, false), (guest, true)] {
             assert!(!rig.ui.get_room().menu);

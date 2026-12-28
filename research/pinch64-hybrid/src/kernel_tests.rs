@@ -594,3 +594,155 @@ fn a_timer_ready_at_the_bad_target_precedes_fetch() {
     assert_eq!(k.exception_registers().cause, 0x8000);
     assert_eq!(k.debug_registers().bad_vaddr, Some(VirtualAddress(0)));
 }
+
+#[test]
+fn word_and_hilo_boundaries_match_exact_or_explicitly_step() {
+    // The VR4300 has measured, non-MIPS32 behavior for mixed-width shifts,
+    // MULT's signed 35-bit RT and DIV's full-width divisor. Keep plain
+    // architectural expectations alongside the exact-machine comparison.
+    #[derive(Debug)]
+    enum Expect {
+        Register(u64),
+        HiLo(u64, u64),
+        StepHiLo(u64, u64),
+        Overflow,
+        Reserved,
+        Unsupported,
+    }
+    use Expect::*;
+    const fn special(rs: u32, rt: u32, rd: u32, sa: u32, fun: u32) -> u32 {
+        rs << 21 | rt << 16 | rd << 11 | sa << 6 | fun
+    }
+    fn literal(reg: u32, value: u64) -> [u32; 6] {
+        let lui = |half: u64| 0x3c00_0000 | reg << 16 | half as u16 as u32;
+        let ori = |half: u64| 0x3400_0000 | reg << 21 | reg << 16 | half as u16 as u32;
+        [
+            lui(value >> 48),
+            ori(value >> 32),
+            special(0, reg, reg, 16, 0x38),
+            ori(value >> 16),
+            special(0, reg, reg, 16, 0x38),
+            ori(value),
+        ]
+    }
+    let neg = |x: i64| x as u64;
+    // Cases are a table rather than individually repeated machine setups.
+    #[rustfmt::skip]
+    let cases = [
+        ("SRA full source", 0, 0x1_0000_0000, special(0, 9, 2, 1, 3), Register(0xffff_ffff_8000_0000)),
+        ("SRL low word", 0, 0x1_0000_0000, special(0, 9, 2, 1, 2), Register(0)),
+        ("SRAV full source", 1, 0x1_0000_0000, special(8, 9, 2, 0, 7), Register(0xffff_ffff_8000_0000)),
+        ("SRLV low word", 1, 0x1_0000_0000, special(8, 9, 2, 0, 6), Register(0)),
+        ("ADDU low word", 0x1234_5678_7fff_ffff, 1, special(8, 9, 2, 0, 0x21), Register(0xffff_ffff_8000_0000)),
+        ("SUBU low word", 0x8765_4321_0000_0000, 1, special(8, 9, 2, 0, 0x23), Register(u64::MAX)),
+        ("DADDU wrap", u64::MAX, 1, special(8, 9, 2, 0, 0x2d), Register(0)),
+        ("DSUBU wrap", 0, 1, special(8, 9, 2, 0, 0x2f), Register(u64::MAX)),
+        ("MULT full RS", 0x1_0000_0001, 2, special(8, 9, 0, 0, 0x18), HiLo(2, 2)),
+        ("MULT signed 35-bit RT", 2, 0x4_0000_0001, special(8, 9, 0, 0, 0x18), HiLo(neg(-8), 2)),
+        ("MULTU low words", 0xdead_beef_ffff_ffff, 2, special(8, 9, 0, 0, 0x19), HiLo(1, neg(-2))),
+        ("DIV full divisor", 25, 0x1_0000_0002, special(8, 9, 0, 0, 0x1a), HiLo(25, 0)),
+        ("DIV signed", neg(-7), 2, special(8, 9, 0, 0, 0x1a), HiLo(neg(-1), neg(-3))),
+        ("DIVU low words", u64::MAX, 2, special(8, 9, 0, 0, 0x1b), HiLo(1, 0x7fff_ffff)),
+        ("DMULT signed", neg(-1), 2, special(8, 9, 0, 0, 0x1c), HiLo(neg(-1), neg(-2))),
+        ("DMULTU wide", u64::MAX, 2, special(8, 9, 0, 0, 0x1d), HiLo(1, neg(-2))),
+        ("DDIV signed", neg(-7), 2, special(8, 9, 0, 0, 0x1e), HiLo(neg(-1), neg(-3))),
+        ("DDIVU wide", u64::MAX, 2, special(8, 9, 0, 0, 0x1f), HiLo(1, 0x7fff_ffff_ffff_ffff)),
+        ("DIV zero fallback", neg(-7), 0, special(8, 9, 0, 0, 0x1a), StepHiLo(neg(-7), 1)),
+        // Pinned Thar0/N64-IntegerMulDiv-Test ba98a31f, as in reference_hi_lo.
+        ("DIV measured mismatched signs", 18, 0x0000_0000_ffff_fffe, special(8, 9, 0, 0, 0x1a), StepHiLo(0x5555_5568, 0xffff_ffff_aaaa_aaab)),
+        // The exact interpreter intentionally refuses this unresolved boundary.
+        ("DIV unresolved mismatched signs", 32, 0xffff_ffe8_0000_0030, special(8, 9, 0, 0, 0x1a), Unsupported),
+        ("DIVU low zero fallback", 25, 0x1_0000_0000, special(8, 9, 0, 0, 0x1b), StepHiLo(25, u64::MAX)),
+        ("DDIV overflow fallback", 0x8000_0000_0000_0000, u64::MAX, special(8, 9, 0, 0, 0x1e), StepHiLo(0, 0x8000_0000_0000_0000)),
+        ("ADD overflow", 0x7fff_ffff, 1, special(8, 9, 2, 0, 0x20), Overflow),
+        ("reserved SPECIAL2", 0, 0, 0x7000_0000, Reserved),
+    ];
+    for (name, a, b, instruction, expect) in cases {
+        let mut words = literal(8, a).to_vec();
+        words.extend(literal(9, b));
+        words.extend([
+            special(8, 0, 0, 0, 0x11),
+            special(9, 0, 0, 0, 0x13),
+            0x2402_55aa,
+        ]);
+        let prefix = words.len() as u64;
+        words.extend([instruction, 0x0000_000d]); // Refuse the next word if reached.
+        let (m, mut control) = load(&words, prefix);
+        let mut kernel = Kernel::take_over(m).unwrap();
+        let before = kernel.observe_cpu();
+        let turn = kernel
+            .turn(1)
+            .unwrap_or_else(|| panic!("{name} did not execute"));
+        match expect {
+            Register(_) | HiLo(_, _) => {
+                let Turn::Burst(run) = turn else {
+                    panic!("{name} did not retire in the base interpreter: {turn:?}")
+                };
+                assert_eq!(run.report.retired, 1, "{name}");
+                advance(&mut control, 1);
+            }
+            StepHiLo(_, _) => {
+                let Turn::Reference(run) = turn else {
+                    panic!("{name} must step: {turn:?}")
+                };
+                assert_eq!(
+                    (run.retired, run.exit),
+                    (1, ExecutionExit::BudgetExhausted),
+                    "{name}"
+                );
+                advance(&mut control, 1);
+            }
+            Overflow | Reserved | Unsupported => {
+                let Turn::Reference(run) = turn else {
+                    panic!("{name} must refuse: {turn:?}")
+                };
+                let ordinary = control.run(exact::RunRequest {
+                    stop_at: None,
+                    event_at: None,
+                    instruction_budget: 1,
+                });
+                let (left, right) = match expect {
+                    Overflow => (
+                        ExecutionExit::ArithmeticOverflowDelivered,
+                        exact::ExecutionExit::ArithmeticOverflowDelivered,
+                    ),
+                    Reserved => (
+                        ExecutionExit::ReservedInstructionDelivered { word: instruction },
+                        exact::ExecutionExit::ReservedInstructionDelivered { word: instruction },
+                    ),
+                    Unsupported => (
+                        ExecutionExit::UnsupportedInstruction { word: instruction },
+                        exact::ExecutionExit::UnsupportedInstruction { word: instruction },
+                    ),
+                    _ => unreachable!(),
+                };
+                assert_eq!((run.retired, run.exit), (0, left), "{name}");
+                assert_eq!((ordinary.retired, ordinary.exit), (0, right), "{name}");
+                if matches!(expect, Unsupported) {
+                    assert_eq!(kernel.observe_cpu(), before, "{name}");
+                } else {
+                    let regs = kernel.exception_registers();
+                    assert_eq!(regs.epc.0, ENTRY + 4 * prefix, "{name}");
+                    assert_eq!(
+                        regs.epc.0,
+                        control.exception_registers().unwrap().epc.0,
+                        "{name}"
+                    );
+                }
+            }
+        }
+        let got = kernel.observe_cpu();
+        let debug = kernel.debug_registers();
+        let (gpr, hi, lo) = match expect {
+            Register(gpr) => (gpr, a, b),
+            HiLo(hi, lo) | StepHiLo(hi, lo) => (0x55aa, hi, lo),
+            Overflow | Reserved | Unsupported => (0x55aa, a, b),
+        };
+        assert_eq!(
+            (got.register(2), debug.hi, debug.lo),
+            (Some(gpr), hi, lo),
+            "{name}"
+        );
+        registers(&kernel, &control);
+    }
+}

@@ -117,7 +117,7 @@ impl Machine {
                 ($line:expr, $filled:expr) => {{
                     let mut word = InstructionCache::instruction($line, physical);
                     self.stall_accrued = if $filled {
-                        cpu_stall::INSTRUCTION_LINE_FILL
+                        cpu_stall::INSTRUCTION_LINE_FILL + self.fill_wait()
                     } else {
                         0
                     };

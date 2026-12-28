@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What other RDRAM traffic costs the RDP work in progress.
+//! What other RDRAM traffic costs the RDP work in progress, and what cache
+//! line fills wait for it.
 //!
 //! Nekokabu/N64Research ac4def44, `3_DK64_Desync`, NTSC with the VI off, in
 //! RCP clocks that a game list's end moves for each transfer beside it:
@@ -21,13 +22,15 @@
 //! ([`super::intake::CurrentView`]).
 //!
 //! While the VI reads a picture, each transfer costs more
-//! ([`crate::vi::PictureScan::traffic_ticks`]).
+//! ([`crate::vi::PictureScan::traffic_ticks`]). Beside a plain triangle it
+//! costs less ([`plain_ticks`]).
 //!
-//! Not modeled: the kind of command in work (beside mostly loads and state
-//! commands, patch 0060 of the study has 6.9 to 7.5 for a fill with its
-//! writeback), where in RDRAM the transfer lies, the writebacks of Create
+//! Not modeled: other kinds of command in work (beside mostly loads and
+//! state commands, patch 0060 of the study has 6.9 to 7.5 for a fill with
+//! its writeback), where in RDRAM the transfer lies, the writebacks of Create
 //! Dirty Exclusive and Hit Writeback I, Fill I, uncached CPU accesses, PI, SI
-//! and AI DMA, and the time the other side loses.
+//! and AI DMA, and the time that Fill I, writebacks without a fill, uncached
+//! accesses and RSP DMA wait for the RDP.
 
 use super::{Dpc, freeze::Hold};
 
@@ -38,11 +41,77 @@ pub(crate) const INSTRUCTION_FILL: u32 = 10;
 /// CPU ticks for one 16-byte data cache writeback.
 pub(crate) const WRITE_BACK: u32 = 5;
 
+/// CPU ticks that a cache line fill waits for the RDP's work, and one more while
+/// the VI reads the picture. N64Research ac4def44 times fills at uneven
+/// intervals beside two game lists (`hw/task_timing_v96_ntsc_001.txt`). Its
+/// report puts the average wait of a data and an instruction fill, in CPU
+/// cycles, at:
+///
+/// - VI off: 4.8 and 4.6 beside drawing, 3.7 and 4.5 beside other commands;
+/// - the VI reading the picture: 5.95 and 5.95, 5.6 and 5.9.
+///
+/// A store with a writeback waits like a data fill. One value for all of them
+/// is up to 1.3 too high beside other commands with the VI off.
+const FILL_WAIT: u32 = 5;
+pub(crate) const MAX_FILL_WAIT: u32 = FILL_WAIT + 1;
+
 /// CPU ticks for an RSP DMA started with `length` in SP_RD_LEN or SP_WR_LEN.
 pub(crate) fn sp_dma(length: u32) -> u32 {
     let beats = (length >> 3 & 0x1ff) + 1;
     let rows = (length >> 12 & 0xff) + 1;
     rows * (3 + 5 * beats / 3)
+}
+
+/// What a transfer that costs `ticks` beside other work takes from a plain
+/// triangle ([`super::raster::plain_triangle`]), whose writes are the RDP's
+/// only accesses. N64Research ac4def44, the 25 triangles without depth of a
+/// game list, 16 of them large and plain, with traffic beside them. In RCP
+/// clocks a transfer, VI off and reading the picture, first on the console,
+/// then in the study's model without this rule:
+///
+/// - `hw/task_timing_v95_ntsc_001.txt`: a data fill in the row used last 1.1
+///   and 2.6 (5.0, 7.6), in another row 2.3 and 4.7 (9.4, 13.0), an
+///   instruction fill 1.1 and 2.1 (5.5, 8.2), a store with its writeback 4.0
+///   and 8.4 (15.1, 20.8);
+/// - `hw/task_timing_v93_ntsc_001.txt`: an RSP DMA 19 and 33 (37, 44).
+///
+/// These are differences between the files' rows, as patches 0072 and 0073 of
+/// the study give them. So are the shares: 0.24 and 0.35 for the CPU, 0.55
+/// and 0.75 for the RSP. The picture was read in anti-aliasing mode 0 only.
+fn plain_ticks(ticks: u32, dma: bool, picture: bool) -> u32 {
+    let share = match (dma, picture) {
+        (false, false) => 15,
+        (false, true) => 22,
+        (true, false) => 35,
+        (true, true) => 48,
+    };
+    (ticks * share + 32) / 64
+}
+
+/// Host budget for `Dpc::plain`: a draw of at least 4 doublewords in every
+/// place of a whole 24-bit transfer. Draws past it count as others do.
+const MAX_PLAIN: usize = (1 << 24) / 32;
+
+/// Consecutive plain triangles in the schedule, in CPU ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Plain {
+    start: u64,
+    end: u64,
+}
+
+/// Adds a plain triangle's service. In a run only their issue separates the
+/// triangles. Another transfer begins a new run.
+pub(super) fn plan_plain(plain: &mut Vec<Plain>, service: std::ops::Range<u64>) {
+    match plain.last_mut() {
+        Some(last) if service.start <= last.end + super::texture::COMMAND_TICKS => {
+            last.end = service.end;
+        }
+        _ if service.is_empty() => {}
+        _ => plain.push(Plain {
+            start: service.start,
+            end: service.end,
+        }),
+    }
 }
 
 /// Ticks that later edges still have to move by.
@@ -99,6 +168,21 @@ impl Dpc {
         self.load_through.saturating_add(self.debt.work.into())
     }
 
+    /// Whether command work is in progress. Held work uses no RDRAM.
+    #[inline]
+    fn working(&self, now: u64) -> bool {
+        self.work_end() > now && self.hold == Hold::None
+    }
+
+    /// CPU ticks that a cache line fill at `now` waits for the work in progress.
+    #[inline]
+    pub(crate) fn fill_wait(&self, now: u64) -> u32 {
+        if !self.working(now) {
+            return 0;
+        }
+        FILL_WAIT + u32::from(self.scan.is_some_and(|scan| scan.reads(now)))
+    }
+
     /// A cache transfer starts at `now` and takes `ticks` from the work in
     /// progress, or more beside a picture. Returns what it took, for
     /// [`Self::refund`].
@@ -115,13 +199,60 @@ impl Dpc {
 
     #[inline]
     fn take(&mut self, now: u64, ticks: u32, dma: bool) -> u32 {
-        if self.work_end() <= now || self.hold != Hold::None {
+        if !self.working(now) {
             return 0;
         }
         let ticks = self
             .scan
             .map_or(ticks, |scan| scan.traffic_ticks(now, ticks, dma));
+        let ticks = if self.beside_plain(now) {
+            plain_ticks(ticks, dma, self.scan.is_some_and(|scan| scan.reads(now)))
+        } else {
+            ticks
+        };
         self.add_debt(ticks)
+    }
+
+    /// How far the work has come at `now` in the schedule, which does not
+    /// show the debt yet.
+    fn scheduled(&self, now: u64) -> u64 {
+        now.saturating_sub(self.debt.work.into())
+    }
+
+    /// Whether a plain triangle is in work. The debt that a transfer adds puts
+    /// the schedule back by as much, so forget what is done first: it must not
+    /// count again. Just after a triangle begins, the debt can put the schedule
+    /// back before its start, and the next transfers then cost the full amount.
+    #[inline]
+    fn beside_plain(&mut self, now: u64) -> bool {
+        self.retire_plain(now);
+        let at = self.scheduled(now);
+        self.plain.front().is_some_and(|plain| plain.start <= at)
+    }
+
+    /// Adds a transfer's plain triangles after the debt has settled at `now`,
+    /// the tick that the work has reached.
+    pub(super) fn extend_plain(&mut self, plain: Vec<Plain>, now: u64) {
+        self.retire_plain(now);
+        let room = MAX_PLAIN - self.plain.len();
+        self.plain.extend(plain.into_iter().take(room));
+    }
+
+    /// Forgets the triangles that are done by `now`.
+    pub(super) fn retire_plain(&mut self, now: u64) {
+        let at = self.scheduled(now);
+        while self.plain.front().is_some_and(|plain| plain.end <= at) {
+            self.plain.pop_front();
+        }
+    }
+
+    pub(super) fn shift_plain(&mut self, shift: impl Fn(u64) -> u64) {
+        for plain in &mut self.plain {
+            *plain = Plain {
+                start: shift(plain.start),
+                end: shift(plain.end),
+            };
+        }
     }
 
     fn add_debt(&mut self, ticks: u32) -> u32 {
@@ -165,6 +296,9 @@ impl Dpc {
     /// Moves the command work's edges and leaves DPC_CURRENT's owed.
     pub(super) fn delay_work(&mut self, delay: Delay) {
         self.load_through = self.delayed_end(delay);
+        // The triangle in work moves as a whole, so that it stays in work.
+        self.retire_plain(delay.now);
+        self.shift_plain(|tick| tick + u64::from(delay.debt.work));
         for due in &mut self.syncs {
             *due = delay.sync(*due);
         }
@@ -184,12 +318,23 @@ impl Dpc {
     pub(super) fn clear_debt(&mut self) {
         self.debt = Debt::default();
         self.scan = None;
+        self.plain.clear();
     }
 
     /// Keeps the work in progress busy until `tick`.
     #[cfg(test)]
     pub(crate) fn outlast(&mut self, tick: u64) {
         self.load_through = tick;
+    }
+
+    /// Makes the work draw plain triangles in `run`.
+    #[cfg(all(test, feature = "native-cpu"))]
+    pub(crate) fn draw_plain(&mut self, run: std::ops::Range<u64>) {
+        self.plain = [Plain {
+            start: run.start,
+            end: run.end,
+        }]
+        .into();
     }
 
     /// What the work in progress owes.
@@ -201,8 +346,34 @@ impl Dpc {
     /// Held work owes nothing, and what the work owes DPC_CURRENT owes too.
     pub(super) fn valid_debt(&self) -> bool {
         self.scan.is_none_or(|scan| scan.valid())
+            && self.valid_plain()
             && (self.debt == Debt::default()
                 || (self.hold == Hold::None && self.debt.work <= self.debt.intake))
+    }
+
+    fn valid_plain(&self) -> bool {
+        self.plain.len() <= MAX_PLAIN
+            && self.plain.iter().all(|plain| plain.start < plain.end)
+            && self.plain.iter().is_sorted_by(|a, b| a.end <= b.start)
+            && self
+                .plain
+                .back()
+                .is_none_or(|plain| plain.end <= self.load_through && !self.stalled())
+    }
+
+    /// Triangles that are done by `now` no longer matter.
+    pub(super) fn hash_plain(&self, hash: &mut sha2::Sha256, now: u64) {
+        use sha2::Digest;
+        let at = self.scheduled(now);
+        let left = || self.plain.iter().filter(|plain| at < plain.end);
+        if left().next().is_some() {
+            hash.update(b"DPPL\0");
+            hash.update((left().count() as u32).to_be_bytes());
+            for plain in left() {
+                hash.update(plain.start.to_be_bytes());
+                hash.update(plain.end.to_be_bytes());
+            }
+        }
     }
 
     pub(super) fn hash_debt(&self, hash: &mut sha2::Sha256) {
@@ -458,6 +629,19 @@ mod tests {
     }
 
     #[test]
+    fn fills_wait_only_for_work_in_progress() {
+        let mut dp = drawing(&SCREEN);
+        assert_eq!(dp.fill_wait(1), FILL_WAIT);
+        // Held work leaves RDRAM alone.
+        let mut held = dp.clone();
+        write(&mut held, 0xc, 8, 1, &SCREEN);
+        assert_eq!(held.fill_wait(2), 0);
+        let end = finish(&mut dp);
+        assert_eq!(drawing(&SCREEN).fill_wait(end - 1), FILL_WAIT);
+        assert_eq!(dp.fill_wait(end), 0);
+    }
+
+    #[test]
     fn traffic_costs_more_only_while_the_picture_is_read() {
         // Lines 18 to 255 of a field that began at tick 0.
         let vi = crate::vi::Vi::showing(0x1_3016, 0x30_0000, 18, true);
@@ -478,6 +662,11 @@ mod tests {
         dp.stage = OutputStage::Idle;
         assert_eq!(dp.contend(10 * LINE, DATA_FILL), 16);
         assert_eq!(dp.contend(100 * LINE, DATA_FILL), 22);
+        // Before, in and after the picture.
+        assert_eq!(
+            [10, 100, 258].map(|line| dp.fill_wait(line * LINE)),
+            [5, 6, 5]
+        );
         assert_eq!(dp.contend(100 * LINE, INSTRUCTION_FILL), 13);
         let owed = dp.owed();
         dp.contend_dma(100 * LINE, 0x157);
@@ -496,6 +685,175 @@ mod tests {
         write(&mut dp, 0, 0, 5_000 * LINE, &list);
         write(&mut dp, 4, end, 5_000 * LINE, &list);
         assert_eq!(dp.contend((19 * 263 + 100) * LINE, DATA_FILL), 16);
+    }
+
+    /// 128 pixels on each of 128 lines.
+    const TRIANGLE: [u64; 4] = [0x0880_0200_0200_0000, 0, 0, 128 << 48];
+    /// Two cycles, opaque, without depth.
+    const PLAIN: u64 = 0xef10_0000_0000_0000;
+
+    /// Two triangles in `modes`, then a fill.
+    fn triangles(modes: u64) -> Vec<u64> {
+        let head = [COLOR_IMAGE, SCISSOR, modes];
+        let tail = [FILL_CYCLE, FILL, SYNC_FULL];
+        [&head[..], &TRIANGLE.repeat(2), &tail].concat()
+    }
+
+    #[test]
+    fn traffic_costs_a_plain_triangle_less() {
+        // Lines 18 to 255 of a field that began at tick 0.
+        let vi = crate::vi::Vi::showing(0x1_3016, 0x30_0000, 18, true);
+        const LINE: u64 = 5_958;
+        let cost = |modes, line| {
+            let list = triangles(modes);
+            let mut dp = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            let at = line * LINE;
+            let source = crate::dp::Source {
+                submitter: Submitter::Cpu,
+                vi: Some(&vi),
+            };
+            let fetch = |at: u32, _| Some(list[at as usize / 8].to_be_bytes());
+            let time = GuestTime::from_ticks(at);
+            assert!(dp.write(0, 0, time, fetch, source, None));
+            assert!(dp.write(4, 8 * list.len() as u32, time, fetch, source, None));
+            dp.stage = OutputStage::Idle;
+            let mut taken = Vec::new();
+            for ticks in [DATA_FILL, INSTRUCTION_FILL, WRITE_BACK] {
+                taken.push(dp.contend(at + 1_000, ticks));
+            }
+            let owed = dp.owed();
+            dp.contend_dma(at + 1_000, 0x157);
+            taken.push(dp.owed() - owed);
+            taken
+        };
+        // The study's shares for the console, 0.24 and 0.35 for the CPU's and
+        // 0.55 and 0.75 for the RSP's, of what other work loses.
+        assert_eq!(cost(PLAIN, 2), [4, 2, 1, 40]);
+        assert_eq!(cost(PLAIN, 100), [8, 4, 2, 70]);
+        // One cycle, image read, depth compare and depth update.
+        for modes in [0xef00 << 48, PLAIN | 0x40, PLAIN | 0x10, PLAIN | 0x20] {
+            assert_eq!(cost(modes, 2), [16, 10, 5, 74], "{modes:x}");
+            assert_eq!(cost(modes, 100), [22, 13, 7, 93], "{modes:x}");
+        }
+    }
+
+    #[test]
+    fn a_plain_triangle_stays_in_work_while_it_owes() {
+        let list = triangles(PLAIN);
+        let dp = drawing(&list);
+        // The triangles are one run between the state and the fill.
+        let plain = dp.plain[0];
+        assert_eq!((dp.plain.len(), plain.start), (1, 4 * 4));
+        let takes = |dp: &Dpc, at| dp.clone().contend(at, DATA_FILL);
+        assert_eq!(takes(&dp, plain.start - 1), 16);
+        assert_eq!(takes(&dp, plain.start), 4);
+        assert_eq!(takes(&dp, plain.end - 1), 4);
+        assert_eq!(takes(&dp, plain.end), 16);
+
+        // Traffic at `at` moves the end, before and after a DPC write or a
+        // restore shows it.
+        for at in [plain.start - 1, plain.start, plain.end - 1] {
+            let mut dp = dp.clone();
+            for _ in 0..10 {
+                dp.contend(at, DATA_FILL);
+            }
+            let end = plain.end + u64::from(dp.owed());
+            let mut restored = dp.snapshot(GuestTime::from_ticks(at));
+            assert!(restored.valid_completion(at));
+            for dp in [&mut dp, &mut restored] {
+                assert_eq!([takes(dp, end - 1), takes(dp, end)], [4, 16], "{at}");
+                // Clear TMEM_CTR.
+                write(dp, 0x0c, 0x40, at, &list);
+                assert!(dp.valid_completion(at));
+                assert_eq!([takes(dp, end - 1), takes(dp, end)], [4, 16], "{at}");
+            }
+        }
+
+        // FREEZE holds the rest of the triangle.
+        let mut dp = dp;
+        let held = plain.end;
+        write(&mut dp, 0x0c, 8, 1_000, &list);
+        // Clear TMEM_CTR after the triangle would have been done.
+        write(&mut dp, 0x0c, 0x40, 1_000 + held, &list);
+        write(&mut dp, 0x0c, 4, 1_000 + 2 * held, &list);
+        assert!(dp.valid_completion(1_000 + 2 * held));
+        let end = plain.end + 2 * held;
+        assert_eq!([takes(&dp, end - 1), takes(&dp, end)], [4, 16]);
+        // Finished work leaves nothing behind.
+        finish(&mut dp);
+        assert!(dp.plain.is_empty());
+    }
+
+    #[test]
+    fn a_restored_plain_triangle_costs_what_a_continuing_one_does() {
+        use sha2::Digest;
+        let digest = |dp: &Dpc, at| {
+            let mut hash = sha2::Sha256::new();
+            dp.hash_state(&mut hash, GuestTime::from_ticks(at));
+            hash.finalize()
+        };
+        let list = [&triangles(PLAIN)[..], &triangles(PLAIN)].concat();
+        let start = drawing(&list);
+        let first = start.plain[0];
+        for at in [first.end - 1, first.end, first.end + 1] {
+            let mut dp = start.clone();
+            let mut restored = dp.snapshot(GuestTime::from_ticks(at));
+            for step in 0..6 {
+                let at = at + step;
+                assert_eq!(dp.contend(at, DATA_FILL), restored.contend(at, DATA_FILL));
+                assert_eq!(digest(&dp, at), digest(&restored, at), "{at}");
+                for dp in [&mut dp, &mut restored] {
+                    // Eight rows of 512 bytes.
+                    dp.contend_dma(at, 0x71ff);
+                }
+                assert_eq!(dp.owed(), restored.owed(), "{at}");
+                assert_eq!(digest(&dp, at), digest(&restored, at), "{at}");
+            }
+            // The triangle that was done before the traffic stays so.
+            assert!(dp.plain.len() <= 1 + usize::from(at < first.end));
+            assert_eq!(finish(&mut dp), finish(&mut restored));
+        }
+    }
+
+    #[test]
+    fn a_sync_moves_the_plain_triangles_after_it() {
+        let list = [&SCREEN[..], &triangles(PLAIN)].concat();
+        let mut dp = drawing(&list);
+        let plain = dp.plain[0];
+        for _ in 0..10 {
+            assert_eq!(dp.contend(100, DATA_FILL), 16);
+        }
+        finish(&mut dp);
+        assert_eq!(dp.owed(), 0);
+        let (start, end) = (plain.start + 160, plain.end + 160);
+        assert_eq!(dp.plain, [Plain { start, end }]);
+        let takes = |at| dp.clone().contend(at, DATA_FILL);
+        assert_eq!([start - 1, start, end - 1, end].map(takes), [16, 4, 4, 16]);
+    }
+
+    #[test]
+    fn a_plain_triangle_shows_in_the_state_only_while_it_lasts() {
+        use sha2::Digest;
+        let dp = drawing(&triangles(PLAIN));
+        let mut without = dp.clone();
+        without.plain.clear();
+        let end = dp.plain[0].end;
+        let digest = |dp: &Dpc, at| {
+            let mut hash = sha2::Sha256::new();
+            dp.hash_state(&mut hash, GuestTime::from_ticks(at));
+            hash.finalize()
+        };
+        assert_ne!(digest(&dp, end - 1), digest(&without, end - 1));
+        assert_eq!(digest(&dp, end), digest(&without, end));
+        assert!(dp.snapshot(GuestTime::from_ticks(end)).plain.is_empty());
+
+        // A state with a triangle past the end of the work is refused.
+        let mut broken = dp.clone();
+        broken.plain[0].end = broken.load_through + 1;
+        assert!(dp.valid_completion(1) && !broken.valid_completion(1));
     }
 
     #[test]
