@@ -8,15 +8,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "package"))
-from package_inputs import Failure, PATCHED_SOURCES, RFD, ZBUS, metadata, source_tree_sha256
+from package_inputs import Failure, PATCHED_SOURCES, RFD, metadata, source_tree_sha256
 
 # RustSec a2b2d223. Match only the reviewed local sources and advisories.
 # A new or changed entry must be assessed before changing these hashes.
 PATCHES = {
-    ZBUS: (
-        "704298216af8937ad5425de70b09df51211c0f99d313c2843370a21186f5ae06", # Only PINCH64.md link changed.
-        {"RUSTSEC-2026-0724.md": "e8ad6ff76c2637020aab6a2526ca3abc66d64e3ddd3eff1762083a9e1fa5e6bc"},
-    ),
     RFD: (
         "13d57848c7e0e01e8de8c4319310d647be123e5d36b096514c80b1bb4a1ddaeb",
         {},  # No rfd advisory directory in this revision of RustSec.

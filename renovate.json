@@ -55,9 +55,9 @@
       "enabled": false
     },
     {
-      "description": "Keep the local desktop patches pinned. Update their dependencies through the workspace lockfile.",
+      "description": "Keep the local desktop patch pinned. Update its dependencies through the workspace lockfile.",
       "matchManagers": ["cargo"],
-      "matchFileNames": ["third_party/zbus-5.19.0/Cargo.toml", "third_party/rfd-0.18.0/Cargo.toml"],
+      "matchFileNames": ["third_party/rfd-0.18.0/Cargo.toml"],
       "enabled": false
     },
     {

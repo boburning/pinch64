@@ -739,9 +739,8 @@ class Notices(TemporaryFiles):
         self.assertIn("msvcp140.dll", components)
         self.check_patch_notice(files, sbom, package_inputs.RFD, rfd)
 
-    def test_linux_font_portal_and_local_patches_have_their_own_notices(self):
+    def test_linux_font_portal_and_local_patch_have_their_own_notices(self):
         self.info["player"] = "bin/pinch64"
-        zbus = self.local_patch(package_inputs.ZBUS)
         rfd = self.local_patch(package_inputs.RFD)
         font = "src/title/Cantarell-Regular.ttf"
         self.crate("sctk-adwaita", "0.10.1", files=[font])
@@ -760,13 +759,12 @@ class Notices(TemporaryFiles):
         sbom = json.loads(files["SBOM.cdx.json"])
         font, = (item for item in sbom["components"] if item["name"] == "Cantarell Regular")
         self.assertEqual(font["hashes"][0]["content"], digest)
-        self.check_patch_notice(files, sbom, package_inputs.ZBUS, zbus)
         self.check_patch_notice(files, sbom, package_inputs.RFD, rfd)
 
-    def test_zbus_from_the_registry_still_requires_an_archive_checksum(self):
-        self.crate("zbus", "5.19.0", "MIT", ["LICENSE"])
-        self.checksums.pop(("zbus", "5.19.0"))
-        with self.assertRaisesRegex(player.Failure, "Cargo.lock checksum for zbus"):
+    def test_a_patched_crate_from_the_registry_still_requires_an_archive_checksum(self):
+        self.crate("rfd", "0.18.0", "MIT", ["LICENSE"])
+        self.checksums.pop(("rfd", "0.18.0"))
+        with self.assertRaisesRegex(player.Failure, "Cargo.lock checksum for rfd"):
             self.collect()
 
     def test_changed_licenses_and_incomplete_inputs_cannot_ship(self):
