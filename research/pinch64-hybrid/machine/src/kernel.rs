@@ -254,10 +254,7 @@ impl Kernel {
                 // Physical timing tags survive a translation change.
                 self.cpu.invalidate();
             }
-            self.inexact_missing |= without_inexact(m, word, before);
-            if word & 0xffe0_ffff == 0x44c0_f800 {
-                self.inexact_missing = false;
-            }
+            reference_inexact(&mut m.cop1, word, before, &mut self.inexact_missing);
         }
         // Publish new dirty data before the caller observes RAM or the
         // next burst fetches modified code. Keep an impossible writeback
@@ -330,15 +327,22 @@ impl Kernel {
 
 // Match the interpreter's treatment of disabled Inexact on a reference
 // operation. MOV leaves all causes alone. Preserve any earlier sticky flag.
-fn without_inexact(m: &mut Machine, word: u32, before: u32) -> bool {
-    let after = m.cop1.fcsr();
+pub(crate) fn reference_inexact(
+    cop1: &mut crate::cop1::Cop1,
+    word: u32,
+    before: u32,
+    missing: &mut bool,
+) {
+    if word & 0xffe0_ffff == 0x44c0_f800 {
+        *missing = false; // CTC1 to FCSR
+    }
+    let after = cop1.fcsr();
     if word >> 26 == 0x11 && word >> 25 & 1 != 0 && word & 63 != 6 && after & (1 << 7) == 0 {
         let value = after & !((1 << 12) | 4) | before & 4;
         if value != after {
             // Any enabled exception was already delivered by the step.
-            let _ = m.cop1.write_fcsr(value);
-            return true;
+            let _ = cop1.write_fcsr(value);
+            *missing = true;
         }
     }
-    false
 }

@@ -1504,10 +1504,48 @@ the other's snapshot bytes, even with cross-build restore enabled.
   flag. Only a reference calculation can report a known omission to the
   interpreter's FCSR read counter. Enabled Inexact takes the reference path.
 
-This is a test interface with no cartridge command or return to ordinary
-play. Cartridge takeover and release, idle skips, device
-ordering, DMA, compiled RSP execution, replay, continuation and the public
-trial remain open under
+This is a test interface with no cartridge command or return to ordinary play.
+
+### Check the cartridge CPU handoff
+
+On Linux x86-64 with Clang and SSE4.1, run the
+[authored cartridges](../../research/pinch64-hybrid/src/cartridge_tests.rs).
+The tests append an in-memory ELF to the public
+[production IPL3](../../crates/pinch64-core/tests/fixtures/README.md#libdragon-ipl3-production-image).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::
+```
+
+[`CartridgeCpu::request`](../../research/pinch64-hybrid/machine/src/cartridge.rs)
+consumes an exact IPL3 machine. Use a fresh machine without observers or
+outstanding drawing work. A conflicting engine choice or a different
+profile returns the machine unchanged. The
+[research build](../../research/pinch64-hybrid/machine/build.rs) checks its
+insertion points in a private copy of the scheduler. The ordinary core has
+no dependency on this code.
+
+- A request at reset keeps exact execution until a safe RAM boundary. For
+  this IPL3 that can be the loader's second stage, before the ELF entry.
+  The tests also request the change after loading. Pending stalls and a
+  live slot finish first. `takeover` gives the guest time of the change.
+  `stats` counts only real C retirements and their costs. Its first PC can
+  follow a reference step.
+- After takeover, the [fast scheduler](../../crates/pinch64-core/src/reference/fast.rs)
+  handles slice boundaries, devices and reference steps. A final delay
+  slot can exceed a request by one instruction. An idle skip can consume
+  budget without a C retirement. Check a split at an MFC0 slot against one
+  request, including the canonical state and the C counters.
+- The C interpreter uses live memory, the scheduler's timing tags and a
+  private translation cache. The guests check dirty writeback, MI register
+  accesses, a changed physical page and a store fault after revoking
+  permission. Reference COP1 operations follow the same disabled Inexact
+  rule as in the kernel diagnostic.
+
+This CPU diagnostic stops at a host drawing request. It offers no renderer,
+save, restore or return to ordinary play. Full timing and device ordering,
+RSP integration, DMA and drawing retries, replay, continuation and the
+public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 

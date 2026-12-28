@@ -154,6 +154,8 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path research/pinch64-hybrid/Cargo.toml --all -- --check
+          # Its parent module is generated inside the research build.
+          rustfmt --edition 2024 --check research/pinch64-hybrid/machine/src/cartridge.rs
       - name: Check Cargo dependency policy
         shell: bash
         env:
@@ -289,6 +291,15 @@ jobs:
           grep -Fxq 'test kernel_tests::word_and_hilo_boundaries_match_exact_or_explicitly_step ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test kernel_tests::loaded::interpreter_and_loaded_functions_observe_each_word ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'negative control: loaded SRL retired, rejected in place of SRA' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::a_request_at_reset_waits_for_the_ipl3_loader_in_ram ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::exact_boot_hands_the_live_cartridge_to_c_and_back_for_a_slot ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::cutting_at_the_refused_slot_preserves_the_branch_and_cartridge_state ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::a_request_in_a_live_slot_waits_for_the_resume_pc ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::a_dirty_exact_store_reaches_the_first_c_load ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::a_conflicting_request_or_diagnostic_returns_the_original_machine ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::mi_registers_stay_on_the_bus_between_c_bursts ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::translations_and_store_permissions_follow_live_tlb_writes ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::cartridge_cop1_fallback_keeps_the_interpreter_inexact_contract ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::reference::live_words_match_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test rsp_tests::a_live_slot_survives_a_refused_word_and_imem_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test native::tests::a_transfer_at_the_split_keeps_its_slot ... ok' "$RUNNER_TEMP/hybrid.log"

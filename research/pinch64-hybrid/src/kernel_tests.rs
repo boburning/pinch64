@@ -13,7 +13,8 @@ mod loaded;
 mod mapped;
 mod words;
 
-use words::{Boundary, CACHED_STORE, ENTRY, Expect, advance, boundary_words, halfway_program};
+pub(super) use words::halfway_program;
+use words::{Boundary, CACHED_STORE, ENTRY, Expect, advance, boundary_words};
 
 fn load(words: &[u32], prefix: u64) -> (Machine, exact::Machine) {
     let bytes = words

@@ -30,7 +30,7 @@ pub(super) fn advance(machine: &mut exact::Machine, count: u64) {
     );
 }
 
-pub(super) fn halfway_program(mode: u32) -> Vec<u32> {
+pub(crate) fn halfway_program(mode: u32) -> Vec<u32> {
     vec![
         0x3c08_2400,
         0x4088_6000, // CU1 and FR
