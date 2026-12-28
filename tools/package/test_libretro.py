@@ -79,20 +79,27 @@ class ParseTree(unittest.TestCase):
                 hybrid = local("pinch64-hybrid", "research/pinch64-hybrid")
                 machine = local("pinch64-hybrid-machine", "research/pinch64-hybrid/machine")
                 zbus = dict(local("zbus", "third_party/zbus-5.19.0"), version="5.19.0", license="MIT")
-                packages = metadata(source, core, hybrid, machine, zbus)
-                self.assertEqual(packages, [core, hybrid, machine, zbus])
+                rfd = dict(local("rfd", "third_party/rfd-0.18.0"), version="0.18.0", license="MIT")
+                packages = metadata(source, core, hybrid, machine, zbus, rfd)
+                self.assertEqual(packages, [core, hybrid, machine, zbus, rfd])
+                for patched in (zbus, rfd):
+                    for invalid in (
+                        dict(patched, version="9.9.9"), dict(patched, license="Apache-2.0"),
+                        dict(patched, manifest_path=str(root / "third_party" / patched["name"] / "Cargo.toml")),
+                    ):
+                        with self.subTest(package=invalid), self.assertRaises(libretro.Failure):
+                            metadata(source, invalid)
+                    with self.assertRaisesRegex(libretro.Failure, "multiple sources"):
+                        package_inputs.parse_tree(
+                            f"{patched['name']} v{patched['version']}|MIT",
+                            [patched, dict(patched, source="registry+example")],
+                        )
                 for invalid in (
-                    dict(zbus, version="5.19.1"), dict(zbus, license="Apache-2.0"),
-                    dict(zbus, manifest_path=str(root / "third_party/zbus-5.19.0/Cargo.toml")),
                     local("unknown", "third_party/unknown"), dict(core, id="nonmember"),
                     local("pinch64-core", "vendor/pinch64-core", "core"),
                 ):
                     with self.subTest(package=invalid), self.assertRaises(libretro.Failure):
                         metadata(source, invalid)
-                with self.assertRaisesRegex(libretro.Failure, "multiple sources"):
-                    package_inputs.parse_tree(
-                        "zbus v5.19.0|MIT", [zbus, dict(zbus, source="registry+example")]
-                    )
 
 
 class SharedTexts(unittest.TestCase):
@@ -327,6 +334,7 @@ class SourceArchive(unittest.TestCase):
     def test_offline_build_instructions_cover_both_binaries(self):
         source = self.entries({"Cargo.lock": b"lock"})["SOURCE.md"][1].decode()
         self.assertIn("third_party/zbus-5.19.0/", source)
+        self.assertIn("third_party/rfd-0.18.0/", source)
         self.assertIn("cargo build --offline --locked --release -p pinch64-libretro", source)
         self.assertIn(
             "cargo build --frozen --release -p pinch64-slint --no-default-features "

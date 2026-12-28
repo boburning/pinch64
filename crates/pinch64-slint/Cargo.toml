@@ -30,7 +30,7 @@ i-slint-backend-selector = { version = "=1.19.1", default-features = false, opti
 image = { version = "0.25.10", default-features = false, optional = true }
 dirs = { version = "7.0.0", optional = true }
 pinch64-player = { path = "../pinch64-player", optional = true }
-rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 tempfile = { workspace = true, default-features = true, optional = true }
@@ -49,7 +49,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["platform-veri
 # keep the screen on during play and negotiate copy-only drops with the source before opening a game.
 [target.'cfg(target_os = "linux")'.dependencies]
 # Export a real native Wayland parent for the desktop portal where supported.
-rfd = { version = "0.18.0", default-features = false, features = ["wayland"], optional = true }
+rfd = { version = "=0.18.0", default-features = false, features = ["wayland"], optional = true }
 async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
 url = { version = "2.5.9", optional = true }

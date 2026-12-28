@@ -27,7 +27,7 @@ Its SHA-256 is
   codes from the known fields. Read the complete typed value before ignoring
   an extension. Known values still go through their existing checks.
   See the [D-Bus header field table](https://dbus.freedesktop.org/doc/dbus-specification.html#message-protocol-header-fields).
-- This note is the only added file. The [CI check](../../tools/ci/zbus_patch.py)
+- This note is the only added file. The [CI check](../../tools/ci/local_patches.py)
   pins the patched tree and watches the upstream advisory directory for
   changes. Build from the repository root with the locked workspace.
   [Linux tests](../../crates/pinch64-slint/src/dbus_tests.rs) exercise

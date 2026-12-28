@@ -168,7 +168,7 @@ jobs:
           printf '%s  %s\n' "$CARGO_DENY_LINUX_X64_SHA256" "$archive" | sha256sum --check --status
           tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" "$asset/cargo-deny"
           "$RUNNER_TEMP/$asset/cargo-deny" --locked check
-          python3 -I -B tools/ci/zbus_patch.py
+          python3 -I -B tools/ci/local_patches.py
           # Include both members of the separate research workspace.
           "$RUNNER_TEMP/$asset/cargo-deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" \
             --manifest-path research/pinch64-hybrid/Cargo.toml --workspace check
