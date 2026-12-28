@@ -436,6 +436,7 @@ dependencies = [
  "pinch64-core",
  "pinch64-native",
  "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@
 //! IMEM holds exactly those words, whatever program they belong to.
 
 use crate::cache::{self, digest};
+use crate::os::thread_cpu_ns;
 use crate::rsp::{self, RegionFn};
 use crate::rsp_blocks::actions;
 use crate::{Compiler, Counters, Options};
@@ -507,19 +508,8 @@ fn answer(compiler: Compiler, directory: &Path, request: Request) -> Response {
     Response {
         prepared,
         recalled,
-        cpu_ns: thread_cpu_ns() - begin,
+        cpu_ns: (thread_cpu_ns() - begin) as u64,
     }
-}
-
-/// CPU time of this thread, without that of a compiler process.
-fn thread_cpu_ns() -> u64 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: the pointer is to a live `timespec`.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
-    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
 /// Entry table values besides a function: ask `find`, none until new code
@@ -605,9 +595,9 @@ impl RspCode {
             .name("hybrid-prepare".into())
             .spawn(move || {
                 for request in incoming {
-                    let before = crate::clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
+                    let before = thread_cpu_ns();
                     let response = answer(compiler, &directory, request);
-                    let spent = crate::clock_ns(libc::CLOCK_THREAD_CPUTIME_ID) - before;
+                    let spent = thread_cpu_ns() - before;
                     PREPARED_NS.fetch_add(spent as u64, std::sync::atomic::Ordering::Relaxed);
                     if outgoing.send(response).is_err() {
                         return;
@@ -903,7 +893,7 @@ fn add(counter: usize, ns: u64) {
 fn preparing<T>(work: impl FnOnce() -> T) -> T {
     let (wall, cpu) = (Instant::now(), thread_cpu_ns());
     let done = work();
-    add(1, thread_cpu_ns() - cpu);
+    add(1, (thread_cpu_ns() - cpu) as u64);
     add(0, wall.elapsed().as_nanos() as u64);
     done
 }

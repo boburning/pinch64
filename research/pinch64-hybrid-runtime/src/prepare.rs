@@ -62,17 +62,6 @@ pub(crate) struct Preparer {
     cpu_ns: u64,
 }
 
-pub(crate) fn children_cpu_ns() -> u64 {
-    // SAFETY: `getrusage` fills the zeroed struct it is given.
-    let usage = unsafe {
-        let mut usage: libc::rusage = std::mem::zeroed();
-        libc::getrusage(libc::RUSAGE_CHILDREN, &raw mut usage);
-        usage
-    };
-    let ns = |time: libc::timeval| time.tv_sec as u64 * 1_000_000_000 + time.tv_usec as u64 * 1000;
-    ns(usage.ru_utime) + ns(usage.ru_stime)
-}
-
 /// Load the batch at `stem`, whose manifest lists its regions in order.
 fn load(stem: &Path) -> Option<Vec<Installed>> {
     let (manifest, library) = cache::open(stem, "regions")?;
@@ -130,12 +119,12 @@ impl Preparer {
             .name("hybrid-prepare".into())
             .spawn(move || {
                 for regions in incoming {
-                    let before = children_cpu_ns();
+                    let before = crate::os::children_cpu_ns();
                     let installed = compile(&directory, &regions);
                     let batch = Batch {
                         failed: installed.is_none(),
                         installed: installed.unwrap_or_default(),
-                        cpu_ns: children_cpu_ns() - before,
+                        cpu_ns: crate::os::children_cpu_ns() - before,
                     };
                     if outgoing.send(batch).is_err() {
                         return;

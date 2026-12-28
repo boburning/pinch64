@@ -1,0 +1,48 @@
+# Research only (#4): the separate test player with the faster runtime, for a
+# speed check on Windows. Never part of a release, and not for main.
+name: Windows test player
+
+on:
+  push:
+    branches: [claude/project-thread-jsp2pp]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-hybrid-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the Windows test player with the faster runtime
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Build and test the runtime and build the player
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -vcvars_ver=14.44 || exit /b 1
+          set "PATH=%ProgramFiles%\LLVM\bin;%PATH%"
+          clang --version || exit /b 1
+          cargo build --locked --release -p pinch64-slint --features hybrid --bin pinch64 || exit /b 1
+          cargo build --locked --release -p pinch64-player --features hybrid --example play_script || exit /b 1
+          rem Code that clang prepares is for Unix, so its tests can't pass here.
+          cargo test --locked --release --manifest-path research/pinch64-hybrid-runtime/Cargo.toml --lib --test host --test polls --test wide || exit /b 1
+      - name: Keep the test player
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-player
+          path: |
+            target/release/pinch64.exe
+            target/release/examples/play_script.exe
+          if-no-files-found: error
+          retention-days: 7

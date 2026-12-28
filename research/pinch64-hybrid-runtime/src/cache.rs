@@ -4,25 +4,16 @@
 //! was compiled from, and code that matches the manifest runs the library. So
 //! neither is used unless the manifest is whole and names this very library.
 
-use std::ffi::{CStr, CString, c_void};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
+use crate::os::Library;
+
 pub(crate) fn digest(bytes: &[u8]) -> u64 {
     let hash = Sha256::digest(bytes);
     u64::from_be_bytes(hash[..8].try_into().expect("eight bytes"))
-}
-
-pub(crate) struct Library(*mut c_void);
-
-impl Library {
-    pub(crate) fn symbol(&self, name: &CStr) -> Option<*mut c_void> {
-        // SAFETY: the library is open and stays so.
-        let symbol = unsafe { libc::dlsym(self.0, name.as_ptr()) };
-        (!symbol.is_null()).then_some(symbol)
-    }
 }
 
 /// The stems of all manifests with this extension, in a fixed order.
@@ -49,11 +40,7 @@ pub(crate) fn open(stem: &Path, extension: &str) -> Option<(String, Library)> {
     {
         return None;
     }
-    let path = CString::new(library.to_str()?).ok()?;
-    // SAFETY: the library is one this runtime compiled from its own source.
-    // It stays loaded for the life of the process.
-    let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    (!library.is_null()).then_some((text, Library(library)))
+    Some((text, Library::open(&library)?))
 }
 
 /// Compile `source`, in a file with extension `language`, and store it with

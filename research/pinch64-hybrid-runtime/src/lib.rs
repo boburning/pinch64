@@ -11,6 +11,7 @@
 
 pub mod auto;
 mod cache;
+mod os;
 mod prepare;
 pub mod region;
 mod rsp;
@@ -280,7 +281,7 @@ pub fn report_thread_cpu() {
     let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
     eprintln!(
         "compiler cpu ns: {}, left out of field times: {}, peak memory: {}",
-        prepare::children_cpu_ns(),
+        os::children_cpu_ns(),
         UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         peak.unwrap_or("unknown").trim(),
     );
@@ -322,11 +323,14 @@ pub fn moves_by_itself() -> bool {
     std::env::var_os("PINCH64_HYBRID_SWITCH").is_some_and(|value| value == "auto")
 }
 
+/// CPU time of this thread in ns.
+pub fn thread_cpu_ns() -> i64 {
+    os::thread_cpu_ns()
+}
+
 /// Let this thread run only when nothing else wants its CPU.
 pub fn stay_behind() {
-    // SAFETY: changes only the calling thread's own scheduling, and a refusal
-    // leaves it as it is.
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as _, 19) };
+    os::stay_behind();
 }
 
 /// Graphics tasks that the machines on this thread have started.
@@ -359,25 +363,14 @@ static WANTED: std::sync::LazyLock<bool> =
 static RSP_NATIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static UNMEASURED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-pub(crate) fn clock_ns(clock: libc::clockid_t) -> i64 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: the call fills the struct it is given.
-    let result = unsafe { libc::clock_gettime(clock, &raw mut time) };
-    assert_eq!(result, 0, "the clock can be read");
-    time.tv_sec * 1_000_000_000 + time.tv_nsec
-}
-
 /// Leave the CPU time of `work` out of [`report_field_cpu`].
 pub fn unmeasured<T>(work: impl FnOnce() -> T) -> T {
     if !*WANTED {
         return work();
     }
-    let before = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
+    let before = os::thread_cpu_ns();
     let done = work();
-    let spent = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID) - before;
+    let spent = os::thread_cpu_ns() - before;
     UNMEASURED.fetch_add(spent, std::sync::atomic::Ordering::Relaxed);
     done
 }
@@ -397,7 +390,7 @@ static AHEAD: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0
 /// display does and otherwise takes this thread's CPU time.
 pub(crate) fn paced_ns() -> i64 {
     use std::sync::atomic::Ordering::Relaxed;
-    clock_ns(libc::CLOCK_THREAD_CPUTIME_ID) - UNMEASURED.load(Relaxed) + AHEAD.load(Relaxed)
+    os::thread_cpu_ns() - UNMEASURED.load(Relaxed) + AHEAD.load(Relaxed)
 }
 
 fn end_paced_field() {
@@ -423,7 +416,7 @@ pub fn report_field_cpu(video: Option<[u32; 14]>, compiled: [u64; 2]) {
     }
     let count =
         |counter: &std::sync::atomic::AtomicU64| counter.load(std::sync::atomic::Ordering::Relaxed);
-    let thread = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
+    let thread = os::thread_cpu_ns();
     static SHOWN: std::sync::Mutex<(u32, u64)> = std::sync::Mutex::new((0, 0));
     let mut shown = SHOWN.lock().expect("one reporting thread");
     if let Some([_, origin, width, ..]) = video {
@@ -436,10 +429,10 @@ pub fn report_field_cpu(video: Option<[u32; 14]>, compiled: [u64; 2]) {
     eprintln!(
         "fieldcpu {} {} {} {} {} {} {} {} {} {} {}\nfieldrsp {} {} {} {}",
         thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
-        clock_ns(libc::CLOCK_MONOTONIC),
+        os::elapsed_ns(),
         count(&flat::GRAPHICS_TASKS),
         count(&flat::FULL_SYNCS),
-        clock_ns(libc::CLOCK_PROCESS_CPUTIME_ID) - thread,
+        os::process_cpu_ns() - thread,
         count(&flat::AUDIO_TASKS),
         count(&flat::RDP_WORDS),
         shown.1,

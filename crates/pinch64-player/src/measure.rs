@@ -279,9 +279,17 @@ impl Measure {
 }
 
 /// CPU time of this thread so far, from the scheduler. 0 where unavailable.
+#[cfg(not(all(windows, feature = "hybrid")))]
 pub(crate) fn thread_cpu_us() -> u64 {
     std::fs::read_to_string("/proc/thread-self/schedstat")
         .ok()
         .and_then(|text| text.split(' ').next()?.parse::<u64>().ok())
         .map_or(0, |ns| ns / 1000)
+}
+
+/// CPU time of this thread so far, in whole timer ticks of about 16 ms: add up
+/// many steps.
+#[cfg(all(windows, feature = "hybrid"))]
+pub(crate) fn thread_cpu_us() -> u64 {
+    pinch64_flat::thread_cpu_ns() as u64 / 1000
 }
