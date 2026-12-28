@@ -48,6 +48,8 @@ ureq = { version = "3.6.0", default-features = false, features = ["platform-veri
 # Use facilities already built for the Slint player to read system contrast,
 # keep the screen on during play and negotiate copy-only drops with the source before opening a game.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Export a real native Wayland parent for the desktop portal where supported.
+rfd = { version = "0.18.0", default-features = false, features = ["wayland"], optional = true }
 async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
 url = { version = "2.5.9", optional = true }
