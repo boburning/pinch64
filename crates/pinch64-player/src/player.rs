@@ -34,7 +34,7 @@ use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as Disp
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
 use pinch64_sdl::pad_order::{Guid, Order};
-use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
+use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT, Played};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
@@ -254,6 +254,8 @@ pub enum Problem {
     ArchiveLimit,
     ArchiveNoGame,
     ArchiveChanged,
+    /// A destination changed after it was checked for a switch.
+    SwitchChanged,
     /// No Vulkan driver was found, or none whose device can be used at all.
     NoGraphicsDriver,
     OptionalExpansionRenderer,
@@ -292,6 +294,26 @@ pub enum Problem {
     CheatSaves,
     /// No room was opened with another player.
     Room(RoomProblem),
+}
+
+/// The checked content and selected cheats. A multi-member archive with
+/// no chosen member can only open its normal chooser, not resume a point.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SwitchIdentity {
+    Image {
+        source: [u8; 32],
+        played: [u8; 32],
+        cheats: Option<[u8; 32]>,
+    },
+    Archive,
+}
+
+/// Read-only checks made before ending a game in order to switch to another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SwitchRefusal {
+    Content(Problem),
+    Changed,
+    LeftOff,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -842,6 +864,9 @@ enum Start {
     /// paused at its beginning, with the reason in
     /// [`Observation::state_result`].
     LeftOff([u8; 32]),
+    /// Before boot, revalidate the exact image and selected cheats checked
+    /// while the other game was still open. Only then start or continue.
+    Switch(Box<SwitchStart>),
     /// Paused where the game ended last, as above, or playing from its
     /// beginning if it never ended. That waits for the window if there is one
     /// to wait for.
@@ -849,6 +874,13 @@ enum Start {
     /// As above or from its beginning, whichever the game's own choice is, or
     /// else the one for every game.
     Chosen(LaunchSettings, Option<Receiver<()>>),
+}
+
+/// Only switching needs these digests. Keep their storage out of every
+/// queued Action, including ordinary input and progress commands.
+struct SwitchStart {
+    identity: SwitchIdentity,
+    left_off: Option<[u8; 32]>,
 }
 
 impl Start {
@@ -859,6 +891,7 @@ impl Start {
             }
             Self::Chosen(_, Some(wait)) => Self::AwaitWindow(wait),
             Self::Chosen(_, None) => Self::Play,
+            Self::Switch(checked) => checked.left_off.map_or(Self::Play, Self::LeftOff),
             start => start,
         }
     }
@@ -1953,6 +1986,40 @@ impl Player {
     /// has its own progress, and none of the files change.
     pub fn open_with(&mut self, game: PathBuf, add_on: AddOn, profile: PathBuf) -> bool {
         self.launch(game, Some(add_on), profile, None, Start::Play, false)
+    }
+
+    /// A read-only check for a switch, run off the event thread. It neither
+    /// boots a second session nor opens progress for writing. The actual
+    /// open still checks the files, media and renderer again.
+    pub fn switch_preflight(
+        &self,
+        game: Played,
+        profile: PathBuf,
+        left_off: Option<[u8; 32]>,
+        cancel: Arc<AtomicBool>,
+    ) -> impl FnOnce() -> Result<SwitchIdentity, SwitchRefusal> + Send + 'static + use<> {
+        let expansion = self.expansion;
+        move || check_switch(&game, &profile, left_off, expansion, &cancel)
+    }
+
+    /// Open the destination of a switch, rechecking its preflight identity
+    /// before opening any progress or renderer, even for Beginning.
+    pub fn open_switch(
+        &mut self,
+        game: PathBuf,
+        add_on: Option<AddOn>,
+        profile: PathBuf,
+        identity: SwitchIdentity,
+        left_off: Option<[u8; 32]>,
+    ) -> bool {
+        self.launch(
+            game,
+            add_on,
+            profile,
+            None,
+            Start::Switch(Box::new(SwitchStart { identity, left_off })),
+            false,
+        )
     }
 
     /// Open a game paused where it ended last. No part of it runs first, so
@@ -4435,6 +4502,14 @@ impl Active {
             }
             _ => None,
         };
+        if let Start::Switch(checked) = &request.start
+            && let SwitchIdentity::Image {
+                cheats: expected, ..
+            } = checked.identity
+            && cheats.as_ref().map(|(_, codes)| codes.sha256()) != expected
+        {
+            return Err(Problem::SwitchChanged);
+        }
         let folder = cheats::folder(&request.profile, image.sha256());
         let home = if cheats.is_some() {
             SaveHome::with_cheats(&folder, &request.profile)
@@ -5381,6 +5456,16 @@ fn run(
                     Action::Open(request) => {
                         match content::open_to_play(&request.game, &exchange.cancel_open) {
                             Ok(Content::Ready(image)) => Ok((request, image)),
+                            Ok(Content::Choose(_))
+                                if matches!(
+                                    &request.start,
+                                    Start::Switch(checked)
+                                        if checked.identity != SwitchIdentity::Archive
+                                            || checked.left_off.is_some()
+                                ) =>
+                            {
+                                Err(Problem::SwitchChanged)
+                            }
                             Ok(Content::Choose(archive)) => {
                                 let mut output = exchange.output.lock().unwrap();
                                 *output = Output::default();
@@ -5424,6 +5509,25 @@ fn run(
                                 .map_err(content_problem)?;
                         image = patched;
                         patch_digest = Some(digest);
+                    }
+                    if let Start::Switch(checked) = &request.start {
+                        let unchanged = match checked.identity {
+                            SwitchIdentity::Image {
+                                source: expected,
+                                played,
+                                ..
+                            } => member.is_none() && source == expected && image.sha256() == played,
+                            SwitchIdentity::Archive => {
+                                member.is_some() && checked.left_off.is_none()
+                            }
+                        };
+                        if !unchanged
+                            || checked
+                                .left_off
+                                .is_some_and(|expected| image.sha256() != expected)
+                        {
+                            return Err(Problem::SwitchChanged);
+                        }
                     }
                     Ok((request, image))
                 });
@@ -5965,6 +6069,85 @@ fn read_cheats(
         list: Arc::new(list),
     };
     Ok((cheats, codes))
+}
+
+fn check_switch(
+    game: &Played,
+    profile: &Path,
+    left_off: Option<[u8; 32]>,
+    expansion: Option<bool>,
+    cancel: &AtomicBool,
+) -> Result<SwitchIdentity, SwitchRefusal> {
+    let refused = |error| SwitchRefusal::Content(content_problem(error));
+    let mut image = match content::open_to_play(&game.path, cancel).map_err(refused)? {
+        Content::Ready(image) => image,
+        Content::Choose(_) => {
+            // Several members have no remembered source digest or usable
+            // continuation. The ordinary chooser still decides which to open.
+            if game.digest.is_some() {
+                return Err(SwitchRefusal::Changed);
+            }
+            if left_off.is_some() {
+                // An older recents entry can remember the patched result
+                // of an archive without remembering its chosen member.
+                // Withdraw the Continue offer rather than guess a member.
+                return Err(SwitchRefusal::LeftOff);
+            }
+            let regular = |path: &Path| std::fs::metadata(path).is_ok_and(|file| file.is_file());
+            if let Some(add_on) = &game.add_on {
+                if add_on.patch().is_some_and(|path| !regular(path)) {
+                    return Err(SwitchRefusal::Content(Problem::ReadPatch));
+                }
+                if add_on.cheats().is_some_and(|path| !regular(path)) {
+                    return Err(SwitchRefusal::Content(Problem::ReadCheats));
+                }
+            }
+            return Ok(SwitchIdentity::Archive);
+        }
+    };
+    let source = image.sha256();
+    if game
+        .digest
+        .is_some_and(|expected| image.sha256() != expected)
+    {
+        return Err(SwitchRefusal::Changed);
+    }
+    if let Some(patch) = game.add_on.as_ref().and_then(AddOn::patch) {
+        image = content::patched(&image, patch, cancel).map_err(refused)?.0;
+        if game
+            .patched
+            .is_some_and(|expected| image.sha256() != expected)
+        {
+            return Err(SwitchRefusal::Changed);
+        }
+    }
+    let hardware = LaunchHardware::for_play(&image, expansion, false).hardware;
+    let chosen_cheats = if let Some(AddOn::Cheats { file, on, .. }) = &game.add_on {
+        Some(
+            read_cheats(file, on.as_deref(), &image, hardware)
+                .map_err(SwitchRefusal::Content)?
+                .1
+                .sha256(),
+        )
+    } else {
+        None
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(SwitchRefusal::Content(Problem::None));
+    }
+    if let Some(expected) = left_off {
+        let cheats = game.add_on.as_ref().and_then(AddOn::cheats).is_some();
+        if image.sha256() != expected
+            || !crate::states::preflight_left_off(profile, &expected, cheats, hardware)
+        {
+            return Err(SwitchRefusal::LeftOff);
+        }
+    }
+    Ok(SwitchIdentity::Image {
+        source,
+        played: image.sha256(),
+        cheats: chosen_cheats,
+    })
 }
 
 fn content_problem(error: content::Error) -> Problem {

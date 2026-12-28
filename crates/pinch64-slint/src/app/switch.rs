@@ -3,24 +3,62 @@
 //! Switch games: end the open game as End game does, then open another one
 //! of the recent games.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Instant;
 
-use pinch64_player::{Action, KEEPS_END_TICKS, Pending, Phase, Played, Problem};
+use pinch64_player::{
+    Action, KEEPS_END_TICKS, Pending, Phase, Played, Problem, Revision, SwitchIdentity,
+    SwitchRefusal,
+};
 use slint::ComponentHandle;
 
 use super::Desktop;
+use super::artwork::Job;
 use super::launch::{GameOpen, StartFullscreen};
-use super::progress::Page;
+use super::progress::{self, Page};
 use super::reopen::PATIENCE;
-use crate::{AppWindow, Intent, PlayerMessages};
+use crate::{AppWindow, CardWarning, Intent, PlayerMessages, Question};
 
 /// The game to open once the open one has ended.
 pub(super) struct Next {
     game: Played,
+    /// Content actually checked before retiring the departing game.
+    identity: Option<SwitchIdentity>,
     /// The digest it was played with, if it goes on where it ended.
     left_off: Option<[u8; 32]>,
     /// Whether the window leaves fullscreen only for the moment between them.
     fullscreen: bool,
+}
+
+/// One in-flight read-only check, even if its choice has been canceled.
+/// A dead drive cannot queue more checks or block the event thread.
+pub(super) struct Check {
+    selected: Option<Next>,
+    approved_end: Option<ApprovedEnd>,
+    revision: Revision,
+    automatic_until: Option<Instant>,
+    cancel: Arc<AtomicBool>,
+    job: Job<(), Result<SwitchIdentity, SwitchRefusal>>,
+}
+
+struct ApprovedEnd {
+    action: Action,
+    question: Question,
+    warning: Option<CardWarning>,
+}
+
+impl Check {
+    pub(super) fn active(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    fn cancel(&mut self) {
+        self.selected = None;
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// A step toward the previous game from play.
@@ -60,6 +98,7 @@ impl Desktop {
         if !self.can_switch() {
             return false;
         }
+        self.cancel_switch_check();
         self.recents.look();
         self.recents.project();
         let first = self.recents.first_other();
@@ -71,10 +110,11 @@ impl Desktop {
         true
     }
 
-    pub(super) fn switch_to(&mut self, ui: &AppWindow, row: usize) {
+    pub(super) fn switch_to(&mut self, ui: &AppWindow, row: usize, continues: bool) {
         if self.view.pending != Pending::None
             || self.picking
             || self.closing
+            || self.next.is_some()
             || self.progress.page != Page::Switch
             || self.progress.confirming()
             || !self.can_switch()
@@ -86,23 +126,179 @@ impl Desktop {
             return;
         };
         self.previous = None;
-        self.begin_switch(ui, row, game);
+        self.begin_switch(ui, row, game, continues, None);
         self.observe(ui, false);
     }
 
-    fn begin_switch(&mut self, ui: &AppWindow, row: usize, game: Played) {
-        let left_off = self.recents.left_off(row).map(|(_, played)| played);
-        let fullscreen = ui.window().is_fullscreen();
-        self.message = slint::SharedString::default();
-        if self.end_game() {
-            self.next = Some(Next {
-                game,
-                left_off,
-                fullscreen,
-            });
-        } else if !self.progress.confirming() {
-            self.message = ui.global::<PlayerMessages>().get_action_unavailable();
+    fn begin_switch(
+        &mut self,
+        ui: &AppWindow,
+        row: usize,
+        game: Played,
+        continues: bool,
+        automatic_until: Option<Instant>,
+    ) {
+        let messages = ui.global::<PlayerMessages>();
+        if self.switch_check.is_some() {
+            // A second choice never lets the first one switch behind it.
+            self.cancel_switch_check();
+            self.message = messages.get_switch_wait();
+            return;
         }
+        let left_off = self.recents.left_off(row).map(|(_, played)| played);
+        if self.recents.going_on_pending() || left_off.is_some() != continues {
+            self.message = messages.get_switch_choice_changed();
+            return;
+        }
+        self.start_switch_check(
+            ui,
+            Next {
+                game,
+                identity: None,
+                left_off,
+                fullscreen: ui.window().is_fullscreen(),
+            },
+            automatic_until,
+            None,
+        );
+    }
+
+    fn start_switch_check(
+        &mut self,
+        ui: &AppWindow,
+        next: Next,
+        automatic_until: Option<Instant>,
+        approved_end: Option<ApprovedEnd>,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let work = self.player.switch_preflight(
+            next.game.clone(),
+            self.profile.clone(),
+            next.left_off,
+            cancel.clone(),
+        );
+        self.message = slint::SharedString::default();
+        self.switch_check = Some(Check {
+            selected: Some(next),
+            approved_end,
+            revision: self.view.revision,
+            automatic_until,
+            cancel,
+            job: Job::start((), Arc::new(super::wakeup(ui.as_weak())), work),
+        });
+    }
+
+    /// A confirmation may have waited long after the first check. Retain
+    /// the selected intent and recheck before acting on consent.
+    pub(super) fn confirm_switch_end(&mut self, ui: &AppWindow, action: Action) -> bool {
+        let Some(next) = self.next.take() else {
+            return false;
+        };
+        if self.switch_check.is_some() {
+            self.cancel_switch_check();
+            self.message = ui.global::<PlayerMessages>().get_switch_wait();
+        } else {
+            let question = if matches!(action, Action::End { lose_place: true }) {
+                Question::EndUnkept
+            } else {
+                Question::End
+            };
+            let approved = ApprovedEnd {
+                action,
+                question,
+                warning: progress::card_warning(&self.view),
+            };
+            self.start_switch_check(ui, next, None, Some(approved));
+        }
+        true
+    }
+
+    pub(super) fn cancel_switch_check(&mut self) {
+        if let Some(check) = &mut self.switch_check {
+            check.cancel();
+        }
+    }
+
+    pub(super) fn cancel_automatic_switch(&mut self) {
+        if self
+            .switch_check
+            .as_ref()
+            .is_some_and(|check| check.automatic_until.is_some())
+        {
+            self.cancel_switch_check();
+        }
+    }
+
+    fn follow_preflight(&mut self, ui: &AppWindow) {
+        let Some(check) = &self.switch_check else {
+            return;
+        };
+        let current = check.selected.as_ref().is_some_and(|next| {
+            !self.closing
+                && !self.picking
+                && self.can_switch()
+                && self.view.pending == Pending::None
+                && self.progress.page == Page::Switch
+                && !self.progress.confirming()
+                && self.view.revision == check.revision
+                && check.approved_end.as_ref().is_none_or(|approved| {
+                    progress::available(approved.question, &self.view)
+                        && approved.warning == progress::card_warning(&self.view)
+                })
+                && check
+                    .automatic_until
+                    .is_none_or(|until| Instant::now() <= until)
+                && self
+                    .recents
+                    .others()
+                    .any(|row| self.recents.games()[row] == next.game)
+        });
+        if !current {
+            self.cancel_switch_check();
+        }
+        let Some(answer) = self
+            .switch_check
+            .as_ref()
+            .and_then(|check| check.job.ended())
+        else {
+            return;
+        };
+        let Some(Check {
+            selected: Some(mut next),
+            approved_end,
+            ..
+        }) = self.switch_check.take()
+        else {
+            return;
+        };
+        let messages = ui.global::<PlayerMessages>();
+        match answer {
+            Some(Ok(identity)) if next.identity.is_some_and(|prior| prior != identity) => {
+                self.message = messages.get_switch_changed();
+            }
+            Some(Ok(identity)) => {
+                next.identity = Some(identity);
+                let accepted = match approved_end {
+                    Some(approved) => self.request_shown(approved.action),
+                    None => self.end_game(),
+                };
+                if accepted {
+                    self.next = Some(next);
+                } else if !self.progress.confirming() {
+                    self.message = messages.get_action_unavailable();
+                }
+            }
+            Some(Err(SwitchRefusal::Changed)) => self.message = messages.get_switch_changed(),
+            Some(Err(SwitchRefusal::LeftOff)) => {
+                self.recents.refuse_left_off(&next.game);
+                self.message = messages.get_switch_point();
+            }
+            Some(Err(SwitchRefusal::Content(problem))) if problem != Problem::None => {
+                self.message = super::problem_message(ui, problem);
+            }
+            _ => self.message = messages.get_action_unavailable(),
+        }
+        self.project(ui);
     }
 
     /// Switch from play to the game played before this one.
@@ -133,6 +329,7 @@ impl Desktop {
     /// begins here isn't in the view yet, and would look over at once.
     pub(super) fn follow_games(&mut self, ui: &AppWindow) {
         self.follow_switch(ui);
+        self.follow_preflight(ui);
         if self.previous.is_some() {
             self.follow_previous(ui);
             self.project(ui);
@@ -164,12 +361,14 @@ impl Desktop {
             Previous::Looking(since) if self.recents.looking_at_first_other() => {
                 self.previous = (since.elapsed() <= PATIENCE).then_some(step);
             }
-            Previous::Looking(_) => {
-                if self.keeps_place()
+            Previous::Looking(since) => {
+                if since.elapsed() <= PATIENCE
+                    && self.keeps_place()
                     && let Some(row) = self.recents.first_other()
                 {
                     let game = self.recents.games()[row].clone();
-                    self.begin_switch(ui, row, game);
+                    let continues = self.recents.left_off(row).is_some();
+                    self.begin_switch(ui, row, game, continues, Some(since + PATIENCE));
                 }
             }
         }
@@ -195,6 +394,7 @@ impl Desktop {
             self.project(ui);
         } else if let Some(Next {
             game,
+            identity: Some(identity),
             left_off,
             fullscreen,
         }) = next
@@ -202,7 +402,7 @@ impl Desktop {
             && self.message.is_empty()
             && self.idle()
         {
-            let source = left_off.map_or(GameOpen::Beginning, GameOpen::LeftOff);
+            let source = GameOpen::Switch { identity, left_off };
             self.listed_open = true;
             if self.open(ui, game.path, game.add_on, source) && fullscreen {
                 self.start_fullscreen = StartFullscreen::Opening;
@@ -287,14 +487,18 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
             })
             .collect::<Vec<_>>()
     };
+    let choose = |row, continues| {
+        until(&|app| !app.recents.going_on_pending());
+        ui.invoke_switch_game(row, continues);
+    };
     // Only on its page, and never the open game.
-    ui.invoke_switch_game(1);
+    ui.invoke_switch_game(1, false);
     assert!(app.borrow().next.is_none());
     ui.invoke_request(Intent::SwitchGames);
     assert_eq!(ui.get_progress().settings, SettingsPage::Switch);
     assert_eq!(listed(), [(1, "a.z64".into(), false)]);
     for row in [0, 2, -1] {
-        ui.invoke_switch_game(row);
+        ui.invoke_switch_game(row, false);
         assert!(app.borrow().next.is_none(), "{row}");
     }
     // Back changes nothing.
@@ -305,16 +509,119 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
 
     // The game stays open if the question about its save gets no yes.
     ui.invoke_request(Intent::SwitchGames);
-    app.borrow_mut().view.save_programming = true;
-    ui.invoke_switch_game(1);
+    until(&|app| !app.recents.going_on_pending());
+    {
+        let app = &mut *app.borrow_mut();
+        app.view.save_programming = true;
+        let game = app.recents.games()[1].clone();
+        app.begin_switch(&ui, 1, game, false, None);
+        let begun = Instant::now();
+        while app.switch_check.is_some() {
+            assert!(begun.elapsed().as_secs() < 60);
+            app.follow_preflight(&ui);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.observe(&ui, false);
+    }
     assert!(app.borrow().next.is_none());
     assert!(still(&app.borrow(), Phase::Paused));
     assert_eq!(ui.get_progress().settings, SettingsPage::None);
     assert_eq!(ui.get_progress().focus, Intent::SwitchGames);
 
     ui.invoke_request(Intent::SwitchGames);
-    ui.invoke_switch_game(1);
-    until(&|app| app.view.phase != Phase::Home && app.next.is_none());
+    until(&|app| !app.recents.going_on_pending() && app.recents.first_other() == Some(1));
+    let held_ticks = app.borrow().view.guest_ticks;
+    let held = || {
+        let app = app.borrow();
+        assert!(still(&app, Phase::Paused));
+        assert_eq!(app.view.guest_ticks, held_ticks);
+        assert!(app.next.is_none());
+        assert_eq!(ui.get_game_name(), "b.z64");
+    };
+    // A choice was shown as available but its files are now absent or
+    // belong to another image. Neither check may retire the paused game.
+    let away = a.with_extension("away");
+    std::fs::rename(&a, &away).unwrap();
+    choose(1, false);
+    until(&|app| app.switch_check.is_none() && !app.message.is_empty());
+    held();
+    std::fs::rename(&away, &a).unwrap();
+    let original_a = std::fs::read(&a).unwrap();
+    std::fs::copy(&b, &a).unwrap();
+    choose(1, false);
+    until(&|app| app.switch_check.is_none() && !app.message.is_empty());
+    assert_eq!(
+        app.borrow().message,
+        ui.global::<PlayerMessages>().get_switch_changed()
+    );
+    held();
+    std::fs::write(&a, &original_a).unwrap();
+
+    // A blocked worker cannot accumulate replacement checks. Back and
+    // reopening the same page invalidate even a later successful answer.
+    let (release, blocked) = std::sync::mpsc::channel();
+    {
+        let app = &mut *app.borrow_mut();
+        app.switch_check = Some(Check {
+            selected: Some(Next {
+                game: app.recents.games()[1].clone(),
+                identity: None,
+                left_off: None,
+                fullscreen: false,
+            }),
+            approved_end: None,
+            revision: app.view.revision,
+            automatic_until: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            job: Job::start((), Arc::new(|| {}), move || {
+                blocked.recv().unwrap();
+                Ok(SwitchIdentity::Archive)
+            }),
+        });
+    }
+    ui.invoke_request(Intent::Back);
+    ui.invoke_request(Intent::SwitchGames);
+    choose(1, false);
+    {
+        let app = app.borrow();
+        let stale = app.switch_check.as_ref().unwrap();
+        assert!(stale.selected.is_none() && stale.cancel.load(Ordering::Relaxed));
+    }
+    release.send(()).unwrap();
+    until(&|app| app.switch_check.is_none());
+    held();
+
+    // The previous-game shortcut also stops if preflight exceeds the
+    // original five-second look, even if a drive later answers successfully.
+    let (release, blocked) = std::sync::mpsc::channel();
+    {
+        let app = &mut *app.borrow_mut();
+        app.switch_check = Some(Check {
+            selected: Some(Next {
+                game: app.recents.games()[1].clone(),
+                identity: None,
+                left_off: None,
+                fullscreen: false,
+            }),
+            approved_end: None,
+            revision: app.view.revision,
+            automatic_until: Some(Instant::now() - PATIENCE),
+            cancel: Arc::new(AtomicBool::new(false)),
+            job: Job::start((), Arc::new(|| {}), move || {
+                blocked.recv().unwrap();
+                Ok(SwitchIdentity::Archive)
+            }),
+        });
+        app.follow_preflight(&ui);
+        let stale = app.switch_check.as_ref().unwrap();
+        assert!(stale.selected.is_none() && stale.cancel.load(Ordering::Relaxed));
+    }
+    release.send(()).unwrap();
+    until(&|app| app.switch_check.is_none());
+    held();
+
+    choose(1, false);
+    until(&|app| app.view.phase != Phase::Home && app.next.is_none() && app.switch_check.is_none());
     assert_eq!(ui.get_game_name(), "a.z64");
     assert_eq!(app.borrow().view.state_result, StateResult::Idle);
 
@@ -328,15 +635,42 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     pause();
     ui.invoke_request(Intent::SwitchGames);
     assert_eq!(listed(), [(1, "b.z64".into(), false)]);
-    ui.invoke_switch_game(1);
-    until(&|app| app.view.phase != Phase::Home && app.next.is_none());
+    choose(1, false);
+    until(&|app| app.view.phase != Phase::Home && app.next.is_none() && app.switch_check.is_none());
     assert_eq!(ui.get_game_name(), "b.z64");
-    std::fs::copy(&state, state.with_file_name(name)).unwrap();
+    let end = state.with_file_name(name);
+    std::fs::copy(&state, &end).unwrap();
     pause();
     ui.invoke_request(Intent::SwitchGames);
-    until(&|app| app.recents.left_off(1).is_some());
+    until(&|app| app.recents.left_off(1).is_some() && !app.recents.going_on_pending());
     assert_eq!(listed(), [(1, "a.z64".into(), true)]);
-    ui.invoke_switch_game(1);
+    let good = std::fs::read(&end).unwrap();
+    let mut damaged = good.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&end, &damaged).unwrap();
+    let ticks = app.borrow().view.guest_ticks;
+    choose(1, true);
+    until(&|app| app.switch_check.is_none() && !app.message.is_empty());
+    assert_eq!(
+        app.borrow().message,
+        ui.global::<PlayerMessages>().get_switch_point()
+    );
+    assert_eq!(listed(), [(1, "a.z64".into(), false)]);
+    assert_eq!(std::fs::read(&end).unwrap(), damaged);
+    assert!(still(&app.borrow(), Phase::Paused) && app.borrow().next.is_none());
+    assert_eq!(app.borrow().view.guest_ticks, ticks);
+    // A stale Continue callback cannot silently request the new Beginning.
+    ui.invoke_switch_game(1, true);
+    assert!(app.borrow().switch_check.is_none() && app.borrow().next.is_none());
+    assert_eq!(
+        app.borrow().message,
+        ui.global::<PlayerMessages>().get_switch_choice_changed()
+    );
+    std::fs::write(&end, &good).unwrap();
+    ui.invoke_request(Intent::Back);
+    ui.invoke_request(Intent::SwitchGames);
+    until(&|app| app.recents.left_off(1).is_some() && !app.recents.going_on_pending());
+    choose(1, true);
     until(&|app| app.view.state_result == StateResult::Loaded);
     // It plays on by itself.
     until(&|app| still(app, Phase::Playing));
@@ -393,11 +727,12 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
         app.view.guest_ticks = played;
         app.previous = Some(Previous::Looking(Instant::now()));
         app.follow_games(&ui);
-        app.next.is_some()
+        app.switch_check.is_some()
     };
     assert!(!shortcut(KEEPS_END_TICKS - 1));
+    until(&|app| !app.recents.going_on_pending());
     assert!(shortcut(KEEPS_END_TICKS));
-    until(&|app| app.view.phase != Phase::Home && app.next.is_none());
+    until(&|app| app.view.phase != Phase::Home && app.next.is_none() && app.switch_check.is_none());
     assert_eq!(ui.get_game_name(), "b.z64");
     // Leaving the page takes the shortcut back.
     pause();
@@ -432,6 +767,7 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
         let app = &mut *app.borrow_mut();
         app.next = Some(Next {
             game: app.recents.games()[1].clone(),
+            identity: None,
             left_off: None,
             fullscreen: false,
         });
@@ -449,11 +785,66 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
         assert_eq!(app.progress.focus, Intent::SwitchGames);
     }
 
-    // What Home has to say is not lost behind the next game.
-    pause();
-    ui.invoke_request(Intent::SwitchGames);
-    ui.invoke_switch_game(1);
-    assert!(app.borrow().next.is_some());
+    // A long confirmation can outlive the first check. Use the same
+    // review-and-action transition with the injected refusal observation
+    // above, keeping that observation while the worker checks the target.
+    let consent = |missing| {
+        pause();
+        ui.invoke_request(Intent::SwitchGames);
+        until(&|app| !app.recents.going_on_pending());
+        {
+            let app = &mut *app.borrow_mut();
+            let game = app.recents.games()[1].clone();
+            let digest = game.digest.unwrap();
+            app.next = Some(Next {
+                game,
+                identity: Some(SwitchIdentity::Image {
+                    source: digest,
+                    played: digest,
+                    cheats: None,
+                }),
+                left_off: None,
+                fullscreen: false,
+            });
+            app.view.unkept_ends += 1;
+            app.ask_unkept_end(&ui);
+            app.project(&ui);
+            assert!(app.progress.asks(Question::EndUnkept));
+        }
+        let away = a.with_extension("away");
+        if missing {
+            std::fs::rename(&a, &away).unwrap();
+        }
+        let key = ui.get_progress().key.parse::<u64>().unwrap();
+        std::thread::sleep(confirmation_delay().unwrap());
+        let app = &mut *app.borrow_mut();
+        let approved = app
+            .progress
+            .review_action(&app.view, key, Instant::now())
+            .unwrap();
+        assert!(matches!(approved, Action::End { lose_place: true }));
+        assert!(app.confirm_switch_end(&ui, approved));
+        let begun = Instant::now();
+        while app.switch_check.is_some() {
+            assert!(begun.elapsed().as_secs() < 60);
+            app.follow_preflight(&ui);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if missing {
+            assert!(still(app, Phase::Paused) && app.next.is_none());
+            assert_eq!(app.message, ui.global::<PlayerMessages>().get_read_game());
+            assert_eq!(ui.get_game_name(), "b.z64");
+            std::fs::rename(&away, &a).unwrap();
+        } else {
+            assert!(app.next.is_some());
+        }
+    };
+    consent(true);
+    ui.invoke_request(Intent::Back);
+
+    // A valid recheck applies consent. What Home has to say is not lost
+    // behind the next game.
+    consent(false);
     app.borrow_mut().message = "Something to read".into();
     until(&|app| still(app, Phase::Home));
     assert!(app.borrow().next.is_none());

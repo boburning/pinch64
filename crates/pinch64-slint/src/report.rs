@@ -436,6 +436,7 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::CheatCopy => "cheat_copy",
         Problem::CheatSaves => "cheat_saves",
         Problem::ArchiveChanged => "archive_changed",
+        Problem::SwitchChanged => "switch_changed",
         Problem::UnmatchedSave => "unmatched_save",
         Problem::SaveSize => "save_size",
         Problem::MissingCard => "missing_card",

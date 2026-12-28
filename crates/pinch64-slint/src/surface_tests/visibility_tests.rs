@@ -3654,7 +3654,7 @@ fn the_other_games_say_how_they_would_open() {
     ])));
     let chosen = Rc::new(RefCell::new(Vec::new()));
     let seen = chosen.clone();
-    ui.on_switch_game(move |row| seen.borrow_mut().push(row));
+    ui.on_switch_game(move |row, continues| seen.borrow_mut().push((row, continues)));
     let looked = Rc::new(RefCell::new(Vec::new()));
     let seen = looked.clone();
     ui.on_look_at_recent(move |row| seen.borrow_mut().push(row));
@@ -3691,7 +3691,7 @@ fn the_other_games_say_how_they_would_open() {
         keystroke(&ui, Key::Tab);
         assert_eq!(looked.take(), [2]);
         keystroke(&ui, Key::Space);
-        assert_eq!(chosen.take(), [1, 2]);
+        assert_eq!(chosen.take(), [(1, true), (2, false)]);
         for (label, usable) in [
             ("Alpha.z64 · Continue", true),
             ("Beta.z64 · From its beginning", true),
@@ -3714,7 +3714,7 @@ fn the_other_games_say_how_they_would_open() {
     }
     chosen.take();
     keystroke(&ui, Key::Space);
-    assert_eq!(chosen.take(), [2]);
+    assert_eq!(chosen.take(), [(2, false)]);
     show(SettingsPage::None, true, true);
     // A game that isn't there doesn't take the focus.
     for (row, first) in [(0, false), (1, true)] {
@@ -3724,7 +3724,7 @@ fn the_other_games_say_how_they_would_open() {
     }
     show(SettingsPage::Switch, true, true);
     keystroke(&ui, Key::Space);
-    assert_eq!(chosen.take(), [2]);
+    assert_eq!(chosen.take(), [(2, false)]);
     show(SettingsPage::None, true, true);
     // Back takes the focus from a game that goes missing, each time.
     let backs = Rc::new(RefCell::new(0));

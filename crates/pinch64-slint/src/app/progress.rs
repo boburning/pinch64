@@ -152,7 +152,7 @@ fn can_delete_picture(view: &Observation) -> bool {
         && (view.own_display == Some(true) || view.own_display_kept)
 }
 
-fn available(question: Question, view: &Observation) -> bool {
+pub(super) fn available(question: Question, view: &Observation) -> bool {
     view.pending == Pending::None
         && match question {
             Question::None => false,

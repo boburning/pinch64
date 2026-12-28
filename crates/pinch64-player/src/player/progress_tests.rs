@@ -3441,6 +3441,259 @@ fn waiting_game(profile: &Path) -> Active {
 }
 
 #[test]
+fn a_switch_checks_the_remembered_game_and_offered_point_without_opening_progress() {
+    let scratch = Scratch::new("switch-preflight");
+    let mut active = waiting_game(&scratch.0);
+    let digest = active.session.cartridge_sha256();
+    let expansion = Some(active.session.hardware().expansion_pak);
+    let game = Played {
+        path: scratch.0.join("wait.z64"),
+        digest: Some(digest),
+        patched: None,
+        add_on: None,
+    };
+    let cancel = AtomicBool::new(false);
+    let identity = SwitchIdentity::Image {
+        source: digest,
+        played: digest,
+        cheats: None,
+    };
+    let untouched = scratch.0.join("unopened");
+    assert_eq!(
+        check_switch(&game, &untouched, None, expansion, &cancel),
+        Ok(identity)
+    );
+    assert!(!untouched.exists());
+    let check = |point| check_switch(&game, &scratch.0, point, expansion, &cancel);
+    assert_eq!(check(Some(digest)), Err(SwitchRefusal::LeftOff));
+    step(&mut active);
+    assert!(active.prepare_return(false));
+    assert!(active.keep_end());
+    drop(active);
+    let end = kept_state(&scratch.0);
+    let original = fs::read(&end).unwrap();
+    let rom = fs::read(&game.path).unwrap();
+    assert!(crate::can_go_on(&scratch.0, &digest, false));
+    assert_eq!(check(Some(digest)), Ok(identity));
+    assert_eq!(fs::read(&end).unwrap(), original);
+    assert_eq!(
+        check_switch(
+            &game,
+            &scratch.0,
+            Some(digest),
+            expansion.map(|value| !value),
+            &cancel
+        ),
+        Err(SwitchRefusal::LeftOff)
+    );
+    // Ordinary progress newer than the offered point is refused. Create
+    // an authored save path if the otherwise idle guest never wrote one.
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let save = scratch.0.join("saves").join(format!("{name}.sav"));
+    let existed = save.exists();
+    if !existed {
+        fs::create_dir_all(save.parent().unwrap()).unwrap();
+        fs::write(&save, vec![0xff; FLASH_BYTES]).unwrap();
+    }
+    let file = fs::OpenOptions::new().write(true).open(&save).unwrap();
+    let old_time = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(fs::metadata(&end).unwrap().modified().unwrap() + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(check(Some(digest)), Err(SwitchRefusal::LeftOff));
+    file.set_modified(old_time).unwrap();
+    drop(file);
+    if !existed {
+        fs::remove_file(save).unwrap();
+    }
+    assert_eq!(check(Some(digest)), Ok(identity));
+    // The inexpensive list scan still believes this header; the actual
+    // preflight reads and rejects a damaged body, without writing anything.
+    let mut damaged = original.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&end, &damaged).unwrap();
+    assert!(crate::can_go_on(&scratch.0, &digest, false));
+    assert_eq!(check(Some(digest)), Err(SwitchRefusal::LeftOff));
+    assert_eq!(check(None), Ok(identity)); // explicit Beginning remains available
+    assert_eq!(fs::read(&end).unwrap(), damaged);
+    fs::write(&end, &original).unwrap();
+    assert_eq!(check(Some(digest)), Ok(identity));
+    fs::remove_file(&game.path).unwrap();
+    assert_eq!(check(None), Err(SwitchRefusal::Content(Problem::ReadGame)));
+    fs::write(&game.path, counting_game()).unwrap();
+    assert_eq!(check(None), Err(SwitchRefusal::Changed));
+    assert_eq!(check(Some(digest)), Err(SwitchRefusal::Changed));
+    fs::write(&game.path, &rom).unwrap();
+    assert_eq!(check(Some(digest)), Ok(identity));
+    assert_eq!(fs::read(&end).unwrap(), original);
+}
+
+#[test]
+fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
+    let scratch = Scratch::new("switch-recipe");
+    let rom =
+        include_bytes!("../../../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+    let bps =
+        include_bytes!("../../../pinch64-headless/tests/fixtures/libdragon-overlay/patched.bps");
+    let path = scratch.0.join("game.z64");
+    let patch = scratch.0.join("game.bps");
+    let codes = scratch.0.join("game.txt");
+    fs::write(&path, rom).unwrap();
+    fs::write(&patch, bps).unwrap();
+    fs::write(&codes, "80003001 0064\n").unwrap();
+    let cancel = AtomicBool::new(false);
+    let Content::Ready(image) = content::open_to_play(&path, &cancel).unwrap() else {
+        panic!("expected one game");
+    };
+    let patched = content::patched(&image, &patch, &cancel).unwrap().0;
+    assert_eq!(
+        pinch64_host::sha256_hex(patched.bytes()),
+        "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe"
+    );
+    let profile = scratch.0.join("unopened");
+    let mut game = Played {
+        path: path.clone(),
+        digest: Some(image.sha256()),
+        patched: Some(patched.sha256()),
+        add_on: Some(AddOn::Cheats {
+            file: codes.clone(),
+            on: None,
+            patch: Some(patch.clone()),
+        }),
+    };
+    let check = |game: &Played| check_switch(game, &profile, None, None, &cancel);
+    let identity = check(&game).unwrap();
+    assert!(
+        matches!(identity, SwitchIdentity::Image { source, played, cheats: Some(_) } if source == image.sha256() && played == patched.sha256())
+    );
+    game.patched = Some([0; 32]);
+    assert_eq!(check(&game), Err(SwitchRefusal::Changed));
+    game.patched = Some(patched.sha256());
+    fs::remove_file(&patch).unwrap();
+    assert_eq!(
+        check(&game),
+        Err(SwitchRefusal::Content(Problem::ReadPatch))
+    );
+    fs::write(&patch, bps).unwrap();
+    fs::remove_file(&codes).unwrap();
+    assert_eq!(
+        check(&game),
+        Err(SwitchRefusal::Content(Problem::ReadCheats))
+    );
+    fs::write(&codes, "80003001 0064\n").unwrap();
+    assert_eq!(check(&game), Ok(identity));
+    assert!(!profile.exists());
+    assert_eq!(fs::read(&path).unwrap(), rom);
+    assert_eq!(fs::read(&patch).unwrap(), bps);
+
+    // A valid but different cheat choice after preflight must not open
+    // progress. The real launch worker checks the codes before boot.
+    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    fs::write(&codes, "80003001 0065\n").unwrap();
+    let mut player = Player::new(|| {}).unwrap();
+    assert!(player.open_switch(path, game.add_on, profile.clone(), identity, None));
+    let view = wait_for(&mut player, &|view| {
+        view.pending == Pending::None && view.problem != Problem::None
+    });
+    assert_eq!(
+        (view.phase, view.problem),
+        (Phase::Home, Problem::SwitchChanged)
+    );
+    assert!(!profile.exists());
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_switch_checks_actual_destination_identity_before_any_progress() {
+    use std::io::Write as _;
+
+    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let scratch = Scratch::new("switch-launch");
+    let profile = scratch.0.join("unopened");
+    let path = scratch.0.join("game.z64");
+    let a = counting_game();
+    let mut b = a.clone();
+    b.extend_from_slice(&[0; 4]);
+    // Distinguishable, complete images, with the same save board.
+    fs::write(&path, &a).unwrap();
+    let mut game = Played {
+        path: path.clone(),
+        digest: None,
+        patched: None,
+        add_on: None,
+    };
+    let cancel = AtomicBool::new(false);
+    let identity = check_switch(&game, &profile, None, None, &cancel).unwrap();
+    let SwitchIdentity::Image { played, .. } = identity else {
+        panic!("expected one image");
+    };
+
+    fs::write(&path, &b).unwrap();
+    let mut player = Player::new(|| {}).unwrap();
+    let refused = |player: &mut Player| {
+        let view = wait_for(player, &|view| {
+            view.pending == Pending::None && view.problem != Problem::None
+        });
+        assert_eq!(
+            (view.phase, view.problem),
+            (Phase::Home, Problem::SwitchChanged)
+        );
+        assert!(!profile.exists());
+    };
+    for left_off in [None, Some(played)] {
+        assert!(player.open_switch(path.clone(), None, profile.clone(), identity, left_off));
+        refused(&mut player);
+    }
+
+    // A previously single image cannot turn into a chooser. A recent file
+    // that did have multiple unknown members can deliberately choose one.
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name, bytes) in [("a.z64", &a), ("b.z64", &b)] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    assert!(player.open_switch(path.clone(), None, profile.clone(), identity, None));
+    refused(&mut player);
+    game.digest = Some(played);
+    assert_eq!(
+        check_switch(&game, &profile, None, None, &cancel),
+        Err(SwitchRefusal::Changed)
+    );
+    game.digest = None;
+    // Old entries for a patched multi-member archive can name the
+    // resulting image but not its member. Withdraw Continue, yet keep
+    // the deliberate ordinary chooser available on a new Beginning.
+    game.patched = Some(played);
+    assert_eq!(
+        check_switch(&game, &profile, Some(played), None, &cancel),
+        Err(SwitchRefusal::LeftOff)
+    );
+    assert_eq!(
+        check_switch(&game, &profile, None, None, &cancel),
+        Ok(SwitchIdentity::Archive)
+    );
+    assert!(player.open_switch(
+        path.clone(),
+        None,
+        profile.clone(),
+        SwitchIdentity::Archive,
+        None
+    ));
+    let view = wait_for(&mut player, &|view| view.pending == Pending::Choosing);
+    assert_eq!(view.archive_labels.len(), 2);
+    assert!(player.cancel_open());
+    wait_for(&mut player, &|view| {
+        view.phase == Phase::Home && view.pending == Pending::None
+    });
+    assert!(!profile.exists());
+    fs::write(&path, &a).unwrap();
+    assert!(player.open_switch(path, None, profile.clone(), SwitchIdentity::Archive, None));
+    refused(&mut player);
+    player.finish().unwrap();
+}
+
+#[test]
 fn a_restart_keeps_the_whole_save_before_an_interrupted_one() {
     let scratch = Scratch::new("restart-history");
     let mut active = waiting_game(&scratch.0);

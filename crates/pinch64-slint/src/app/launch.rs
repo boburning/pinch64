@@ -11,7 +11,7 @@ use std::{
 
 use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 
-use pinch64_player::{AddOn, CheatFile, Pending, Phase, Played, Problem};
+use pinch64_player::{AddOn, CheatFile, Pending, Phase, Played, Problem, SwitchIdentity};
 
 use super::Desktop;
 use super::folders::{self, Want};
@@ -112,6 +112,11 @@ pub(super) enum GameOpen {
     LeftOff([u8; 32]),
     /// Start over on a recent game.
     Beginning,
+    /// Open only the content checked while the departing game was paused.
+    Switch {
+        identity: SwitchIdentity,
+        left_off: Option<[u8; 32]>,
+    },
     Picker(Launch),
 }
 
@@ -119,7 +124,11 @@ impl GameOpen {
     fn plan(self, awaiting_window: bool) -> (Launch, bool) {
         match self {
             Self::CommandLine => (Launch::Play, awaiting_window),
-            Self::Drop | Self::Listed | Self::LeftOff(_) | Self::Beginning => (Launch::Play, false),
+            Self::Drop
+            | Self::Listed
+            | Self::LeftOff(_)
+            | Self::Beginning
+            | Self::Switch { .. } => (Launch::Play, false),
             Self::Picker(mode) => (mode, false),
         }
     }
@@ -129,7 +138,7 @@ impl GameOpen {
     fn just_named(&self) -> bool {
         match self {
             Self::CommandLine | Self::Drop | Self::Picker(_) => true,
-            Self::Listed | Self::LeftOff(_) | Self::Beginning => false,
+            Self::Listed | Self::LeftOff(_) | Self::Beginning | Self::Switch { .. } => false,
         }
     }
 
@@ -137,7 +146,7 @@ impl GameOpen {
     fn as_chosen(&self) -> bool {
         match self {
             Self::CommandLine | Self::Drop | Self::Listed => true,
-            Self::LeftOff(_) | Self::Beginning => false,
+            Self::LeftOff(_) | Self::Beginning | Self::Switch { .. } => false,
             Self::Picker(mode) => mode.ordinary(),
         }
     }
@@ -473,7 +482,7 @@ impl Desktop {
         };
         if !matches!(
             source,
-            GameOpen::Listed | GameOpen::LeftOff(_) | GameOpen::Beginning
+            GameOpen::Listed | GameOpen::LeftOff(_) | GameOpen::Beginning | GameOpen::Switch { .. }
         ) {
             game = game.settled(&self.profile);
         }
@@ -509,11 +518,19 @@ impl Desktop {
         let command_line = matches!(source, GameOpen::CommandLine);
         let played = match source {
             GameOpen::LeftOff(played) => Some(played),
+            GameOpen::Switch { left_off, .. } => left_off,
+            _ => None,
+        };
+        let checked = match source {
+            GameOpen::Switch { identity, .. } => Some(identity),
             _ => None,
         };
         let chosen = source.as_chosen();
         let (launch, wait) = source.plan(self.awaiting_window);
-        let accepted = if chosen {
+        let accepted = if let Some(identity) = checked {
+            self.player
+                .open_switch(path, add_on, self.profile.clone(), identity, played)
+        } else if chosen {
             self.player
                 .open_as_chosen(path, add_on, self.profile.clone(), wait)
         } else if let Some(played) = played {
