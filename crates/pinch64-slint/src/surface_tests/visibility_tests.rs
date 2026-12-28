@@ -1125,7 +1125,19 @@ fn a_large_warning_leaves_both_answers_in_sight() {
             keystroke(&ui, Key::UpArrow);
             assert!((offset() - first).abs() < 1.);
         }
-        // Allow one press per line plus the last partial page.
+        // The single-line answer uses the same font. Check that no
+        // warning line falls between two stops, including fonts with
+        // extra space between lines. Layout rounds each box up.
+        let label = safe
+            .query_descendants()
+            .match_id("Button::label")
+            .find_first()
+            .unwrap();
+        assert!(label.size().height > 0.);
+        let lines = (text.size().height / label.size().height).round() as usize;
+        assert!(lines > 0);
+        let line = text.size().height / lines as f32;
+        let mut stops = vec![offset()];
         let presses = (text.size().height / size).ceil() as usize + 1;
         for _ in 0..presses {
             if offset() + text.size().height <= height + 1. {
@@ -1139,12 +1151,22 @@ fn a_large_warning_leaves_both_answers_in_sight() {
                 vec![MenuCommand::ScrollDown],
             );
             let travel = start - offset();
+            stops.push(offset());
             assert!(
                 travel > 0. && travel <= height + 1.,
                 "{question:?} moved {travel} in {height}"
             );
         }
         assert!(offset() + text.size().height <= height + 1.);
+        for row in 0..lines {
+            assert!(
+                stops.iter().any(|y| {
+                    let top = y + row as f32 * line;
+                    top >= -1. && top + line <= height + 1.
+                }),
+                "{question:?} skipped line {row} of {lines}"
+            );
+        }
         // Reading leaves focus on the safe answer. Tab once to consent.
         keystroke(&ui, Key::Tab);
         inside(&ui, cancel);

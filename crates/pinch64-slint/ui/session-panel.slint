@@ -198,8 +198,14 @@ export component SessionPanel inherits FocusScope {
         if (root.asking && (event.text == Key.DownArrow || event.text == Key.UpArrow)) {
             // Page by lines, leaving one in common when two or more fit.
             // Also align after a wheel scroll or the last partial page.
-            let line = max(1rem, choice.font-metrics.ascent - choice.font-metrics.descent);
-            let space = scroll.visible-height - items.padding-top - items.padding-bottom;
+            // Font metrics omit leading and Slint rounds a text box up.
+            // Estimate the line count from the single-line answer, then
+            // divide the entire warning to avoid rounding every step.
+            let padding = items.padding-top + items.padding-bottom;
+            let text-height = max(1px, scroll.content-height - padding);
+            let count = max(1, round(text-height / max(1px, safe.preferred-height - 0.5px)));
+            let line = text-height / count;
+            let space = scroll.visible-height - padding;
             let rows = max(1, floor(space / line) - 1);
             let next = event.text == Key.DownArrow
                 ? floor((1px - scroll.content-y) / line) + rows
@@ -281,7 +287,8 @@ export component SessionPanel inherits FocusScope {
                     : root.progress.question == Question.restart ? @tr("Restart game?")
                     : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
                         ? (root.brief ? @tr("Use shared picture settings here?") : @tr("Repair this game’s picture settings?"))
-                    : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings?")
+                    : root.progress.question == Question.picture-delete
+                        ? (root.brief ? @tr("Delete this game’s picture settings?") : @tr("Delete this game’s own picture settings?"))
                     : root.progress.showing ? @tr("Game progress")
                     : root.picture-page ? @tr("Picture")
                     : root.speed-page ? @tr("Speed and rewind")
