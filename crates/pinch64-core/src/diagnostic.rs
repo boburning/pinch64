@@ -257,14 +257,18 @@ impl SnapshotState<Box<[u8]>> {
     fn shaped_like(&self, machine: &Machine) -> bool {
         // The fast engine keeps no guest caches. Within its slices, the RSP
         // and the devices can be behind the CPU.
-        let (mut dp_time, mut vi_time) = (self.cpu.time, self.cpu.time.ticks());
+        let now = self.cpu.time.ticks();
+        let (mut dp_time, mut dp_since, mut vi_time) = (now, now, now);
         let rsp_active = self
             .rsp
             .as_ref()
             .is_some_and(crate::rsp::Rsp::cpu_clock_active);
         if let Some(fast) = &self.fast {
-            dp_time = fast.dpc_time(self.cpu.time);
-            vi_time = vi_time.saturating_sub(crate::reference::fast::MOST_BEHIND);
+            // The DPC advances with the RSP's moves and at the slice's end,
+            // which a drawing pause can precede.
+            dp_time = fast.dpc_time(self.cpu.time).ticks();
+            dp_since = dp_time.saturating_sub(crate::reference::fast::MOST_BEHIND);
+            vi_time = now.saturating_sub(crate::reference::fast::MOST_BEHIND);
         }
         if self.fast.as_ref().is_some_and(|fast| {
             !fast.valid(self.cpu.time, rsp_active)
@@ -285,7 +289,7 @@ impl SnapshotState<Box<[u8]>> {
             || self
                 .dp
                 .as_ref()
-                .is_some_and(|dp| !dp.valid_completion(dp_time.ticks()))
+                .is_some_and(|dp| !dp.valid_completion_since(dp_since, dp_time))
             || self
                 .vi
                 .as_ref()

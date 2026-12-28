@@ -308,6 +308,30 @@ fn many_requests_do_not_change_what_the_rsp_reads() {
     });
 }
 
+/// The RDP's work can be overdue when the RSP must wait for the host to draw.
+/// The state is whole there too.
+#[test]
+fn a_snapshot_at_a_pause_after_the_end_of_a_fill_goes_on() {
+    let digest = |defer, restore_every| {
+        let mut run = Run::new(Host {
+            guest: overdue_guest,
+            defer,
+            restore_every,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(4_200_000));
+        assert!(run.pauses > 10, "{} drawing pauses", run.pauses);
+        // Every pass but the last, which may be under way, copied the fill.
+        let (passes, sum) = (run.register(S1) as u32, run.register(S2) as u32);
+        let after = |passes: u32| passes.wrapping_mul(0x1234_5678);
+        assert!([after(passes), after(passes - 1)].contains(&sum));
+        run.machine.state_digest()
+    };
+    let expected = digest(false, None);
+    assert_eq!(digest(true, None), expected);
+    assert_eq!(digest(true, Some(1)), expected);
+}
+
 /// What the CPU's line fills take from the RDP does not depend on whether the
 /// host looks while the CPU waits.
 #[test]

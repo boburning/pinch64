@@ -863,6 +863,54 @@ pub fn idle_guest() -> Vec<u32> {
     words
 }
 
+/// The RSP submits a small fill, runs on past its end and then starts an SP DMA
+/// from the filled memory, all within one slice. S2 sums what it copied.
+pub fn overdue_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
+    // 8 by 1 pixels.
+    put(&mut words, 0x8010, 40, &[0x3600_0000 | (7 * 4) << 12, 0]);
+    let mut rsp = vec![
+        immediate(LUI, 0, 1, 0x10),
+        immediate(ORI, 1, 2, 64),
+        mtc0(1, 8),
+        mtc0(2, 9),
+        immediate(ADDIU, 0, 5, 260),
+    ];
+    rsp.extend(delay(5));
+    rsp.extend([
+        immediate(ADDIU, 0, 3, 0x100),
+        immediate(LUI, 0, 4, 0x20),
+        mtc0(3, 0),
+        mtc0(4, 1),
+        immediate(ADDIU, 0, 6, 7),
+        mtc0(6, 2),
+        0x0d,
+        0,
+    ]);
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.push(immediate(LUI, 0, T4, 0xa404));
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        // Clear halt and broke.
+        immediate(LUI, 0, T0, 0xa408),
+        immediate(SW, T0, 0, 0),
+        immediate(ADDIU, 0, T3, 5),
+        immediate(SW, T4, T3, 0x10),
+        immediate(ADDIU, 0, T2, 3_000),
+    ]);
+    words.extend(delay(T2));
+    words.extend([
+        immediate(LUI, 0, T0, 0xa400),
+        immediate(LW, T0, T1, 0x100),
+        addu(S2, S2, T1),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 fn cartridge(words: &[u32]) -> CartridgeImage {
     let half = |value: u16| value.to_be_bytes().to_vec();
     let word = |value: u32| value.to_be_bytes().to_vec();

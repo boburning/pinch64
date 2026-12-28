@@ -322,7 +322,8 @@ impl Machine {
     /// On the fast engine a [`RunRequest`] ends less exactly: an event is
     /// reported at the end of its slice, `stop_at` does not stop at a delay
     /// slot that runs with its branch, and a request can retire one instruction
-    /// more than its budget.
+    /// more than its budget. An event that ends a wait starts a slice there, so
+    /// the next event can be reported later than it would be alone.
     ///
     /// This is host policy. Snapshots carry the state of either engine, and
     /// [`Self::restore`] keeps the choice made here.
