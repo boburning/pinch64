@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Announcement } from "announcement.slint";
 import { ActionList, Button, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 
@@ -16,6 +17,8 @@ export struct KeyboardView {
     capture: int,
     // The one-handed layout saving: 1 left, 2 right, 0 none.
     layout: int,
+    // The other end of a proposed swap, one-based, or zero.
+    other-row: int,
     keys: [string],
     status: KeyboardStatus,
 }
@@ -164,6 +167,16 @@ component MappingButton inherits Button {
     changed viewport => { if (self.enabled && self.has-focus) { self.request-view(); } }
 }
 
+component KeyboardHeading inherits GuideText {
+    y: 0px;
+    width: 100%;
+    height: self.preferred-height;
+    // Fixed, so that a small window keeps room for the keys.
+    font-size: 20px;
+    font-weight: 700;
+    accessible-label: self.visible ? self.text : "";
+}
+
 export component KeyboardPanel inherits FocusScope {
     in property <KeyboardView> keyboard;
     callback action(KeyboardAction, int, string);
@@ -173,10 +186,74 @@ export component KeyboardPanel inherits FocusScope {
     private property <length> inset: 16px;
     private property <length> gap: 10px;
     private property <bool> compact: root.width < 15rem + 2 * root.inset;
-    // Rows 20 and 21 are speed keys, and the rest player hotkeys. Both use
-    // keys no game control can.
-    private property <bool> speed-row: root.keyboard.capture > 19 && root.keyboard.capture <= 21;
-    private property <bool> hotkey-row: root.keyboard.capture > 21;
+    // With a wrapped footer and a two-line heading, leave a full
+    // two-line mapping and both reveal margins, even on taller fonts.
+    private property <bool> tight: footer.height > root.height / 4;
+    private property <length> vertical-inset: root.tight ? 8px : root.height < 400px ? 10px : root.inset;
+    private property <length> vertical-gap: root.tight ? 6px : root.gap;
+    private property <length> space: root.height - 2 * (root.vertical-inset + root.vertical-gap) - footer.height;
+    private property <string> message: root.feedback(root.keyboard.status);
+    private property <bool> result: root.keyboard.readable && !root.capturing && !root.saving
+        && root.keyboard.status != KeyboardStatus.ready;
+    private property <bool> problem: root.result && (root.keyboard.status == KeyboardStatus.taken
+        || root.keyboard.status == KeyboardStatus.unsupported || root.keyboard.status == KeyboardStatus.unavailable
+        || root.keyboard.status == KeyboardStatus.failed || root.keyboard.status == KeyboardStatus.unsynced
+        || root.keyboard.status == KeyboardStatus.speed-failed || root.keyboard.status == KeyboardStatus.speed-unreadable);
+    // Reserve three lines for a wrapped mapping, its padding and the reveal
+    // margin. If the result is longer, keep it scrollable with a short title.
+    private property <bool> pin: root.result && title.preferred-height + root.gap
+        + notice.preferred-height + 4rem + 16px <= root.space;
+    private property <bool> brief: root.result && !root.pin;
+
+    // Only the button used for the edit should describe its result. Capture
+    // and layout are already zero when the save finishes or a key is rejected.
+    private property <KeyboardAction> source: KeyboardAction.back;
+    private property <int> source-index;
+    // When a damaged speed file prevents capture, neither focus nor the
+    // description changes on retry. Speak each deliberate repeat once.
+    private property <int> retry;
+    // Leave ordinary edits out of the live regions. Keep both nodes
+    // stable across retries so an identical message is heard again.
+    if root.keyboard.status == KeyboardStatus.speed-unreadable : Rectangle {
+        width: 0px;
+        height: 0px;
+        Announcement { text: root.retry == 1 ? root.message : ""; }
+        Announcement { text: root.retry == 2 ? root.message : ""; }
+    }
+    function edit(kind: KeyboardAction, index: int) {
+        root.retry = root.keyboard.status == KeyboardStatus.speed-unreadable
+            && kind == root.source && index == root.source-index
+            ? (root.retry == 1 ? 2 : 1) : 0;
+        root.source = kind;
+        root.source-index = index;
+        root.action(kind, index, root.keyboard.key);
+    }
+
+    private property <int> other: root.keyboard.other-row - 1;
+    pure function summary(status: KeyboardStatus) -> string {
+        return status == KeyboardStatus.taken && root.other >= 0
+                ? @tr("{} in use by {}", root.keyboard.keys[root.other], root.names[root.other])
+            : status == KeyboardStatus.taken ? @tr("Key in use")
+            : status == KeyboardStatus.unsupported ? @tr("Invalid key")
+            : status == KeyboardStatus.canceled ? @tr("Canceled")
+            : status == KeyboardStatus.failed ? @tr("Not saved · Keys unchanged")
+            : status == KeyboardStatus.speed-failed ? @tr("Partial reset")
+            : status == KeyboardStatus.unsynced ? @tr("Save unconfirmed")
+            : status == KeyboardStatus.speed-unreadable ? @tr("Can’t read speed settings")
+            : status == KeyboardStatus.unavailable ? @tr("Unavailable")
+            : status == KeyboardStatus.reset ? @tr("Defaults restored")
+            : status == KeyboardStatus.left-hand ? @tr("Left-hand keys set")
+            : status == KeyboardStatus.right-hand ? @tr("Right-hand keys set")
+            : status == KeyboardStatus.saved && root.other >= 0
+                ? @tr("Saved · {} now uses {}", root.names[root.other], Bindings.key-name(root.keyboard.keys[root.other]))
+            : @tr("Saved");
+    }
+
+    // The final row, Rewind, accepts speed keys but has no Shift toggle.
+    private property <int> binding: root.capturing ? root.keyboard.capture : root.source-index + 1;
+    private property <bool> rewind: root.binding == root.names.length;
+    private property <bool> speed-row: root.binding > 19 && root.binding <= 21;
+    private property <bool> hotkey-row: root.binding > 21 && !root.rewind;
 
     // Keep a neighboring key in each direction when three rows fit.
     // At larger text sizes, prioritize the focused key itself.
@@ -192,22 +269,34 @@ export component KeyboardPanel inherits FocusScope {
     pure function feedback(status: KeyboardStatus) -> string {
         return !root.keyboard.readable ? @tr("Couldn’t read the keyboard settings. Using defaults. Check the profile folder before editing.")
             : root.saving ? @tr("Saving keyboard settings…")
-            : root.capturing && root.speed-row ? @tr("Press Tab, `, F1 to F12, or a punctuation key for {}. Shift with it toggles. Esc cancels.", root.names[root.keyboard.capture - 1])
-            : root.capturing && root.hotkey-row ? @tr("Press F1 to F12 for {}. Esc cancels.", root.names[root.keyboard.capture - 1])
-            : root.capturing ? @tr("Press a letter, digit, arrow, Space or Enter for {}. Esc cancels.", root.names[root.keyboard.capture - 1])
-            : status == KeyboardStatus.saved ? @tr("Saved. Choosing a key already in use swaps the controls.")
+            : root.capturing && root.speed-row ? @tr("Press Tab, F1 to F12 or punctuation for {}. In play, add Shift to toggle. Esc cancels.", root.names[root.binding - 1])
+            : root.capturing && root.rewind ? @tr("Press Tab, F1 to F12 or punctuation for {}. Esc cancels.", root.names[root.binding - 1])
+            : root.capturing && root.hotkey-row ? @tr("Press F1 to F12 for {}. Esc cancels.", root.names[root.binding - 1])
+            : root.capturing ? @tr("Press a letter, digit, arrow, Space or Enter for {}. Esc cancels.", root.names[root.binding - 1])
+            : status == KeyboardStatus.saved && root.other >= 0
+                ? @tr("Saved. {} now uses {}.", root.names[root.other], Bindings.key-name(root.keyboard.keys[root.other]))
+            : status == KeyboardStatus.saved ? @tr("Key saved.")
             : status == KeyboardStatus.reset ? @tr("Default keys restored.")
-            : status == KeyboardStatus.left-hand ? @tr("Left-hand keys set: the stick on W A S D, A on Space and Start on R. Change any key below.")
-            : status == KeyboardStatus.right-hand ? @tr("Right-hand keys set: the stick on I J K L, A on Space and Start on Enter. Change any key below.")
+            : status == KeyboardStatus.left-hand ? @tr("Left-hand keys set: the stick on W A S D, A on Space and Start on R.")
+            : status == KeyboardStatus.right-hand ? @tr("Right-hand keys set: the stick on I J K L, A on Space and Start on Enter.")
             : status == KeyboardStatus.canceled ? @tr("Key change canceled.")
-            : status == KeyboardStatus.unsupported ? @tr("Use a letter, digit, arrow, Space or Enter without modifiers for game controls, Tab, `, F1 to F12 or punctuation for speed keys, and F1 to F12 for hotkeys.")
+            : status == KeyboardStatus.unsupported && root.source != KeyboardAction.choose
+                ? @tr("Choose a control again and press one of the listed keys without modifiers.")
+            : status == KeyboardStatus.unsupported && root.hotkey-row
+                ? @tr("Use F1 to F12 for {} without modifiers.", root.names[root.binding - 1])
+            : status == KeyboardStatus.unsupported && (root.speed-row || root.rewind)
+                ? @tr("Use Tab, F1 to F12 or punctuation for {} without modifiers.", root.names[root.binding - 1])
+            : status == KeyboardStatus.unsupported
+                ? @tr("Use a letter, digit, arrow, Space or Enter for {} without modifiers.", root.names[root.binding - 1])
+            : status == KeyboardStatus.taken && root.other >= 0
+                ? @tr("{} uses {}. Change its key first.", root.names[root.other], root.keyboard.keys[root.other])
             : status == KeyboardStatus.taken ? @tr("A hotkey has that key and can’t move to this one. Change the hotkey first.")
             : status == KeyboardStatus.unavailable ? @tr("The keys can’t change right now.")
-            : status == KeyboardStatus.failed ? @tr("Couldn’t save. Check the profile folder for changes. Your controls are unchanged.")
+            : status == KeyboardStatus.failed ? @tr("Couldn’t save. Check the profile folder. Your keys are unchanged.")
             : status == KeyboardStatus.speed-failed ? @tr("Game keys restored. Couldn’t save the speed keys. Check the profile folder.")
             : status == KeyboardStatus.speed-unreadable ? @tr("Couldn’t read the speed settings, so the speed keys can’t change. Check the profile folder.")
             : status == KeyboardStatus.unsynced ? @tr("Keys updated. Storage could not confirm the save. Check your settings next time.")
-            : @tr("Choose a control, then press a key. Used keys swap controls. Changes save immediately.");
+            : @tr("Choose a control, then press a key. Keys swap when possible. Changes save immediately.");
     }
 
     focus-on-tab-navigation: false;
@@ -218,7 +307,10 @@ export component KeyboardPanel inherits FocusScope {
         if (event.modifiers.control || event.modifiers.alt
                 || event.modifiers.shift || event.modifiers.meta
                 || (event.text != Key.PageUp && event.text != Key.PageDown)) { return reject; }
-        let step = max(1px, scroll.visible-height * 0.8);
+        // Leave a full line in common. In a short viewport, a fixed
+        // percentage can clip the same line on both successive pages.
+        let line = max(1rem, notice.font-metrics.ascent - notice.font-metrics.descent);
+        let step = max(1px, min(scroll.visible-height * 0.8, scroll.visible-height - line - 2px));
         scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
             scroll.content-y + (event.text == Key.PageUp ? step : -step)));
         return accept;
@@ -235,45 +327,55 @@ export component KeyboardPanel inherits FocusScope {
         y: 0px;
         width: root.width;
         height: root.height;
-        padding: root.inset;
-        spacing: root.gap;
-        heading := Text {
+        padding-left: root.inset;
+        padding-right: root.inset;
+        padding-top: root.vertical-inset;
+        padding-bottom: root.vertical-inset;
+        spacing: root.vertical-gap;
+        header := Rectangle {
             width: root.width - 2 * root.inset;
-            height: self.preferred-height;
-            horizontal-alignment: Theme.reading;
-            text: @tr("Keyboard · Controller 1");
-            wrap: word-wrap;
-            color: Theme.text;
-            // Fixed, so that a small window keeps room for the keys.
-            font-size: 20px;
-            font-weight: 700;
-            accessible-role: text;
-            accessible-label: self.text;
+            height: root.brief ? short-title.preferred-height
+                : title.preferred-height + (root.pin ? root.gap + notice.preferred-height
+                    : hint.visible ? hint.preferred-height : 0px);
+            title := KeyboardHeading {
+                visible: !root.brief;
+                text: root.capturing ? @tr("Key for {}", root.names[root.binding - 1])
+                    : @tr("Keyboard · Controller 1");
+            }
+            // Keep both scrolling methods visible while reading a long prompt.
+            hint := KeyboardHeading {
+                visible: root.capturing && root.compact;
+                y: title.preferred-height;
+                font-weight: 400;
+                color: Theme.secondary;
+                text: @tr("Scroll · PgUp/PgDn, D-pad");
+            }
+            short-title := KeyboardHeading {
+                visible: root.brief;
+                text: root.summary(root.keyboard.status);
+                color: root.problem ? Theme.error : Theme.text;
+            }
+            notice := GuideText {
+                visible: root.pin;
+                y: title.preferred-height + root.gap;
+                width: parent.width;
+                height: self.preferred-height;
+                text: root.result ? root.message : "";
+                accessible-label: self.visible ? self.text : "";
+                color: root.problem ? Theme.error : Theme.secondary;
+            }
         }
         scroll := ActionList {
-            height: max(1px, root.height - 2 * root.inset - 2 * root.gap - heading.preferred-height - footer.height);
+            height: max(1px, root.space - header.height);
             content-height: rows.preferred-height;
             follow: rows.preferred-height;
             rows := VerticalLayout {
                 width: max(1px, scroll.visible-width - 12px);
                 spacing: 6px;
                 alignment: start;
-                // While capturing, the page keys remain navigation. Put
-                // that instruction before a prompt that may need scrolling.
-                if root.capturing && root.compact : GuideText {
-                    text: @tr("Page Up/Down scroll.");
-                    color: Theme.secondary;
-                }
-                // Instructions and results may take several lines. They
-                // scroll with the mappings instead of crowding out the footer.
-                feedback-text := Text {
-                    horizontal-alignment: Theme.reading;
-                    text: root.feedback(root.keyboard.status);
-                    color: Theme.secondary;
-                    min-width: 0px;
-                    wrap: word-wrap;
-                    accessible-role: text;
-                    accessible-label: self.text;
+                if !root.pin : feedback-text := GuideText {
+                    text: root.message;
+                    color: root.problem ? Theme.error : Theme.secondary;
                 }
                 // One-handed layouts replace every game key at once. Individual keys
                 // can change after.
@@ -281,8 +383,8 @@ export component KeyboardPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { root.reveal(position, size); }
                     text: hand;
-                    // Once a result is shown, announce it here as on the key rows.
-                    description: root.keyboard.status != KeyboardStatus.ready ? feedback-text.text
+                    private property <KeyboardAction> command: index == 0 ? KeyboardAction.left-hand : KeyboardAction.right-hand;
+                    description: root.result && root.source == self.command ? root.message
                         : index == 0 ? @tr("Move every game control within reach of the left hand.")
                         : @tr("Move every game control within reach of the right hand.");
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
@@ -290,26 +392,24 @@ export component KeyboardPanel inherits FocusScope {
                     private property <bool> choosing: root.saving && root.keyboard.layout == index + 1;
                     changed choosing => { if (!self.choosing && root.keyboard.showing) { self.focus(); } }
                     revision: root.keyboard.key;
-                    clicked => {
-                        root.action(index == 0 ? KeyboardAction.left-hand : KeyboardAction.right-hand, 0, root.keyboard.key);
-                    }
+                    clicked => { root.edit(self.command, 0); }
                 }
                 for name[index] in root.names : MappingButton {
                     viewport: scroll.bounds;
                     reveal(position, size) => { root.reveal(position, size); }
                     text: Bindings.row(name, root.keyboard.keys[index]);
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
-                    description: feedback-text.text;
+                    description: root.result && root.source == KeyboardAction.choose && index == root.source-index ? root.message : "";
                     private property <bool> selected: root.keyboard.capture == index + 1;
                     changed selected => { if (!self.selected && root.keyboard.showing) { self.focus(); } }
                     revision: root.keyboard.key;
-                    clicked => { root.action(KeyboardAction.choose, index, root.keyboard.key); }
+                    clicked => { root.edit(KeyboardAction.choose, index); }
                 }
             }
         }
         footer := FlexboxLayout {
             width: root.width - 2 * root.inset;
-            height: max(reset.wrapped-height, done.wrapped-height);
+            height: max(reset.wrapped-height, root.capturing ? cancel.wrapped-height : done.wrapped-height);
             flex-direction: Theme.row;
             flex-wrap: no-wrap;
             alignment: stretch;
@@ -321,25 +421,47 @@ export component KeyboardPanel inherits FocusScope {
                 // This keyboard-only panel makes “Reset all” unambiguous.
                 // Keep the full accessible name and room for the mappings.
                 short-label: root.compact ? @tr("Reset all") : "";
-                description: feedback-text.text;
+                description: root.result && root.source == KeyboardAction.reset ? root.message : "";
                 enabled: root.keyboard.readable && !root.capturing && !root.saving;
                 private property <bool> restoring: root.saving && root.keyboard.capture == 0 && root.keyboard.layout == 0;
                 changed restoring => { if (!self.restoring && root.keyboard.showing) { self.focus(); } }
                 revision: root.keyboard.key;
-                clicked => { root.action(KeyboardAction.reset, 0, root.keyboard.key); }
+                clicked => { root.edit(KeyboardAction.reset, 0); }
             }
-            done := WrappedButton {
+            // Give Cancel its own accessible identity. Renaming the focused
+            // button to Done can speak the result before focus returns to the key.
+            Rectangle {
                 width: max(1px, (footer.width - root.gap) / 2);
                 height: footer.height;
-                enabled: !root.saving;
-                caption: root.capturing ? @tr("Cancel") : @tr("Done");
-                description: feedback-text.text;
-                primary: true;
-                init => { self.focus(); }
-                focus-gained => { scroll.content-y = 0px; }
-                changed caption => { if (root.capturing) { self.focus(); } }
-                revision: root.keyboard.key;
-                clicked => { root.action(KeyboardAction.back, 0, root.keyboard.key); }
+                done := WrappedButton {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: !root.capturing;
+                    enabled: self.visible && !root.saving;
+                    caption: @tr("Done");
+                    // Give the introduction or a panel-wide problem on entry.
+                    // Each edit result already belongs to the control that made it.
+                    description: self.visible && (!root.result || root.source == KeyboardAction.back)
+                        ? root.message : "";
+                    primary: true;
+                    init => { if (self.enabled) { self.focus(); } }
+                    focus-gained => { scroll.content-y = 0px; }
+                    revision: root.keyboard.key;
+                    clicked => { root.action(KeyboardAction.back, 0, root.keyboard.key); }
+                }
+                cancel := WrappedButton {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.capturing;
+                    enabled: self.visible;
+                    caption: @tr("Cancel");
+                    description: self.visible ? root.message : "";
+                    primary: true;
+                    init => { if (self.visible) { self.focus(); } }
+                    changed visible => { if (self.visible) { self.focus(); } }
+                    revision: root.keyboard.key;
+                    clicked => { root.action(KeyboardAction.back, 0, root.keyboard.key); }
+                }
             }
         }
     }

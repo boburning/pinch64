@@ -317,7 +317,9 @@ def train(source, work, env, offline):
     # Indexed profiles keep the instrumented binary's build ID, which follows
     # the build path. The text form holds only names and counts: digest that.
     text, merged = work / "player.proftext", work / "player.profdata"
-    run([str(profdata), "merge", "--text", f"--no-function={PROFILE_EXCLUDE}",
+    # Merge in input order. Parallel merges can group calls to generated
+    # RSP code differently depending on how many CPUs are available.
+    run([str(profdata), "merge", "--text", "--num-threads=1", f"--no-function={PROFILE_EXCLUDE}",
          "-o", str(text), *profiles], source, clean)
     run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
     # The instrumented build is a second full release tree. Keep only the profile.

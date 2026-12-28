@@ -561,6 +561,7 @@ class ProfileGuided(TemporaryFiles):
         merge, index = [c for c, _ in self.commands if c[1:2] == ["merge"]]
         self.assertEqual(merge[0], str(self.profdata))
         self.assertIn("--text", merge)
+        self.assertIn("--num-threads=1", merge)
         self.assertIn("--no-function=cranelift|RandomState", merge)
         self.assertEqual([Path(f).name for f in merge[merge.index("-o") + 2:]],
                          ["a.profraw", "b.profraw"])
@@ -648,6 +649,30 @@ class Notices(TemporaryFiles):
         if license_:
             self.linked.append(((name, version), (license_, directory, False)))
 
+    def local_patch(self, key):
+        name, version = key
+        directory = player.REPO / package_inputs.PATCHED_SOURCES[key]
+        pkg = {"name": name, "version": version, "source": None,
+               "manifest_path": str(directory / "Cargo.toml")}
+        self.packages.append(pkg)
+        self.linked.extend(package_inputs.parse_tree(f"{name} v{version}|MIT", [pkg]))
+        return directory
+
+    def check_patch_notice(self, files, sbom, key, source):
+        name, version = key
+        relative = package_inputs.PATCHED_SOURCES[key]
+        self.assertEqual(files[f"licenses/{name}-{version}/LICENSE"], (source / "LICENSE").read_bytes())
+        self.assertIn(f"{relative}/PINCH64.md".encode(), files["THIRD_PARTY.md"])
+        patched, = (item for item in sbom["components"] if item["name"] == name)
+        self.assertNotIn("purl", patched)
+        self.assertEqual(patched["licenses"], [{"expression": "MIT"}])
+        self.assertEqual(patched["bom-ref"], f"patched:{name}@{version}")
+        self.assertIn(patched["bom-ref"], sbom["dependencies"][0]["dependsOn"])
+        self.assertIn(f"/{COMMIT}/{relative}", patched["externalReferences"][0]["url"])
+        self.assertEqual(patched["hashes"], [{
+            "alg": "SHA-256", "content": package_inputs.source_tree_sha256(source),
+        }])
+
     def collect(self, windows=True):
         def rust_tool(command, cwd, env):
             if command[-1] == "sysroot":
@@ -678,6 +703,7 @@ class Notices(TemporaryFiles):
 
     def test_program_grant_and_selected_licenses_are_distinct(self):
         self.crate("clipboard-win", "5.5.0", "BSL-1.0")
+        rfd = self.local_patch(package_inputs.RFD)
         files = self.collect()
         self.assertIn(b"GPL-3.0-or-later", files["COPYING.md"])
         self.assertIn(b"Artwork rights are reserved", files["COPYING.md"])
@@ -695,6 +721,7 @@ class Notices(TemporaryFiles):
                          b"SDL/src/hidapi/LICENSE-gpl3.txt")
         self.assertIn("licenses/SDL/src/video/yuv2rgb/LICENSE", files)
         self.assertNotIn("licenses/native/Cantarell-OFL-1.1.txt", files)
+        self.assertNotIn("licenses/native/portal-window-MIT.txt", files)
         self.assertEqual(self.info["missing_license_texts"], [])
         sbom = json.loads(files["SBOM.cdx.json"])
         subject = sbom["metadata"]["component"]
@@ -710,17 +737,14 @@ class Notices(TemporaryFiles):
             self.assertEqual(components[name]["licenses"], [{"expression": selected}])
         self.assertEqual(components["SDL"]["hashes"][0]["content"], self.checksums["sdl3-src", "3.4.22"])
         self.assertIn("msvcp140.dll", components)
+        self.check_patch_notice(files, sbom, package_inputs.RFD, rfd)
 
-    def test_linux_font_portal_and_patched_zbus_have_their_own_notices(self):
+    def test_linux_font_portal_and_local_patches_have_their_own_notices(self):
         self.info["player"] = "bin/pinch64"
-        zbus = player.REPO / "third_party/zbus-5.19.0"
-        self.linked.extend(package_inputs.parse_tree("zbus v5.19.0|MIT", [{
-            "name": "zbus", "version": "5.19.0", "source": None,
-            "manifest_path": str(zbus / "Cargo.toml"),
-        }]))
+        zbus = self.local_patch(package_inputs.ZBUS)
+        rfd = self.local_patch(package_inputs.RFD)
         font = "src/title/Cantarell-Regular.ttf"
         self.crate("sctk-adwaita", "0.10.1", files=[font])
-        self.crate("rfd", "0.18.0", files=["src/backend/xdg_desktop_portal/window_identifier/LICENSE"])
         self.crate("wayland-protocols", "0.32.13", files=["protocols/COPYING"])
         self.crate("wayland-protocols-plasma", "0.3.12", files=["plasma-wayland-protocols/COPYING.LIB"])
         with self.assertRaisesRegex(player.Failure, "Cantarell"):
@@ -730,22 +754,14 @@ class Notices(TemporaryFiles):
             files = self.collect(windows=False)
         self.assertIn(b"Jakub Steiner", files["licenses/native/Cantarell-OFL-1.1.txt"])
         self.assertIn(b"SIL OPEN FONT LICENSE", files["licenses/native/Cantarell-OFL-1.1.txt"])
-        self.assertIn("licenses/native/portal-window-MIT.txt", files)
+        self.assertEqual(files["licenses/native/portal-window-MIT.txt"],
+                         (rfd / "src/backend/xdg_desktop_portal/window_identifier/LICENSE").read_bytes())
         self.assertIn("licenses/native/plasma-COPYING.LIB", files)
         sbom = json.loads(files["SBOM.cdx.json"])
         font, = (item for item in sbom["components"] if item["name"] == "Cantarell Regular")
         self.assertEqual(font["hashes"][0]["content"], digest)
-        self.assertEqual(files["licenses/zbus-5.19.0/LICENSE"], (zbus / "LICENSE").read_bytes())
-        self.assertIn(b"third_party/zbus-5.19.0/PINCH64.md", files["THIRD_PARTY.md"])
-        patched, = (item for item in sbom["components"] if item["name"] == "zbus")
-        self.assertNotIn("purl", patched)
-        self.assertEqual(patched["licenses"], [{"expression": "MIT"}])
-        self.assertEqual(patched["bom-ref"], "patched:zbus@5.19.0")
-        self.assertIn(patched["bom-ref"], sbom["dependencies"][0]["dependsOn"])
-        self.assertIn(f"/{COMMIT}/third_party/zbus-5.19.0", patched["externalReferences"][0]["url"])
-        self.assertEqual(patched["hashes"], [{
-            "alg": "SHA-256", "content": package_inputs.source_tree_sha256(zbus),
-        }])
+        self.check_patch_notice(files, sbom, package_inputs.ZBUS, zbus)
+        self.check_patch_notice(files, sbom, package_inputs.RFD, rfd)
 
     def test_zbus_from_the_registry_still_requires_an_archive_checksum(self):
         self.crate("zbus", "5.19.0", "MIT", ["LICENSE"])

@@ -83,6 +83,21 @@ fn speed_change(speed: SpeedSettings, row: usize, code: u8) -> Option<SpeedSetti
     speed.bind(control(row)?, code)
 }
 
+/// One-based row that owns a key before an edit. On success it shows
+/// the other side of a swap. On rejection it explains what to change.
+fn other_row(keys: &[u8; KEY_COUNT], speed: SpeedSettings, row: usize, code: u8) -> i32 {
+    let other = if PLAYER_ROWS.contains(&row) {
+        SpeedSettings::controls()
+            .position(|control| speed.key(control) == code)
+            .map(|index| KEY_COUNT + index)
+    } else {
+        keys.iter().position(|&key| key == code)
+    };
+    other
+        .filter(|&index| index != row)
+        .map_or(0, |index| (index + 1) as i32)
+}
+
 /// The window's key text for each bound hotkey. Hotkeys are F1 to F12.
 pub(super) fn hotkey_keys(hotkeys: [u8; HOTKEYS]) -> ModelRc<SharedString> {
     use slint::platform::Key::*;
@@ -232,6 +247,9 @@ impl super::Desktop {
         let editor = &mut self.keyboard.view;
         // Retain the selected row until completion so the user returns
         // to it even if the save took several event-loop turns.
+        editor.other_row = binding.map_or(0, |(row, code)| {
+            other_row(self.player.keys(), self.player.speed(), row, code)
+        });
         let queued = match binding {
             Some((row, code)) if PLAYER_ROWS.contains(&row) => {
                 let Some(next) = speed_change(self.player.speed(), row, code) else {
@@ -261,6 +279,9 @@ impl super::Desktop {
         key: SharedString,
     ) {
         if !self.keyboard.showing()
+            // Reset can queue a second save while the observation still
+            // shows the first receipt. Keep Back disabled across both.
+            || self.keyboard.view.status == Status::Saving
             || self.picking
             || self.closing
             || !available(&self.view)
@@ -492,6 +513,14 @@ mod tests {
         assert_eq!(quick.hotkeys[..3], [key::F9, key::F1, key::F2]);
         // Frame advance can't move to Tab, so fast-forward can't take F9.
         assert_eq!(speed_change(defaults, 19, key::F9), None);
+        // The conflict should name the current owner, even after a swap.
+        let keys = *b"<>v^TGFHXCASZIKJL\rD";
+        assert_eq!(other_row(&keys, defaults, 19, key::F9), 24);
+        assert_eq!(speed_change(quick, 19, key::F9), None);
+        assert_eq!(other_row(&keys, quick, 19, key::F9), 22);
+        assert_eq!(other_row(&keys, quick, 0, b'>'), 2);
+        assert_eq!(other_row(&keys, quick, 1, b'>'), 0);
+        assert_eq!(other_row(&keys, quick, 1, b'W'), 0);
         let rewind = speed_change(defaults, 31, key::F12).unwrap();
         assert_eq!((rewind.rewind_key, rewind.fast_key), (key::F12, key::TAB));
         assert_eq!(speed_change(defaults, 32, 0xF3), None);
@@ -559,6 +588,56 @@ mod tests {
         assert_eq!(editor.view.status, Status::Saved);
         player.finish().unwrap();
         assert!(!profile.exists());
+    }
+
+    #[cfg(slint_inspection)]
+    #[test]
+    fn back_between_reset_writes_keeps_the_second_result_visible() {
+        use crate::app::Desktop;
+        use crate::app::setup::folder::tests::{connect, press};
+        use std::time::{Duration, Instant};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path();
+        let initial = SpeedSettings::default()
+            .bind(Control::Rewind, key::F12)
+            .unwrap();
+        initial.save(profile, SpeedSettings::default()).unwrap();
+        let (ui, app) = connect(profile, false, None);
+        press(&ui, "Controls…");
+        press(&ui, "Change keys…");
+
+        // Someone else changed the speed keys. The game-key reset will
+        // succeed but the speed reset must not overwrite this newer file.
+        let newer = initial.bind(Control::Rewind, b';').unwrap();
+        newer.save(profile, initial).unwrap();
+        press(&ui, "Reset all keys");
+        let started = Instant::now();
+        let observe = || {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(2));
+            app.borrow_mut().observe(&ui, false);
+        };
+        while app.borrow().view.pending == Pending::SavingSettings {
+            observe();
+        }
+        let shown = ui.get_keyboard();
+        assert!(app.borrow().keyboard.resetting_speed);
+        assert_eq!(app.borrow().view.pending, Pending::None);
+        assert_eq!(shown.status, Status::Saving);
+        ui.invoke_keyboard_action(KeyboardAction::Back, 0, shown.key.clone());
+        assert_eq!(ui.get_keyboard(), shown);
+        while ui.get_keyboard().status == Status::Saving {
+            observe();
+        }
+        let result = ui.get_keyboard();
+        assert!(result.showing && !result.controls);
+        assert_eq!(result.status, Status::SpeedFailed);
+        assert_eq!(SpeedSettings::load(profile).unwrap(), newer);
+        press(&ui, "Done");
+        assert!(ui.get_showing_controls());
+        Desktop::finish(app).unwrap();
     }
 
     #[test]

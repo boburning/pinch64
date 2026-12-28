@@ -9,10 +9,13 @@ import subprocess
 import uuid
 from pathlib import Path
 
-# The Cargo version is unchanged. The source and notice travel with the
-# Pinch64 commit, outside cargo vendor's registry archives.
+# Cargo versions are unchanged. Reviewed patch sources and notices travel
+# with the Pinch64 commit, outside cargo vendor's registry archives.
 ZBUS = ("zbus", "5.19.0")
 ZBUS_SOURCE = "third_party/zbus-5.19.0"
+RFD = ("rfd", "0.18.0")
+RFD_SOURCE = "third_party/rfd-0.18.0"
+PATCHED_SOURCES = {ZBUS: ZBUS_SOURCE, RFD: RFD_SOURCE}
 
 # Crates published without a license file whose upstream repository's
 # license, as packaged in the named crate, covers them: the Wasmtime repository
@@ -136,9 +139,10 @@ def metadata(source, env, *args):
             continue
         name = pkg["name"]
         manifest = Path(pkg["manifest_path"]).resolve()
-        if (name, pkg["version"]) == ZBUS:
-            if manifest != root / ZBUS_SOURCE / "Cargo.toml" or pkg["license"] != "MIT":
-                raise Failure("review the zbus patch source and license")
+        patch_source = PATCHED_SOURCES.get((name, pkg["version"]))
+        if patch_source is not None:
+            if manifest != root / patch_source / "Cargo.toml" or pkg["license"] != "MIT":
+                raise Failure(f"review the {name} patch source and license")
         elif name in research:
             if manifest != root / research[name] / "Cargo.toml":
                 raise Failure(f"unexpected source for {name}")
@@ -196,7 +200,7 @@ def collect(source, env, module_commit, linked, notices, put, *, extra_texts=Non
     """Collect notices, including any package-specific license file selections."""
     missing = []
     for (name, version), (license_, directory, local) in linked:
-        if local and (name, version) != ZBUS:
+        if local and (name, version) not in PATCHED_SOURCES:
             continue
         texts = license_texts(directory)
         texts.extend((extra_texts or {}).get(name, ()))
@@ -211,7 +215,7 @@ def collect(source, env, module_commit, linked, notices, put, *, extra_texts=Non
             or "none in crate"
         )
         if local:
-            listed += f". See `{ZBUS_SOURCE}/PINCH64.md` in the source archive for the Pinch64 patch."
+            listed += f". See `{PATCHED_SOURCES[name, version]}/PINCH64.md` in the source archive for the Pinch64 patch."
         notices.append(f"| {name} (Rust crate) | {version} | {license_} | {listed} |")
     written = {}
     for component in native_components(source, module_commit):
@@ -350,22 +354,23 @@ def cyclonedx(
     """A CycloneDX 1.5 SBOM of one packaged binary of type `kind`: the crates
     `linked` into it, the other components in `natives` (linked into it or,
     for the player, deployed beside it) and the Rust standard library.
-    Hash the staged sources for the local patch instead of a registry archive."""
+    Hash the staged sources for local patches instead of a registry archive."""
     components = []
     for (crate, version), (license_, directory, local) in linked:
         if local:
-            if (crate, version) == ZBUS:
+            patch_source = PATCHED_SOURCES.get((crate, version))
+            if patch_source is not None:
                 components.append({
                     "type": "library",
                     "bom-ref": f"patched:{crate}@{version}",
                     "name": crate,
                     "version": version,
-                    "description": f"Pinch64 backport with SHA-256 of the patched tree in {ZBUS_SOURCE}.",
+                    "description": f"Pinch64 local patch with SHA-256 of the patched tree in {patch_source}.",
                     "hashes": [{"alg": "SHA-256", "content": source_tree_sha256(directory)}],
                     "licenses": [{"expression": spdx_expression(license_)}],
                     "externalReferences": [{
                         "type": "vcs",
-                        "url": f"https://github.com/boburning/pinch64/tree/{commit}/{ZBUS_SOURCE}",
+                        "url": f"https://github.com/boburning/pinch64/tree/{commit}/{patch_source}",
                     }],
                 })
             continue

@@ -1860,6 +1860,7 @@ python3 -I tools/bench/explore.py script --out "$work/start.script" --fields 300
 python3 -I tools/bench/explore.py run --binary target/release/pinch64 --work "$work/x" \
   --seed 1 --rounds 60 --fields 600 --keep 50 \
   --start-fields 3000 --start-script "$work/start.script" IMAGE.z64
+# If interrupted, repeat the same run with --resume and the same work directory.
 python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 "$work"/x/nodes/*/retire.json
 python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "$work/x" \
   --out "$work/DERIVED.z64" IMAGE.z64
@@ -1872,6 +1873,38 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   and records what retires from there. A segment is kept when its record
   holds at least `--keep` pairs of PC and word that no kept record held.
   `--last N` starts only from the N latest snapshots.
+- **Deep starts (`run --start-state STATE`)** use a trusted headless
+  `cartridge run --state-out REQUEST=FILE` checkpoint from the same build,
+  cartridge and launch profile instead of running the initial segment from
+  boot ([#2233](https://github.com/boburning/pinch64/issues/2233)). Use the
+  same `--expansion-pak` setting and default render scale 1 (or `--no-render`
+  for a state written without a renderer). The explorer checks the state
+  envelope, covered SHA-256, absolute request and render choice; the engine
+  itself checks actual snapshot compatibility and restoration. Always load
+  only states produced by your trusted build. If it stands before request
+  R, `--start-fields N` executes N requests from R through R+N-1, captures
+  the first kept snapshot before R+N-1 and retires only from R. All script
+  fields are **absolute**: start-script lines must be within R..R+N-1;
+  without a script the controller is neutral. For example, for a state
+  before request 180, `--start-fields 60 --start-script SCRIPT` allows
+  script fields 180 through 239. Subsequent segments retain the script
+  from R, with absolute fields and boundaries. The deep-start manifest
+  is version 2 with `start_state` containing the whole checkpoint's SHA-256,
+  absolute `request` and `render_scale` (1 or null); boot manifests remain
+  version 1. Each version 2 kept node also records the exact whole saved
+  state SHA-256. The explorer checks each produced snapshot's envelope,
+  covered digest, render choice and expected request before committing an
+  attempt (even a rejected one), and checks kept snapshots again on resume.
+  `fields_run` counts only the start and trial requests actually
+  performed after R (including each overlapping boundary request); pairs
+  come only from those retire records, not from acquiring the checkpoint.
+  The local resume recipe also binds the exact checkpoint bytes. Repeat
+  `--start-state` on resume and keep that file unchanged, outside the
+  disposable exploration directory. Keep the original checkpoint and its
+  acquisition recipe private; for comparisons, record
+  acquisition effort/time, build, launch profile and route depth separately
+  from exploration wall time, preparation coverage and validation coverage.
+  A checksum identifies the checkpoint; it is not proof of guest progress.
 - **The generator knows no game.** A segment has one of four styles,
   drawn from the seed: `mash` (twice as likely as `walk` or `idle`) is
   short presses of START, A, both or B with pauses; `play` (three times
@@ -1891,9 +1924,10 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   10) are picked, and joins them to the cartridge in the order of their
   segments, as [`derived_image.py`](#derive-an-image-from-guest-memory)
   does. `--expansion-pak` dumps 8 MiB.
-- **Everything follows from the image, the build, the options and the
-  seed.** The work directory must be new. `run` prints its manifest and
-  writes it to `manifest.json`: the options, and for each kept segment
+- **Everything follows from the image, the build, the options, the seed
+  and the initial state (if supplied).** Unless explicitly resuming, the work directory must be new.
+  `run` prints its manifest and writes it to `manifest.json`: the options,
+  and for each kept segment
   its parent, style, fields, new pairs and the SHA-256 of its whole input
   script and of its retire record. `image` prints the layout of
   `derived_image.py` with each part's segment and field count. A second
@@ -1903,15 +1937,53 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   which this tool also uses. The manifest therefore records the Python
   version in `python`, and a recipe states it. The pinned draws of
   `test_explore.py` show whether another version draws the same.
+- **`run --resume`** continues only the identical recipe in the existing
+  work directory. Repeat all arguments, adding `--resume`. The local
+  `recipe.json` binds the cartridge bytes, executable, launch and search
+  options, original start script bytes (if supplied), Python executable,
+  version, implementation and random module, and the explorer tool sources.
+  After changing the explorer, resume interrupted older runs using their
+  exact original tool sources (for example, the old checkout). Identical
+  completed boot manifests do not imply cross-tool-version journal resume.
+  The local journal is not part of the scorer manifest. Keep the whole
+  directory private and unchanged, and use the same host runtime, libraries and
+  environment. The recipe does not establish that these are equivalent.
+  Identity is checked when invoking the tool, not continuously: keep the
+  cartridge, start state, start script and executable unchanged during the
+  run. Do not rebuild or replace the executable at the same path while it is running.
+  Both `run` and `image` resolve a bare executable name using the host's
+  PATH search; use an explicit path, including `./pinch64` for a local
+  executable, to select it instead.
+  Each attempt commits by renaming its complete directory on the same local
+  filesystem. Its `receipt.json` records the input and decision, and hashes
+  the kept snapshot and retire record. A rejected attempt retains only its
+  input and receipt, including the gain below the keep threshold. A small
+  progress watermark detects missing committed attempts and may lag the
+  last atomic rename by one if interrupted. Resume replays the original
+  seeded draws and parent visits, validates the receipts, kept artifacts and
+  coverage, and runs only the first uncommitted attempt and those after it.
+  It discards leftover `.pending-*` directories, not committed artifacts.
+  It refuses mismatched recipes or inconsistent evidence. If already
+  complete, it verifies and prints the same manifest without running the
+  guest. Old work directories without a recipe and receipts cannot resume;
+  their completed manifests remain usable by `image` and the scorer.
 - A kept segment's files are `nodes/NNNN/input.script` (the whole input
-  from boot), `retire.json`, `state` and, after `image`,
+  from boot or the initial deep state), `retire.json`, `state`, `receipt.json`
+  and, after `image`,
   `memory-400000.bin` (`memory-800000.bin` with `--expansion-pak`). A
-  record from a snapshot equals the one a run from boot writes with the
-  same script, `--fields` and `--retire-from`, and so does the memory.
+  record from a snapshot equals the one a run from boot (or the original
+  deep state, using `--state STATE`) writes with the same script, absolute
+  `--fields` (`node.end + 1`) and `--retire-from` (`node.start`), and so does
+  the memory. For deep runs `image` also checks every kept snapshot's
+  exact SHA-256, expected request and render choice before dumping; its layout
+  includes the original `start_state` identity and parts' `fields` remain
+  absolute request counts. `image` uses kept snapshots; it does not need
+  the original checkpoint until the scorer independently replays a recipe.
   `image` refuses a work directory whose launch options, scripts or
   retire records are not the manifest's, and makes every dump again
   from its snapshot, whatever an earlier call left. It cannot check a
-  snapshot: the scorer's own run from boot is the check of a dump.
+  snapshot's semantic contents: the scorer's own run from boot or the
+  exact original deep state is the independent check of a dump.
 - **A change to the draws changes every recipe.** `test_explore.py` pins
   the generator's output for three seeds. An edit that fails it needs a
   new `version`.
@@ -1923,16 +1995,25 @@ Limits:
   manifest says how many pairs each segment added, which shows when a
   run has stopped finding code.
 - **Runs are in sequence.** `--tries` adds segments to a round, not
-  processes. Run one process for each game.
+  processes. Run one process for each game and one writer per work directory.
+  A run lock also excludes another explorer on the same work directory. On
+  POSIX a worker that outlives the explorer retains this lock until it exits.
+  On Windows ensure the previous `pinch64` child has stopped before resuming.
+  Recovery covers process interruption on a local filesystem, not sudden
+  power loss, deliberate modification or deletion of the whole journal.
 - **Shown on one kind of host.** Equal digests on a second host with
   another renderer are not shown; a dump of a rendered run includes what
   the renderer wrote back.
-- **The manifest names no build.** A recipe has to state the commit and
-  features of `pinch64`. Environment variables that change how `pinch64`
-  runs reach it unchanged.
-- **One failed run ends the exploration** with no manifest, and it does
-  not resume. Past 9,999 kept segments the directory names no longer sort
-  in order.
+- **The manifest names no build.** The local resume recipe checks the
+  executable bytes, not its commit or build features; the reproducible
+  scorer recipe must still state those. Environment variables that change
+  how `pinch64` runs reach it unchanged. A snapshot hash checks file
+  identity, not the semantic correctness of restored guest state.
+- **One failed run stops the current invocation** with no completed
+  manifest. Resume after fixing the interruption without changing the
+  recipe. If interrupted before the initial local recipe is published,
+  start a new directory; no guest attempt has been committed. Past 9,999
+  kept segments the directory names no longer sort in order.
 - Retired code outside KSEG0 and KSEG1 of RDRAM is not counted by `image`.
 - Output and work files of a private game are private.
 
