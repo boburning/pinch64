@@ -126,9 +126,19 @@ fn store_loop(prepare: impl Fn(&mut Machine)) -> Machine {
 }
 
 #[test]
-fn batched_stores_update_the_hidden_bits_and_the_open_row() {
+fn batched_stores_update_the_hidden_bits() {
     let machine = store_loop(|_| {});
     assert_eq!(machine.ram[0x30f0..0x30fe], [0x45, 0x67].repeat(7)[..]);
+}
+
+#[test]
+fn batched_stores_close_the_open_row() {
+    // The first pass steps, so cross into the bank whose row is open.
+    store_loop(|machine| {
+        machine.cpu.gpr[10] = 0xffff_ffff_a01f_fffa;
+        let ri = machine.ri.as_mut().unwrap();
+        ri.read_fill(PhysicalAddress(0x20_0000), 0x20_0000);
+    });
 }
 
 #[test]
@@ -138,6 +148,12 @@ fn batched_stores_follow_a_moved_chip() {
         machine.cpu.gpr[10] += 0x40_0000;
     });
     assert_eq!(machine.ram[0x30f0..0x30fe], [0x45, 0x67].repeat(7)[..]);
+}
+
+#[test]
+fn batched_stores_to_the_old_address_go_unanswered() {
+    let machine = store_loop(relocate_first_chip);
+    assert_eq!(machine.ram[0x30f0..0x30fe], [0; 14]);
 }
 
 #[test]

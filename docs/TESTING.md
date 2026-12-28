@@ -4024,8 +4024,7 @@ ran on predictions, the session first restores the latest checkpoint at or
 before that request and runs the confirmed requests to it again on its
 engine. Each must give the effects it published, or the recovery file is
 not written. That restore and those runs count in the `restore` and
-`replay_request` timings, `rechecked_requests` and the native engine's
-`restarts`, not in `rollbacks` or `replayed_requests`.
+`replay_request` timings and `rechecked_requests`, not in `rollbacks` or `replayed_requests`.
 `--resume FILE` boots as the original session did, refuses (startup stage
 `resume`) unless the contracts are equal, restores the state and runs the
 script from the next request to `--fields`, which counts from the
@@ -4453,8 +4452,7 @@ after its tick, including the remaining stall. The `tone` and `rsp`
 without and with local RSP work.
 The shortcut can also advance a prefix of cached KSEG0 NOPs at a loop head. Check
 the exact PC at stops inside the prefix and keep the next device access
-and branch in ordinary execution. The native engine can use these
-shortcuts during reference fallback. Count these retirements as reference work.
+and branch in ordinary execution.
 With a cached flag wait at the head of an outer loop, end RSP execution
 between the wait branch and its load. Both a cold and a previously checked
 outer loop must resume the slot and preserve the final load interlock.
