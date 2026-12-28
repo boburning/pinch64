@@ -11,6 +11,8 @@ pub(crate) const NO_DEVICE: i32 = 2;
 pub(crate) const DEVICE_UNSUPPORTED: i32 = 3;
 pub(crate) const ALLOCATION_FAILED: i32 = 4;
 pub(crate) const INVALID_ARGUMENT: i32 = 6;
+/// `P64_RDP_BATCH_WORDS`.
+pub(crate) const BATCH_WORDS: usize = 512;
 
 #[repr(C)]
 pub(crate) struct Rdp {
@@ -297,6 +299,7 @@ unsafe extern "C" {
     pub(crate) fn p64_rdp_deliver_image(rdp: *mut Rdp, out: *mut Image) -> i32;
     pub(crate) fn p64_rdp_skip_scanout(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_enqueue(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
+    pub(crate) fn p64_rdp_enqueue_batch(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
     pub(crate) fn p64_rdp_flush_commands(rdp: *mut Rdp, submit: u8) -> i32;
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_end_host_access(rdp: *mut Rdp) -> i32;

@@ -243,12 +243,14 @@ fn end_write_runs_the_pending_transfer_and_sync_full_raises_dp() {
     assert_eq!(
         machine.take_rdp_commands(),
         Some(RdpCapture {
-            commands: vec![
+            commands: [
                 command(&[SET_FILL_COLOR]),
                 command(&[FILL_RECTANGLE]),
                 command(&TEXTURE_RECTANGLE),
                 command(&[SYNC_FULL]),
-            ],
+            ]
+            .into_iter()
+            .collect(),
             submission_boundaries: Vec::new(),
             incomplete: false,
         })
@@ -291,7 +293,7 @@ fn a_command_crossing_end_waits_for_an_incremental_end_and_survives_restore() {
         );
         assert_eq!(
             machine.take_rdp_commands().unwrap().commands,
-            vec![command(&TEXTURE_RECTANGLE)]
+            [command(&TEXTURE_RECTANGLE)].into_iter().collect()
         );
         let digest = machine.state_digest();
         assert_eq!(*terminal.get_or_insert(digest), digest);
@@ -328,7 +330,9 @@ fn freeze_defers_the_fetch_of_a_transfer_that_end_still_starts() {
     assert_eq!(reg(&machine, intr), 1 << 5);
     assert_eq!(
         machine.take_rdp_commands().unwrap().commands,
-        vec![command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+        [command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+            .into_iter()
+            .collect()
     );
 }
 
@@ -403,7 +407,9 @@ fn reads_report_a_frozen_transfer_without_fetch_progress() {
     assert_eq!(reg(&machine, current), 0x3010);
     assert_eq!(
         machine.take_rdp_commands().unwrap().commands,
-        vec![command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+        [command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+            .into_iter()
+            .collect()
     );
 }
 
@@ -614,7 +620,9 @@ fn xbus_fetches_commands_from_dmem() {
     assert_eq!(reg(&machine, status), STATUS_CBUF_READY | 1);
     assert_eq!(
         machine.take_rdp_commands().unwrap().commands,
-        vec![command(&[FILL_RECTANGLE]), command(&[SYNC_FULL])]
+        [command(&[FILL_RECTANGLE]), command(&[SYNC_FULL])]
+            .into_iter()
+            .collect()
     );
 }
 
@@ -784,11 +792,13 @@ fn a_pending_transfer_follows_a_frozen_incremental_one() {
     assert_eq!(reg(&machine, current), 0x3008);
     assert_eq!(
         machine.take_rdp_commands().unwrap().commands,
-        vec![
+        [
             command(&[SET_FILL_COLOR]),
             command(&[FILL_RECTANGLE]),
             command(&[SYNC_FULL])
         ]
+        .into_iter()
+        .collect()
     );
 }
 

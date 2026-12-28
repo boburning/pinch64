@@ -401,10 +401,84 @@ impl RdpState {
     }
 }
 
+/// Framed commands in submission order, stored end to end so that recording one
+/// needs no allocation of its own.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RdpCommands {
+    words: Vec<u32>,
+    /// Where each command ends in `words`.
+    ends: Vec<u32>,
+}
+
+impl RdpCommands {
+    pub fn push(&mut self, command: &[u32]) {
+        self.words.extend_from_slice(command);
+        self.ends
+            .push(u32::try_from(self.words.len()).expect("a bounded capture"));
+    }
+
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &[u32]> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let command = &self.words[start..end as usize];
+            start = end as usize;
+            command
+        })
+    }
+}
+
+impl std::ops::Index<usize> for RdpCommands {
+    type Output = [u32];
+
+    fn index(&self, index: usize) -> &[u32] {
+        let start = index.checked_sub(1).map_or(0, |last| self.ends[last]);
+        &self.words[start as usize..self.ends[index] as usize]
+    }
+}
+
+impl<C: AsRef<[u32]>> FromIterator<C> for RdpCommands {
+    fn from_iter<I: IntoIterator<Item = C>>(commands: I) -> Self {
+        let mut all = Self::default();
+        for command in commands {
+            all.push(command.as_ref());
+        }
+        all
+    }
+}
+
+impl std::fmt::Debug for RdpCommands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+// A saved state holds one list of words per command.
+impl serde::Serialize for RdpCommands {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RdpCommands {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Vec::<RdpCommand>::deserialize(deserializer)?
+            .into_iter()
+            .collect())
+    }
+}
+
 /// Commands the guest submitted since the previous drain, in submission order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RdpCapture {
-    pub commands: Vec<RdpCommand>,
+    pub commands: RdpCommands,
     /// A new RDRAM-effecting submission starts at each of these command
     /// indexes. The host preserves these pass boundaries inside one capture.
     pub submission_boundaries: Vec<usize>,
@@ -428,7 +502,7 @@ impl RdpCapture {
 
     fn has_effects_only(&self, is_effect: impl Fn(u32) -> bool) -> bool {
         let mut found_effect = false;
-        for command in &self.commands {
+        for command in self.commands.iter() {
             let Some(&high) = command.first() else {
                 return false;
             };
@@ -1103,19 +1177,17 @@ impl Dpc {
         self.pipe_open = true;
         let opcode = self.partial.first().copied().unwrap_or(high) >> 24 & 0x3f;
         let doublewords = command_doublewords(opcode);
-        let command: RdpCommand = if doublewords == 1 && self.partial.is_empty() {
-            Box::new([high, low])
+        let whole = [high, low];
+        let command: &[u32] = if doublewords == 1 && self.partial.is_empty() {
+            &whole
         } else {
-            if self.partial.is_empty() {
-                self.partial.reserve_exact(doublewords * 2);
-            }
-            self.partial.extend([high, low]);
+            self.partial.extend(whole);
             if self.partial.len() < doublewords * 2 {
                 return;
             }
-            std::mem::take(&mut self.partial).into_boxed_slice()
+            &self.partial
         };
-        self.state.record(&command);
+        self.state.record(command);
         if opcode == SYNC_FULL {
             self.pipe_open = false;
         }
@@ -1127,6 +1199,7 @@ impl Dpc {
         } else {
             self.capture.incomplete = true;
         }
+        self.partial.clear();
     }
 
     pub(crate) fn interrupt_pending(&self) -> bool {
@@ -1897,7 +1970,7 @@ pub(crate) fn fetch_doubleword(
 
 #[cfg(test)]
 mod tests {
-    use super::{Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+    use super::{Dpc, GuestTime, RdpCapture, RdpCommand, counter_elapsed, rcp_counter_clock};
 
     #[test]
     fn completed_work_has_one_checkpoint_regardless_of_the_last_device_tick() {
@@ -2027,12 +2100,31 @@ mod tests {
                 assert!(!dp.pipe_open);
                 let commands = dp.take_capture().commands;
                 assert_eq!(commands.len(), 4);
-                assert_eq!(&*commands[0], &words[..44]);
-                assert_eq!(&*commands[1], &words[44..84]);
-                assert_eq!(&*commands[2], &words[84..88]);
-                assert_eq!(&*commands[3], &words[88..]);
+                assert_eq!(&commands[0], &words[..44]);
+                assert_eq!(&commands[1], &words[44..84]);
+                assert_eq!(&commands[2], &words[84..88]);
+                assert_eq!(&commands[3], &words[88..]);
             }
         }
+    }
+
+    #[test]
+    fn a_capture_is_saved_as_one_list_of_words_per_command() {
+        let commands: Vec<RdpCommand> = [2, 4, 44, 2]
+            .into_iter()
+            .map(|words| (0..words).map(|word| words << 8 | word).collect())
+            .collect();
+        let capture = RdpCapture {
+            commands: commands.iter().collect(),
+            submission_boundaries: vec![1, 3],
+            incomplete: false,
+        };
+        let bytes = postcard::to_allocvec(&capture).unwrap();
+        let listed = (&commands, &capture.submission_boundaries, false);
+        assert_eq!(bytes, postcard::to_allocvec(&listed).unwrap());
+        let restored: RdpCapture = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(restored, capture);
+        assert!(restored.commands.iter().eq(commands.iter().map(|c| &c[..])));
     }
 
     #[cfg(feature = "rdp-output-window")]

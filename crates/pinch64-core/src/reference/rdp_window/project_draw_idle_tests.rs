@@ -457,7 +457,7 @@ fn draw_admission_retains_dirty_pages_across_later_projection() {
             let next = end.take_rdp_commands().unwrap();
             if progress.joined {
                 assert_eq!(next.commands.len(), 1);
-                assert_eq!(&*next.commands[0], &SECOND_RECTANGLE);
+                assert_eq!(&next.commands[0], &SECOND_RECTANGLE);
                 assert_eq!(
                     end.observe_bytes(PhysicalAddress(dma_at), 8),
                     Some(DATA.as_slice())

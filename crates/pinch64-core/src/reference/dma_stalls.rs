@@ -704,7 +704,7 @@ fn a_pending_draw_publishes_before_the_next_dma_read() {
     for machine in [&mut m, &mut oracle] {
         let capture = machine.take_rdp_commands().unwrap();
         assert!(!capture.incomplete);
-        assert_eq!(capture.commands, commands.map(Box::<[u32]>::from));
+        assert_eq!(capture.commands, commands.iter().collect());
 
         machine
             .complete_rdp(&[crate::RdpWrite {

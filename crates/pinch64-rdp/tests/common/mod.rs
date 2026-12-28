@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use pinch64_core::{Machine, RdpCommand, RdpHiddenWrite, RdpWrite};
+use pinch64_core::{Machine, RdpCommands, RdpHiddenWrite, RdpWrite};
 use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
 
 pub const FORMAT_RGBA: u32 = 0;
@@ -291,16 +291,14 @@ fn changed_runs(before: &[u8], after: &[u8]) -> Vec<std::ops::Range<usize>> {
 /// The host side of a submission: renders `commands` over a mirror of the
 /// machine's RDRAM and hidden RDRAM and returns every changed byte run and
 /// hidden value run as the completion.
-pub fn render_and_complete(machine: &mut Machine, rdp: &mut Rdp, commands: &[RdpCommand]) {
+pub fn render_and_complete(machine: &mut Machine, rdp: &mut Rdp, commands: &RdpCommands) {
     let mut before = vec![0; RDRAM_BASE_BYTES];
     assert!(machine.read_rdram_for_rdp(0, &mut before));
     rdp.rdram().unwrap().write(0, &before).unwrap();
     let mut hidden_before = vec![0; RDRAM_BASE_BYTES / 2];
     assert!(machine.read_hidden_rdram_for_rdp(0, &mut hidden_before));
     rdp.set_hidden_rdram(&hidden_before).unwrap();
-    for command in commands {
-        rdp.command(command).expect("well-formed command");
-    }
+    rdp.commands(commands.iter()).expect("well-formed commands");
     let mut after = vec![0; RDRAM_BASE_BYTES];
     rdp.rdram().unwrap().read(0, &mut after).unwrap();
     let hidden_after = rdp.hidden_rdram().unwrap();

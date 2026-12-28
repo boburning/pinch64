@@ -585,21 +585,28 @@ impl Renderer {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         let flushes = self.boundary_flushes(capture);
-        let mut boundaries = capture.submission_boundaries.iter().zip(flushes).peekable();
-        for (index, command) in capture.commands.iter().enumerate() {
-            let mut flush = false;
-            while let Some((_, needed)) = boundaries.next_if(|&(&boundary, _)| boundary == index) {
-                flush |= needed;
-            }
-            if flush {
-                self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
-            }
+        let mut commands = capture.commands.iter().inspect(|command| {
             self.targets.observe(command);
-            self.rdp.command(command).map_err(RenderError::Command)?;
             if let Some(draws) = &mut self.draws {
                 draws.observe((command[0] >> 24) & 0x3f, self.targets.color);
             }
+        });
+        let mut sealed = None;
+        let mut sent = 0;
+        for (&boundary, flush) in capture.submission_boundaries.iter().zip(flushes) {
+            debug_assert!(boundary >= sent, "boundaries follow the commands");
+            // Nothing follows a boundary at the end of the capture.
+            if !flush || sealed == Some(boundary) || boundary == capture.commands.len() {
+                continue;
+            }
+            self.rdp
+                .commands(commands.by_ref().take(boundary - sent))
+                .map_err(RenderError::Command)?;
+            sent = boundary;
+            self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
+            sealed = Some(boundary);
         }
+        self.rdp.commands(commands).map_err(RenderError::Command)?;
         Ok(self.targets.take(self.rdram.len()))
     }
 
@@ -1785,6 +1792,72 @@ mod tests {
         // I8 stores red at even addresses and green at odd addresses. The
         // second pass reloads those actual bytes as its framebuffer colors.
         assert_eq!(bytes, [0xa0, 0x20]);
+
+        // Each further submission blends over the rectangle before it, then
+        // draws one below that, so every boundary between them shows.
+        const NOP: [u32; 2] = [0, 0];
+        let rectangle = |row: u32| [0x3604_0020 + 0x20 * row, 0x0002_0000 + 0x20 * row];
+        let blend = |row: u32| {
+            let mut list = vec![NOP];
+            list.extend(second);
+            list[second.len()] = rectangle(row);
+            list
+        };
+        let blend_then_draw = |row, color| {
+            let mut list = blend(row - 1);
+            list.extend([
+                [0x2700_0000, 0],
+                first[4],
+                [0x3a00_0000, color],
+                rectangle(row),
+            ]);
+            list
+        };
+        let mut lists = [
+            first.to_vec(),
+            blend_then_draw(1, 0x1080_00ff),
+            blend_then_draw(2, 0x3060_00ff),
+            blend(2),
+        ];
+        lists[0][first.len() - 1] = rectangle(0);
+        let read = |renderer: &mut Renderer| {
+            let mut bytes = vec![0; 1024];
+            let rdram = renderer.rdp.rdram().unwrap();
+            rdram.read(BASE, &mut bytes).unwrap();
+            bytes
+        };
+        let mut apart = Renderer::new().unwrap();
+        let mut together = Renderer::new().unwrap();
+        for renderer in [&mut apart, &mut together] {
+            let mut rdram = renderer.rdp.rdram().unwrap();
+            rdram.write(BASE, &[0; 1024]).unwrap();
+            rdram.finish().unwrap();
+        }
+        let mut all = RdpCapture {
+            submission_boundaries: vec![0],
+            ..Default::default()
+        };
+        for list in &lists {
+            let commands = || list.iter().map(|command| &command[..]);
+            apart
+                .enqueue_capture(&RdpCapture {
+                    commands: commands().collect(),
+                    ..Default::default()
+                })
+                .unwrap();
+            apart.rdp.flush_commands().unwrap();
+            commands().for_each(|command| all.commands.push(command));
+            all.submission_boundaries.extend([all.commands.len(); 2]);
+        }
+        together.enqueue_capture(&all).unwrap();
+        let apart = read(&mut apart);
+        for (row, pair) in [[0xa0, 0x20], [0x10, 0x80], [0x30, 0x60]]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(apart[(8 * row + 2) * 32 + 10..][..2], pair);
+        }
+        assert!(read(&mut together) == apart);
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2280,7 +2353,7 @@ mod tests {
             .collect();
         let renderer = Renderer::new().unwrap();
         let flushes = renderer.boundary_flushes(&RdpCapture {
-            commands,
+            commands: commands.iter().collect(),
             submission_boundaries: vec![5, 5, 6],
             incomplete: false,
         });

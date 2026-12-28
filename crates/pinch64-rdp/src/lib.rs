@@ -152,6 +152,21 @@ pub fn is_documented_nop(opcode: u8) -> bool {
     matches!(opcode & 0x3f, 0x00..=0x07 | 0x10..=0x23 | 0x31)
 }
 
+/// Whether the renderer receives the command `words`, which must have the
+/// length its opcode requires. Documented NOPs stay here.
+fn is_forwarded(words: &[u32]) -> Result<bool, CommandError> {
+    let opcode = words.first().map_or(0, |w| (w >> 24) as u8 & 0x3f);
+    let expected = command_doublewords(opcode);
+    if words.len() != expected * 2 {
+        return Err(CommandError::Length(CommandLengthError {
+            opcode,
+            expected_doublewords: expected,
+            actual_words: words.len(),
+        }));
+    }
+    Ok(!is_documented_nop(opcode))
+}
+
 /// Number of 64-bit command doublewords for an RDP opcode.
 ///
 /// Triangles (0x08–0x0F) carry 4 edge doublewords plus 8 shade, 8 texture and
@@ -928,21 +943,50 @@ impl Rdp {
     /// Documented NOPs are accepted and not forwarded. The command worker
     /// reserves 0x01–0x05 for host-only operations.
     pub fn command(&mut self, words: &[u32]) -> Result<(), CommandError> {
-        let opcode = words.first().map_or(0, |w| (w >> 24) as u8 & 0x3f);
-        let expected = command_doublewords(opcode);
-        if words.len() != expected * 2 {
-            return Err(CommandError::Length(CommandLengthError {
-                opcode,
-                expected_doublewords: expected,
-                actual_words: words.len(),
-            }));
-        }
-        if is_documented_nop(opcode) {
+        if !is_forwarded(words)? {
             return Ok(());
         }
         let count = u32::try_from(words.len()).expect("at most 44 words");
         // SAFETY: `raw` is live; `words` is valid for `count` reads during the call.
         check(unsafe { ffi::p64_rdp_enqueue(self.raw.as_ptr(), words.as_ptr(), count) })
+            .map_err(CommandError::Renderer)
+    }
+
+    /// Submits `commands` in order, as [`Rdp::command`] does each, but wakes
+    /// the command worker once for many of them. At an error, the commands
+    /// before one of the wrong length are submitted. After a renderer error
+    /// it is unknown how many were.
+    pub fn commands<'a>(
+        &mut self,
+        commands: impl IntoIterator<Item = &'a [u32]>,
+    ) -> Result<(), CommandError> {
+        let mut batch = Vec::with_capacity(ffi::BATCH_WORDS);
+        for words in commands {
+            match is_forwarded(words) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    self.enqueue_batch(&batch)?;
+                    return Err(error);
+                }
+            }
+            if batch.len() + 1 + words.len() > ffi::BATCH_WORDS {
+                self.enqueue_batch(&batch)?;
+                batch.clear();
+            }
+            batch.push(u32::try_from(words.len()).expect("at most 44 words"));
+            batch.extend_from_slice(words);
+        }
+        self.enqueue_batch(&batch)
+    }
+
+    fn enqueue_batch(&mut self, batch: &[u32]) -> Result<(), CommandError> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let count = u32::try_from(batch.len()).expect("a bounded batch");
+        // SAFETY: `raw` is live; `batch` is valid for `count` reads during the call.
+        check(unsafe { ffi::p64_rdp_enqueue_batch(self.raw.as_ptr(), batch.as_ptr(), count) })
             .map_err(CommandError::Renderer)
     }
 
