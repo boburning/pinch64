@@ -954,7 +954,8 @@ impl Rdp {
 
     /// Submits `commands` in order, as [`Rdp::command`] does each, but wakes
     /// the command worker once for many of them. At an error, the commands
-    /// before the refused one are submitted.
+    /// before one of the wrong length are submitted. After a renderer error
+    /// it is unknown how many were.
     pub fn commands<'a>(
         &mut self,
         commands: impl IntoIterator<Item = &'a [u32]>,

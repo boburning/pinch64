@@ -2022,7 +2022,7 @@ pub(crate) fn fetch_doubleword(
 
 #[cfg(test)]
 mod tests {
-    use super::{Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+    use super::{Dpc, GuestTime, RdpCapture, RdpCommand, counter_elapsed, rcp_counter_clock};
 
     #[test]
     fn completed_work_has_one_checkpoint_regardless_of_the_last_device_tick() {
@@ -2158,6 +2158,25 @@ mod tests {
                 assert_eq!(&commands[3], &words[88..]);
             }
         }
+    }
+
+    #[test]
+    fn a_capture_is_saved_as_one_list_of_words_per_command() {
+        let commands: Vec<RdpCommand> = [2, 4, 44, 2]
+            .into_iter()
+            .map(|words| (0..words).map(|word| words << 8 | word).collect())
+            .collect();
+        let capture = RdpCapture {
+            commands: commands.iter().collect(),
+            submission_boundaries: vec![1, 3],
+            incomplete: false,
+        };
+        let bytes = postcard::to_allocvec(&capture).unwrap();
+        let listed = (&commands, &capture.submission_boundaries, false);
+        assert_eq!(bytes, postcard::to_allocvec(&listed).unwrap());
+        let restored: RdpCapture = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(restored, capture);
+        assert!(restored.commands.iter().eq(commands.iter().map(|c| &c[..])));
     }
 
     #[cfg(feature = "rdp-output-window")]
