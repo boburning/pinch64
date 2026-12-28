@@ -9,8 +9,8 @@ use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFIL
 use super::{Engine, LINE_FILL, PageMap};
 use crate::reference::InstructionFlow;
 use crate::{
-    CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunReport,
-    RunRequest, VirtualAddress,
+    CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RdpCapture,
+    RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, VirtualAddress,
 };
 use pinch64_hybrid::{Access, Exit, Interpreter, Page};
 
@@ -157,6 +157,55 @@ impl Cpu {
 /// mutable machine from escaping this diagnostic.
 pub struct CartridgeCpu {
     machine: Machine,
+    // Draining the capture transfers ownership to the host. Keep it here
+    // until the machine accepts the result, including across a failed draw.
+    capture: Option<RdpCapture>,
+}
+
+/// The host budget did not cover the entire command stream. The machine
+/// stays stopped because a partial draw cannot supply all its effects.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IncompleteCapture;
+
+impl std::fmt::Display for IncompleteCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("incomplete RDP command capture")
+    }
+}
+
+impl std::error::Error for IncompleteCapture {}
+
+/// One pending publication. The borrow ties the input bytes and completion
+/// to this cartridge. Dropping the borrow leaves the commands available.
+pub struct PendingDraw<'a> {
+    cpu: &'a mut CartridgeCpu,
+}
+
+impl PendingDraw<'_> {
+    /// All commands in guest order, including pass boundaries.
+    pub fn capture(&self) -> &RdpCapture {
+        self.cpu.capture.as_ref().expect("pending draw")
+    }
+
+    /// Read through the submission's RDRAM map, in guest byte order.
+    /// Returns false if the range lacks contiguous backing.
+    pub fn read_rdram(&self, physical: u32, output: &mut [u8]) -> bool {
+        self.cpu.machine.read_rdram_for_rdp(physical, output)
+    }
+
+    /// Read one pair of ninth bits per halfword, starting at a byte address.
+    /// Returns false for an odd address or a range without contiguous backing.
+    pub fn read_hidden_rdram(&self, physical: u32, output: &mut [u8]) -> bool {
+        self.cpu.machine.read_hidden_rdram_for_rdp(physical, output)
+    }
+
+    /// Return the effects of the whole capture. A rejected completion
+    /// changes nothing. Acquire the same draw again to retry it.
+    pub fn finish(self, completion: RdpCompletion<'_>) -> Result<(), RdpCompletionError> {
+        self.cpu.machine.finish_rdp_submission(completion)?;
+        self.cpu.capture = None;
+        Ok(())
+    }
 }
 
 impl CartridgeCpu {
@@ -201,14 +250,45 @@ impl CartridgeCpu {
         });
         machine.fast_map = Some(map);
         machine.set_engine(Engine::Fast);
-        Ok(Self { machine })
+        Ok(Self {
+            machine,
+            capture: None,
+        })
     }
 
     /// Uses the scheduler's request boundaries after takeover (see
-    /// [`Machine::set_engine`]). This diagnostic stops at a host drawing
-    /// request. It supplies no renderer or completion interface.
+    /// [`Machine::set_engine`]). For host rendering, select
+    /// [`crate::RdpOutput::Host`] on the machine at reset. On
+    /// [`ExecutionExit::RdpOutputPending`] finish [`Self::pending_draw`]
+    /// before resuming with the remaining budget.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
         self.machine.run(request)
+    }
+
+    /// Make deferred work pending. Before observing the resulting memory,
+    /// finish any pending draw, even if this returned false because the draw
+    /// was already pending. Neither operation advances guest time.
+    pub fn publish_rdp_output(&mut self) -> bool {
+        self.machine.publish_rdp_output()
+    }
+
+    /// Borrow a complete pending capture. Leaves deferred work alone.
+    pub fn pending_draw(&mut self) -> Result<Option<PendingDraw<'_>>, IncompleteCapture> {
+        if !self.machine.rdp_output_pending() {
+            return Ok(None);
+        }
+        let capture = self
+            .capture
+            .get_or_insert_with(|| self.machine.take_rdp_commands().expect("cartridge DPC"));
+        if capture.incomplete {
+            return Err(IncompleteCapture);
+        }
+        Ok(Some(PendingDraw { cpu: self }))
+    }
+
+    /// Renderer state and TMEM between submissions.
+    pub fn rdp_state(&self) -> Option<RdpStateRecord<'_>> {
+        self.machine.rdp_state()
     }
 
     /// Time of the actual transition, distinct from the request and from
@@ -242,6 +322,8 @@ impl CartridgeCpu {
         self.machine.observe_cpu()
     }
 
+    /// Backing memory only. Publish and finish outstanding drawing work
+    /// first to observe its results.
     pub fn observe_word(&self, address: PhysicalAddress) -> Option<u32> {
         self.machine.observe_word(address)
     }

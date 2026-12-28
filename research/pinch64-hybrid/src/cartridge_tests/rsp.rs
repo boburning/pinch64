@@ -11,7 +11,7 @@ use super::{
 const BREAK: u32 = 0x0000_000d;
 
 // t0 = SP memory, t1 = SP registers, t2 = SP PC, t3 = cached RDRAM.
-fn setup(imem: &[u32]) -> Vec<u32> {
+pub(super) fn setup(imem: &[u32]) -> Vec<u32> {
     let mut cpu = vec![
         0x3c08_a400,
         0x3c09_a404,
@@ -24,7 +24,7 @@ fn setup(imem: &[u32]) -> Vec<u32> {
     cpu
 }
 
-fn write(cpu: &mut Vec<u32>, base: u32, offset: u32, words: &[u32]) {
+pub(super) fn write(cpu: &mut Vec<u32>, base: u32, offset: u32, words: &[u32]) {
     for (i, &word) in words.iter().enumerate() {
         cpu.extend([
             0x3c0c_0000 | word >> 16,
@@ -34,7 +34,7 @@ fn write(cpu: &mut Vec<u32>, base: u32, offset: u32, words: &[u32]) {
     }
 }
 
-fn start(cpu: &mut Vec<u32>, single: bool) -> usize {
+pub(super) fn start(cpu: &mut Vec<u32>, single: bool) -> usize {
     // Clear HALT, BROKE, interrupt and interrupt-on-break. Set or clear SSTEP.
     cpu.push(if single { 0x240c_00cd } else { 0x240c_00ad });
     let issued = cpu.len();
@@ -42,7 +42,7 @@ fn start(cpu: &mut Vec<u32>, single: bool) -> usize {
     issued
 }
 
-fn wait_for_halt(cpu: &mut Vec<u32>) {
+pub(super) fn wait_for_halt(cpu: &mut Vec<u32>) {
     cpu.extend([
         0x8d2c_0010, // LW t4, SP_STATUS
         0x318d_0001, // ANDI t5, t4, HALT
