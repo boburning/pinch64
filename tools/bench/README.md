@@ -136,6 +136,8 @@ Guest ticks include stalls and idle advancement.
 A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
+For real-time claims measured under WSL, keep [clock agreement evidence](#check-wsl-clock-evidence)
+for the same timed interval; a guest clock reading alone is not wall time.
 
 For unattended comparisons, save the per-round wall times and set a host
 timeout for each cartridge invocation.
@@ -782,6 +784,86 @@ the twelfth time before comparing throughput.
 pinch64 cartridge run --fields 14 --until-memory 0x300004:0000000c0000000c \
   --format json rsp-flag.z64
 ```
+
+### Check WSL clock evidence
+
+[Observed on one WSL host](https://github.com/boburning/pinch64/issues/1264#issuecomment-8143926236),
+Linux monotonic advanced about 90% of native Windows performance-counter
+(QPC) elapsed time while Linux monotonic raw was near 100%. Earlier
+Linux timing claims without agreement were withdrawn. This does not make
+raw universally authoritative or establish a fixed correction multiplier.
+The opt-in `wsl_clock.py` brackets an existing timed command using both
+Linux clocks and native Windows QPC. It does not change host clock settings,
+player clocks, the command, or any CI/release requirement.
+
+On the actual WSL host, with the existing benchmark reservation and
+isolated workload, choose a tolerance percent **before** the interval
+from the precision needed for the claim. Use trusted Windows interop
+(`powershell.exe` on PATH), a new private evidence file outside the checkout,
+and keep the workload's own output and other measurement evidence:
+
+```sh
+: "${clock_tolerance_percent:?choose the claim-specific tolerance first}"
+python3 -I tools/bench/wsl_clock.py --tolerance-percent "$clock_tolerance_percent" \
+  --out "$comparison/clock.json" -- \
+  "$comparison/candidate/pinch64" cartridge run --fields 120 --format json \
+    "$comparison/compute.z64" > "$comparison/run.json"
+```
+
+Choose a command that encloses the actual interval being considered, not
+an unrelated clock probe. The wrapper invokes the command once, without a
+timeout, and preserves its stdout/stderr. Record its identity, revision,
+host, workload and actual interval separately. It does not log arguments,
+paths or workload output in the evidence. The report file cannot overwrite
+an old one; an interrupted/incomplete JSON is not evidence.
+
+Two native PowerShell reads use high-resolution Windows `Stopwatch` QPC
+ticks and frequency, immediately bracketed by Linux `CLOCK_MONOTONIC`
+and `CLOCK_MONOTONIC_RAW` marks. Each Linux monotonic reading also brackets
+the associated raw reading. For each Linux clock the elapsed between QPC
+sample instants lies between the final lower mark minus initial upper mark and
+the final upper mark minus initial lower mark, widened by two ns for
+integer endpoints. QPC tick difference is widened by two ticks at the
+unchanged frequency; divide ticks by Hz for seconds. For each Linux/QPC
+comparison the ratio lower bound divides the short Linux elapsed by the
+long QPC elapsed, and the upper bound the long by the short. The report
+also compares monotonic/raw over the common raw-to-raw interval enclosing
+the actual command, using the inner and outer monotonic marks. All bounds
+are retained in integer ns or ticks, and ratio percentages as exact
+fractions, not rounded values.
+
+`elapsed_bounds` arrays are `[lower, upper]` (inclusive). `ratios` entries
+contain `lower_percent`, `upper_percent` and a verdict. Against the chosen
+band `100 ± tolerance_percent`, each range must lie wholly within the band
+to agree; wholly outside is disagreement, while a range crossing a bound
+is uncertain. Overall status is:
+
+- `agree` (exit 0): all three ranges agree and the command exited zero.
+- `disagree` (exit 1): at least one range definitively disagrees.
+- `invalid` (exit 2): no usable measurement, e.g. malformed/unavailable
+  QPC, changed frequency, backward or nonpositive bounds, or command
+  failure. Available marks and the actual command `work.exit_status` are
+  kept where obtained; the wrapper's exit status is not the target's.
+- `uncertain` (exit 3): no definite disagreement, but at least one range
+  does not demonstrate agreement within the chosen tolerance.
+
+The QPC interval encloses the command and includes native probe and launch
+margins; it is not the command's exact QPC duration. Two ordinary
+PowerShell starts can make brackets too wide for short claims. Treat that
+as uncertainty, not a reason to pad or retry silently. Agreement is an
+aggregate check only: it can miss compensating rate changes, clock jumps
+or short stalls within the interval, cannot certify a narrower subwindow,
+and does not qualify guest pacing, gameplay or response latency. Even
+when raw agrees, do not apply a fixed multiplier or reinterpret the
+player's affected monotonic timings as physical wall time. Keep native
+Windows [player QPC measurements](#measure-a-continuous-installed-windows-interval) separate.
+If agreement is not shown, label Linux clock values as clock readings,
+not qualifying wall-time evidence.
+
+The public tests use authored arithmetic and a Linux stand-in for native
+QPC, not a real WSL clock check. The runner with the actual host reservation
+must exercise Windows interop and record the observed bounds for its
+own workload before relying on this method there.
 
 ### Compare CPU execution strategies
 

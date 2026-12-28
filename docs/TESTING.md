@@ -516,6 +516,13 @@ cycle timing. Keep retired work, modeled elapsed guest time and host elapsed
 time distinguishable in observations and performance claims. State their units
 and the timing model used; do not freeze a diagnostic one-retirement-per-tick
 assumption into a durable host or native-code contract as hardware truth.
+For real-time Linux claims under WSL, independently check clock agreement
+on the actual timed interval with the [opt-in WSL clock evidence method](../tools/bench/README.md#check-wsl-clock-evidence).
+A recorded WSL monotonic deficit against native Windows QPC invalidated
+earlier wall-time inferences ([#1264](https://github.com/boburning/pinch64/issues/1264#issuecomment-8143926236)).
+Do not assume raw always tracks physical time, apply a fixed multiplier,
+or use an aggregate agreement to qualify narrower response or pacing
+intervals. Native Windows QPC evidence remains separate.
 
 For the claimed workloads, use independently derived or hardware-backed cases
 for relevant Count/Compare, VI region/cadence, AI production and DMA/interrupt
