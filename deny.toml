@@ -20,8 +20,8 @@ yanked = "deny"
 # Only these callers qualify. Recheck on lock changes and before expiry.
 ignore = [
     { id = "RUSTSEC-2026-0192", expiry = "2027-03-01", allow = ["owned_ttf_parser@0.25.3"], reason = "Wayland window title fonts via ab_glyph. Track the sctk-adwaita font parser update." },
-    { id = "RUSTSEC-2026-0370", expiry = "2027-03-01", allow = ["accesskit_atspi_common@0.21.2", "atspi-common@0.13.0", "zbus@5.19.0", "zbus-lockstep@0.5.2", "zbus-lockstep-macros@0.5.2", "zbus_macros@5.19.0", "zbus_names@4.3.5", "zbus_xml@5.2.1"], reason = "Slint desktop settings and AccessKit AT-SPI require the zbus 5 wire types pending coordinated zbus 6 support." },
-    { id = "RUSTSEC-2026-0371", expiry = "2027-03-01", allow = ["atspi-common@0.13.0", "zbus@5.19.0", "zbus_macros@5.19.0", "zbus_xml@5.2.1"], reason = "The zbus 5 desktop and accessibility clients require these names until they move to zbus 6." },
+    { id = "RUSTSEC-2026-0370", expiry = "2027-03-01", allow = ["accesskit_atspi_common@0.21.2", "atspi-common@0.13.0", "zbus@5.19.1", "zbus-lockstep@0.5.2", "zbus-lockstep-macros@0.5.2", "zbus_macros@5.19.1", "zbus_names@4.3.5", "zbus_xml@5.2.1"], reason = "Slint desktop settings and AccessKit AT-SPI require the zbus 5 wire types pending coordinated zbus 6 support." },
+    { id = "RUSTSEC-2026-0371", expiry = "2027-03-01", allow = ["atspi-common@0.13.0", "zbus@5.19.1", "zbus_macros@5.19.1", "zbus_xml@5.2.1"], reason = "The zbus 5 desktop and accessibility clients require these names until they move to zbus 6." },
     { id = "RUSTSEC-2026-0372", expiry = "2027-03-01", allow = ["zvariant@5.15.1"], reason = "The derive macro must match zvariant 5 during the zbus transition." },
     { id = "RUSTSEC-2026-0441", expiry = "2027-03-01", allow = ["spin_on@0.1.1"], reason = "Slint build and macro tools use spin_on. Track its move to the standard pin macro." },
     { id = "RUSTSEC-2026-0543", expiry = "2027-03-01", allow = ["i-slint-core@1.19.1"], reason = "Slint calendar controls use chrono for host dates. Keep it out of guest time." },

@@ -3,7 +3,6 @@
 *.bin binary
 crates/pinch64-rdp/generated/slangmosh.hpp linguist-generated=true -diff
 crates/pinch64-rdp/native/volk/volk.* linguist-vendored=true
-third_party/zbus-5.19.0/src/** linguist-vendored=true
 third_party/rfd-0.18.0/src/** linguist-vendored=true
 crates/pinch64-rdp/**/*.patch whitespace=-blank-at-eol,-space-before-tab
 crates/pinch64-sdl/*.patch whitespace=-blank-at-eol

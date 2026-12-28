@@ -54,7 +54,7 @@ async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
 url = { version = "2.5.9", optional = true }
 x11rb = { version = "0.14.0", optional = true, features = ["dl-libxcb", "dpms", "screensaver"] }
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"], optional = true }
+zbus = { version = "5.19.1", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 fragile = { version = "3.0.0", default-features = false, optional = true }
@@ -79,4 +79,4 @@ zip = { version = "=9.10.1", default-features = false }
 
 # Stand in for the desktop's own services in tests.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { version = "5.19.0", default-features = false, features = ["async-io", "p2p"] }
+zbus = { version = "5.19.1", default-features = false, features = ["async-io", "p2p"] }

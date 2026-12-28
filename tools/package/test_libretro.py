@@ -78,22 +78,19 @@ class ParseTree(unittest.TestCase):
                 core = local("pinch64-core", "crates/pinch64-core", "core")
                 hybrid = local("pinch64-hybrid", "research/pinch64-hybrid")
                 machine = local("pinch64-hybrid-machine", "research/pinch64-hybrid/machine")
-                zbus = dict(local("zbus", "third_party/zbus-5.19.0"), version="5.19.0", license="MIT")
                 rfd = dict(local("rfd", "third_party/rfd-0.18.0"), version="0.18.0", license="MIT")
-                packages = metadata(source, core, hybrid, machine, zbus, rfd)
-                self.assertEqual(packages, [core, hybrid, machine, zbus, rfd])
-                for patched in (zbus, rfd):
-                    for invalid in (
-                        dict(patched, version="9.9.9"), dict(patched, license="Apache-2.0"),
-                        dict(patched, manifest_path=str(root / "third_party" / patched["name"] / "Cargo.toml")),
-                    ):
-                        with self.subTest(package=invalid), self.assertRaises(libretro.Failure):
-                            metadata(source, invalid)
-                    with self.assertRaisesRegex(libretro.Failure, "multiple sources"):
-                        package_inputs.parse_tree(
-                            f"{patched['name']} v{patched['version']}|MIT",
-                            [patched, dict(patched, source="registry+example")],
-                        )
+                packages = metadata(source, core, hybrid, machine, rfd)
+                self.assertEqual(packages, [core, hybrid, machine, rfd])
+                for invalid in (
+                    dict(rfd, version="9.9.9"), dict(rfd, license="Apache-2.0"),
+                    dict(rfd, manifest_path=str(root / "third_party/rfd/Cargo.toml")),
+                ):
+                    with self.subTest(package=invalid), self.assertRaises(libretro.Failure):
+                        metadata(source, invalid)
+                with self.assertRaisesRegex(libretro.Failure, "multiple sources"):
+                    package_inputs.parse_tree(
+                        "rfd v0.18.0|MIT", [rfd, dict(rfd, source="registry+example")],
+                    )
                 for invalid in (
                     local("unknown", "third_party/unknown"), dict(core, id="nonmember"),
                     local("pinch64-core", "vendor/pinch64-core", "core"),
@@ -333,7 +330,6 @@ class SourceArchive(unittest.TestCase):
 
     def test_offline_build_instructions_cover_both_binaries(self):
         source = self.entries({"Cargo.lock": b"lock"})["SOURCE.md"][1].decode()
-        self.assertIn("third_party/zbus-5.19.0/", source)
         self.assertIn("third_party/rfd-0.18.0/", source)
         self.assertIn("cargo build --offline --locked --release -p pinch64-libretro", source)
         self.assertIn(
@@ -383,7 +379,7 @@ class Sbom(unittest.TestCase):
         ).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             for root in (Path(tmp) / "checkout", Path(tmp) / "archive/src"):
-                directory = root / "third_party/zbus-5.19.0"
+                directory = root / "third_party/rfd-0.18.0"
                 (directory / "src").mkdir(parents=True)
                 code = directory / "src/lib.rs"
                 code.write_bytes(b"patched")

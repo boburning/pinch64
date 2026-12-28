@@ -11,11 +11,9 @@ from pathlib import Path
 
 # Cargo versions are unchanged. Reviewed patch sources and notices travel
 # with the Pinch64 commit, outside cargo vendor's registry archives.
-ZBUS = ("zbus", "5.19.0")
-ZBUS_SOURCE = "third_party/zbus-5.19.0"
 RFD = ("rfd", "0.18.0")
 RFD_SOURCE = "third_party/rfd-0.18.0"
-PATCHED_SOURCES = {ZBUS: ZBUS_SOURCE, RFD: RFD_SOURCE}
+PATCHED_SOURCES = {RFD: RFD_SOURCE}
 
 # Crates published without a license file whose upstream repository's
 # license, as packaged in the named crate, covers them: the Wasmtime repository
