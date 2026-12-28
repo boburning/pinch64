@@ -205,6 +205,9 @@ pub(crate) enum RcpReadPort {
     /// write. In that bracket a DPC read took 12–13 (RDO1; 12–15 in
     /// unscored pilots), and this service gives 12–13.
     Serial,
+    /// Accu64 PRP1/PDR1: warm PI address, status and timing-register
+    /// reads add 21–22 CPU clocks with a three-clock period.
+    Peripheral,
     /// Accu64 #1400. One MI_VERSION read adds 5–6 Count and two add
     /// 11–12. With the DPC edge rounding no whole number of RCP clocks
     /// fits both at every phase. A fixed 11 CPU clocks does, and is the
@@ -216,9 +219,12 @@ impl RcpReadPort {
     /// Extra CPU clocks beyond issue, without the load interlock.
     pub(crate) fn word_read(self, now: u64) -> u32 {
         match self {
-            Self::Dpc | Self::VideoOrAudio | Self::Serial | Self::SpStatus | Self::SpDmaBusy => {
-                rcp_service_ticks(now, 14)
-            }
+            Self::Dpc
+            | Self::VideoOrAudio
+            | Self::Serial
+            | Self::Peripheral
+            | Self::SpStatus
+            | Self::SpDmaBusy => rcp_service_ticks(now, 14),
             Self::SpLocal => rcp_service_ticks(now, 18),
             Self::Mips => 11,
         }

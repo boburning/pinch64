@@ -4994,6 +4994,12 @@ impl Machine {
         {
             Some(RcpReadPort::VideoOrAudio)
         } else if self
+            .pi
+            .as_ref()
+            .is_some_and(|pi| pi.has_nominal_read_service(physical))
+        {
+            Some(RcpReadPort::Peripheral)
+        } else if self
             .cartridge_si
             .as_ref()
             .is_some_and(|si| Si::register(physical).and_then(|r| si.read(r)).is_some())

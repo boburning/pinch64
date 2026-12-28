@@ -1651,7 +1651,9 @@ fn a_movie_records_the_disk_drive_and_its_disk_changes() {
             disk.into(),
         ]
     };
-    // The guest halts during request 0, so every change comes before it.
+    // All three changes precede the first request, in order. With the
+    // measured nominal PI read service the authored boot uses one no-field
+    // request before the same unsupported instruction halts the next one.
     let changes = [
         "--disk-change=0:none".to_owned(),
         format!("--disk-change=0:{}", second_path.display()),
@@ -1665,10 +1667,17 @@ fn a_movie_records_the_disk_drive_and_its_disk_changes() {
     fn args(list: &[std::ffi::OsString]) -> Vec<&std::ffi::OsStr> {
         list.iter().map(std::ffi::OsString::as_os_str).collect()
     }
-    // The fixture halts, so runs exit 1; a run that matches has no problems.
+    // Recording the declared halt exits 1. Replaying that exact halt is
+    // a successful verification. Keep both request rows and the halt.
     let recorded = run(&args(&record));
+    let stdout = String::from_utf8_lossy(&recorded.stdout);
     assert!(
-        String::from_utf8_lossy(&recorded.stdout).contains("Movie written 1 requests")
+        recorded.status.code() == Some(1)
+            && stdout.contains("Movie written 2 requests")
+            && stdout.contains("Field 1 no_field ticks ")
+            && stdout.contains("Field 2 halted ticks ")
+            && stdout.contains("Halt unsupported_instruction: word 0x50005000")
+            && stdout.contains("Halt PC 0xFFFFFFFF80004404 ticks ")
             && recorded.stderr.is_empty(),
         "{recorded:?}"
     );
@@ -1696,9 +1705,13 @@ fn a_movie_records_the_disk_drive_and_its_disk_changes() {
     replay.extend(changes.iter().map(Into::into));
     replay.extend(["--movie".into(), movie.clone().into()]);
     let replayed = run(&args(&replay));
+    let stdout = String::from_utf8_lossy(&replayed.stdout);
     assert!(
-        String::from_utf8_lossy(&replayed.stdout)
-            .contains("Movie halt unsupported_instruction during request 0")
+        replayed.status.success()
+            && stdout.contains("Movie halt unsupported_instruction during request 1")
+            && stdout.contains("Verify complete 2 of 2 requests matched")
+            && stdout.contains("Halt unsupported_instruction: word 0x50005000")
+            && stdout.contains("Halt PC 0xFFFFFFFF80004404 ticks ")
             && replayed.stderr.is_empty(),
         "{replayed:?}"
     );
