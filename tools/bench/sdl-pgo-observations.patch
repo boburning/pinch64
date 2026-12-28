@@ -1,17 +1,10 @@
 --- a/crates/pinch64-desktop/src/cartridge.rs
 +++ b/crates/pinch64-desktop/src/cartridge.rs
-@@ -787,6 +787,7 @@
- }
- 
- fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
-+    let host_proof = std::env::var_os("PINCH64_SDL_HOST_PROOF").is_some();
-     let use_native = options.engine == Some(crate::CartridgeEngine::Native);
-     #[cfg(not(feature = "native-cpu"))]
-     if use_native {
-@@ -873,6 +874,16 @@
+@@ -998,6 +998,17 @@
      let mut pixels: Vec<u32> = Vec::new();
      startup.stage = "audio";
      let mut sound = Sound::with_dump(&sdl, options.audio_dump.as_deref())?;
++    let host_proof = std::env::var_os("PINCH64_SDL_HOST_PROOF").is_some();
 +    if host_proof {
 +        let (width, height) = canvas.window().size();
 +        let (pixels_wide, pixels_high) = canvas.window().size_in_pixels();
@@ -25,7 +18,7 @@
      startup.stage = "control";
      let mut gamepads = open_gamepads(&sdl);
      let mut control = match &options.control {
-@@ -1309,6 +1320,9 @@
+@@ -1476,6 +1487,9 @@
          };
          diagnostic!("{note}");
      }
@@ -37,7 +30,7 @@
  
 --- a/crates/pinch64-sdl/src/sound.rs
 +++ b/crates/pinch64-sdl/src/sound.rs
-@@ -196,6 +196,12 @@
+@@ -234,6 +234,12 @@
  }
  
  impl Sound {
@@ -52,17 +45,13 @@
      pub fn with_dump(sdl: &Sdl, dump: Option<&Path>) -> Result<Self, String> {
 --- a/crates/pinch64-host/src/render.rs
 +++ b/crates/pinch64-host/src/render.rs
-@@ -120,8 +120,12 @@
+@@ -189,6 +189,9 @@
      }
  
-     pub(crate) fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
-+        let rdp = Rdp::new(bytes)?;
+     fn fresh(rdp: Rdp, device: RdpDevice, bytes: usize) -> Self {
 +        if std::env::var_os("PINCH64_SDL_HOST_PROOF").is_some() {
 +            eprintln!("p64-sdl-rdp bytes={bytes} {}", rdp.device());
 +        }
-         Ok(Self {
--            rdp: Rdp::new(bytes)?,
-+            rdp,
+         Self {
+             rdp,
              rdram: vec![0; bytes],
-             hidden: vec![0; bytes / 2],
-             scratch: vec![0; bytes],
