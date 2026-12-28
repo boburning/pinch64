@@ -434,9 +434,14 @@ impl Dpc {
     }
 
     pub(super) fn shift_intakes(&mut self, delay: super::contention::Delay) {
-        for intake in &mut self.intakes {
-            *intake = intake.delayed(delay);
-        }
+        // In order of `tick`. A long list waits behind slow drawing, and every
+        // DPC write comes here.
+        let kept = self
+            .intakes
+            .partition_point(|intake| intake.delayed(delay).tick == intake.tick);
+        self.intakes
+            .range_mut(kept..)
+            .for_each(|intake| intake.tick += delay.intakes());
     }
 
     /// Forgets intakes that no longer change CURRENT at `now`.
@@ -1063,5 +1068,30 @@ mod tests {
             }
         }
         assert!(at_start > 0);
+    }
+
+    #[test]
+    fn a_delay_moves_every_fetch_that_has_not_begun() {
+        let intakes: std::collections::VecDeque<Intake> = [30, 60, 61, 90, 200]
+            .map(|tick| Intake {
+                tick,
+                first: 0,
+                doublewords: 1,
+            })
+            .into();
+        for now in 0..220 {
+            for owed in [0, 1, 100] {
+                let mut dp = Dpc {
+                    intakes: intakes.clone(),
+                    ..Dpc::default()
+                };
+                dp.shift_intakes(super::super::contention::Delay::of(now, 0, owed));
+                for (moved, intake) in dp.intakes.iter().zip(&intakes) {
+                    let waits = intake.tick.saturating_sub(LATENCY_TICKS) > now;
+                    let by = if waits { u64::from(owed) } else { 0 };
+                    assert_eq!(moved.tick, intake.tick + by, "{owed} at {now}");
+                }
+            }
+        }
     }
 }

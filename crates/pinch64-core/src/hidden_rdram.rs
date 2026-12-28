@@ -67,10 +67,9 @@ impl HiddenRdram {
 
     #[cfg(feature = "flat-runtime")]
     pub(crate) fn other_writes(&self) -> Option<&[u64]> {
-        self.other
-            .iter()
-            .any(|&word| word != 0)
-            .then_some(&self.other[..])
+        // Every burst asks and rarely finds one, so look at all words at once.
+        let any = self.other.iter().fold(0, |any, word| any | word);
+        (any != 0).then_some(&self.other[..])
     }
 
     #[cfg(feature = "flat-runtime")]
