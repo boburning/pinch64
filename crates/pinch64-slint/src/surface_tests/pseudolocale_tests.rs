@@ -930,6 +930,7 @@ fn compact_keyboard_has_full_translated_actions_and_visible_focus() {
         ui.set_keyboard(view);
         draw(&ui, true);
         assert!(title.accessible_label().unwrap().contains("F12"));
+        capture(&ui, &format!("keyboard-conflict-{mode}"));
         within_scroll(&ui, "KeyboardPanel", &fast);
         app::menu::navigate(
             &ui,
