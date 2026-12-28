@@ -556,7 +556,7 @@ fn active_idle_yields_at_rsp_draw_publication() {
     assert_eq!(dp.next_due(), Some(178));
     let capture = candidate.take_rdp_commands().unwrap();
     assert!(!capture.incomplete);
-    assert_eq!(capture.commands, commands.map(Box::<[u32]>::from));
+    assert_eq!(capture.commands, commands.iter().collect());
     assert_eq!(run(&mut candidate, 200).retired, 0);
 }
 

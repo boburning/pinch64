@@ -1,0 +1,67 @@
+--- a/command_ring.cpp
++++ b/command_ring.cpp
+@@ -83,6 +83,20 @@
+ 	cond.notify_one();
+ }
+ 
++void CommandRing::enqueue_commands(unsigned num_words, const uint32_t *words)
++{
++	std::unique_lock<std::mutex> holder{lock};
++	cond.wait(holder, [this, num_words]() {
++		return write_count + num_words <= read_count + ring.size();
++	});
++
++	size_t mask = ring.size() - 1;
++	for (unsigned i = 0; i < num_words; i++)
++		ring[write_count++ & mask] = words[i];
++
++	cond.notify_one();
++}
++
+ void CommandRing::thread_loop()
+ {
+ 	Util::register_thread_index(0);
+--- a/command_ring.hpp
++++ b/command_ring.hpp
+@@ -46,6 +46,9 @@
+ 	void drain();
+ 
+ 	void enqueue_command(unsigned num_words, const uint32_t *words);
++	// Pinch64: enqueues several commands with one wake of the worker. `words`
++	// holds each command's word count followed by its words, as the ring does.
++	void enqueue_commands(unsigned num_words, const uint32_t *words);
+ 
+ private:
+ 	CommandProcessor *processor = nullptr;
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -896,6 +896,17 @@
+ 	}
+ }
+ 
++void CommandProcessor::enqueue_commands(unsigned num_words, const uint32_t *words)
++{
++	if (!single_threaded_processing && !dump_writer)
++	{
++		ring.enqueue_commands(num_words, words);
++		return;
++	}
++	for (unsigned at = 0; at < num_words; at += 1 + words[at])
++		enqueue_command(words[at], &words[at + 1]);
++}
++
+ void CommandProcessor::enqueue_command_direct(unsigned, const uint32_t *words)
+ {
+ #define OP(x) &CommandProcessor::op_##x
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -133,6 +133,9 @@
+ 
+ 	// Queues up state and drawing commands.
+ 	void enqueue_command(unsigned num_words, const uint32_t *words);
++	// Pinch64: enqueues several commands with one wake of the worker. `words`
++	// holds each command's word count followed by its words.
++	void enqueue_commands(unsigned num_words, const uint32_t *words);
+ 	void enqueue_command_direct(unsigned num_words, const uint32_t *words);
+ 
+ 	void set_quirks(const Quirks &quirks);

@@ -822,7 +822,7 @@ impl Run {
         let list = self.machine.take_rdp_commands().unwrap();
         assert!(!list.incomplete);
         let mut fills = Vec::new();
-        for command in &list.commands {
+        for command in list.commands.iter() {
             match command[0] >> 24 & 0x3f {
                 0x37 => self.color = command[1],
                 0x36 => fills.push(self.color.to_be_bytes().repeat(768)),

@@ -16,7 +16,7 @@ mod common;
 
 use common::*;
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCommand, RdpOutput, RunReport,
+    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCommands, RdpOutput, RunReport,
     RunRequest, VirtualAddress,
 };
 use pinch64_rdp::Rdp;
@@ -108,7 +108,7 @@ fn run_and_capture(
     seeded: &[(u32, &[u8])],
     probes: &[u32],
     rdp: Option<&mut Rdp>,
-) -> (Vec<RdpCommand>, Readback) {
+) -> (RdpCommands, Readback) {
     let end = LIST + (words.len() as u32) * 4;
     let (mut machine, submit, budget) = submitting_machine(end, probes);
     let list: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
@@ -156,8 +156,8 @@ fn run_and_capture(
     (capture.commands, readback)
 }
 
-fn boxed(commands: &[&[u32]]) -> Vec<RdpCommand> {
-    commands.iter().map(|command| (*command).into()).collect()
+fn boxed(commands: &[&[u32]]) -> RdpCommands {
+    commands.iter().collect()
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn machine_framing_agrees_with_the_renderer_length_table() {
     let (commands, _) = run_and_capture(&words, &[], &[], None);
     for (index, (actual, expected)) in commands.iter().zip(&expected).enumerate() {
         assert_eq!(
-            &actual[..],
+            actual,
             &expected[..],
             "command {index} (0x{:08x})",
             expected[0]

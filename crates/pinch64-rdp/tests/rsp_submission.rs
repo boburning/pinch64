@@ -139,10 +139,7 @@ fn rsp_submitted_fill_reaches_machine_rdram_before_the_rsp_continues() {
     let capture = machine.take_rdp_commands().unwrap();
     assert!(!capture.incomplete);
     let submitted: Vec<&[u32]> = list.iter().map(|command| &command[..]).collect();
-    assert_eq!(
-        capture.commands.iter().map(|c| &c[..]).collect::<Vec<_>>(),
-        submitted
-    );
+    assert_eq!(capture.commands.iter().collect::<Vec<_>>(), submitted);
     let mut rdp = renderer();
     render_and_complete(&mut machine, &mut rdp, &capture.commands);
     assert_eq!(

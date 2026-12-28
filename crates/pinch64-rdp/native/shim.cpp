@@ -925,6 +925,30 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 	}
 }
 
+extern "C" int p64_rdp_enqueue_batch(p64_rdp *rdp, const uint32_t *words, unsigned num_words)
+{
+	if (!rdp || !words || num_words == 0 || num_words > P64_RDP_BATCH_WORDS || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	for (unsigned at = 0; at < num_words; at += 1 + words[at])
+	{
+		unsigned count = words[at];
+		if (count == 0 || count > 44 || (count & 1) != 0 || count >= num_words - at ||
+		    ((words[at + 1] >> 24) & 63) < 8)
+			return P64_RDP_INVALID_ARGUMENT;
+	}
+	try
+	{
+		rdp->processor_work_pending = true;
+		rdp->processor->enqueue_commands(num_words, words);
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" int p64_rdp_flush_commands(p64_rdp *rdp, uint8_t submit)
 {
 	if (!rdp || rdp->host_access || submit > 1)

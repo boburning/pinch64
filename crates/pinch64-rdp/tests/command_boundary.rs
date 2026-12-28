@@ -104,6 +104,74 @@ fn nop_framing_is_still_checked() {
     );
 }
 
+/// More fills than one batch or the worker's queue holds, with a NOP between
+/// them, leave what the same commands leave one by one.
+#[test]
+fn a_batch_draws_what_its_commands_draw_one_by_one() {
+    let mut commands = vec![
+        set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
+        set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)),
+        set_other_modes_cycle(CYCLE_FILL),
+    ];
+    for at in 0..WIDTH * HEIGHT * 2 {
+        let (x, y) = (at % WIDTH, at / WIDTH % HEIGHT);
+        let color = (at * 7 + 1) & 0xffff;
+        commands.extend([
+            [0x0200_0000, 0xffff_ffff],
+            sync_pipe(),
+            set_fill_color(color << 16 | color),
+            fill_rectangle(px(x), px(y), px(WIDTH - 1), px(y)),
+        ]);
+    }
+    commands.push(sync_full());
+    bounded("batch", move || {
+        let picture = |batch: bool| {
+            let mut rdp = renderer();
+            if batch {
+                rdp.commands(commands.iter().map(|command| &command[..]))
+                    .unwrap();
+            } else {
+                submit(&mut rdp, &commands);
+            }
+            let rdram = rdp.rdram().unwrap();
+            (0..WIDTH * HEIGHT)
+                .map(|at| rdram.read_u16((FB + at * 2) as usize).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let one_by_one = picture(false);
+        assert!(one_by_one.iter().any(|&pixel| pixel != one_by_one[0]));
+        assert_eq!(picture(true), one_by_one);
+    });
+}
+
+#[test]
+fn a_batch_submits_what_comes_before_a_malformed_command() {
+    let mut rdp = renderer();
+    let commands = [
+        set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
+        set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)),
+        set_other_modes_cycle(CYCLE_FILL),
+        set_fill_color(u32::from(COLOR) << 16 | u32::from(COLOR)),
+        fill_rectangle(0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+    ];
+    let after = [sync_pipe(), fill_rectangle(0, 0, 0, 0)];
+    let list = commands.iter().map(|command| &command[..]);
+    let result = rdp.commands(
+        list.chain([&[0x3600_0000][..]])
+            .chain(after.iter().map(|command| &command[..])),
+    );
+    assert_eq!(
+        result,
+        Err(CommandError::Length(CommandLengthError {
+            opcode: 0x36,
+            expected_doublewords: 1,
+            actual_words: 1,
+        }))
+    );
+    let rdram = rdp.rdram().unwrap();
+    assert_eq!(rdram.read_u16(FB as usize), Some(COLOR));
+}
+
 /// `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` forces upstream's mirrored RDRAM path; CI runs
 /// every fixture both ways. The reported mode must reflect upstream's actual choice.
 /// Without the override the mode depends on the device and import success, so the

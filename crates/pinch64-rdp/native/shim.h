@@ -239,6 +239,11 @@ int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram, 
 // command doubleword). Opcodes 0x00-0x07 are rejected: the command worker uses 0x01-0x05 for
 // host meta-operations, and the guest-visible NOPs must not reach them.
 int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
+// Enqueues several commands in order, as p64_rdp_enqueue does each. `words`
+// holds every command's word count followed by its words, at most
+// P64_RDP_BATCH_WORDS in all. Rejects the whole batch if one command is invalid.
+#define P64_RDP_BATCH_WORDS 512
+int p64_rdp_enqueue_batch(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
 // Ends the current pass in FIFO order. With submit set, the worker also
 // submits its pending work to the GPU. Neither mode waits for completion.
 int p64_rdp_flush_commands(p64_rdp *rdp, uint8_t submit);
