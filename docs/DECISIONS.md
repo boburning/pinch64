@@ -739,23 +739,29 @@ chose this:
 
 - **The player has no engine setting.** The cost, which the owner was told, is that a player has no
   switch to try when a game misbehaves. If testing shows that players need one, it can come back. The
-  diagnostics report, and no longer the player's own pages, shows the engine in use. A test for
-  that, agreed with the owner on December 28
-  ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8160831607)): if the
-  wider check of games finds a game that fails on the runtime and works on the exact machine, a
-  per-game switch to the exact machine is proposed to the owner before the beta.
+  diagnostics report, and no longer the player's own pages, shows the engine in use.
 - **Previews switch on before the wider check**, and before a run on Windows with a hardware graphics
   driver. Both stay conditions for the beta.
 - A running game need not be able to move between the engines, and the libretro core need not offer the
   runtime.
 - **New speed work that only helps the exact machine stops.** Libretro, rooms, other network play,
   input recordings and hosts other than x86-64 run on it, so they gain only from work that both
-  engines share. Hosts other than x86-64 get more speed through a port of the runtime;
-  [#2337](https://github.com/boburning/pinch64/issues/2337) investigates ARM64 handhelds. Until
-  then they stay on the exact machine at its current speed.
+  engines share.
 
 The rest of this section, including the conditions, is the project's working policy for carrying that
 out. Ordinary review can tighten it. Loosening it returns to the owner.
+
+Two additions to that working policy were agreed with the owner on December 28
+([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8160831607)):
+
+- **A test for the engine setting.** If the wider check of games finds a game that fails on the
+  runtime and works on the exact machine, a switch that lets the player choose the exact machine
+  for that game is proposed to the owner before the beta. The fault is still a defect to repair,
+  and the proposal does not change what the check or the beta requires.
+- **Hosts other than x86-64.** More speed for such a host would come from a port of the runtime,
+  and none is approved yet. [#2337](https://github.com/boburning/pinch64/issues/2337) is optional
+  research on RK3566 ARM64 handhelds, outside PC beta acceptance. Until a port is approved and
+  qualified, those hosts stay on the exact machine.
 
 **What is adopted** is the base runtime: the game's own code on an interpreted CPU with coarser
 timing, and RSP code compiled by the Cranelift compiler that the player and the libretro core already
