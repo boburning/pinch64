@@ -208,8 +208,14 @@ export component KeyboardPanel inherits FocusScope {
     // When a damaged speed file prevents capture, neither focus nor the
     // description changes on retry. Speak each deliberate repeat once.
     private property <int> retry;
-    Announcement { text: root.retry == 1 ? root.message : ""; }
-    Announcement { text: root.retry == 2 ? root.message : ""; }
+    // Leave ordinary edits out of the live regions. Keep both nodes
+    // stable across retries so an identical message is heard again.
+    if root.keyboard.status == KeyboardStatus.speed-unreadable : Rectangle {
+        width: 0px;
+        height: 0px;
+        Announcement { text: root.retry == 1 ? root.message : ""; }
+        Announcement { text: root.retry == 2 ? root.message : ""; }
+    }
     function edit(kind: KeyboardAction, index: int) {
         root.retry = root.keyboard.status == KeyboardStatus.speed-unreadable
             && kind == root.source && index == root.source-index
