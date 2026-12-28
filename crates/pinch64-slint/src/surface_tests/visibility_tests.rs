@@ -1810,6 +1810,104 @@ fn home_pairs_fit_in_reading_order_and_the_first_folder_fits_large_text() {
 }
 
 #[test]
+fn home_feedback_keeps_the_current_command_visible_without_arming_it() {
+    testing_backend();
+    for (width, height) in [(1060., 690.), (420., 400.)] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_text_size(28.);
+        let home = Screen {
+            home: true,
+            ..Default::default()
+        };
+        ui.set_screen(home.clone());
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        within_list(&ui, "AppWindow::home", "Open game");
+        // A result may arrive while a previously visible command is held.
+        // The layout must not activate it when the old press is released.
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        ui.set_recovery(RecoveryView {
+            status: RecoveryStatus::Imported,
+            ..Default::default()
+        });
+        // Check the first rendered frame, without waiting for animated focus.
+        ui.window().take_snapshot().unwrap();
+        within_list(&ui, "AppWindow::home", "Open game");
+        let result =
+            "Cartridge save imported. Open the game to continue. Controller Paks are separate.";
+        assert_eq!(
+            button(&ui, "Open game").accessible_description().unwrap(),
+            result
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, result)
+                .next()
+                .is_some()
+        );
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert!(requests.borrow().is_empty());
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::OpenGame]);
+        // The release may arrive before a draw or a deferred change handler.
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Space.into(),
+        });
+        ui.set_settings_warning("Check the profile settings.".into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Space.into(),
+        });
+        assert!(
+            requests.borrow().is_empty(),
+            "old release before rendering new feedback"
+        );
+        ui.window().take_snapshot().unwrap();
+        within_list(&ui, "AppWindow::home", "Open game");
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::OpenGame]);
+        // Stay on a different command when an explanation grows above it.
+        keystroke(&ui, Key::Tab);
+        within_list(&ui, "AppWindow::home", "Game setup…");
+        let error = ["Couldn’t read this game. Check the file and try again."; 16].join("\n");
+        ui.set_screen(Screen {
+            status: error.clone().into(),
+            ..home.clone()
+        });
+        ui.window().take_snapshot().unwrap();
+        within_list(&ui, "AppWindow::home", "Game setup…");
+        assert!(
+            button(&ui, "Open game")
+                .accessible_description()
+                .unwrap()
+                .contains(&error)
+        );
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![MenuCommand::Activate]);
+        assert_eq!(requests.take(), [Intent::Setup]);
+        // Deliberately scroll to the top to read the long feedback. The
+        // next press must reveal the same command rather than invoke it.
+        let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+            .next()
+            .unwrap();
+        let row = button(&ui, "Game setup…");
+        wheel(&ui, &list, false, 100_000.);
+        assert!(row.absolute_position().y - list.absolute_position().y > list.size().height);
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![MenuCommand::Activate]);
+        assert!(requests.borrow().is_empty());
+        within_list(&ui, "AppWindow::home", "Game setup…");
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![MenuCommand::Activate]);
+        assert_eq!(requests.take(), [Intent::Setup]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn hidden_home_button_in_a_nested_layout_needs_a_second_press() {
     let ui = compact();
     ui.set_screen(Screen {

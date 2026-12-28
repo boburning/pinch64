@@ -272,6 +272,133 @@ mod tests {
         );
     }
 
+    #[cfg(slint_inspection)]
+    #[test]
+    fn real_import_and_failed_open_return_to_a_visible_home_action() {
+        use super::super::{launch::GameOpen, setup::folder::tests::connect};
+        use crate::{Intent, SetupPage, guest};
+        use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+        use pinch64_player::{MenuCommand, Recovery};
+        use sha2::{Digest, Sha256};
+        use slint::{
+            ComponentHandle, LogicalSize,
+            platform::{Key, WindowEvent},
+        };
+        use std::{cell::RefCell, fs, rc::Rc, thread, time::Duration};
+
+        slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        })))
+        .unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path().join("profile");
+        let game = folder.path().join("game.z64");
+        let image = guest::rom(vec![0x1000_ffff, 0]);
+        let digest: String = Sha256::digest(&image)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        fs::write(&game, image).unwrap();
+        let source = folder.path().join("copy.sra");
+        let bytes = vec![0xa5; 32 * 1024];
+        fs::write(&source, &bytes).unwrap();
+        let saved = profile.join("saves").join(format!("{digest}.sav"));
+        let (ui, app) = connect(&profile, false, None);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(28.);
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let seen = commands.clone();
+        let state = Rc::downgrade(&app);
+        let window = ui.as_weak();
+        // Observe the real Home command without opening a native picker
+        // in the semantic/software test backend. Other requests are real.
+        ui.on_request(move |intent| {
+            if intent == Intent::OpenGame {
+                seen.borrow_mut().push(intent);
+            } else if let (Some(app), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                app.borrow_mut().request(&ui, intent);
+            }
+        });
+        let draw = || {
+            ui.window().take_snapshot().unwrap();
+        };
+        let check = |description: &str| {
+            draw();
+            let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+                .next()
+                .unwrap();
+            let row = ElementHandle::find_by_accessible_label(&ui, "Open game")
+                .find(|e| e.accessible_enabled() == Some(true))
+                .unwrap();
+            let y = row.absolute_position().y - list.absolute_position().y;
+            assert!(
+                y >= -1. && y + row.size().height <= list.size().height + 1.,
+                "Open game at {y} in {:?}",
+                list.size()
+            );
+            assert_eq!(row.accessible_description().as_deref(), Some(description));
+            for event in [
+                WindowEvent::KeyPressed {
+                    text: Key::Return.into(),
+                },
+                WindowEvent::KeyReleased {
+                    text: Key::Return.into(),
+                },
+            ] {
+                ui.window().dispatch_event(event);
+            }
+            assert_eq!(commands.take(), [Intent::OpenGame]);
+            super::super::menu::navigate(
+                &ui,
+                Phase::Home,
+                Pending::None,
+                vec![MenuCommand::Activate],
+            );
+            assert_eq!(commands.take(), [Intent::OpenGame]);
+        };
+        let settle = |done: &dyn Fn(&Desktop) -> bool| {
+            let started = Instant::now();
+            loop {
+                app.borrow_mut().observe(&ui, false);
+                draw();
+                if done(&app.borrow()) {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "worker did not settle: {:?}",
+                    app.borrow().view.pending
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        check("");
+        ui.invoke_request(Intent::Setup);
+        assert_eq!(ui.get_setup().page, SetupPage::Overview);
+        // Supply the selected source and matching cartridge at the actual
+        // picker-to-player boundary; run the real worker and projection.
+        app.borrow_mut()
+            .import_save(&ui, source.clone(), game.clone(), None);
+        settle(&|app| app.idle() && app.view.recovery == Recovery::Imported);
+        assert_eq!(fs::read(&saved).unwrap(), bytes);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        check("Cartridge save imported. Open the game to continue. Controller Paks are separate.");
+        assert!(app.borrow_mut().open(
+            &ui,
+            folder.path().join("missing.z64"),
+            None,
+            GameOpen::Listed
+        ));
+        settle(&|app| app.idle() && app.view.problem == Problem::ReadGame);
+        check(ui.global::<PlayerMessages>().get_read_game().as_str());
+        assert_eq!(fs::read(&saved).unwrap(), bytes);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        ui.hide().unwrap();
+        Desktop::finish(app).unwrap();
+    }
+
     #[test]
     fn a_close_waiting_for_recovery_must_leave_failures_visible_once() {
         let profile = tempfile::tempdir().unwrap();
