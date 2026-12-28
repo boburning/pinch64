@@ -511,8 +511,8 @@ Closed or stopped:
   [base runtime](#d34-delivery-boundaries), and the comparison would reuse little of it: it compiled
   short pieces that call back into the machine for memory and floating point, where the comparison is
   about whole functions. Commit
-  [`872b44b2`](https://github.com/boburning/pinch64/tree/872b44b205e8ee126eeeac9adb10943d6e66bac0)
-  is the last recorded one that contains it. Its [measurements](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed) stay.
+  [`e540f35a`](https://github.com/boburning/pinch64/tree/e540f35a69df75b1ecae36bbf1844e392710d2e5)
+  contains its last version. Its [measurements](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed) stay.
 
 Unchanged:
 
