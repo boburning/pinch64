@@ -36,11 +36,13 @@ export component ActionList inherits ScrollView {
 
     public function reveal-row(top: length, size: length) {
         let offset = top + root.content-y;
-        if (offset < 0px || size + 4px > root.visible-height) {
-            root.content-y = min(0px, max(root.visible-height - root.content-height, 4px - top));
+        // A margin must not clip the other edge of a row that fits.
+        let gap = size > root.visible-height ? 4px : min(4px, root.visible-height - size);
+        if (offset < 0px || size > root.visible-height) {
+            root.content-y = min(0px, max(root.visible-height - root.content-height, gap - top));
         } else if (offset + size > root.visible-height) {
             root.content-y = min(0px, max(root.visible-height - root.content-height,
-                root.visible-height - top - size - 4px));
+                root.visible-height - top - size - gap));
         }
     }
 }
@@ -69,8 +71,17 @@ export component ReleaseScope inherits FocusScope {
     private property <bool> readable: !root.viewport.scrollable
         || (root.top >= -1px && root.exposed > 0px
             && root.exposed + 1px >= min(root.height, root.viewport.height - 4px));
-    // Slint scrolls a newly focused item into view only if it fits.
-    // Avoid competing with that animation on ordinary rows.
+    // Reveal a new target before Slint starts a smooth focus scroll.
+    // Otherwise a quick next press can arrive while it is still hidden.
+    // Reactivating the window keeps the same target, even after a wheel
+    // scroll. Keep the first-press guard below for that case.
+    focus-gained(reason) => {
+        if ((reason == FocusReason.tab-navigation || reason == FocusReason.programmatic)
+            && root.viewport.scrollable && root.height <= root.viewport.height) {
+            self.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    // For a row too tall to fit, show the start of its label.
     private property <bool> oversized-focus: root.active
         && root.viewport.height > 0px && root.height > root.viewport.height;
     changed oversized-focus => {
