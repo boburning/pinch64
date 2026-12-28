@@ -244,6 +244,11 @@ component HomePair inherits Rectangle {
     callback reveal(length, length);
     callback choose-first();
     callback choose-second();
+    in property <bool> notice-anchor;
+    callback notice-action-height(length);
+    private property <length> first-height: a.height;
+    init => { if (self.notice-anchor) { self.notice-action-height(self.first-height); } }
+    changed first-height => { if (self.notice-anchor) { self.notice-action-height(self.first-height); } }
     forward-focus: a;
 
     in property <length> spacing;
@@ -540,6 +545,18 @@ export component AppWindow inherits Window {
         && root.recovery.key == "" && root.progress.details == ""
         && root.progress.question == Question.none
         && (root.screen.home || root.screen.paused || root.screen.interrupted || root.room.menu);
+    // Route a controller direction through the live main list when there
+    // is passive information. The focused list decides whether to page or
+    // let the usual Up/Down focus handler run. A new observation can add
+    // or clear a notice before deferred layout change handlers execute.
+    private property <bool> pause-has-notices: root.screen.status != "" || root.progress.warning.port > 0
+        || root.progress.programming || root.hardware-hint != "" || root.screen.pad-missing
+        || root.screen.no-audio || root.screen.rejected-write || root.screen.buffered;
+    out property <bool> menu-has-notices: root.in-menu && !root.settings.showing && !root.room.menu
+        && !root.folders.showing && !root.typing
+        && (root.screen.home ? !root.screen.failed && !root.screen.opening && root.home-result != ""
+            : root.session-menu && !root.progress.showing && root.progress.settings == SettingsPage.none
+                && root.pause-has-notices);
     pure function no-field-text(count: int) -> string {
         return @tr("Frame advance: {n} field. Last step reached no field." | "Frame advance: {n} fields. Last step reached no field." % count) + " " + root.advance-steps;
     }
@@ -1135,6 +1152,7 @@ export component AppWindow inherits Window {
                         back => { root.request(Intent.back); }
                     }
                     if root.progress.details == "" : SessionPanel {
+                        main-notices: root.pause-has-notices;
                         width: min(stage.width - (root.expand-question ? 8px : 32px),
                             root.question ? max(500px, 18rem) : 500px);
                         height: min(self.room, self.content-height);
@@ -1223,17 +1241,37 @@ export component AppWindow inherits Window {
                             accessible-role: none;
                         }
                     }
-                    panel := Rectangle {
+                    panel := FocusScope {
+                        focus-on-tab-navigation: false;
+                        focus-on-click: false;
+                        private property <length> first-action-height;
+                        key-pressed(event) => {
+                            if (self.show-actions && !root.busy && !root.folders.showing && !root.typing
+                                    && home.has-notice && !event.modifiers.control
+                                    && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
+                                    && (event.text == Key.PageUp || event.text == Key.PageDown
+                                        || (home.notice-overflow && (event.text == Key.UpArrow || event.text == Key.DownArrow)))) {
+                                home.read-page(event.text == Key.PageDown || event.text == Key.DownArrow);
+                                return accept;
+                            }
+                            return reject;
+                        }
                         private property <bool> show-actions: root.screen.home && !root.screen.waiting && !root.screen.failed;
                         x: (parent.width - self.width + (parent.welcome ? parent.art-width + 32px : 0px)) / 2;
                         y: (parent.height - self.height) / 2;
                         width: min(520px, stage.width - 40px);
                         height: min(content.min-height, stage.height - 24px);
-                        border-radius: 12px;
-                        border-width: 1px;
-                        border-color: Theme.divider;
-                        background: Theme.surface;
+                        Rectangle {
+                            border-radius: 12px;
+                            border-width: 1px;
+                            border-color: Theme.divider;
+                            background: Theme.surface;
+                        }
                         home := ActionList {
+                            has-notice: root.home-result != "";
+                            // Feedback height is a live layout binding, not a
+                            // cached copy of the first action's moved position.
+                            notice-bottom: content.padding-top + feedback.preferred-height + content.spacing + panel.first-action-height;
                             content-height: content.preferred-height;
                             follow: feedback.preferred-height;
                             content := VerticalLayout {
@@ -1295,6 +1333,8 @@ export component AppWindow inherits Window {
                                 if panel.show-actions : HomePair {
                                     spacing: content.spacing;
                                     viewport: home.bounds;
+                                    notice-anchor: true;
+                                    notice-action-height(height) => { panel.first-action-height = height; }
                                     reveal(position, size) => { home.reveal(position, size); }
                                     first: @tr("Open game");
                                     primary: true;

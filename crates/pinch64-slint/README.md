@@ -548,7 +548,8 @@ These are the defaults.
 | Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
 | Rewind while held, once turned on | \` |
-| Move between menu controls | Tab or Shift+Tab, or Down or Up on Home and in the pause menu |
+| Move between menu controls | Tab or Shift+Tab; normally Down or Up on Home and in the pause menu |
+| Read more of a Home or pause-menu notice | Page Down or Page Up; Down or Up when the notice and its first action don't fit together |
 
 On the first gamepad, hold Back during play and then press the right trigger to
 fast-forward, or the left trigger for slow motion. Hold Back and press the
@@ -793,6 +794,10 @@ page. So you can start a recent game or one from your games folder without a
 keyboard. Hold a direction to keep moving. In the folder's list, up and down
 choose a game, and left and right leave the list. On pages with more to read,
 such as **Game setup…**, up and down scroll, and left and right move focus.
+The same applies on Home or the pause menu when long notices and the first
+usable action no longer fit together. Scrolling keeps the current action
+focused without using it. Left or right chooses another action. When the
+notices fit again, up and down return to ordinary action navigation.
 When a gamepad asks for a file or folder, as with **Open game**, Pinch64 shows
 its own list instead of the system's window. If you scroll a focused button out
 of view, pressing Enter, Space or the bottom face button brings it back into

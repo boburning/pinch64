@@ -177,6 +177,20 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                     Key::PageDown
                 }
             }
+            // Let the active main list decide whether a direction reads
+            // notices or moves focus, using its live layout. Do not read
+            // a cached overflow flag before a just-projected frame.
+            (
+                Pending::None,
+                Phase::Paused | Phase::Interrupted,
+                MenuCommand::ScrollUp | MenuCommand::ScrollDown,
+            ) if ui.get_menu_has_notices() => {
+                if command == MenuCommand::ScrollUp {
+                    Key::UpArrow
+                } else {
+                    Key::DownArrow
+                }
+            }
             (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::ScrollUp)
                 if reading() =>
             {
