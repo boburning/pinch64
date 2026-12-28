@@ -1109,6 +1109,9 @@ then qualifies the release with it.
    unchanged. No speed claim is made for native builds before its gate passes.
    [Enhancements for built games](ENHANCEMENTS.md#native-builds) remain open
    under D33.
+   Before any rewrite of the code generator, the base runtime is checked for
+   full speed on the target device, the owner's Steam Deck
+   ([December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)).
 2. [#2127](https://github.com/boburning/pinch64/issues/2127): land the runtime
    in `main` with a trial in CI on a public test cartridge, before more
    catalogue games are brought up.
@@ -1121,10 +1124,12 @@ one source of instruction behaviour across engines
 fallback kept as a feature with a local-only record
 ([#2232](https://github.com/boburning/pinch64/issues/2232)), and cheaper
 exploration ([#2233](https://github.com/boburning/pinch64/issues/2233)).
+A fifth issue keeps the way open to a port-like profile and builds none
+([#2338](https://github.com/boburning/pinch64/issues/2338)).
 Catalogue bring-up keeps the route comparison against the exact machine and
 drops the isolation between route writer, map builder and scorer that phase A
-needed as a test. This order authorizes nothing beyond the December 26 and
-December 27 amendments.
+needed as a test. This order authorizes nothing beyond the December 26,
+December 27 and December 28 amendments.
 
 The [runtime inventory](audits/2026-12-26-native-runtime-inventory.md) records
 which parts of both drafts to bring over for [#2127](https://github.com/boburning/pinch64/issues/2127)

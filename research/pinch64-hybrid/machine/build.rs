@@ -42,6 +42,11 @@ fn cartridge_hooks(mut source: String) -> String {
         ),
         ("let PageMap {", "let PageMap {\n            research,"),
         (
+            "let ran = rsp.run_untimed(words, arrived, &mut self.rsp_blocks);",
+            "let ran = cartridge::rsp_words(self.fast_map.as_deref_mut(), rsp, words)
+                .unwrap_or_else(|| rsp.run_untimed(words, arrived, &mut self.rsp_blocks));",
+        ),
+        (
             "let end = burst.run();",
             "let end = match research {
             Some(cpu) => cpu.run(&mut burst),
@@ -136,6 +141,21 @@ fn main() {
                     modules.join("reference/fast/cartridge.rs"),
                 )
                 .unwrap();
+            } else if matches!(
+                name,
+                "rsp.rs" | "rsp_divider.rs" | "rsp_vector.rs" | "sp_memory.rs"
+            ) {
+                // Borrow private banks without changing layout. Include in
+                // each module after its inner docs and before its tests.
+                let at = text.find("\nuse ").expect("reconcile RSP imports");
+                let mut source = text;
+                source.insert_str(
+                    at,
+                    &format!(
+                        "\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/rsp/{name}\"));\n"
+                    ),
+                );
+                fs::write(dest, source).unwrap();
             } else {
                 fs::copy(&file, dest).unwrap();
             }

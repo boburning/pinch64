@@ -1298,10 +1298,38 @@ no dependency on this code.
   permission. Reference COP1 operations follow the same disabled Inexact
   rule as in the kernel diagnostic.
 
-This CPU diagnostic stops at a host drawing request. It offers no renderer,
-save, restore or return to ordinary play. Full timing and device ordering,
-RSP integration, DMA and drawing retries, replay, continuation and the
-public native trial remain open under
+### Check the cartridge RSP interpreter
+
+On the same host, run just the
+[SP tasks](../../research/pinch64-hybrid/src/cartridge_tests/rsp.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::rsp::
+```
+
+`CartridgeCpu::request_with_rsp` also selects the
+[C RSP interpreter](#check-the-headless-rsp-interpreter) at CPU takeover.
+It returns the original machine if the host lacks SSE3, SSSE3 or SSE4.1.
+Plain `request` keeps the Rust RSP for comparison. In that case
+`rsp_retired` returns `None`. Otherwise it counts only words actually
+retired by C, excluding reference steps and skipped poll laps.
+
+- The CPU starts tasks through SP registers. One task is already running
+  at takeover. Another samples the running PC across all three phases of
+  the fast clock, at one word per three half ticks.
+- The [bridge](../../research/pinch64-hybrid/machine/src/rsp/rsp.rs) borrows
+  live memory and register banks. Compare continuous and split requests,
+  including a semaphore read in a JAL slot, a refused jump in either kind
+  of slot, vector flags and both divider latches.
+- Single steps, BREAK, DPC accesses, the semaphore and SP register writes
+  go through the scheduler. Check the SP interrupt in MI and an RSP DMA
+  that replaces the next two instructions in IMEM. The CPU reads back the
+  result of the outbound DMA from RDRAM.
+
+Both cartridge diagnostics stop at a host drawing request. They offer no
+renderer, save, restore or return to ordinary play. Compiled RSP execution,
+full timing and device ordering, drawing retries, replay, continuation and
+the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 

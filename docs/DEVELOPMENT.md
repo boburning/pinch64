@@ -1232,6 +1232,10 @@ The [cartridge CPU handoff](../tools/bench/README.md#check-the-cartridge-cpu-han
 uses public guests in the same headless tests. Require the named results for
 boot, entry and refusal, C retirements across reference steps and request cuts,
 dirty data, device registers, remapping and Inexact.
+The [cartridge RSP tests](../tools/bench/README.md#check-the-cartridge-rsp-interpreter)
+also require live C RSP retirements, takeover during a task, clock samples,
+both branch-slot paths, single stepping, interrupt and DPC handling,
+IMEM replacement by DMA and vector state across device steps.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and

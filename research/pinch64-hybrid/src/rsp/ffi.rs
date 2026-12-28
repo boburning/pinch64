@@ -35,10 +35,7 @@ unsafe extern "C" {
 }
 
 fn agrees(layout: &[usize]) -> Result<bool, Error> {
-    if !(is_x86_feature_detected!("sse3")
-        && is_x86_feature_detected!("ssse3")
-        && is_x86_feature_detected!("sse4.1"))
-    {
+    if !super::supported() {
         return Err(Error::UnsupportedHost);
     }
     // SAFETY: the target instructions are available. C checks the length

@@ -355,8 +355,11 @@ decision.
   that compiled code adds no second, looser timing mode for now: speed work
   keeps guest-visible results identical to the interpreted base runtime. A
   looser named profile
-  ([#2230](https://github.com/boburning/pinch64/issues/2230)) is revisited only
-  if that falls short of the mark recorded there. Slowdown removal, which the
+  ([#2230](https://github.com/boburning/pinch64/issues/2230)) is taken up again
+  when a new mark exists, after the base runtime's time split is measured on
+  the target device
+  ([December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)).
+  Slowdown removal, which the
   native builds proposal describes as a per-game timing setting, is not
   decided here; guest overclocking stays the deferred experiment under
   [Game enhancements and cheats](#game-enhancements-and-cheats).
