@@ -1586,7 +1586,8 @@ It serves the second half of gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md):
 on a keyed game at most 5% of the reported function starts are absent
 from the key, and no library function has a wrong name. Recall and
-unknown names are reported and not gated.
+unknown names are reported and not gated. A result relying on any
+address-only matches is unscored: no pass or fail is established.
 
 A key is one JSON object:
 
@@ -1661,14 +1662,19 @@ The other rules are this tool's:
   only so.
 - **Address only.** A key function without words matches every start at
   its address. `by_address_only` counts the starts that only such a
-  function matches. They are present.
+  function matches. They are present in the diagnostic counts, but
+  positive `by_address_only` makes the verdict `unscored` regardless of
+  the numerical share or library-name counts ([#2036](https://github.com/boburning/pinch64/issues/2036)).
+  A wordless entry that finds no start, or a start also matched by a
+  worded entry, does not by itself prevent scoring.
 - **Every start counts.** Each function of the map is one reported start,
   whatever it came from, and the gated share counts them all, but for
   the repeats of the module rule. `counted` is the reported starts less
   those repeats. It equals `reported` when the key lists no module.
   `absent_share` is the absent starts over the counted ones, as an exact
-  fraction and as a percentage rounded down. The verdict passes when it
-  is at most `--threshold` (default 5), compared exactly.
+  fraction and as a percentage rounded down. A scored verdict passes
+  when it is at most `--threshold` (default 5), compared exactly, and
+  there is no wrong library name.
 - **Kinds.** Where the map states a `basis` for its functions, as
   [the builder](#build-a-code-map-from-retire-records) does, `kinds`
   gives the same figures for each basis, `reported` and `counted`
@@ -1687,7 +1693,7 @@ The other rules are this tool's:
   writes, says nothing. The function is `wrong` when a start has another
   name, `right` when a start has its name and none has another, `unknown`
   when the starts have only builder names, and `not_reported` when no
-  start matches. Any `wrong` fails the verdict at every threshold.
+  start matches. Any `wrong` fails a scored verdict at every threshold.
 - **Modules.** Not accepted by the owner. A start that no entry of
   `functions` matches is compared with the modules:
   - The start *fits* a module function when the image holds each of the
@@ -1761,12 +1767,14 @@ is absent when it is present neither by `functions` nor in a placed
 module. `key` counts the entries of `functions` only, and its `recall`
 is `null` when there is none. `--list N` (off by
 default) adds `lowest_absent`: the N lowest absent starts as guest
-addresses. Exit status is 0 for pass, 1 for fail and 2 for usage or an
-input that cannot be checked.
+addresses. Exit status is 0 for pass, 1 for fail, 2 for usage or an
+input that cannot be checked, and 3 for `unscored` (a complete diagnostic
+JSON result with `by_address_only` greater than zero). Unlike a fail,
+`unscored` does not establish that the map fails A1.
 
 `modules` is `null` when the key lists no module. Version 1 of the
-output did not have it, and nothing else changed for such a key. No
-figure in it is gated:
+output did not have it; the module extension did not otherwise change
+results for such keys. No figure in it is gated:
 
 | Member | Count |
 | --- | --- |
@@ -1817,7 +1825,8 @@ Known limits:
 - **A function without words is present in every section** that the map
   lists at its address, with any `rom`. The rule of one count for each
   image offset covers modules only. `by_address_only` counts these
-  starts.
+  starts. Such matches can dilute the apparent absent share, so the
+  diagnostic result is not gate evidence and exits 3.
 - **A start in a module that the key lacks is absent**, as is a start
   in a module whose image differs from the key's build in one function.
 - **A module is read from one section's bytes.** Its functions are read

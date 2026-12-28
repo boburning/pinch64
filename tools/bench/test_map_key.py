@@ -64,6 +64,15 @@ def overlay(rom, name="private_o", basis=()):
     return section(rom, OVERLAY, 0x10, ((name, OVERLAY, 0x10, *basis),)).encode()
 
 
+def diluted_map():
+    """299 distinct image places at one wordless address, plus an absent start."""
+    rom = 0x400
+    words = [0x2405_0000 + index for index in range(299 * 4)]
+    image = IMAGE.ljust(rom, b"\0") + packed(words)
+    text = main_map((THREE[0],)) + b"".join(overlay(rom + 16 * index) for index in range(299))
+    return text, image, words[0]
+
+
 def entry(vram, words=(), **more):
     return {"vram": vram, "words": [f"{word:08x}" for word in words], **more}
 
@@ -222,7 +231,7 @@ class Starts(unittest.TestCase):
         bare = section(None, OVERLAY, 0x10, (("private_o", OVERLAY, 0x10),)).encode()
         self.assertEqual(absent(check(bare, IMAGE, key(KEY_A)))[:2], [1, 1])
         result = check(bare, IMAGE, key(entry(OVERLAY)))
-        self.assertEqual((absent(result)[:2], result["by_address_only"]), ([1, 0], 1))
+        self.assertEqual((absent(result), result["by_address_only"]), ([1, 0, "0/1", "0.0000", "unscored"], 1))
         # Not even where its addresses are offsets of the image.
         low = section(None, ROM_A, 0x10, (("private_o", ROM_A, 0x10),)).encode()
         self.assertEqual(absent(check(low, IMAGE, key(entry(ROM_A, A_WORDS))))[:2], [1, 1])
@@ -265,21 +274,65 @@ class Starts(unittest.TestCase):
 
     def test_a_key_function_without_words_matches_by_address(self):
         result = check(main_map(), IMAGE, key(KEY_F, entry(G), KEY_H))
-        self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "unscored"])
         self.assertEqual(result["by_address_only"], 1)
         self.assertEqual(recall(result), [3, 3, "1/1", "100.0000"])
         # Words that match as well: not by address only.
         result = check(main_map(), IMAGE, key(KEY_F, entry(G), KEY_G, KEY_H))
-        self.assertEqual((result["by_address_only"], recall(result)[:2]), (0, [4, 4]))
+        self.assertEqual((result["by_address_only"], recall(result)[:2], result["verdict"]),
+                         (0, [4, 4], "pass"))
         # Words that do not match beside it: by address only, and not found.
         result = check(main_map(), IMAGE, key(KEY_F, entry(G), entry(G, [0x2402_00FF]), KEY_H))
-        self.assertEqual((absent(result)[:2], result["by_address_only"]), ([3, 0], 1))
+        self.assertEqual((absent(result), result["by_address_only"]),
+                         ([3, 0, "0/1", "0.0000", "unscored"], 1))
         self.assertEqual(recall(result), [4, 3, "3/4", "75.0000"])
         # It matches both overlays at its address, and no other address.
         both = overlay(ROM_A) + overlay(ROM_B) + main_map()
         result = check(both, IMAGE, key(entry(OVERLAY)))
-        self.assertEqual(absent(result), [5, 3, "3/5", "60.0000", "fail"])
+        self.assertEqual(absent(result), [5, 3, "3/5", "60.0000", "unscored"])
         self.assertEqual((result["by_address_only"], recall(result)[:2]), (2, [1, 1]))
+
+    def test_diluted_address_only_counts_are_diagnostic_not_gate_evidence(self):
+        text, image, first_word = diluted_map()
+        for version in (1, 2):
+            with self.subTest(version=version):
+                wordless = key(entry(OVERLAY)) | {"version": version}
+                for threshold in ("5", "0", "100"):
+                    result = check(text, image, wordless, threshold, listed=1)
+                    self.assertEqual(absent(result), [300, 1, "1/300", "0.3333", "unscored"])
+                    self.assertEqual((result["counted"], result["by_address_only"], result["threshold_percent"]),
+                                     (300, 299, threshold))
+                    self.assertEqual(recall(result), [1, 1, "1/1", "100.0000"])
+                    self.assertEqual(result["lowest_absent"], ["0x80001000"])
+                # A real worded place at one of those addresses only
+                # supports that start, not the 298 other image places.
+                worded = key(entry(OVERLAY, [first_word])) | {"version": version}
+                result = check(text, image, worded)
+                self.assertEqual(absent(result), [300, 299, "299/300", "99.6666", "fail"])
+                self.assertEqual(result["by_address_only"], 0)
+                # A wordless hit beside one genuine hit still relies on
+                # address-only evidence for 298 starts.
+                mixed = key(entry(OVERLAY), entry(OVERLAY, [first_word])) | {"version": version}
+                result = check(text, image, mixed)
+                self.assertEqual(absent(result), [300, 1, "1/300", "0.3333", "unscored"])
+                self.assertEqual(result["by_address_only"], 298)
+
+    def test_mixed_key_without_reliance_on_address_only_is_still_scored(self):
+        unmatched = entry(0x8000_3000)
+        worded_g = entry(G, WORDS[4:6], name="secret_g", library=True)
+        for version in (1, 2):
+            with self.subTest(version=version):
+                fixed = key(KEY_F, entry(G), worded_g, KEY_H, unmatched) | {"version": version}
+                text = main_map((("private_f", F, 0x10), ("secret_g", G, 0x10), THREE[2]))
+                result = check(text, IMAGE, fixed, "0")
+                self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "pass"])
+                self.assertEqual((result["by_address_only"], result["library_names"]["right"]), (0, 1))
+                self.assertEqual(recall(result), [5, 4, "4/5", "80.0000"])
+                wrong = check(main_map(), IMAGE, fixed, "100")
+                self.assertEqual((wrong["verdict"], wrong["by_address_only"], wrong["library_names"]["wrong"]),
+                                 ("fail", 0, 1))
+                lacking = key(KEY_F, entry(G), worded_g, unmatched) | {"version": version}
+                self.assertEqual(absent(check(text, IMAGE, lacking)), [3, 1, "1/3", "33.3333", "fail"])
 
     def test_shares_by_basis_and_without_call_elsewhere(self):
         text = main_map((("private_f", F, 0x10, "call"),
@@ -785,7 +838,8 @@ class Modules(unittest.TestCase):
         both = keyed([PART_P, PART_Q, part(0x20, R_BUILT)], functions=(entry(MODULE),))
         result = check(module_map(), M_IMAGE, both)
         # q fits and r does not: both are absent.
-        self.assertEqual((absent(result)[:2], result["by_address_only"]), ([3, 2], 1))
+        self.assertEqual((absent(result), result["by_address_only"]),
+                         ([3, 2, "2/3", "66.6666", "unscored"], 1))
         self.assertEqual(placed(result), [1, 0, 0, 0, 0, 1, 0])
 
     def test_a_start_that_fits_two_placed_functions_is_ambiguous(self):
@@ -812,8 +866,9 @@ class Modules(unittest.TestCase):
         entries = (entry(F, [WORDS[0], LINKED]), entry(G), KEY_H, entry(OVERLAY, name="secret_o",
                                                                        library=True), KEY_A)
         first = check(text, IMAGE, key(*entries), listed=3)
-        # The start of each overlay has another name than the key's: a fail.
-        self.assertEqual(absent(first), [5, 0, "0/1", "0.0000", "fail"])
+        # The overlays have another name than the key's, but address-only
+        # evidence leaves this result unscored; retain the wrong-name count.
+        self.assertEqual(absent(first), [5, 0, "0/1", "0.0000", "unscored"])
         self.assertEqual((first["by_address_only"], first["through_relocation"],
                           recall(first), first["modules"]),
                          (2, 1, [5, 5, "1/1", "100.0000"], None))
@@ -931,19 +986,19 @@ class Names(unittest.TestCase):
         # Its words are not at the start with its address and name.
         entries = (KEY_F, entry(G), self.library(G, [0x2402_00FF]), KEY_H,
                    self.library(0x8000_3000, [0x2405_0000], "secret_far"))
-        self.assertEqual(self.names(text, *entries), [2, 2, 0, 0, 0, 2])
+        self.assertEqual(self.names(text, *entries, verdict="unscored"), [2, 2, 0, 0, 0, 2])
 
     def test_every_start_that_matches_is_compared(self):
         anywhere = self.library(OVERLAY, (), "secret_o")
-        for first, second, counts, verdict in (
-                ("secret_o", "secret_o", [1, 1, 1, 0, 0, 0], "pass"),
-                ("secret_o", "func_80002000_00000300", [1, 1, 1, 0, 0, 0], "pass"),
-                ("func_80002000_00000200", "func_80002000_00000300", [1, 1, 0, 0, 1, 0], "pass"),
-                ("secret_o", "secret_b", [1, 1, 0, 1, 0, 0], "fail"),
-                ("func_80002000_00000200", "secret_b", [1, 1, 0, 1, 0, 0], "fail")):
+        for first, second, counts in (
+                ("secret_o", "secret_o", [1, 1, 1, 0, 0, 0]),
+                ("secret_o", "func_80002000_00000300", [1, 1, 1, 0, 0, 0]),
+                ("func_80002000_00000200", "func_80002000_00000300", [1, 1, 0, 0, 1, 0]),
+                ("secret_o", "secret_b", [1, 1, 0, 1, 0, 0]),
+                ("func_80002000_00000200", "secret_b", [1, 1, 0, 1, 0, 0])):
             with self.subTest(first=first, second=second):
                 text = overlay(ROM_A, first) + overlay(ROM_B, second)
-                self.assertEqual(self.names(text, anywhere, verdict=verdict), counts)
+                self.assertEqual(self.names(text, anywhere, verdict="unscored"), counts)
         # With words the function is one overlay's, and the other's name is its own.
         text = overlay(ROM_A, "secret_o") + overlay(ROM_B, "secret_b")
         self.assertEqual(self.names(text, self.library(OVERLAY, A_WORDS[:2], "secret_o"), KEY_B),
@@ -1207,6 +1262,39 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertEqual(json.loads(done.stdout)["lowest_absent"], ["0x80001020"])
             self.private(folder, done)
+
+    def test_address_only_cli_preserves_counts_with_distinct_exit_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            text, image, first_word = diluted_map()
+            for version in (1, 2):
+                answer = key(entry(OVERLAY, name="secret-name", library=True)) | {"version": version}
+                # Wrong library name, even when the diluted share would
+                # otherwise pass, is diagnostic only in an unscored result.
+                done = self.run_tool(folder, text=text, image=image, answer=answer)
+                self.assertEqual((done.returncode, done.stderr), (3, ""))
+                result = json.loads(done.stdout)
+                self.assertEqual(result, check(text, image, answer))
+                self.assertEqual(absent(result), [300, 1, "1/300", "0.3333", "unscored"])
+                self.assertEqual((result["by_address_only"], result["library_names"]["wrong"]), (299, 1))
+                self.private(folder, done)
+                for address in ("8000", "2147"):
+                    self.assertNotIn(address, done.stdout)
+                listed = self.run_tool(folder, "--threshold", "0", "--list", "1", text=text,
+                                       image=image, answer=answer)
+                self.assertEqual((listed.returncode, listed.stderr), (3, ""))
+                self.assertEqual(json.loads(listed.stdout)["lowest_absent"], ["0x80001000"])
+                self.private(folder, listed)
+                worded = key(entry(OVERLAY, [first_word])) | {"version": version}
+                rejected = self.run_tool(folder, text=text, image=image, answer=worded)
+                self.assertEqual((rejected.returncode, json.loads(rejected.stdout)["verdict"]), (1, "fail"))
+                # Same address matched by both wordless and worded key
+                # functions: no reliance, and real pass/fail status.
+                mixed = key(entry(OVERLAY), KEY_A, entry(0x8000_3000)) | {"version": version}
+                scored = self.run_tool(folder, text=overlay(ROM_A), answer=mixed)
+                self.assertEqual((scored.returncode, scored.stderr), (0, ""))
+                self.assertEqual((json.loads(scored.stdout)["verdict"], json.loads(scored.stdout)["by_address_only"]),
+                                 ("pass", 0))
+                self.private(folder, scored)
 
     def test_a_key_with_modules(self):
         with tempfile.TemporaryDirectory() as folder:
