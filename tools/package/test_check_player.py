@@ -151,6 +151,14 @@ class WindowPixels(unittest.TestCase):
             with self.subTest(output), self.assertRaisesRegex(check.Failure, "software renderer"):
                 check.check_renderer(output)
 
+    def test_the_chosen_engine_ran(self):
+        fast = b"noise\nThe game now runs on the Fast engine\n"
+        check.check_engine(fast, "fast")
+        check.check_engine(b"noise\n", "accurate")
+        for output, chosen in ((b"noise\n", "fast"), (fast, "accurate"), (fast, "faster")):
+            with self.subTest(chosen), self.assertRaisesRegex(check.Failure, "did not run"):
+                check.check_engine(output, chosen)
+
     def test_known_red_fraction(self):
         for little, red, black in [(True, b"\0\0\xf8\xff", b"\0\0\0\xff"),
                                    (False, b"\xff\xf8\0\0", b"\xff\0\0\0")]:

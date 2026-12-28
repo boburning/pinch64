@@ -230,6 +230,41 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         reused_retired: 27,
     });
     view.input_digest = Some([0x0d; 32]);
+    // The report says what runs the game, and why.
+    use pinch64_player::{Engine, EngineChoice::*, EngineUse};
+    for (engine, contract, reason) in [
+        (None, "exact", "room"),
+        (
+            Some((Default(Engine::Exact), Engine::Exact)),
+            "exact",
+            "default",
+        ),
+        (
+            Some((Default(Engine::Fast), Engine::Fast)),
+            "fast",
+            "default",
+        ),
+        (
+            Some((Default(Engine::Fast), Engine::Exact)),
+            "exact",
+            "not_switched",
+        ),
+        (
+            Some((Default(Engine::Exact), Engine::Fast)),
+            "fast",
+            "not_switched",
+        ),
+        (
+            Some((Forced(Engine::Exact), Engine::Exact)),
+            "exact",
+            "developer",
+        ),
+    ] {
+        view.engine = engine.map(|(chosen, running)| EngineUse { chosen, running });
+        let session = &capture(&view)["session"];
+        assert_eq!(session["timing_contract"], contract);
+        assert_eq!(session["timing_reason"], reason);
+    }
     view.revision.timeline = 3;
     view.guest_ticks = (1 << 55) + 7;
     view.pacing_health = PacingHealth {
@@ -401,6 +436,7 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
         "worker_pacing",
         "input_sampling",
         "timing_contract",
+        "timing_reason",
         "cpu_engine",
         "rsp_engine",
         "eeprom_activity",

@@ -70,7 +70,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
     let game = profile.join(name);
     fs::write(&game, &bytes).unwrap();
     let image = CartridgeImage::from_bytes(bytes).unwrap();
-    let (session, progress) = Progress::boot(
+    let (mut session, progress) = Progress::boot(
         image,
         &game,
         profile,
@@ -81,6 +81,8 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         &fitted.game_boys,
     )
     .unwrap();
+    // So the whole suite can run on either engine.
+    session.set_engine(EngineChoice::at_launch().engine());
     let state_files = StateFiles::new(&progress, &session);
     let left_off = state_files
         .left_off(&session, Mounted::new(&session, &progress))
@@ -933,6 +935,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             game_display: GameDisplay::load(profile, digest),
             game_start: None,
             game_start_problem: None,
+            engine: EngineChoice::DEFAULT,
             double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
@@ -1105,6 +1108,7 @@ fn a_game_whose_saved_paks_are_unusable_can_follow_the_profile_again() {
             game_display: GameDisplay::default(),
             game_start: None,
             game_start_problem: None,
+            engine: EngineChoice::DEFAULT,
             double_refused: false,
             game_buttons: GameButtons::default(),
             cheats: None,
@@ -1205,6 +1209,7 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
             game_display: GameDisplay::default(),
             game_start: None,
             game_start_problem: None,
+            engine: EngineChoice::DEFAULT,
             double_refused: false,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
@@ -2806,6 +2811,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         game_display: GameDisplay::default(),
         game_start: None,
         game_start_problem: None,
+        engine: EngineChoice::DEFAULT,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -2843,6 +2849,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         game_display: GameDisplay::default(),
         game_start: None,
         game_start_problem: None,
+        engine: EngineChoice::DEFAULT,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -4534,6 +4541,7 @@ fn opened(active: Active) -> Opened {
         game_display: GameDisplay::default(),
         game_start: None,
         game_start_problem: None,
+        engine: EngineChoice::DEFAULT,
         double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
@@ -4859,6 +4867,141 @@ fn a_game_starts_where_the_player_chose_for_it() {
     );
     assert!(!player.change_game_start(profile));
     player.finish().unwrap();
+}
+
+/// Counts in memory, so its state shows how far it ran, with code that it
+/// first copies there as games do.
+fn copied_game(profile: &Path) -> Active {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.push(0x3c08_a030); // lui t0, 0xa030
+    let counter = [
+        0x3c08_8031, // lui t0, 0x8031
+        0x8d09_0000, // loop: lw t1, 0(t0)
+        0x2529_0001, // addiu t1, t1, 1
+        0x1000_fffd, // b loop
+        0xad09_0000, // sw t1, 0(t0)
+    ];
+    for (word, at) in counter.into_iter().zip((0..).step_by(4)) {
+        code.extend(guest::store(at, word));
+    }
+    code.extend([
+        0x3c08_8030, // lui t0, 0x8030
+        0x0100_0008, // jr t0
+        0,
+    ]);
+    boot(profile, "count.z64", guest::rom(code))
+}
+
+#[test]
+fn the_reported_engine_is_the_one_that_runs() {
+    let forced = EngineChoice::Forced;
+    assert_eq!(EngineChoice::named("accurate"), forced(Engine::Exact));
+    assert_eq!(EngineChoice::named("fast"), forced(Engine::Fast));
+    assert_eq!(EngineChoice::named("faster"), EngineChoice::DEFAULT);
+
+    for chosen in [Engine::Exact, Engine::Fast] {
+        let scratch = Scratch::new(match chosen {
+            Engine::Exact => "engine-exact",
+            Engine::Fast => "engine-fast",
+        });
+        let profile = scratch.0.clone();
+        let mut player = Player::spawn(move |exchange, requests| {
+            let mut game = opened(copied_game(&profile));
+            game.engine = forced(chosen);
+            game.active.session.set_engine(chosen);
+            let active = {
+                let mut output = exchange.output.lock().unwrap();
+                let active = game.publish(&mut output);
+                output.phase = Phase::Playing;
+                active
+            };
+            run(exchange, requests, &|| {}, Some(active))
+        })
+        .unwrap();
+        let runs = |view: &Observation| view.engine.map(|engine| engine.running);
+        let view = wait_for(&mut player, &|view| view.revision.field > 3);
+        assert_eq!(view.engine.unwrap().chosen, forced(chosen));
+        wait_for(&mut player, &|view| runs(view) == Some(chosen));
+
+        // A restart begins on the exact engine and goes on as chosen.
+        assert!(player.request(Action::Pause));
+        wait_for(&mut player, &|view| {
+            view.phase == Phase::Paused && view.pending == Pending::None
+        });
+        assert!(player.request(Action::Restart));
+        let view = wait_for(&mut player, &|view| view.pending == Pending::None);
+        assert_eq!(runs(&view), Some(Engine::Exact));
+        assert_eq!(view.engine.unwrap().chosen, forced(chosen));
+        assert!(player.request(Action::Resume));
+        wait_for(&mut player, &|view| {
+            view.phase == Phase::Playing && runs(view) == Some(chosen)
+        });
+        player.finish().unwrap();
+    }
+}
+
+/// Both ways between the engines: the one that a game ran on, and the one that
+/// it opens on next.
+const MOVES: [[Engine; 2]; 2] = [[Engine::Fast, Engine::Exact], [Engine::Exact, Engine::Fast]];
+
+#[test]
+fn a_state_and_continue_go_on_with_the_other_engine() {
+    for [made, next] in MOVES {
+        let scratch = Scratch::new(&format!("state-{made:?}"));
+        let mut active = copied_game(&scratch.0);
+        active.session.set_engine(made);
+        for _ in 0..3 {
+            step(&mut active);
+        }
+        assert_eq!(active.session.engine(), made);
+        assert!(active.capture_state(0) == StateResult::Captured);
+        active.keep_end();
+        let ended = active.session.machine().state_digest();
+        drop(active);
+
+        for goes_on in [|active: &mut Active| active.load_state(0), Active::resume] {
+            let mut active = copied_game(&scratch.0);
+            active.session.set_engine(next);
+            assert_eq!(goes_on(&mut active), StateResult::Loaded);
+            assert_eq!(active.session.machine().state_digest(), ended);
+            assert_eq!(active.session.engine(), made);
+            for _ in 0..3 {
+                step(&mut active);
+            }
+            assert_eq!(active.session.engine(), next);
+            // The memory it counts in goes on from there.
+            assert_ne!(active.session.machine().state_digest(), ended);
+        }
+    }
+}
+
+#[test]
+fn a_cartridge_save_and_an_unfinished_one_reach_the_other_engine() {
+    for [made, next] in MOVES {
+        let scratch = Scratch::new(&format!("save-{made:?}"));
+        let mut expected = vec![0x31; FLASH_BYTES];
+        expected[..SECTOR_BYTES].fill(0xff);
+
+        // While the erase still runs.
+        let mut active = flash_guest(&scratch.0, 0x31);
+        active.session.set_engine(made);
+        assert_eq!(step(&mut active), ERASE_BUSY);
+        assert_eq!(active.session.engine(), made);
+        active.session.set_engine(next);
+        finish_erase(&mut active);
+        assert_eq!(active.session.engine(), next);
+        assert_eq!(active.session.save(), Some(expected.as_slice()));
+        drop(active);
+
+        // And from its file, in the next session.
+        let rom = fs::read(scratch.0.join("erase.z64")).unwrap();
+        let mut active = boot(&scratch.0, "erase.z64", rom);
+        active.session.set_engine(made);
+        assert_eq!(active.session.save(), Some(expected.as_slice()));
+        finish_erase(&mut active);
+        assert_eq!(active.session.engine(), made);
+        assert_eq!(active.session.save(), Some(expected.as_slice()));
+    }
 }
 
 /// Root writes in any folder, so this takes the folder away instead.

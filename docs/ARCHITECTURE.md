@@ -6872,8 +6872,9 @@ persisted snapshots retain D31's current compatibility boundary.
 
 `Machine::set_engine` lets a host run the same guest on the
 [fast engine](../crates/pinch64-core/src/reference/fast.rs). It is off unless
-a host asks for it, and today only the headless `--fast` does
-([D33](DECISIONS.md#d33-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
+a host asks for it. The headless `--fast` does, and so does a developer who
+sets `PINCH64_ENGINE=fast` for the [player](../crates/pinch64-player/README.md)
+([D34](DECISIONS.md#d34-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states
 the whole timing. In short, memory is coherent, an instruction and a line fill
