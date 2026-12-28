@@ -6901,6 +6901,13 @@ engine writes back and drops the guest caches and completes SP DMA. Going back
 starts with empty caches. A code record or replay describes the exact engine
 and keeps the guest there.
 
+`Engine::timing_profile` names the rules and their fixed costs.
+`Machine::engine` reports the active engine. `Machine::engine_since`
+dates its last handover in guest ticks, starting over at boot or restore.
+This observation belongs to the [run report](TESTING.md#headless-cartridge-field-runs)
+and stays out of guest state, snapshots and digests. An exact step inside
+a fast slice continues under the same profile.
+
 ### Research inputs and prepared code
 
 Use the existing loader for normalized cartridge identity, developer tooling for

@@ -74,6 +74,26 @@ def one(name, kind, armed, request=None, status=None):
             "best": {"request": request, "distance": 0}}
 
 
+def timed(*, fast=False, switch=None, reset=False):
+    """Two matches after boot. The last two requests can be a new boot."""
+    exact = {"name": "exact", "version": 1, "costs": {}}
+    coarse = {"name": "fast", "version": 1, "costs": {
+        "slice_ticks": 3072, "burst_instruction_ticks": 1, "line_fill_ticks": 44, "rsp_half_ticks": 3}}
+    data = report([one("logo", "mark", 0, 1), one("flag", "mark", 0, 2)])
+    data["fields"] = [{"index": i, "ticks": n} for i, n in enumerate((500, 1000, 2000), 1)]
+    history = [{"event": "boot", "request": 0, "ticks": 0, "profile": exact}]
+    if reset:
+        data["snap_station"] = {"resets_before": [1]}
+        history.append({"event": "reset", "request": 1, "ticks": 0, "profile": exact})
+    data["timing_contract"] = "exact"
+    if switch is not None:
+        history.append({"event": "switch", "request": 1, "ticks": switch, "profile": coarse})
+        data.update(timing_contract="mixed", engine="fast")
+    data["timing"] = {"schema": 1, "requested": coarse if fast else exact, "effective": history}
+    data["route"]["timing"] = copy.deepcopy(data["timing"])
+    return data
+
+
 def unmatch(damaged, index, status):
     """Make the action at `index` of a report one that did not match."""
     action = damaged["route"]["actions"][index]
@@ -122,6 +142,122 @@ class RouteCompare(unittest.TestCase):
 
     def counts(self, result, **expected):
         self.assertEqual(result["counts"], {**ZERO, **expected})
+
+    def test_request_actual_handover_and_action_verdict_are_independent(self):
+        asked = timed(fast=True)
+        result = self.judge(timed(), asked)
+        self.assertEqual(result["timing"], "same")
+        self.assertIs(result["timing_requests_differ"], True)
+        self.assertEqual(result["candidate_timing"], asked["timing"])
+        first = timed(fast=True, switch=617)
+        for other in (asked, timed(fast=True, switch=618)):
+            result = self.judge(first, other, "--window", "0")
+            self.assertEqual(result["verdict"], "pass")
+            self.assertEqual(result["timing"], "different")
+            self.assertIs(result["timing_requests_differ"], False)
+            self.assertEqual(result["reference_timing"], first["timing"])
+        self.assertEqual(self.judge(first, first)["timing"], "same")
+        # An old renderer could say exact on a run that ended in fast.
+        old = timed()
+        del old["timing"], old["route"]["timing"]
+        old["engine"] = "fast"
+        result = self.judge(old, first)
+        self.assertEqual(result["timing"], "unknown")
+        self.assertNotIn("reference_timing", result)
+        self.assertNotIn("timing_requests_differ", result)
+
+    def test_counts_leave_out_the_timing_history(self):
+        first, second = timed(), timed(fast=True, switch=617)
+        code, out, err = self.call(first, second)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Candidate requested fast v1", out)
+        self.assertIn("switch at request 1 tick 617: fast v1", out)
+        for options in ([], ["--json"]):
+            code, out, err = self.call(first, second, "--counts-only", *options)
+            self.assertEqual((code, err), (0, ""))
+            for private in ("logo", "flag", "fast", "exact", "617", "3072", "costs", "switch"):
+                self.assertNotIn(private, out)
+            if options:
+                self.assertEqual(json.loads(out)["timing"], "different")
+                self.assertIs(json.loads(out)["timing_requests_differ"], True)
+            else:
+                self.assertTrue(out.rstrip().endswith("timing different, timing requests differ"))
+
+    def test_a_reset_restarts_the_switch_clock(self):
+        after = timed(fast=True, switch=37, reset=True)
+        after["fields"][0]["ticks"] = 3000
+        self.assertEqual(self.judge(after, after)["timing"], "same")
+        for resets in ([], [True], [2]):
+            bad = copy.deepcopy(after)
+            bad["snap_station"]["resets_before"] = resets
+            self.refused(after, bad, "timing resets")
+        self.refused(after, timed(fast=True, switch=37), "outside its request")
+
+    def test_a_switch_cannot_use_a_backwards_clock_in_an_unmatched_field(self):
+        bad = timed(fast=True, switch=617)
+        # The switch looks plausible against its adjacent fields alone.
+        # An earlier field already ran beyond both of those clocks.
+        bad["fields"].insert(0, {"index": 1, "ticks": 3000})
+        for row in bad["fields"][1:]:
+            row["index"] += 1
+        for action in bad["route"]["actions"]:
+            action["request"] += 1
+            action["last_request"] += 1
+        bad["timing"]["effective"][1]["request"] = 2
+        bad["route"]["timing"] = bad["timing"]
+        self.refused(timed(), bad, "ticks go back")
+
+    def test_malformed_timing_never_becomes_a_label_or_unknown(self):
+        first = timed(fast=True, switch=617)
+        for nested in (False, True):
+            bad = copy.deepcopy(first)
+            del (bad["route"] if nested else bad)["timing"]
+            self.refused(first, bad, "timing")
+        bad = copy.deepcopy(first)
+        bad["route"]["timing"]["schema"] = True
+        self.refused(first, bad, "route timing")
+        for change in ({"engine": "exact"}, {"timing_contract": "fast"}, {"state": {}}):
+            self.refused(first, dict(first, **change), "timing")
+        for path, value in (
+                (["schema"], 2), (["schema"], True), (["requested", "name"], "flag"),
+                (["requested", "version"], 2), (["requested", "version"], True),
+                (["requested", "costs", "burst_instruction_ticks"], 1.0),
+                (["requested", "costs", "line_fill_ticks"], 43),
+                (["requested", "costs", "private"], 42), (["effective"], []),
+                (["effective", 0, "ticks"], 0.0), (["effective", 0, "event"], "restore"),
+                (["effective", 1, "request"], True), (["effective", 1, "request"], 3),
+                (["effective", 1, "ticks"], 1001), (["effective", 1, "ticks"], 499),
+                (["effective", 1, "event"], "boot"), (["effective", 1, "profile", "costs"], {})):
+            with self.subTest(path=path, value=value):
+                bad = copy.deepcopy(first)
+                part = bad["timing"]
+                for key in path[:-1]:
+                    part = part[key]
+                part[path[-1]] = value
+                bad["route"]["timing"] = bad["timing"]
+                self.refused(first, bad, "timing", "--counts-only")
+        self.refused(first, timed(switch=617), "timing switch")
+        bad = copy.deepcopy(first)
+        bad["fields"][1]["index"] = 1
+        self.refused(first, bad, "timing history")
+        for change in ({"ticks": 2001}, {"last_request": 3}):
+            bad = copy.deepcopy(first)
+            bad["route"]["actions"][1].update(change)
+            self.refused(first, bad, "matched action disagrees")
+
+    def test_no_guest_work_is_explicit_and_cannot_support_a_match(self):
+        empty = timed(fast=True)
+        empty["timing"]["effective"] = []
+        empty["route"]["timing"] = empty["timing"]
+        empty.update(timing_contract="none", fields=[])
+        self.refused(timed(), empty, "matched action disagrees")
+        empty["route"]["status"] = "interrupted"
+        for index in range(2):
+            unmatch(empty, index, "not_armed")
+        result = self.judge(timed(), empty)
+        self.assertEqual(result["timing"], "unknown")
+        self.assertIs(result["timing_requests_differ"], True)
+        self.assertEqual(result["verdict"], "fail")
 
     def test_identical_runs_pass_with_no_difference(self):
         result = self.judge(run(), run())
@@ -669,7 +805,7 @@ class RouteCompare(unittest.TestCase):
         code, out, _ = self.call(base, differing)
         self.assertEqual(code, 0)
         self.assertEqual(out.splitlines()[-2], "Setup differs, not judged: expansion_pak, cheats, save")
-        self.assertIn(", setup differences 3, window 30", out.splitlines()[-1])
+        self.assertIn(", setup differences 3, window 30, timing unknown", out.splitlines()[-1])
         # The values are data from another program and are never printed.
         odd = {**base, "renderer": ["\x1b[2J", {"deep": [1, 2]}], "save": "sram", "paks": {"1": 2},
                "cheats": 7, "mouse": "\x1b]0;title\x07"}
@@ -741,7 +877,7 @@ class RouteCompare(unittest.TestCase):
         line = ("Route comparison pass: reference completed, candidate completed, judged 3, "
                 "within 3, outside 0, not reached 0, reference missing 0, not judged 1, "
                 "largest difference 4, matched at arming 0, order inversions 0, "
-                "setup differences 0, window 30, route files differ")
+                "setup differences 0, window 30, timing unknown, route files differ")
         self.assertEqual(lines[-1], line)
         # The counts alone say that the files differ, and name neither.
         code, out, err = self.call(run(), copy_, "--same-actions", "--align", "title",
@@ -752,7 +888,7 @@ class RouteCompare(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(sorted(json.loads(data)), [
             "candidate_status", "counts", "failures", "format", "largest_difference",
-            "reference_status", "route_files_differ", "verdict", "version", "window"])
+            "reference_status", "route_files_differ", "timing", "verdict", "version", "window"])
         self.assertIs(json.loads(data)["route_files_differ"], True)
         for private in (*KINDS, ROUTE, PROGRAM, other, "32x24", "sha256"):
             self.assertNotIn(private, out)
@@ -1057,7 +1193,7 @@ class RouteCompare(unittest.TestCase):
                        "reference_missing": 0, "not_judged": 1, "at_arming": 1,
                        "order_inversions": 0, "setup_differences": 0},
             "largest_difference": 31,
-            "reference_status": "completed", "candidate_status": "mark_missed",
+            "reference_status": "completed", "candidate_status": "mark_missed", "timing": "unknown",
             "order_pair": None, "setup_differences": [],
             "program_sha256": PROGRAM, "route_sha256": ROUTE, "grid": "32x24",
             "alignment": {"name": "title", "selected": "named", "offset": 8, "tick_offset": 8500},
@@ -1118,7 +1254,7 @@ class RouteCompare(unittest.TestCase):
             ("Route comparison fail (alignment_at_arming, outside_window, not_reached): "
              "reference completed, candidate mark_missed, judged 3, within 1, outside 1, not reached 1, "
              "reference missing 0, not judged 1, largest difference 31, matched at arming 1, "
-             "order inversions 0, setup differences 0, window 30"),
+             "order inversions 0, setup differences 0, window 30, timing unknown"),
         ])
         code, out, _ = self.call(run(star=900, door=910), run(star=915, door=905))
         self.assertEqual(code, 0)
@@ -1140,29 +1276,29 @@ class RouteCompare(unittest.TestCase):
              ("Route comparison pass: reference completed, candidate completed, judged 4, "
               "within 4, outside 0, not reached 0, reference missing 0, not judged 0, "
               "largest difference 0, matched at arming 0, order inversions 0, "
-              "setup differences 0, window 30")),
+              "setup differences 0, window 30, timing unknown")),
             (run(armed={"star": 900}), cheated, ["--align", "title"], 0,
              ("Route comparison pass: reference completed, candidate completed, judged 3, "
               "within 3, outside 0, not reached 0, reference missing 0, not judged 1, "
               "largest difference 0, matched at arming 2, order inversions 0, "
-              "setup differences 1, window 30")),
+              "setup differences 1, window 30, timing unknown")),
             (run(star=900, door=910), run("mark_missed", star=915, door=905, flag=None), [], 1,
              ("Route comparison fail (not_reached): reference completed, candidate mark_missed, "
               "judged 4, within 3, outside 0, not reached 1, reference missing 0, not judged 0, "
               "largest difference 15, matched at arming 0, order inversions 1, "
-              "setup differences 0, window 30")),
+              "setup differences 0, window 30, timing unknown")),
             (run(), run("mark_missed", star=None), ["--align", "star"], 1,
              ("Route comparison fail (alignment_unmatched): reference completed, "
               "candidate mark_missed, judged 0, within 0, outside 0, not reached 0, "
               "reference missing 0, not judged 4, largest difference none, matched at arming 0, "
-              "order inversions 0, setup differences 0, window 30")),
+              "order inversions 0, setup differences 0, window 30, timing unknown")),
             (run("budget_exhausted", flag=None, unmatched={"flag": "pending"}),
              run("halted", door=None, flag=None), ["--window", "7"], 1,
              ("Route comparison fail (reference_not_completed, candidate_halted, not_reached, "
               "reference_missing): reference budget_exhausted, candidate halted, judged 4, "
               "within 2, outside 0, not reached 1, reference missing 1, not judged 0, "
               "largest difference 0, matched at arming 0, order inversions 0, "
-              "setup differences 0, window 7")),
+              "setup differences 0, window 7, timing unknown")),
         )
         for reference, candidate, options, status, line in cases:
             with self.subTest(line=line):
@@ -1172,7 +1308,7 @@ class RouteCompare(unittest.TestCase):
                 self.assertEqual((code, err), (status, ""))
                 self.assertEqual(sorted(json.loads(data)), [
                     "candidate_status", "counts", "failures", "format", "largest_difference",
-                    "reference_status", "verdict", "version", "window"])
+                    "reference_status", "timing", "verdict", "version", "window"])
                 full = self.judge(reference, candidate, *options)
                 self.assertEqual(json.loads(data), {key: full[key] for key in json.loads(data)})
                 self.assertEqual(sorted(json.loads(data)["counts"]), sorted(ZERO))

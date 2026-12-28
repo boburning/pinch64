@@ -577,8 +577,10 @@ enum CartridgeAction {
         rsp_requests: bool,
         /// Run the guest on the fast engine, once its code is in RDRAM. Its
         /// timing is coarser, so guest time, sound and pictures differ from a
-        /// run without it. JSON reports `"engine": "fast"` if it ran the guest
-        /// at the end. Movies and code records are of the exact engine.
+        /// run without it. The timing report names the requested profile
+        /// and each effective profile with its first request and guest tick.
+        /// JSON reports `"engine": "fast"` if it ran the guest at the end.
+        /// Movies and code records are of the exact engine.
         #[arg(long, conflicts_with_all = ["movie", "movie_out", "code_record", "retire_record"])]
         #[cfg_attr(feature = "native-cpu", arg(conflicts_with = "engine"))]
         fast: bool,

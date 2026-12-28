@@ -85,7 +85,7 @@ def compare(reference, candidate, align, skip, fields):
     (first, exact), (second, measured) = runs
     # Older v2 reports predate the timing label. Build provenance must
     # still be checked independently, even when the report says Exact.
-    if "timing_contract" in reference and reference["timing_contract"] != "exact":
+    if not routes["exact_reference"](reference):
         raise Refusal("the reference timing contract is not Exact")
     for left, right in routes["action_pairs"](first, second):
         # A hold is a fixed number of consecutive requests in the route.
@@ -100,6 +100,7 @@ def compare(reference, candidate, align, skip, fields):
     # Equal numbers of fields cancel. Do not round at either boundary.
     within = abs(difference) * 100 <= exact
     return {"format": "pinch64-route-audio", "version": 1,
+            "timing": routes["compare_timing"](first["timing"], second["timing"])["timing"],
             "verdict": "pass" if within else "fail", "skip": skip, "fields": fields,
             "reference_frames": exact, "candidate_frames": measured, "difference": difference}
 

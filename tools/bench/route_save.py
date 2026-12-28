@@ -92,13 +92,25 @@ def setup(report, pak=None):
     return settings
 
 
-def engine(report):
+def through_request(timing, request):
+    # A prefix can stop before the route switches to fast timing.
+    if timing is None:
+        return None
+    return {**timing, "effective": [b for b in timing["effective"] if b["request"] <= request]}
+
+
+def engine(report, through=None):
     execution = report.get("execution", {})
     rsp = report.get("rsp_blocks", {})
     if (not isinstance(execution, dict) or not isinstance(rsp, dict)
             or "rsp_blocks" in report and type(rsp.get("enabled")) is not bool):
         raise Refusal("invalid execution record")
-    return (report.get("timing_contract"), execution.get("engine"), rsp.get("enabled"),
+    timing = routes["timing_of"](report)
+    if timing is None:
+        timing = (report.get("timing_contract"), report.get("engine"))
+    elif through is not None:
+        timing = through_request(timing, through)
+    return (timing, execution.get("engine"), rsp.get("enabled"),
             report.get("host"), report.get("pinch64_version"), report.get("renderer_profile"))
 
 
@@ -111,7 +123,7 @@ def replay(play, settings, report, script, request, pak=None):
     """Bind a committed snapshot to a prefix ending at the first match."""
     launch = setup(report, pak)
     record, original = carried(report, pak), carried(play, pak)
-    if (not same(launch, settings) or not same(engine(report), engine(play))
+    if (not same(launch, settings) or not same(engine(report), engine(play, request))
             or record["initial_sha256"] != original["initial_sha256"]):
         raise Refusal("replay launch differs from the route")
     source = report.get("input")
@@ -142,7 +154,7 @@ def replay(play, settings, report, script, request, pak=None):
 def snapshots(reports, start, end, pak=None):
     play = next(reports)
     settings = setup(play, pak)
-    _, (first, last) = routes["measurement"](play, start, end)
+    route, (first, last) = routes["measurement"](play, start, end)
     if first >= last:
         raise Refusal("the start must match before the end")
     script = play["route"].get("script_out")
@@ -152,7 +164,7 @@ def snapshots(reports, start, end, pak=None):
         raise Refusal("need the route's complete resolved script")
     before = replay(play, settings, next(reports), script["sha256"], first, pak)
     after = replay(play, settings, next(reports), script["sha256"], last, pak)
-    return settings, carried(play, pak)["initial_sha256"], before, after
+    return settings, carried(play, pak)["initial_sha256"], before, after, through_request(route["timing"], last)
 
 
 def boot(settings, report, mounted, resume, pak=None):
@@ -160,7 +172,7 @@ def boot(settings, report, mounted, resume, pak=None):
     if (not same(setup(report, pak), settings)
             or carried(report, pak)["initial_sha256"] != mounted):
         raise Refusal("cold boot used a different image, setup or starting save")
-    if "timing_contract" in report and report["timing_contract"] != "exact":
+    if not routes["exact_reference"](report):
         raise Refusal("cold boot timing is not Exact")
     if not digest(report.get("input_sha256")):
         raise Refusal("record both boots with --input-digest")
@@ -237,7 +249,7 @@ def compare(reports, start, end, resume, pak=None):
         raise Refusal("the Controller Pak port is 1 to 4")
     # Read the route with one replay at a time, then just the two cold boots.
     reports = iter(reports)
-    settings, initial, before, earned = snapshots(reports, start, end, pak)
+    settings, initial, before, earned, timing = snapshots(reports, start, end, pak)
     control, reload = reports
     baseline, old, left = boot(settings, control, before, resume, pak)
     restored, new, right = boot(settings, reload, earned, resume, pak)
@@ -268,6 +280,7 @@ def compare(reports, start, end, resume, pak=None):
     if not failures:
         check_hold(left, right, old, new)
     return {"format": "pinch64-route-save", "version": 1,
+            "timing": routes["compare_timing"](timing, restored["timing"])["timing"],
             "verdict": "fail" if failures else "pass", "failures": failures}
 
 

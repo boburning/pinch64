@@ -107,8 +107,41 @@ def check_pak(runs, port=1):
 
 
 class Save(unittest.TestCase):
+    def test_a_fast_legacy_boot_is_not_an_exact_control(self):
+        runs = reports()
+        for run in runs[3:]:
+            run["engine"] = "fast"
+        with self.assertRaisesRegex(Refusal, "timing"):
+            check(runs)
+
+    def test_a_prefix_needs_the_same_timing_up_to_its_last_request(self):
+        runs = reports()
+        exact = {"name": "exact", "version": 1, "costs": {}}
+        fast = {"name": "fast", "version": 1, "costs": {
+            "slice_ticks": 3072, "burst_instruction_ticks": 1, "line_fill_ticks": 44, "rsp_half_ticks": 3}}
+        boot = {"event": "boot", "profile": exact, "request": 0, "ticks": 0}
+        switch = {"event": "switch", "profile": fast, "request": 2, "ticks": 230}
+        for run in runs[:3]:
+            switched = len(run["fields"]) > 2
+            run["timing"] = {"schema": 1, "requested": fast,
+                             "effective": [boot, switch.copy()] if switched else [boot]}
+            run["timing_contract"] = "mixed" if switched else "exact"
+            if switched:
+                run["engine"] = "fast"
+        runs[0]["route"]["timing"] = runs[0]["timing"]
+        for run in runs[3:]:
+            run["route"]["timing"] = run["timing"] = {"schema": 1, "requested": exact,
+                                                       "effective": [boot]}
+        result = check(runs)
+        self.assertEqual(result["verdict"], "pass")
+        self.assertEqual(result["timing"], "different")
+        # Identical final profile, different instant of takeover.
+        runs[2]["timing"]["effective"][1]["ticks"] += 1
+        with self.assertRaisesRegex(Refusal, "replay launch"):
+            check(runs)
+
     def test_prefixes_and_restarts_do_not_require_unchanged_saves(self):
-        self.assertEqual(check(reports()), {"format": "pinch64-route-save", "version": 1,
+        self.assertEqual(check(reports()), {"format": "pinch64-route-save", "version": 1, "timing": "unknown",
                                             "verdict": "pass", "failures": []})
         runs = reports(prior=INITIAL)
         for run in runs:
@@ -340,7 +373,8 @@ class Save(unittest.TestCase):
 
 class Pak(unittest.TestCase):
     def test_a_controller_pak_in_any_port_carries_the_progress(self):
-        passed = {"format": "pinch64-route-save", "version": 1, "verdict": "pass", "failures": []}
+        passed = {"format": "pinch64-route-save", "version": 1, "timing": "unknown",
+                  "verdict": "pass", "failures": []}
         for port in (1, 2, 3, 4):
             for board in (False, True):
                 with self.subTest(port=port, board=board):

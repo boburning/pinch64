@@ -27,9 +27,10 @@ must still be within the window, and a pair of actions that changed order
 fails the comparison. So does an action that is sooner than the window
 and that the candidate matched at its armed request.
 
-Reported and never judged: the aligned difference in ticks, launch
-settings that differ between the runs, pairs of actions that changed
-order unless `--earlier` is given, and `at_arming`, an action matched at its armed request, whose picture was
+Reported and never judged: the timing profiles and their handovers, the
+aligned difference in ticks, launch settings that differ between the runs,
+pairs of actions that changed order unless `--earlier` is given, and
+`at_arming`, an action matched at its armed request, whose picture was
 already showing, so that its request says when it was armed and not when
 the picture appeared.
 
@@ -138,6 +139,101 @@ def program_of(report):
     return program
 
 
+def profile_name(profile):
+    """Fixed profiles in the product core. Research settings are not aliases."""
+    if (not isinstance(profile, dict) or profile.keys() != {"name", "version", "costs"}
+            or type(profile["version"]) is not int or profile["version"] != 1
+            or profile["name"] not in ("exact", "fast")):
+        raise Refusal("unknown timing profile or version")
+    costs = profile["costs"]
+    expected = {} if profile["name"] == "exact" else {
+        "slice_ticks": 3072, "burst_instruction_ticks": 1, "line_fill_ticks": 44, "rsp_half_ticks": 3}
+    if costs != expected or any(type(n) is not int for n in costs.values()):
+        raise Refusal("costs disagree with the timing profile")
+    return profile["name"]
+
+
+def timing_of(report):
+    """Timing of a route or a cold replay of its resolved script.
+
+    Both start at boot. Only the Snap Station can restart a route. With
+    one host choice, the machine can switch only once per boot.
+    """
+    route = report.get("route")
+    if "timing" not in report and not (isinstance(route, dict) and "timing" in route):
+        # The old renderer label could say exact even after a switch.
+        return None
+    timing = report.get("timing")
+    if (not isinstance(timing, dict) or timing.keys() != {"schema", "requested", "effective"}
+            or type(timing["schema"]) is not int or timing["schema"] != 1):
+        raise Refusal("invalid timing record or schema")
+    # Compare JSON types too. In Python, true == 1 == 1.0.
+    if isinstance(route, dict) and (json.dumps(route.get("timing"), sort_keys=True)
+                                    != json.dumps(timing, sort_keys=True)):
+        raise Refusal("route timing disagrees with the run")
+    requested = profile_name(timing["requested"])
+    history, rows = timing["effective"], report.get("fields")
+    if (not isinstance(rows, list) or not isinstance(history, list)
+            or bool(rows) != bool(history) or "state" in report):
+        raise Refusal("invalid timing history for a cold run")
+    active, previous, resets = None, -1, []
+    contract = "exact" if history else "none"
+    for boundary in history:
+        if not isinstance(boundary, dict) or boundary.keys() != {"event", "request", "ticks", "profile"}:
+            raise Refusal("invalid timing boundary")
+        name = profile_name(boundary["profile"])
+        event = boundary["event"]
+        # A reset can precede an interrupted request which has no row.
+        trailing = event == "reset" and isinstance(route, dict) and route.get("status") == "interrupted"
+        request = unsigned(boundary["request"], len(rows) if trailing else len(rows) - 1, "timing request")
+        ticks = unsigned(boundary["ticks"], U64, "timing ticks")
+        if event == "switch":
+            if request < previous or active != "exact" or name != "fast" or requested != "fast":
+                raise Refusal("inconsistent timing switch")
+            start = 0 if request == previous else field_ticks(rows, request - 1)
+            if not start <= ticks <= field_ticks(rows, request):
+                raise Refusal("timing switch outside its request")
+            contract = "mixed"
+        elif event == "boot" and active is None and (request, ticks, name) == (0, 0, "exact"):
+            pass
+        elif (event == "reset" and active is not None and request > previous
+              and (ticks, name) == (0, "exact")):
+            resets.append(request)
+        else:
+            raise Refusal("inconsistent timing history")
+        active, previous = name, request
+    station = report.get("snap_station", {})
+    recorded = station.get("resets_before", []) if isinstance(station, dict) else None
+    if recorded != resets or any(type(n) is not int for n in recorded):
+        raise Refusal("timing resets disagree with the run")
+    # An unmatched field still bounds later switches. Only an observed
+    # console reset starts the guest clock over between requests.
+    restarts = set(resets)
+    last = 0
+    for request in range(len(rows)):
+        ticks = field_ticks(rows, request)
+        if ticks < last and request not in restarts:
+            raise Refusal("guest ticks go back without a timing reset")
+        last = ticks
+    if (report.get("timing_contract") != contract
+            or report.get("engine", "exact") != (active or "exact")):
+        raise Refusal("timing history disagrees with the contract or final engine")
+    return timing
+
+
+def field_ticks(rows, request):
+    row = rows[request]
+    if (not isinstance(row, dict) or type(row.get("index")) is not int
+            or row["index"] != request + 1):
+        raise Refusal("missing or misnumbered request in timing history")
+    return unsigned(row.get("ticks"), U64, "guest ticks")
+
+
+def exact_reference(report):
+    """Old v2 reports can lack both labels. Keep checking build provenance."""
+    return report.get("timing_contract", "exact") == "exact" and report.get("engine", "exact") == "exact"
+
+
 def route_of(report):
     """Check a report's types and return what the comparison reads."""
     program = program_of(report)
@@ -165,15 +261,24 @@ def route_of(report):
             raise Refusal(f"action {number}: {error}") from None
     if len({action["name"] for action in actions}) != len(actions):
         raise Refusal("an action name is listed twice")
-    # Guest time does not go back: a later request has no earlier ticks.
-    seen = sorted((action["request"], action["ticks"]) for action in actions
-                  if action["request"] is not None)
-    for (request, ticks), (later, after) in zip(seen, seen[1:]):
-        if after < ticks or (later == request and after != ticks):
-            raise Refusal("the ticks of the matched actions do not follow their requests")
+    timing = timing_of(report)
+    if timing is None:
+        # Legacy reports lack the history tying clock restarts to boots.
+        seen = sorted((action["request"], action["ticks"]) for action in actions
+                      if action["request"] is not None)
+        for (request, ticks), (later, after) in zip(seen, seen[1:]):
+            if after < ticks or (later == request and after != ticks):
+                raise Refusal("the ticks of the matched actions do not follow their requests")
+    else:
+        rows = report["fields"]
+        for action in actions:
+            if action["request"] is not None and (
+                    action["last_request"] >= len(rows)
+                    or rows[action["request"]]["ticks"] != action["ticks"]):
+                raise Refusal("matched action disagrees with the timing history")
     check_run(status, actions)
     return {"program": program, "route": digest, "grid": grid, "status": status, "actions": actions,
-            "setup": setup_of(report)}
+            "setup": setup_of(report), "timing": timing}
 
 
 def check_run(status, actions):
@@ -410,6 +515,21 @@ def action_pairs(reference, candidate, same_actions=False):
     return pairs
 
 
+def compare_timing(reference, candidate):
+    """Compare the effective histories independently of the requests."""
+    result = {"timing": "unknown"}
+    if reference is not None:
+        result["reference_timing"] = reference
+    if candidate is not None:
+        result["candidate_timing"] = candidate
+    if reference is not None and candidate is not None:
+        result["timing_requests_differ"] = reference["requested"] != candidate["requested"]
+        if reference["effective"] and candidate["effective"]:
+            same = reference["effective"] == candidate["effective"]
+            result["timing"] = "same" if same else "different"
+    return result
+
+
 def compare(reference, candidate, align, window, same_actions=False, earlier=False):
     """Judge the candidate's actions against the reference's. Return the result.
 
@@ -508,6 +628,7 @@ def compare(reference, candidate, align, window, same_actions=False, earlier=Fal
         "window": window, **({"earlier_allowed": True} if earlier else {}), "counts": counts,
         "largest_difference": max(differences, default=None),
         "reference_status": reference["status"], "candidate_status": candidate["status"],
+        **compare_timing(reference["timing"], candidate["timing"]),
         # Only of two route files, which `same_actions` alone lets through.
         **({"route_files_differ": True} if files_differ else {}),
         "order_pair": pair, "setup_differences": differing,
@@ -522,7 +643,7 @@ def compare(reference, candidate, align, window, same_actions=False, earlier=Fal
 
 
 PUBLIC = ("format", "version", "verdict", "failures", "window", "earlier_allowed", "counts",
-          "largest_difference",
+          "largest_difference", "timing", "timing_requests_differ",
           "reference_status", "candidate_status", "route_files_differ")
 
 
@@ -541,6 +662,8 @@ def counts_line(result):
             f"matched at arming {counts['at_arming']}, "
             f"order inversions {counts['order_inversions']}, "
             f"setup differences {counts['setup_differences']}, window {result['window']}"
+            f", timing {result['timing']}"
+            f"{', timing requests differ' if result.get('timing_requests_differ') else ''}"
             f"{', route files differ' if result.get('route_files_differ') else ''}")
 
 
@@ -565,6 +688,14 @@ def text(result):
         lines.append(f"Alignment {alignment['name']} ({chosen}) not matched in both")
     else:
         lines.append("Alignment none: no action matched in both")
+    for side in ("reference", "candidate"):
+        if timing := result.get(f"{side}_timing"):
+            requested = timing["requested"]
+            lines.append(f"{side.title()} requested {requested['name']} v{requested['version']}")
+            for boundary in timing["effective"]:
+                profile = boundary["profile"]
+                lines.append(f"  {boundary['event']} at request {boundary['request']} "
+                             f"tick {boundary['ticks']}: {profile['name']} v{profile['version']}")
     table = [("name", "kind", "reference", "candidate", "difference", "ticks", "verdict", "note")]
     table.extend((row["name"], row["kind"], seen(row["reference"]), seen(row["candidate"]),
                   signed(row["difference"]), signed(row["tick_difference"]), row["verdict"],

@@ -3257,15 +3257,24 @@ gate this serves is the window alone:
   save makes another machine of it, and the comparison goes on and says
   so. The execution engine and the host are not settings here. Values
   are compared and never printed.
+- `timing` compares the [guest profiles](../../docs/TESTING.md#headless-cartridge-field-runs)
+  separately from launch settings and action verdicts. It is `same` for
+  identical effective histories, `different` for different profiles or
+  handover points, and `unknown` if either run has no history. A request
+  for fast timing can leave the whole run on exact timing.
+  `timing_requests_differ` compares the requests when both are known.
+  The full table shows each request and boundary. Full JSON keeps the
+  records as `reference_timing` and `candidate_timing` when present.
+  Counts alone omit names, costs and boundary details.
 - `not judged` counts the actions with that verdict, so the last line
   shows what a named alignment action left out.
 
 The last line has the verdict, the reasons for a failure, both route
 statuses, the counts, the largest absolute difference among `within`,
-`earlier` and `outside` actions and the window:
+`earlier` and `outside` actions, the window and the timing comparison.
 
 ```text
-Route comparison pass: reference completed, candidate completed, judged 3, within 3, outside 0, not reached 0, reference missing 0, not judged 1, largest difference 8, matched at arming 0, order inversions 0, setup differences 1, window 30
+Route comparison pass: reference completed, candidate completed, judged 3, within 3, outside 0, not reached 0, reference missing 0, not judged 1, largest difference 8, matched at arming 0, order inversions 0, setup differences 1, window 30, timing different, timing requests differ
 ```
 
 `--json` prints the same facts as one `pinch64-route-comparison` version
@@ -3294,12 +3303,19 @@ order, an `--align` name the route does not have, or a `--window` that
 is not a decimal number without a sign or a leading zero. It is also 2
 for a report that the route runner cannot have written: a matched action
 without its `last_request` or with one before its `request`, ticks that
-go back, a route that reached its end with a wait unmatched or a mark
+go back within a boot, a route that reached its end with a wait unmatched or a mark
 pending, `completed` with a missed mark or `mark_missed` without one, a
 wait that timed out under a status other than `wait_timed_out` or
 `halted` or that status without one, an action armed after a wait that
-did not match, or one armed before the wait before it was over. A
-refusal names the reference or candidate report and, where it applies,
+did not match, or one armed before the wait before it was over. If
+either the run or its route has `timing`, both copies must agree and use
+known profiles, costs and versions. A switch must agree with the request,
+guest clock, resets, final engine and timing contract. Every field must
+follow the previous clock unless the history and Snap Station both
+record a reset before it. Matched actions must fit the recorded fields
+and agree with their ticks. Older reports without either copy remain
+comparable with unknown timing and the original action clock check. A refusal
+names the reference or candidate report and, where it applies,
 an action by its position. It prints no path, name or digest.
 
 A pass is evidence within the window, or with `--earlier` up to the
@@ -3353,8 +3369,9 @@ and the launch settings compared by that tool must agree. The alignment
 action must first match **after** arming. Use its first matching picture,
 including for a hold. Matches must fit their run's timeline and the same
 action must have the same hold length when matched in both. A reference
-with a `timing_contract` must say `exact`. Older v2 reports can lack that
-label, so always check the builds. Audio up to and including the alignment
+with a `timing_contract` must say `exact`. An explicit fast engine also
+disqualifies a reference, even with an old `exact` label. Older v2 reports
+can lack both, so always check the builds. Audio up to and including the alignment
 request is outside the span. Every subsequent request up to its end must yield
 a field, even during the skip. Never shorten a span to fit a run.
 
@@ -3364,8 +3381,9 @@ the run's total and incomplete flag with all requests. It refuses missing
 records, incomplete capture in the measured span and a zero reference
 count. Pre-play and later frames never enter the difference.
 
-The JSON gives the skip, field count, both frame counts and the candidate
-count minus the reference count. With equal field counts, the one-percent
+The JSON gives the skip, field count, both frame counts, the candidate
+count minus the reference count and `timing` for the two runs as above.
+With equal field counts, the one-percent
 test on frames per field passes when 100 times the absolute difference
 is at most the reference count. Exit 0 means within this limit, 1 means
 outside it, and 2 means usage error or insufficient evidence. Share only
@@ -3485,7 +3503,9 @@ python3 -I -B "$repo/tools/bench/route_save.py" --start begin --end saved \
 ```
 
 Keep execution settings fixed within the candidate runs and within the
-Exact runs. With native RSP support, use `--rsp-block-stats` throughout
+Exact runs. Each script replay must match the route's requested timing
+and effective history through its last request. A later switch in the
+route does not affect an earlier prefix. With native RSP support, use `--rsp-block-stats` throughout
 to compare `rsp_blocks.enabled`. The reports alone cannot prove the mode
 when that observation is absent. Use no extra interactions, changes of
 accessory, replay checkpoints or GameShark presses.
@@ -3497,8 +3517,9 @@ changed, non-erased bytes distinct from the original boot, and a mark
 reached only on reload. If the control already showed a full hold of the
 same qualifying pictures by the time of the match, the evidence conflicts.
 Exit 1 reports a failed condition. Exit 2 means
-bad usage or insufficient or contradictory evidence. Only a verdict and
-fixed failure codes are returned. Keep the build identities and successful
+bad usage or insufficient or contradictory evidence. The result gives the
+verdict, fixed failure codes and `timing` comparing play through the later
+export with the cold Exact reload. Keep the build identities and successful
 exports separately. The reports cannot authenticate the binaries, prove
 the chosen interval is in play or establish what the mark means.
 

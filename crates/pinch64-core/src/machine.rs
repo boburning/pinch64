@@ -239,6 +239,8 @@ pub struct Machine {
     pub(crate) rsp_blocks: crate::rsp::Blocks,
     /// Host policy, not guest state: see [`Self::set_engine`].
     pub(crate) engine: crate::Engine,
+    /// Host observation only. See [`Self::engine_since`].
+    pub(crate) engine_since: GuestTime,
     /// Guest state while the fast engine runs the guest.
     pub(crate) fast: Option<Box<crate::reference::fast::FastState>>,
     /// Host translations of the fast engine, made at its first burst.
@@ -325,6 +327,7 @@ impl Machine {
             rsp_lead: Default::default(),
             rsp_blocks: Default::default(),
             engine: Default::default(),
+            engine_since: GuestTime::default(),
             fast: None,
             fast_map: None,
         }

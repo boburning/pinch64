@@ -81,6 +81,40 @@ const LINE_FILL: u32 = 44;
 /// Half ticks that an RSP word takes.
 const RSP_WORD: u64 = 3;
 
+/// The guest timing rules an engine applies. Costs list fixed overrides
+/// only. The exact machine supplies the underlying device and stall costs.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct TimingProfile {
+    pub name: &'static str,
+    pub version: u8,
+    pub costs: std::collections::BTreeMap<&'static str, u64>,
+}
+
+impl Engine {
+    /// The rule version is independent of the build and of the host's
+    /// choice of interpreter or compiled code.
+    pub fn timing_profile(self) -> TimingProfile {
+        match self {
+            Self::Exact => TimingProfile {
+                name: "exact",
+                version: 1,
+                costs: Default::default(),
+            },
+            Self::Fast => TimingProfile {
+                name: "fast",
+                version: PROFILE,
+                costs: [
+                    ("slice_ticks", SLICE),
+                    ("burst_instruction_ticks", 1),
+                    ("line_fill_ticks", u64::from(LINE_FILL)),
+                    ("rsp_half_ticks", RSP_WORD),
+                ]
+                .into(),
+            },
+        }
+    }
+}
+
 /// The VR4300's direct-mapped instruction cache, in lines of 32 bytes.
 const FETCH_LINES: usize = 512;
 /// Its direct-mapped data cache, in lines of 16 bytes.
@@ -345,6 +379,13 @@ impl Machine {
         }
     }
 
+    /// Guest time of the last handover, or the start of this boot or
+    /// restore if there has been none since. A request to switch may
+    /// precede the handover. Exact steps within fast timing never count.
+    pub fn engine_since(&self) -> crate::GuestTime {
+        self.engine_since
+    }
+
     fn wants_fast(&self) -> bool {
         self.engine == Engine::Fast && self.code_observer.is_none()
     }
@@ -363,6 +404,7 @@ impl Machine {
 
     /// Restore is replacing the machine's state, with RDRAM of this size.
     pub(crate) fn fast_restored(&mut self, ram_bytes: usize) {
+        self.engine_since = self.cpu.time;
         if self.ram.len() != ram_bytes {
             self.fast_map = None;
         }
@@ -408,6 +450,7 @@ impl Machine {
         self.icache = None;
         self.finish_sp_dma();
         self.fast = Some(Box::new(FastState::new(self.cpu.time)));
+        self.engine_since = self.cpu.time;
         true
     }
 
@@ -450,6 +493,7 @@ impl Machine {
             ri.forget_read_rows();
         }
         self.fast = None;
+        self.engine_since = self.cpu.time;
         self.fast_map = None;
         self.reschedule_devices();
         self.idle_hint = false;

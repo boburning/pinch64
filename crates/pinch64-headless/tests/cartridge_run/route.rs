@@ -876,6 +876,7 @@ mod rendered {
                 report["route"],
                 serde_json::json!({
                     "sha256": sha256_hex(text.as_bytes()),
+                    "timing": exact_timing(),
                     "grid": "32x24",
                     "status": "completed",
                     "actions": [
@@ -1502,14 +1503,17 @@ mod rendered {
             flat(WHITE_LUMA),
         );
         let route = scratch.file("silent.route", route.as_bytes());
-        let reports = ["exact.json", "candidate.json"].map(|name| {
-            let args = [
+        let reports = ["exact.json", "candidate.json", "fast.json"].map(|name| {
+            let mut args = vec![
                 "--fields",
                 "24",
                 "--render",
                 "--route",
                 route.to_str().unwrap(),
             ];
+            if name == "fast.json" {
+                args.push("--fast");
+            }
             let (output, report) = run_json(&rom, &args);
             assert!(output.status.success(), "{report}");
             assert_eq!(report["audio"]["frames"], 512 + 4096);
@@ -1526,6 +1530,23 @@ mod rendered {
         let counts: Value = serde_json::from_str(&printed).unwrap();
         assert_eq!(counts["reference_frames"], 4096);
         assert_eq!(counts["candidate_frames"], 4096);
+        assert_eq!(counts["timing"], "same");
+        let options = ["--align", "white", "--fields", "12"];
+        let (status, printed) =
+            route_tool("route_audio.py", &options, &[&reports[0], &reports[2]]).unwrap();
+        assert_eq!(status, 0, "{printed}");
+        let counts: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(counts["reference_frames"], 4096);
+        assert_eq!(counts["candidate_frames"], 4096);
+        assert_eq!(counts["timing"], "different");
+        let (status, printed, errors) =
+            route_tool_output("route_audio.py", &options, &[&reports[2], &reports[0]]).unwrap();
+        assert_eq!(status, 2);
+        assert!(printed.is_empty());
+        assert!(
+            errors.contains("reference timing contract is not Exact"),
+            "{errors}"
+        );
     }
 
     /// How the save check's runs mount and export the bytes they carry.
@@ -1832,6 +1853,117 @@ mod rendered {
         route_tool("route_compare.py", options, &[reference, candidate])
     }
 
+    #[test]
+    fn a_snap_station_reset_restarts_the_route_clock() {
+        let scratch = Scratch::new("route-reset");
+        let image = snap_station_image(0x5a);
+        let rom = scratch.file("reset.z64", &image);
+        let green = flat(GREEN_LUMA);
+        let route = format!(
+            "pinch64-route 1\nprogram {}\n\
+             0 mark before picture {green} {INSIDE} tol 1.00 max 1\n\
+             1 mark after picture {green} {INSIDE} tol 1.00 max 2\nend 3\n",
+            sha256_hex(&image)
+        );
+        let route = scratch.file("reset.route", route.as_bytes());
+        let args = [
+            "--fields",
+            "4",
+            "--render",
+            "--snap-station",
+            "--fast",
+            "--route",
+            route.to_str().unwrap(),
+        ];
+        let (output, report) = run_json(&rom, &args);
+        assert!(output.status.success(), "{report}");
+        // The second boot sees the station's new step and skips the
+        // Joybus write. Its first green picture therefore takes less time.
+        let actions = &report["route"]["actions"];
+        assert_eq!(actions[0]["request"], 0);
+        assert_eq!(actions[1]["request"], 1);
+        assert!(ticks(&report, 1) < ticks(&report, 0));
+        let history = report["timing"]["effective"].as_array().unwrap();
+        assert_eq!(history.len(), 4);
+        for (boundary, (request, event)) in
+            history
+                .iter()
+                .zip([(0, "boot"), (0, "switch"), (1, "reset"), (1, "switch")])
+        {
+            assert_eq!(boundary["event"], event);
+            assert_eq!(boundary["request"], request);
+        }
+        let path = scratch.file("reset.json", &output.stdout);
+        let Some((code, printed)) = compare(&path, &path, &["--json"]) else {
+            return;
+        };
+        // Both clocks are valid. Matching at arming still fails alignment.
+        assert_eq!(code, 1, "{printed}");
+        let result: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(result["timing"], "same");
+        assert_eq!(
+            result["failures"],
+            serde_json::json!(["alignment_at_arming"])
+        );
+    }
+
+    #[test]
+    fn the_same_actions_can_match_under_different_timing_profiles() {
+        let scratch = Scratch::new("route-timing");
+        let image = question_image();
+        let rom = scratch.file("question.z64", &image);
+        let route = scratch.file("question.route", question_route(&image, "").as_bytes());
+        let common = [
+            "--fields",
+            "40",
+            "--render",
+            "--route",
+            route.to_str().unwrap(),
+        ];
+        let (plain_out, plain) = run_json(&rom, &common);
+        let fast_args = [&common[..], &["--fast"]].concat();
+        let (fast_out, fast) = run_json(&rom, &fast_args);
+        assert!(plain_out.status.success(), "{plain}");
+        assert!(fast_out.status.success(), "{fast}");
+        assert_eq!(plain["timing_contract"], "exact");
+        assert_eq!(fast["engine"], "fast");
+        assert_eq!(fast["timing_contract"], "mixed");
+        assert_eq!(plain["route"]["timing"], exact_timing());
+        assert_eq!(plain["timing"], plain["route"]["timing"]);
+        assert_eq!(fast["timing"], fast["route"]["timing"]);
+        assert_eq!(fast["timing"]["requested"], fast_profile());
+        // IPL3 runs outside RDRAM first. The payload that draws the
+        // pictures is in RDRAM before it even starts the VI.
+        let history = fast["timing"]["effective"].as_array().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0], exact_timing()["effective"][0]);
+        assert_eq!(history[1]["event"], "switch");
+        assert_eq!(history[1]["profile"], fast_profile());
+        assert_eq!(history[1]["request"], 0);
+        let handover = history[1]["ticks"].as_u64().unwrap();
+        assert!((1..ticks(&fast, 0)).contains(&handover));
+        let reference = scratch.file("exact.json", &plain_out.stdout);
+        let candidate = scratch.file("fast.json", &fast_out.stdout);
+        let options = ["--align", "question", "--window", "0", "--json"];
+        let Some((code, printed)) = compare(&reference, &candidate, &options) else {
+            return;
+        };
+        assert_eq!(code, 0, "{printed}");
+        let result: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(result["counts"]["within"], 2);
+        assert_eq!(result["timing"], "different");
+        assert_eq!(result["timing_requests_differ"], true);
+        assert_eq!(result["reference_timing"], plain["timing"]);
+        assert_eq!(result["candidate_timing"], fast["timing"]);
+        let (output, text) = run_text(&rom, &fast_args);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("Timing mixed, CPU"), "{text}");
+        assert!(
+            text.contains(&format!("switch at request 0 tick {handover}: fast v1")),
+            "{text}"
+        );
+    }
+
     /// The comparer's last line: see its README section. `statuses` are
     /// the route statuses of the reference and the candidate. `judged` is
     /// the actions judged and, of those, within, outside, not reached and
@@ -1855,7 +1987,7 @@ mod rendered {
              judged {judged}, within {within}, outside {outside}, not reached {not_reached}, \
              reference missing {missing}, not judged {left_out}, largest difference {largest}, \
              matched at arming {arming}, order inversions {inversions}, \
-             setup differences {setup}, window {window}\n"
+             setup differences {setup}, window {window}, timing same\n"
         )
     }
 
@@ -2274,6 +2406,7 @@ mod rendered {
             report["route"],
             serde_json::json!({
                 "sha256": sha256_hex(text.as_bytes()),
+                    "timing": exact_timing(),
                 "grid": "32x24",
                 "status": "wait_timed_out",
                 "actions": [{
@@ -2617,6 +2750,7 @@ mod rendered {
                 report["route"],
                 serde_json::json!({
                     "sha256": sha256_hex(text.as_bytes()),
+                    "timing": exact_timing(),
                     "grid": "32x24",
                     "status": "completed",
                     "actions": [
@@ -2673,6 +2807,7 @@ mod rendered {
                 plain.report["route"],
                 serde_json::json!({
                     "sha256": sha256_hex(by_requests.as_bytes()),
+                    "timing": exact_timing(),
                     "grid": "32x24",
                     "status": "completed",
                     "actions": [
@@ -2768,6 +2903,7 @@ mod rendered {
             report["route"],
             serde_json::json!({
                 "sha256": sha256_hex(text.as_bytes()),
+                    "timing": exact_timing(),
                 "grid": "32x24",
                 "status": "budget_exhausted",
                 "actions": [{

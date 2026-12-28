@@ -398,6 +398,49 @@ fn a_state_of_one_engine_goes_on_under_the_other() {
     }
 }
 
+#[test]
+fn timing_starts_at_handover_and_rebases_at_restore() {
+    // Reaching the RDRAM entry PC can leave stall ticks still to pay.
+    // Locate the last exact boundary independently by stopping each tick.
+    let mut probe = fast_machine(&guest());
+    let requested = probe.observe_cpu().time;
+    let handover = loop {
+        let before = probe.observe_cpu().time;
+        let next = before.checked_next().unwrap();
+        assert!(next.ticks() - requested.ticks() < 1000);
+        let report = probe.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 100,
+            event_at: Some(next),
+        });
+        if probe.engine() == Engine::Fast {
+            break before;
+        }
+        assert_eq!(report.retired, 0);
+        assert_eq!(probe.observe_cpu().time, next);
+    };
+    assert!(handover > requested);
+    let mut machine = fast_machine(&guest());
+    assert_eq!(machine.observe_cpu().time, requested);
+    assert_eq!(machine.engine(), Engine::Exact);
+    run(&mut machine, 500);
+    assert_eq!(machine.engine(), Engine::Fast);
+    assert_eq!(machine.engine_since(), handover);
+    let checkpoint = machine.snapshot();
+    let saved = machine.observe_cpu().time;
+    assert!(saved > handover);
+    let digest = machine.state_digest();
+    machine.set_engine(Engine::Exact);
+    assert_eq!(machine.engine_since(), handover);
+    run(&mut machine, 10_000);
+    assert_eq!(machine.engine(), Engine::Exact);
+    assert!((saved..machine.observe_cpu().time).contains(&machine.engine_since()));
+    machine.restore(&checkpoint);
+    assert_eq!(machine.engine(), Engine::Fast);
+    assert_eq!(machine.engine_since(), saved);
+    assert_eq!(machine.state_digest(), digest);
+}
+
 /// A code record describes the exact engine, so it takes the guest back.
 #[test]
 fn a_code_record_keeps_the_exact_engine() {
