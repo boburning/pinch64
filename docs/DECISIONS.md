@@ -628,6 +628,7 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
   of the last ten games against the first ten. That ratio measures observed cost, not a learning rate.
   Choosing games by how cheap they are confounds it, because later games are then harder in
   themselves. So it is reported with the order and basis of choice and each game's route depth.
+  On December 28 the owner [removed this comparison as a gate](#december-28-speed-direction-for-native-builds).
 - **No claim for the whole catalogue.** A corpus-wide bring-up run and automatic preparation in
   the player wait until two things are shown on catalogue games: a route that reaches well past
   each game's opening area passes, and a native build shows a real speed gain. The second round's
@@ -684,13 +685,24 @@ The owner decided on December 28, 2026, as recorded on
   library routines are recognized by name, and changes no build. A native build still needs nothing
   recognized. #2338 also holds a design question that the owner agreed to look at now: where a
   native build is made, and with what compiler. Nothing is built for it.
+- **Catalogue cost.** Bring-up cost for catalogue games is reported and is not a gate. The
+  comparison of the last ten games' median cost with the first ten's, which the December 27 scope
+  took from phase B's gate, is removed. Games are chosen by how cheaply they can be brought up, so
+  later games are harder in themselves, and the ratio cannot show whether bring-up is getting
+  cheaper. Each game's cost is still logged and reported with the order and basis of choice and
+  the game's route depth. The rest of phase B's gate is unchanged.
 
 Not recorded as an owner decision: the current target for CPU code is to build every function
 ahead of time and to enter a function's compiled form only after enough recent visits. It is a
 working reading and not an end state.
 
+Not recorded as an owner decision, and open to tightening by ordinary review: what replaces the
+stop on cost. A game whose bring-up passes 12 agent session hours, phase A's median limit, is
+stopped and reported before more is spent on it. If the cost log shows the same cause in several
+games, the guide and tools are improved before more games are added.
+
 Nothing else is authorized. The gate in the body of #2299 is unchanged until it is restated for the
-target device there. Phase B's cost condition is unchanged.
+target device there.
 
 ## D34 delivery boundaries
 
