@@ -670,6 +670,34 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     ui.invoke_request(Intent::Back);
     ui.invoke_request(Intent::SwitchGames);
     until(&|app| app.recents.left_off(1).is_some() && !app.recents.going_on_pending());
+
+    // The list offered the point before another window changed this
+    // game's title binding. An independently authored V2 port record
+    // selects a Rumble Pak, unlike the point's empty port one.
+    let digest = app.borrow().recents.games()[1].digest.unwrap();
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let title = profile.join(format!("ports-{name}.bin"));
+    assert!(!title.exists());
+    let mut new_ports = b"P64PRT\x02".to_vec();
+    new_ports.extend(digest);
+    new_ports.extend([3, 3, 3, 3, 2, 3, 3, 3]);
+    std::fs::write(&title, &new_ports).unwrap();
+    choose(1, true);
+    until(&|app| app.switch_check.is_none() && !app.message.is_empty());
+    assert_eq!(
+        app.borrow().message,
+        ui.global::<PlayerMessages>().get_switch_point()
+    );
+    assert_eq!(listed(), [(1, "a.z64".into(), false)]);
+    assert!(still(&app.borrow(), Phase::Paused) && app.borrow().next.is_none());
+    assert_eq!(app.borrow().view.guest_ticks, ticks);
+    assert_eq!(ui.get_game_name(), "b.z64");
+    assert_eq!(std::fs::read(&title).unwrap(), new_ports);
+    assert_eq!(std::fs::read(&end).unwrap(), good);
+    std::fs::remove_file(title).unwrap();
+    ui.invoke_request(Intent::Back);
+    ui.invoke_request(Intent::SwitchGames);
+    until(&|app| app.recents.left_off(1).is_some() && !app.recents.going_on_pending());
     choose(1, true);
     until(&|app| app.view.state_result == StateResult::Loaded);
     // It plays on by itself.

@@ -950,6 +950,16 @@ struct LaunchPorts {
 }
 
 impl LaunchPorts {
+    /// A damaged title file can hide a binding to a different card.
+    /// Explicit window overrides do not depend on that title setting.
+    fn unreadable_binding(&self, game_ports: Option<GamePorts>, session_paks: u32) -> bool {
+        game_ports.is_none()
+            && self.paks.iter().enumerate().any(|(port, pak)| {
+                matches!(pak, PakChoice::Controller | PakChoice::GameCard)
+                    && session_paks & (1 << port) == 0
+            })
+    }
+
     fn plans(&self) -> [PortPlan; gamepad::PORTS] {
         std::array::from_fn(|port| PortPlan {
             presence: self.presence[port],
@@ -1998,8 +2008,15 @@ impl Player {
         left_off: Option<[u8; 32]>,
         cancel: Arc<AtomicBool>,
     ) -> impl FnOnce() -> Result<SwitchIdentity, SwitchRefusal> + Send + 'static + use<> {
-        let expansion = self.expansion;
-        move || check_switch(&game, &profile, left_off, expansion, &cancel)
+        let settings = SwitchSettings {
+            expansion: self.expansion,
+            presence: self.presence,
+            session_ports: self.session_ports,
+            requested_paks: self.requested_paks,
+            session_paks: self.session_paks,
+            game_boys: self.game_boys.each_ref().map(Option::is_some),
+        };
+        move || check_switch(&game, &profile, left_off, &settings, &cancel)
     }
 
     /// Open the destination of a switch, rechecking its preflight identity
@@ -4392,11 +4409,7 @@ impl Active {
         let game_display = GameDisplay::load(&request.profile, image.sha256());
         let game_buttons = GameButtons::load(&request.profile, image.sha256());
         let (game_start, game_start_problem) = load_game_start(&request.profile, image.sha256());
-        let LaunchPorts {
-            presence,
-            paks,
-            assigned,
-        } = LaunchPorts::resolve(
+        let ports = LaunchPorts::resolve(
             request.presence,
             request.session_ports,
             request.requested_paks,
@@ -4406,14 +4419,35 @@ impl Active {
         );
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
-        if game_ports.is_none()
-            && paks.iter().enumerate().any(|(port, pak)| {
-                matches!(pak, PakChoice::Controller | PakChoice::GameCard)
-                    && request.session_paks & (1 << port) == 0
-            })
-        {
+        if ports.unreadable_binding(game_ports, request.session_paks) {
             return Err(Problem::UnreadableCardBinding);
         }
+        if let Start::Switch(checked) = &request.start
+            && let Some(expected) = checked.left_off
+        {
+            let cheats = request.add_on.as_ref().and_then(AddOn::cheats).is_some();
+            if !Mounted::for_launch(
+                ports.paks,
+                ports.assigned,
+                request.game_boys.each_ref().map(Option::is_some),
+            )
+            .is_some_and(|mounted| {
+                crate::states::launch_left_off(
+                    &request.profile,
+                    &expected,
+                    cheats,
+                    hardware,
+                    mounted,
+                )
+            }) {
+                return Err(Problem::SwitchChanged);
+            }
+        }
+        let LaunchPorts {
+            presence,
+            paks,
+            assigned,
+        } = ports;
         let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
         let double = game_display.in_use(request.display).double_resolution;
         let expansion_pak = session.hardware().expansion_pak;
@@ -6071,11 +6105,22 @@ fn read_cheats(
     Ok((cheats, codes))
 }
 
+/// The window's next-launch settings, not the departing session's live
+/// accessories. Title settings are read for the destination's played image.
+struct SwitchSettings {
+    expansion: Option<bool>,
+    presence: [Presence; gamepad::PORTS],
+    session_ports: u32,
+    requested_paks: [PakPreference; gamepad::PORTS],
+    session_paks: u32,
+    game_boys: [bool; gamepad::PORTS],
+}
+
 fn check_switch(
     game: &Played,
     profile: &Path,
     left_off: Option<[u8; 32]>,
-    expansion: Option<bool>,
+    settings: &SwitchSettings,
     cancel: &AtomicBool,
 ) -> Result<SwitchIdentity, SwitchRefusal> {
     let refused = |error| SwitchRefusal::Content(content_problem(error));
@@ -6121,7 +6166,7 @@ fn check_switch(
             return Err(SwitchRefusal::Changed);
         }
     }
-    let hardware = LaunchHardware::for_play(&image, expansion, false).hardware;
+    let hardware = LaunchHardware::for_play(&image, settings.expansion, false).hardware;
     let chosen_cheats = if let Some(AddOn::Cheats { file, on, .. }) = &game.add_on {
         Some(
             read_cheats(file, on.as_deref(), &image, hardware)
@@ -6137,9 +6182,28 @@ fn check_switch(
     }
     if let Some(expected) = left_off {
         let cheats = game.add_on.as_ref().and_then(AddOn::cheats).is_some();
-        if image.sha256() != expected
-            || !crate::states::preflight_left_off(profile, &expected, cheats, hardware)
+        if image.sha256() != expected {
+            return Err(SwitchRefusal::LeftOff);
+        }
+        let (game_ports, _) = load_game_ports(profile, expected);
+        let ports = LaunchPorts::resolve(
+            settings.presence,
+            settings.session_ports,
+            settings.requested_paks,
+            settings.session_paks,
+            game_ports,
+            pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
+        );
+        if ports.unreadable_binding(game_ports, settings.session_paks)
+            || Progress::card_conflict(ports.paks, ports.assigned).is_some()
         {
+            return Err(SwitchRefusal::LeftOff);
+        }
+        let Some(mounted) = Mounted::for_launch(ports.paks, ports.assigned, settings.game_boys)
+        else {
+            return Err(SwitchRefusal::LeftOff);
+        };
+        if !crate::states::preflight_left_off(profile, &expected, cheats, hardware, mounted) {
             return Err(SwitchRefusal::LeftOff);
         }
     }

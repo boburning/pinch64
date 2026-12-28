@@ -1408,10 +1408,13 @@ To change to another game, choose **Switch games…** in the pause menu. It list
 your other recent games, with a picture of the selected one, and says whether it
 plays on where you left off or starts from its beginning. Pinch64 first checks
 the selected game and any offered point while the current game stays paused.
+The point must fit the destination's next-launch Pak and card choices;
+a point that needs different accessories is not a switch destination.
 **Back** cancels the check. If the files or point cannot be used, choose again;
 the current game is still open. Opening the other game checks its media,
 hardware and state again, including the checked image and selected cheat
-codes. An archive with several unknown games still asks which one to open
+codes. If something changes after End game, the old game can be reopened
+from Home, if its point was retained. An archive with several unknown games still asks which one to open
 after End game. The open game ends as with **End game**, so you
 can also switch back later. A line at the
 top says whether you can continue it later. You can't in the first minute of
