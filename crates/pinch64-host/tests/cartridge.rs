@@ -4346,6 +4346,49 @@ fn a_restored_state_continues_alike_without_the_compiled_code() {
     assert!(warm.stats().reused_blocks > 0, "{:?}", warm.stats());
 }
 
+/// The host's choice of engine outlives a reset and a restore, which can bring
+/// the state of the other engine.
+#[test]
+fn the_choice_of_engine_survives_reset_and_restore() {
+    use pinch64_core::Engine;
+    let guest = Guest::default().video().tap(|code| {
+        // Count in memory at 0x80300000.
+        code.extend([
+            0x3c08_8030, // lui t0, 0x8030
+            0x8d09_0000, // loop: lw t1, 0(t0)
+            0x2529_0001, // addiu t1, t1, 1
+            0x1000_fffd, // b loop
+            0xad09_0000, // sw t1, 0(t0)
+        ]);
+    });
+    let run = |session: &mut CartridgeSession| {
+        for _ in 0..3 {
+            let field = session.run_field(ControllerState::default());
+            assert_eq!(field, CartridgeField::Field);
+        }
+        session.engine()
+    };
+    let mut session = guest.boot();
+    assert_eq!(run(&mut session), Engine::Exact);
+    let exact = session.snapshot().unwrap().to_bytes();
+    session.set_engine(Engine::Fast);
+    assert_eq!(run(&mut session), Engine::Fast);
+    let fast = session.snapshot().unwrap().to_bytes();
+    session.reset();
+    assert_eq!(session.engine(), Engine::Exact);
+    assert_eq!(run(&mut session), Engine::Fast);
+
+    let mut restore = |bytes: &[u8]| {
+        let state = CartridgeSnapshot::from_bytes(bytes, &session).unwrap();
+        session.restore_owned(state).unwrap();
+        (session.engine(), run(&mut session))
+    };
+    assert_eq!(restore(&exact), (Engine::Exact, Engine::Fast));
+    assert_eq!(restore(&fast), (Engine::Fast, Engine::Fast));
+    session.set_engine(Engine::Exact);
+    assert_eq!(run(&mut session), Engine::Exact);
+}
+
 #[test]
 fn cheats_apply_only_while_the_game_has_the_vi_enabled() {
     // The guest enables the VI, spins for about four fields, turns the VI

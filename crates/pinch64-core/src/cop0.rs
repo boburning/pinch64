@@ -465,6 +465,13 @@ impl Cop0 {
         self.tlb.advance_by(ticks);
     }
 
+    /// Moves guest time from `now` to `to` and notes a timer match on the way.
+    pub(crate) fn pass(&mut self, now: GuestTime, to: u64) {
+        if self.next_timer_tick(now) <= to {
+            self.cause |= Self::TIMER_PENDING;
+        }
+    }
+
     /// Advances Count's timer to `time`, and Random when a retirement
     /// ends there.
     pub(crate) fn advance(&mut self, time: GuestTime, retirement: bool) {

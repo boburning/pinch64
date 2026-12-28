@@ -53,6 +53,12 @@ impl HiddenRdram {
         }
     }
 
+    /// Values and the written-page record, for stores that keep both as
+    /// [`transfer`] does.
+    pub(crate) fn values_and_pages(&mut self) -> (&mut [u8], &mut [u64]) {
+        (&mut self.values, &mut self.written)
+    }
+
     pub(crate) fn values(&self) -> &[u8] {
         &self.values
     }

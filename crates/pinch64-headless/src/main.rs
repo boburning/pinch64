@@ -575,6 +575,13 @@ enum CartridgeAction {
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
         rsp_requests: bool,
+        /// Run the guest on the fast engine, once its code is in RDRAM. Its
+        /// timing is coarser, so guest time, sound and pictures differ from a
+        /// run without it. JSON reports `"engine": "fast"` if it ran the guest
+        /// at the end. Movies and code records are of the exact engine.
+        #[arg(long, conflicts_with_all = ["movie", "movie_out", "code_record", "retire_record"])]
+        #[cfg_attr(feature = "native-cpu", arg(conflicts_with = "engine"))]
+        fast: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -1046,6 +1053,7 @@ fn main() -> ExitCode {
                     render,
                     render_scale,
                     no_vi_gamma_dither,
+                    fast,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
@@ -1104,6 +1112,7 @@ fn main() -> ExitCode {
                     render,
                     render_scale,
                     vi_gamma_dither: !no_vi_gamma_dither,
+                    fast,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,

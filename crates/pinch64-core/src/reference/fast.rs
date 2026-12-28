@@ -1,0 +1,891 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The fast engine: the same guest on coarser, fixed timing.
+//!
+//! Bounded bursts of ordinary instructions run over this machine's registers
+//! and RDRAM in [`burst`]. Anything that a burst does not implement, including
+//! every device register, COP0 operation, exception and unusual arithmetic
+//! case, goes to [`Machine::step`]. Nothing recognizes a title, a library or a
+//! routine.
+//!
+//! The timing differs from the exact engine's and is part of the guest's
+//! state, as [`PROFILE`]:
+//! * no guest cache holds data, so memory is coherent;
+//! * an instruction in a burst takes one tick. One whose line is not among
+//!   those that the VR4300's instruction cache would hold also takes
+//!   [`LINE_FILL`], and so does a load or store for the data cache. Uncached
+//!   code and data count as cached, and a fill that replaces a changed line
+//!   costs nothing more. CACHE drops lines from the two records, or adds one
+//!   for Create Dirty Exclusive, and otherwise only takes time. An Index Store
+//!   Tag drops its line whatever the tag, and Fill I fills none. Exact steps
+//!   neither read nor change the records;
+//! * integer multiplies and divides, floating-point operations, CACHE, a load
+//!   whose register the next word names and a store before another load or
+//!   store take the clocks that the exact engine charges for them;
+//! * line fills delay the RDP's work as the exact engine's do, once for all
+//!   fills since the last time the devices caught up;
+//! * a burst does not maintain the FPU Inexact flag;
+//! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
+//!   same time, then the devices due by then act. A slice ends early at a
+//!   timer, video line, interrupt or transfer completion. So an interrupt that
+//!   the RSP raises can reach the CPU a slice late, 33 microseconds;
+//! * every exact step first brings the RSP and then the devices to the CPU's
+//!   time, and ends the slice. An interrupt that this raises comes before the
+//!   step. The step costs its own tick and stall time;
+//! * an exact step that only the CPU can see ([`cpu_local`]) costs the same,
+//!   but the RSP and the devices stay where they are and the slice goes on. It
+//!   ends there if the step lets a waiting interrupt in;
+//! * a CPU that only waits for an interrupt goes on to the next edge above,
+//!   which can be past the slice's end;
+//! * an RSP word costs [`RSP_WORD`] with no pipeline, and SP DMA copies at
+//!   once.
+//!
+//! All guest state stays in [`Machine`]. [`FastState`] holds what the fast
+//! engine adds, and is there exactly while it runs the guest. Either engine
+//! can take over from the other between two instructions.
+
+use super::*;
+use crate::dp::contention;
+use burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, PAGES, UNFILLED};
+
+mod burst;
+#[cfg(test)]
+mod tests;
+
+/// What runs the guest. Host policy: see [`Machine::set_engine`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Engine {
+    /// The reference timing of every device, cache and pipeline modeled.
+    #[default]
+    Exact,
+    /// Coarser timing for much less host time.
+    Fast,
+}
+
+/// Names the timing below, which a snapshot continues under. Any change to it
+/// needs a new number.
+const PROFILE: u8 = 1;
+/// Longest time in CPU ticks that the CPU runs ahead of the RSP.
+const SLICE: u64 = 3072;
+/// Ticks that a line fill takes, for code and for data.
+const LINE_FILL: u32 = 44;
+/// Half ticks that an RSP word takes.
+const RSP_WORD: u64 = 3;
+
+/// The VR4300's direct-mapped instruction cache, in lines of 32 bytes.
+const FETCH_LINES: usize = 512;
+/// Its direct-mapped data cache, in lines of 16 bytes.
+const DATA_LINES: usize = 512;
+
+/// The guest state that the fast engine adds, which snapshots and digests
+/// carry. A request, drawing pause or stop address can leave a slice
+/// unfinished. It continues from here, so guest timing does not depend on the
+/// host.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FastState {
+    profile: u8,
+    /// The slice is over once guest time reaches this tick.
+    slice_end: u64,
+    /// Time the running RSP has reached, in half ticks.
+    rsp_time: u64,
+    /// The physical line, plus one, that each instruction cache line would
+    /// hold, indexed by virtual address.
+    fetched: Vec<u32>,
+    /// The same for the data cache.
+    data: Vec<u32>,
+    /// What line fills will take from the RDP's work, in ticks. Counted at the
+    /// next [`Machine::sync_fast`], whose time is the same for every host.
+    traffic: u32,
+}
+
+impl FastState {
+    fn new(now: crate::GuestTime) -> Self {
+        Self {
+            profile: PROFILE,
+            slice_end: 0,
+            rsp_time: 2 * now.ticks(),
+            fetched: vec![0; FETCH_LINES],
+            data: vec![0; DATA_LINES],
+            traffic: 0,
+        }
+    }
+
+    /// Whether this version's timing can continue a restored state.
+    pub(crate) fn known_profile(&self) -> bool {
+        self.profile == PROFILE
+    }
+
+    /// Whether the line records of a restored state are whole.
+    pub(crate) fn valid(&self) -> bool {
+        self.fetched.len() == FETCH_LINES && self.data.len() == DATA_LINES
+    }
+
+    /// The earliest time at which the guest can next observe the DPC. The
+    /// RSP can be behind the CPU within a slice.
+    pub(crate) fn dpc_time(&self, cpu: crate::GuestTime) -> crate::GuestTime {
+        cpu.min(crate::GuestTime::from_ticks(self.rsp_time / 2))
+    }
+
+    pub(crate) fn hash_state(&self, now: crate::GuestTime, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+        hash.update(b"FAST\0");
+        hash.update([self.profile]);
+        // Where a slice that is over ended does not matter, and a drawing
+        // pause can move it.
+        let rest = self.slice_end.saturating_sub(now.ticks());
+        hash.update(rest.to_be_bytes());
+        hash.update(self.rsp_time.to_be_bytes());
+        hash.update(self.traffic.to_be_bytes());
+        for line in self.fetched.iter().chain(&self.data) {
+            hash.update(line.to_be_bytes());
+        }
+    }
+}
+
+/// Whether the RSP and the devices can neither see nor influence this
+/// instruction: MFC0 or MTC0 of Index, EntryLo0, EntryLo1, PageMask, EntryHi,
+/// Status or EPC, MFC0 of Count, which follows the CPU's own time, TLBR,
+/// TLBWI, TLBP, ERET, any COP1 operation but a load or store, or LW and SW of
+/// MI_INTR_MASK, which only the CPU reads and writes. Others end the slice,
+/// though some of them could be here too.
+fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
+    const MI_INTR_MASK: u64 = 0xffff_ffff_a430_000c;
+    match word >> 21 {
+        0x200 if word & 0xffff == 9 << 11 => true,
+        0x200 | 0x204 => {
+            word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14)
+        }
+        0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
+        _ if matches!(word >> 26, 0x23 | 0x2b) => {
+            let base = gpr[(word >> 21 & 31) as usize];
+            base.wrapping_add(word as i16 as u64) == MI_INTR_MASK
+        }
+        _ => word >> 26 == 0x11,
+    }
+}
+
+/// Host translations for bursts, derived from the machine and not guest
+/// state.
+pub(crate) struct PageMap {
+    /// One entry per 4 KiB virtual page of the 32-bit address space: the
+    /// physical page base and flags.
+    entries: Box<[u32; PAGES]>,
+    /// Entries filled from the TLB.
+    mapped: Vec<u32>,
+    /// The TLB changed since the last burst.
+    tlb_changed: bool,
+    /// Pages whose entries now refuse loads and stores because deferred RDP
+    /// output may depend on them.
+    guarded: Vec<(u64, u64)>,
+    any_guarded: bool,
+}
+
+impl PageMap {
+    fn new(ram_bytes: usize) -> Self {
+        let mut entries = vec![UNFILLED | NO_READ | NO_WRITE; PAGES];
+        // KSEG0 and KSEG1.
+        for page in 0..0x20000 {
+            let physical = page << 12;
+            let entry = if physical < ram_bytes {
+                physical as u32
+            } else {
+                NO_READ | NO_WRITE
+            };
+            entries[0x80000 + page] = entry;
+            entries[0xa0000 + page] = entry;
+        }
+        Self {
+            entries: entries.try_into().expect("one for each page"),
+            mapped: Vec::new(),
+            tlb_changed: false,
+            guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
+            any_guarded: false,
+        }
+    }
+
+    /// Bring the entries up to date before a burst.
+    fn update(&mut self, dp: Option<&crate::dp::Dpc>) {
+        if std::mem::take(&mut self.tlb_changed) {
+            self.forget_mapped();
+        }
+        self.guard(dp);
+    }
+
+    /// Follow the RDRAM pages that deferred RDP output guards. An access
+    /// there tests its exact address with [`Burst::clear`].
+    fn guard(&mut self, dp: Option<&crate::dp::Dpc>) {
+        let deferred = dp.is_some_and(crate::dp::Dpc::output_deferred);
+        if !deferred && !self.any_guarded {
+            return;
+        }
+        self.any_guarded = deferred;
+        let mut changed = false;
+        for (index, held) in self.guarded.iter_mut().enumerate() {
+            let wanted = dp.map_or((0, 0), |dp| dp.guarded_page_words(index));
+            let mut bits = (held.0 ^ wanted.0) | (held.1 ^ wanted.1);
+            *held = wanted;
+            changed |= bits != 0;
+            while bits != 0 {
+                let bit = bits.isolate_lowest_one();
+                let page = index * 64 + bits.trailing_zeros() as usize;
+                bits ^= bit;
+                let entry = (page as u32) << 12 | guards(wanted, bit);
+                self.entries[0x80000 + page] = entry;
+                self.entries[0xa0000 + page] = entry;
+            }
+        }
+        if changed {
+            self.forget_mapped();
+        }
+    }
+
+    fn forget_mapped(&mut self) {
+        for page in self.mapped.drain(..) {
+            self.entries[page as usize] = UNFILLED | NO_READ | NO_WRITE;
+        }
+    }
+
+    /// The instruction at an address that a burst has just looked at.
+    /// Deferred RDP output does not matter, since the burst had it drawn.
+    fn word(&self, ram: &[u8], pc: u64) -> Option<u32> {
+        let entry = self.entries[(pc as u32 >> 12) as usize];
+        if pc as i32 as i64 as u64 != pc
+            || pc & 3 != 0
+            || entry & UNFILLED != 0
+            || entry & (NO_READ | GUARD_READ) == NO_READ
+        {
+            return None;
+        }
+        let at = (entry & !0xfff | pc as u32 & 0xfff) as usize;
+        let bytes = ram.get(at..)?.first_chunk::<4>()?;
+        Some(u32::from_be_bytes(*bytes))
+    }
+}
+
+/// The entry flags of the page at `bit` of the two guarded words.
+fn guards((read, write): (u64, u64), bit: u64) -> u32 {
+    let flags = |pages: u64, flags| if pages & bit != 0 { flags } else { 0 };
+    flags(read, NO_READ | GUARD_READ) | flags(write, NO_WRITE | GUARD_WRITE)
+}
+
+/// The map entry of a page outside KSEG0 and KSEG1.
+fn mapped_entry(cop0: &Cop0, guarded: &[(u64, u64)], address: u32) -> u32 {
+    let ram_bytes = guarded.len() * 64 * 0x1000;
+    let address = VirtualAddress(address as i32 as u64);
+    let page = |access| match cop0.tlb.translate(address, access) {
+        Translation::Mapped(mapped) if (mapped.physical.0 as usize) < ram_bytes => {
+            Some(mapped.physical.0 & !0xfff)
+        }
+        _ => None,
+    };
+    let Some(base) = page(Access::Load) else {
+        return NO_READ | NO_WRITE;
+    };
+    let index = (base >> 12) as usize;
+    let guards = guards(guarded[index / 64], 1 << (index % 64));
+    if page(Access::Store).is_some() {
+        base | guards
+    } else {
+        base | guards & !GUARD_WRITE | NO_WRITE
+    }
+}
+
+/// What [`Machine::burst_fast`] did.
+enum Progress {
+    /// How much of the request's budget it used: the retired instructions, or
+    /// the ticks that the CPU waited.
+    Used(u64),
+    /// Nothing: the word at the PC needs an exact step. Whether that step is
+    /// [`cpu_local`].
+    Step { local: bool },
+}
+
+impl Machine {
+    /// Choose what runs the guest from here on. The other engine takes over at
+    /// the next place where it can, with the guest as it stands: usually within
+    /// a few instructions. The first time, the fast engine waits for code in
+    /// RDRAM, which the boot code reaches within a second. The exact engine
+    /// keeps the guest while a code record or replay observes it, and runs any
+    /// machine that is no whole console.
+    ///
+    /// This is host policy. Snapshots carry the state of either engine, and
+    /// [`Self::restore`] keeps the choice made here.
+    pub fn set_engine(&mut self, engine: Engine) {
+        self.engine = engine;
+    }
+
+    /// The engine that runs the guest now.
+    pub fn engine(&self) -> Engine {
+        if self.fast.is_some() {
+            Engine::Fast
+        } else {
+            Engine::Exact
+        }
+    }
+
+    fn wants_fast(&self) -> bool {
+        self.engine == Engine::Fast && self.code_observer.is_none()
+    }
+
+    /// Whether the fast engine waits to take over. It does so at a fixed place
+    /// in the guest program, which batched instructions could pass.
+    pub(super) fn awaits_fast(&self) -> bool {
+        self.fast.is_none() && self.wants_fast() && self.hidden_rdram.is_some()
+    }
+
+    pub(super) fn fast_mapping_changed(&mut self) {
+        if let Some(map) = self.fast_map.as_mut() {
+            map.tlb_changed = true;
+        }
+    }
+
+    /// Restore is replacing the machine's state, with RDRAM of this size.
+    pub(crate) fn fast_restored(&mut self, ram_bytes: usize) {
+        if self.ram.len() != ram_bytes {
+            self.fast_map = None;
+        }
+        self.fast_mapping_changed();
+    }
+
+    /// Take over if the PC and machine state allow it here: between two
+    /// instructions, in RDRAM above the exception vectors.
+    pub(super) fn try_enter_fast(&mut self) -> bool {
+        if self.cpu.delay_slot.is_some()
+            || !self.runs_ram()
+            || self.mi_repeat_active()
+            || self.mi_upper_active()
+            || self
+                .cpu_stall
+                .is_none_or(|stall| stall.invalidated_fetch || stall.pending != 0)
+            || !self.rdram_map().is_identity(self.ram.len())
+        {
+            return false;
+        }
+        // Dropping the caches writes RDRAM. The loop comes back here once
+        // the host has drawn.
+        if self
+            .dp
+            .as_mut()
+            .is_some_and(crate::dp::Dpc::publish_deferred)
+        {
+            return false;
+        }
+        self.catch_up_rsp_lead(false);
+        self.rsp_lead.close();
+        if let Some(cache) = self.dcache.take() {
+            for (physical, bytes) in cache.dirty_lines() {
+                let start = physical.0 as usize;
+                let range = start..start + bytes.len();
+                if range.end > self.ram.len() {
+                    continue;
+                }
+                self.ram[range.clone()].copy_from_slice(&bytes);
+                crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+            }
+        }
+        self.icache = None;
+        self.finish_sp_dma();
+        self.fast = Some(Box::new(FastState::new(self.cpu.time)));
+        true
+    }
+
+    /// Whether the PC is in RDRAM. Some games run everything from pages that
+    /// the TLB maps, their exception handler included.
+    fn runs_ram(&self) -> bool {
+        let pc = self.cpu.pc;
+        let end = 0xffff_ffff_8000_0000 + self.ram.len() as u64;
+        (0xffff_ffff_8000_0400..end).contains(&pc.0)
+            || self.cop0.as_ref().is_some_and(|cop0| {
+                matches!(
+                    cop0.tlb.translate(pc, Access::Load),
+                    Translation::Mapped(mapped) if (mapped.physical.0 as usize) < self.ram.len()
+                )
+            })
+    }
+
+    /// Give the guest back to the exact engine if the host asks for it and
+    /// nothing of an instruction is still to come. The slice is over, and the
+    /// RSP and the devices have reached the CPU's time. RDRAM is current, so
+    /// the caches start empty, as they do at the first cached access.
+    fn leave_fast(&mut self) -> bool {
+        if self.wants_fast()
+            || self.cpu.delay_slot.is_some()
+            || self
+                .cpu_stall
+                .is_none_or(|stall| stall != crate::cpu_stall::CpuStall::default())
+            || self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
+        {
+            return false;
+        }
+        debug_assert!(self.icache.is_none() && self.dcache.is_none());
+        if let Some(rsp) = self.rsp.as_mut() {
+            rsp.empty_pipeline();
+        }
+        if let Some(ri) = self.ri.as_mut() {
+            ri.forget_read_rows();
+        }
+        self.fast = None;
+        self.fast_map = None;
+        self.reschedule_devices();
+        self.idle_hint = false;
+        true
+    }
+
+    fn fast_state(&mut self) -> &mut FastState {
+        self.fast.as_mut().expect("the fast engine runs")
+    }
+
+    /// Complete every SP DMA transfer now.
+    fn finish_sp_dma(&mut self) {
+        if !self.rsp.as_ref().is_some_and(crate::rsp::Rsp::dma_active) {
+            return;
+        }
+        let layout = self.rdram_map();
+        let rsp = self.rsp.as_mut().expect("checked");
+        rsp.finish_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+        if let Some(ri) = self.ri.as_mut() {
+            ri.forget_read_rows();
+        }
+    }
+
+    /// Move guest time to `to` and note a timer match on the way.
+    fn pass_fast_time(&mut self, to: u64) {
+        let now = self.cpu.time;
+        if let Some(cop0) = self.cop0.as_mut() {
+            cop0.pass(now, to);
+        }
+        self.cpu.time = crate::GuestTime::from_ticks(to);
+    }
+
+    /// Bring the RSP and then the devices to the CPU's time. Returns false
+    /// when the host must first draw what the RSP submitted.
+    fn sync_fast(&mut self) -> Result<bool, ExecutionExit> {
+        let traffic = std::mem::take(&mut self.fast_state().traffic);
+        if traffic != 0
+            && let Some(dp) = self.dp.as_mut()
+        {
+            dp.contend(self.cpu.time.ticks(), traffic);
+        }
+        self.run_fast_rsp()?;
+        if self.rdp_output_pending() {
+            return Ok(false);
+        }
+        let time = self.cpu.time;
+        while self.device_deadlines.next <= time.ticks() {
+            self.advance_devices(time);
+            if let Some(vi) = self.vi.as_mut() {
+                let bytes = self.ram.len();
+                while let Some(address) = vi.take_read(time.ticks()) {
+                    if (address.0 as usize) < bytes
+                        && let Some(ri) = &mut self.ri
+                    {
+                        ri.video_read(address.0 as usize);
+                    }
+                }
+            }
+            self.device_deadlines = self.next_device_deadlines();
+        }
+        Ok(true)
+    }
+
+    fn run_fast_rsp(&mut self) -> Result<(), ExecutionExit> {
+        let target = 2 * self.cpu.time.ticks();
+        loop {
+            let Some(rsp) = self.rsp.as_ref().filter(|rsp| rsp.cpu_clock_active()) else {
+                self.fast_state().rsp_time = target;
+                return Ok(());
+            };
+            let moves_dpc = rsp.next_moves_dpc();
+            let reached = self.fast_state().rsp_time;
+            if reached + RSP_WORD > target {
+                return Ok(());
+            }
+            let now = crate::GuestTime::from_ticks(reached / 2);
+            if moves_dpc && let Some(dp) = self.dp.as_mut() {
+                dp.advance(now);
+            }
+            let (rsp, mut dpc) = self.rsp_with_dpc_at(now).expect("checked");
+            if let Err(exit) = rsp.step_untimed(&mut dpc) {
+                return match self.rsp_exit(exit) {
+                    ExecutionExit::RdpOutputPending => Ok(()),
+                    exit => Err(exit),
+                };
+            }
+            self.fast_state().rsp_time += RSP_WORD;
+            self.finish_sp_dma();
+            if self.rdp_output_pending() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The next device edge that the CPU could observe through an interrupt
+    /// or memory: every one but video reads and audio samples.
+    fn next_fast_edge(&mut self) -> u64 {
+        [
+            self.dp.as_ref().and_then(crate::dp::Dpc::next_due),
+            self.cartridge_si.as_ref().and_then(Si::next_due),
+            self.cartridge_ai.as_mut().and_then(Ai::buffer_end),
+            self.pi
+                .as_ref()
+                .and_then(|pi| pi.next_due(self.cartridge_save.as_ref())),
+            self.disk_drive
+                .as_ref()
+                .and_then(crate::disk_drive::DiskDrive::next_due),
+            self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
+    /// Execute a request on the fast engine. Returns the exit and the retired
+    /// instructions. Without an exit, the exact engine goes on with the
+    /// request.
+    pub(super) fn run_fast(
+        &mut self,
+        request: &RunRequest,
+        mut retired: u64,
+    ) -> (Option<ExecutionExit>, u64) {
+        let within_slice = RunRequest {
+            event_at: None,
+            ..*request
+        };
+        let exit = loop {
+            if self.rdp_output_pending() {
+                break ExecutionExit::RdpOutputPending;
+            }
+            let ended = self.cpu.time.ticks() >= self.fast_state().slice_end;
+            if ended {
+                match self.sync_fast() {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(exit) => break exit,
+                }
+                // The devices are now past the event, so report it before
+                // anything else can end the request.
+                if let Some(at) = request.event_at
+                    && at <= self.cpu.time
+                {
+                    break ExecutionExit::EventDue { at };
+                }
+                if self.rdp_output_pending() {
+                    continue;
+                }
+            }
+            // An event inside a slice waits for its end, which alone is the
+            // same for every host.
+            if let Some(exit) = within_slice.boundary(&self.cpu, retired) {
+                break exit;
+            }
+            if ended {
+                if let Some(exit) = self.sample_fast_events() {
+                    break exit;
+                }
+                if self.leave_fast() {
+                    return (None, retired);
+                }
+                let now = self.cpu.time;
+                let timer = self
+                    .cop0
+                    .as_ref()
+                    .map_or(u64::MAX, |cop0| cop0.next_timer_tick(now));
+                self.fast_state().slice_end = self
+                    .next_fast_edge()
+                    .min(timer)
+                    .min(now.ticks() + SLICE)
+                    .max(now.ticks() + 1);
+            }
+            let local = match self.burst_fast(request, retired) {
+                Progress::Used(count) => {
+                    retired += count;
+                    continue;
+                }
+                Progress::Step { local } => local,
+            };
+            if !local {
+                match self.sync_fast() {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(exit) => break exit,
+                }
+                // An interrupt raised on the way was there before this step.
+                // The step must not run first: a guest that starts an RSP
+                // task clears what the last one left for the handler.
+                if let Some(exit) = self.sample_fast_events() {
+                    self.fast_state().slice_end = 0;
+                    break exit;
+                }
+            }
+            let stepped = self.step::<false, false>(None);
+            let goes_on = local
+                && stepped.is_ok()
+                && !self
+                    .cop0
+                    .as_ref()
+                    .is_some_and(|cop0| cop0.interrupt_ready(self.rcp_interrupt_requested()));
+            if !goes_on && !matches!(stepped, Err(ExecutionExit::RdpOutputPending)) {
+                // A refused step runs again after the host has drawn. Until
+                // then its slice goes on, so that no interrupt comes first.
+                self.fast_state().slice_end = 0;
+            }
+            match stepped {
+                Ok(Step::Waiting) => {}
+                Ok(Step::Retired { .. }) => retired += 1,
+                Err(exit) => {
+                    let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
+                        (exit, self.cop0.as_mut())
+                    else {
+                        if exit != ExecutionExit::RdpOutputPending {
+                            self.pay_fast_stall();
+                        }
+                        break exit;
+                    };
+                    cop0.enter_address_error(&self.cpu, address, access);
+                    self.cpu.pc = cop0.general_vector();
+                    self.flush_cpu_pipeline();
+                    self.pay_fast_stall();
+                    break ExecutionExit::AddressErrorDelivered { address, access };
+                }
+            }
+            if self.rdp_output_pending()
+                && let Some(cop0) = self.cop0.as_mut()
+            {
+                // The rest of this tick waits for the host, but the owed
+                // time below would pass over a timer match on it.
+                cop0.advance(self.cpu.time, false);
+            }
+            self.finish_sp_dma();
+            self.pay_fast_stall();
+        };
+        (Some(exit), retired)
+    }
+
+    /// Pass the time that an exact step owes, at once.
+    fn pay_fast_stall(&mut self) {
+        let owed = self
+            .cpu_stall
+            .as_mut()
+            .map_or(0, |stall| std::mem::take(&mut stall.pending));
+        if owed != 0 {
+            self.pass_fast_time(self.cpu.time.ticks() + u64::from(owed));
+        }
+    }
+
+    /// Deliver a postponed watch or an interrupt, between slices or before a
+    /// step that brings the devices to the CPU's time.
+    fn sample_fast_events(&mut self) -> Option<ExecutionExit> {
+        let displaced = self.displaced_slot();
+        let deferred = self.cpu_stall.is_some_and(|stall| stall.interrupt_delay);
+        let requested = self.rcp_interrupt_requested();
+        let cop0 = self.cop0.as_mut()?;
+        if cop0.tlb_shut_down() {
+            return Some(ExecutionExit::TlbShutdown);
+        }
+        if !cop0.exception_level()
+            && !displaced
+            && let Some(watch) = cop0.watch_pending.take()
+        {
+            cop0.enter_general_exception(&self.cpu, 23);
+            self.cpu.pc = cop0.general_vector();
+            self.flush_cpu_pipeline();
+            return Some(ExecutionExit::WatchpointDelivered {
+                address: watch.address,
+                access: if watch.store {
+                    Access::Store
+                } else {
+                    Access::Load
+                },
+            });
+        }
+        if !deferred && !displaced && cop0.interrupt_ready(requested) {
+            cop0.set_coprocessor_error(0);
+            cop0.enter_general_exception(&self.cpu, 0);
+            self.cpu.pc = cop0.general_vector();
+            self.flush_cpu_pipeline();
+            return Some(ExecutionExit::InterruptDelivered);
+        }
+        None
+    }
+
+    /// Whether a burst can run in this machine state.
+    fn can_burst(&self) -> bool {
+        let (Some(cop0), Some(stall)) = (&self.cop0, &self.cpu_stall) else {
+            return false;
+        };
+        stall.count_writeback.is_none()
+            && !stall.invalidated_fetch
+            && !stall.interrupt_delay
+            && !self.displaced_slot()
+            && cop0.address_mode().0 == OperatingMode::Kernel
+            && !cop0.error_level()
+            && cop0.watch_lo & 3 == 0
+            && cop0.watch_pending.is_none()
+            && !self.mi_repeat_active()
+            && !self.mi_upper_active()
+            && self.code_observer.is_none()
+            && self.rdram_map().is_identity(self.ram.len())
+    }
+
+    /// Run a burst toward the slice's end.
+    fn burst_fast(&mut self, request: &RunRequest, retired: u64) -> Progress {
+        if !self.can_burst() {
+            return Progress::Step { local: false };
+        }
+        let pc = self.cpu.pc.0;
+        let now = self.cpu.time.ticks();
+        // A burst can end one instruction late, after a delay slot.
+        let budget = request.instruction_budget - retired;
+        let left = if request.stop_at.is_some() {
+            1
+        } else {
+            let slice = self.fast_state().slice_end - now;
+            slice.min(budget).cast_signed()
+        };
+        let map = self
+            .fast_map
+            .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
+        map.update(self.dp.as_ref());
+        let PageMap {
+            entries,
+            mapped,
+            guarded,
+            ..
+        } = map.as_mut();
+        let fast = self.fast.as_mut().expect("the fast engine runs");
+        let cop0 = self.cop0.as_ref().expect("checked");
+        let dp = self.dp.as_ref();
+        let (hidden, written) = self
+            .hidden_rdram
+            .as_mut()
+            .expect("the fast engine needs it")
+            .values_and_pages();
+        let (fpr, fcsr) = self.cop1.registers_and_fcsr();
+        let cop1 = cop0.cop1_usable();
+        let mut burst = Burst {
+            gpr: &mut self.cpu.gpr,
+            fpr,
+            hi: &mut self.hi_lo.hi,
+            lo: &mut self.hi_lo.lo,
+            ram: &mut self.ram,
+            hidden,
+            written,
+            map: entries,
+            fill: &mut |address| {
+                mapped.push(address >> 12);
+                mapped_entry(cop0, guarded, address)
+            },
+            clear: &|physical, bytes, store| {
+                let start = physical as usize;
+                let access = if store {
+                    crate::rdp_footprint::Access::Write
+                } else {
+                    crate::rdp_footprint::Access::Read
+                };
+                !dp.is_some_and(|dp| dp.output_blocks(&(start..start + bytes), access))
+            },
+            pc,
+            slot: self
+                .cpu
+                .delay_slot
+                .map(|slot| (slot.branch_pc.0, slot.resume_pc.0)),
+            left,
+            fetched: fast.fetched.as_mut_slice().try_into().expect("valid"),
+            data: fast.data.as_mut_slice().try_into().expect("valid"),
+            fills: 0,
+            data_fills: 0,
+            stalls: 0,
+            cop1,
+            fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
+            full_fpr: cop0.full_fpr_width(),
+            fcsr,
+            publish: None,
+        };
+        let end = burst.run();
+        // Fills and waits take time, but only instructions count as retired.
+        let time = (left - burst.left).cast_unsigned();
+        let count = time - (burst.fills + burst.data_fills) * u64::from(LINE_FILL) - burst.stalls;
+        let traffic = burst.fills * u64::from(contention::INSTRUCTION_FILL)
+            + burst.data_fills * u64::from(contention::DATA_FILL);
+        fast.traffic = fast
+            .traffic
+            .saturating_add(u32::try_from(traffic).unwrap_or(u32::MAX));
+        self.cpu.pc = VirtualAddress(burst.pc);
+        self.cpu.delay_slot = burst.slot.map(|(branch, resume)| DelaySlot {
+            branch_pc: VirtualAddress(branch),
+            resume_pc: VirtualAddress(resume),
+        });
+        if count != 0 {
+            self.cop0.as_mut().expect("checked").tlb.advance_by(count);
+            self.cpu_stall.as_mut().expect("checked").cop1_result = None;
+            self.pass_fast_time(now + time);
+        }
+        match end {
+            End::Publish { physical, store } => {
+                let start = physical as usize & !7;
+                let access = if store { Access::Store } else { Access::Load };
+                // Deferred output becomes pending. The loop then asks the
+                // host to draw it and comes back here.
+                let waits = self.publish_before_access(&(start..start + 8), access);
+                debug_assert!(waits.is_err() && self.rdp_output_pending());
+                if self.cpu.delay_slot.is_some() {
+                    // Without deferral the slot runs with its branch, even
+                    // where the branch was the slice's last instruction.
+                    let next = self.cpu.time.ticks() + 1;
+                    let fast = self.fast_state();
+                    fast.slice_end = fast.slice_end.max(next);
+                }
+                Progress::Used(count)
+            }
+            End::Idle if count == 0 => {
+                let end = self.end_of_wait(request);
+                self.pass_fast_time(end);
+                // Waiting uses up the request as it does on the exact engine,
+                // at an instruction a tick, or a request for a field would not
+                // end while the video output is off.
+                Progress::Used((end - now).min(budget))
+            }
+            End::Step if count == 0 => {
+                let word = self
+                    .fast_map
+                    .as_ref()
+                    .and_then(|map| map.word(&self.ram, pc));
+                Progress::Step {
+                    local: word.is_some_and(|word| cpu_local(word, &self.cpu.gpr)),
+                }
+            }
+            _ => Progress::Used(count),
+        }
+    }
+
+    /// Until when a CPU that only waits for an interrupt can pass time:
+    /// nothing that it does can change what it waits for.
+    fn end_of_wait(&mut self, request: &RunRequest) -> u64 {
+        let time = self.cpu.time;
+        let slice_end = self.fast_state().slice_end;
+        let mut end = slice_end;
+        if !self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+        {
+            let timer = self
+                .cop0
+                .as_ref()
+                .map_or(u64::MAX, |cop0| cop0.next_timer_tick(time));
+            let edge = self.next_fast_edge().min(timer);
+            if edge != u64::MAX {
+                end = edge;
+            }
+        }
+        request
+            .event_at
+            .map_or(end, |at| end.min(at.ticks()))
+            .max(slice_end)
+            .max(time.ticks() + 1)
+    }
+}

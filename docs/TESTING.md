@@ -2172,7 +2172,10 @@ adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
 written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
 `--route` adds [`route`](#routes) (`sha256`, `grid`, `status`,
 `actions[]`, and `script_out` with `--route-script-out`).
-`--no-vi-gamma-dither` adds `vi_gamma_dither`, always `false`.
+`--no-vi-gamma-dither` adds `vi_gamma_dither`, always `false`. `--fast` adds
+`engine`, always `fast`, if the [fast engine](ARCHITECTURE.md#fast-engine) ran
+the guest at the end. Its guest times, digests and pictures are not comparable
+with those of a run without it.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore

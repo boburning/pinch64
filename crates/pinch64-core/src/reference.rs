@@ -35,6 +35,7 @@ mod count_wait_tests;
 mod count_write_tests;
 #[cfg(test)]
 mod dma_stalls;
+pub(crate) mod fast;
 #[cfg(test)]
 mod fp_tests;
 mod idle;
@@ -163,8 +164,25 @@ impl Machine {
             // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
         }
+        if self.fast.is_some() {
+            if !self.rdp_output_pending()
+                && self
+                    .dp
+                    .as_mut()
+                    .is_some_and(crate::dp::Dpc::finish_applied_output)
+            {
+                // The rest of the tick of the step that submitted it. The
+                // devices get there with the next sync, as after any step.
+                self.advance_tick(self.cpu.time, true);
+            }
+            let exit;
+            (exit, retired) = self.run_fast(&request, 0);
+            if let Some(exit) = exit {
+                return self.finish_cpu_request(exit, retired, 0);
+            }
+        }
         if let Err(exit) = self.resume_cpu_tick(&request) {
-            return self.finish_cpu_request(exit, 0, 0);
+            return self.finish_cpu_request(exit, retired, 0);
         }
         let exit = loop {
             debug_assert!(
@@ -253,8 +271,12 @@ impl Machine {
             // Keep it out of every batch, including a jump's resume PC.
             let deferred = self.cpu_stall.is_some_and(|s| s.interrupt_delay);
             // A displaced slot word also holds a ready interrupt back.
-            let may_batch =
-                !INTEGER_IR && !deferred && !displaced && !watch_pending && !tracking_stores;
+            let may_batch = !INTEGER_IR
+                && !deferred
+                && !displaced
+                && !watch_pending
+                && !tracking_stores
+                && !self.awaits_fast();
             // Idle windows still pass at once. Everything that runs code
             // in a batch stays off, so each instruction passes the step.
             let may_run = may_batch && !counting_retired;
@@ -279,6 +301,19 @@ impl Machine {
                 self.cpu.pc = cop0.general_vector();
                 self.flush_cpu_pipeline();
                 break ExecutionExit::InterruptDelivered;
+            }
+            if !INTEGER_IR && self.awaits_fast() {
+                if self.try_enter_fast() {
+                    let exit;
+                    (exit, retired) = self.run_fast(&request, retired);
+                    if let Some(exit) = exit {
+                        return self.finish_cpu_request(exit, retired, ir_retired);
+                    }
+                    continue;
+                }
+                if self.rdp_output_pending() {
+                    continue;
+                }
             }
             #[cfg(feature = "native-cpu")]
             let try_block = NATIVE && std::mem::take(&mut block_start) && may_run;
@@ -883,6 +918,10 @@ impl Machine {
     fn advance_tick(&mut self, time: crate::GuestTime, retirement: bool) {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time, retirement);
+        }
+        if self.fast.is_some() {
+            // The devices follow the RSP, which follows the CPU.
+            return;
         }
         if time.ticks() < self.device_deadlines.next {
             debug_assert!(
@@ -2021,6 +2060,13 @@ impl Machine {
         self.mi.as_ref().is_some_and(MipsInterface::repeating)
     }
 
+    /// The fast engine's coherent memory takes cached accesses as uncached
+    /// ones. They keep bypassing the MI Upper and Repeat modes.
+    #[inline(always)]
+    fn fast_cached(&self, address: VirtualAddress) -> bool {
+        self.fast.is_some() && address.is_kseg0()
+    }
+
     fn mi_upper_active(&self) -> bool {
         self.mi.as_ref().is_some_and(MipsInterface::upper)
     }
@@ -2207,6 +2253,9 @@ impl Machine {
         transfer: Cop0Move,
     ) -> Result<InstructionFlow, ExecutionExit> {
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
+        if transfer.write && transfer.register == 10 {
+            self.fast_mapping_changed();
+        }
         let affects_interrupts =
             transfer.write && matches!(transfer.register, 12 | 13) && self.cpu_stall.is_some();
         let rcp_interrupt =
@@ -2313,6 +2362,7 @@ impl Machine {
         operation: TlbOperation,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
+        self.fast_mapping_changed();
         self.cop0
             .as_mut()
             .expect("TLB instructions require COP0")
@@ -2993,6 +3043,11 @@ impl Machine {
         operation: usize,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
+        if self.fast.is_some() {
+            // Address errors and TLB misses still apply. There is no line.
+            self.access_address(address, 4, Access::Load)?;
+            return Ok(InstructionFlow::Sequential);
+        }
         let TranslatedAddress { physical, cached } =
             self.access_address(address, 4, Access::Load)?;
         let repeating = self.mi_repeat_active();
@@ -3314,6 +3369,9 @@ impl Machine {
     }
 
     fn cached_kseg0(&self, address: VirtualAddress) -> bool {
+        if self.fast.is_some() {
+            return false;
+        }
         address.is_kseg0() && self.cop0.as_ref().is_some_and(Cop0::cached_kseg0)
     }
 
@@ -3350,7 +3408,10 @@ impl Machine {
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, 4, access)?;
         if !cached {
-            self.charge_base_read(physical);
+            let coherent = self.fast.is_some() && self.rdram_range(physical, 4).is_some();
+            if !coherent {
+                self.charge_base_read(physical);
+            }
             let word = self.read_uncached_word(address, physical, access)?;
             let displaced_row = self
                 .rdram_range(physical, 4)
@@ -3469,7 +3530,9 @@ impl Machine {
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, 4) {
             // Loads leave Repeat armed. Nothing settles a fetch.
-            if self.mi_upper_active() || access == Access::Fetch && self.mi_repeat_active() {
+            if (self.mi_upper_active() || access == Access::Fetch && self.mi_repeat_active())
+                && !self.fast_cached(address)
+            {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             self.publish_before_access(&range, Access::Load)?;
@@ -4146,7 +4209,7 @@ impl Machine {
         {
             return Ok(());
         }
-        if self.mi_upper_active() {
+        if self.mi_upper_active() && !self.fast_cached(address) {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         let layout = self.rdram_map();
@@ -4215,7 +4278,11 @@ impl Machine {
         mapped: TranslatedAddress,
         value: u64,
     ) -> Result<(), ExecutionExit> {
-        if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
+        if mapped.cached
+            || !self.mi_repeat_active()
+            || self.mi_upper_active()
+            || self.fast_cached(address)
+        {
             return self.store_unconditional(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
         }
         let physical = mapped.physical;
@@ -4360,7 +4427,8 @@ impl Machine {
             self.cached_data_line(address, physical, access)?
                 .write(physical, bytes);
             self.observe_store(physical, bytes);
-        } else if self.mi_upper_active() || self.mi_repeat_active() {
+        } else if (self.mi_upper_active() || self.mi_repeat_active()) && !self.fast_cached(address)
+        {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         } else {
             let layout = self.rdram_map();
@@ -5003,6 +5071,21 @@ impl Machine {
 
     #[inline(always)]
     fn access_address(
+        &mut self,
+        address: VirtualAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<TranslatedAddress, ExecutionExit> {
+        let mapped = self.modeled_access_address(address, width, access)?;
+        let mapped = TranslatedAddress {
+            cached: mapped.cached && self.fast.is_none(),
+            ..mapped
+        };
+        Ok(mapped)
+    }
+
+    #[inline(always)]
+    fn modeled_access_address(
         &mut self,
         address: VirtualAddress,
         width: usize,

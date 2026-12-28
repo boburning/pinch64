@@ -1014,6 +1014,9 @@ impl std::fmt::Display for RestoreError {
             Self::State(SnapshotError::InvalidState) => {
                 formatter.write_str("the state is damaged or does not fit this session")
             }
+            Self::State(SnapshotError::OtherTiming) => formatter.write_str(
+                "the state was saved on another version of the fast engine; this one can't go on from it",
+            ),
             #[cfg(feature = "rdp")]
             Self::RendererContinuation(error) => {
                 write!(formatter, "could not capture the current renderer state ({error})")
@@ -1115,6 +1118,8 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
+    /// Host policy: what should run the guest.
+    engine: pinch64_core::Engine,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1295,6 +1300,7 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
+            engine: pinch64_core::Engine::Exact,
             #[cfg(feature = "rdp")]
             pictures: true,
             #[cfg(feature = "rdp")]
@@ -1336,6 +1342,21 @@ impl CartridgeSession {
     /// Builds without `native-rsp` always interpret: there `true` is ignored.
     pub fn set_native_rsp(&mut self, enabled: bool) {
         self.native_rsp = enabled && cfg!(feature = "native-rsp");
+    }
+
+    /// Choose what runs the guest in later fields: the exact engine, as at
+    /// first, or the fast one, whose coarser timing changes what the guest
+    /// does. Reset and restore keep the choice. The change comes within those
+    /// fields, at a place that allows it, so ask [`Self::engine`] after one.
+    /// The fast engine also takes the place of a native CPU engine.
+    pub fn set_engine(&mut self, engine: pinch64_core::Engine) {
+        self.engine = engine;
+    }
+
+    /// The engine that runs the guest now. A snapshot carries it, and either
+    /// choice can go on from the snapshot of the other.
+    pub fn engine(&self) -> pinch64_core::Engine {
+        self.machine.engine()
     }
 
     fn start(
@@ -1920,6 +1941,7 @@ impl CartridgeSession {
         self.machine.set_rdp_deferral(defer);
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
+        self.machine.set_engine(self.engine);
         loop {
             let report = run(&mut self.machine, remaining - carried)
                 .expect("the cartridge profile has a VI");

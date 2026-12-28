@@ -638,13 +638,15 @@ impl crate::Machine {
                 self,
                 crate::RunRequest {
                     stop_at: None,
-                    instruction_budget: instruction_budget - retired,
+                    // The fast engine can pass the budget by a delay slot.
+                    instruction_budget: instruction_budget.saturating_sub(retired),
                     event_at: Some(crate::GuestTime::from_ticks(at)),
                 },
             );
             retired += report.retired;
             let vi = self.vi.as_mut()?;
-            if let Some(start) = vi.field_start.as_mut().filter(|start| start.tick == at) {
+            // The fast engine can report the line a few ticks late.
+            if let Some(start) = vi.field_start.as_mut().filter(|start| start.tick >= at) {
                 start.interrupted = matches!(report.exit, crate::ExecutionExit::RdpOutputPending);
             } else if matches!(report.exit, crate::ExecutionExit::EventDue { .. }) {
                 continue;

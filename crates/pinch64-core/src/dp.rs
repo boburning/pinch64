@@ -1241,6 +1241,15 @@ impl Dpc {
         self.stage == OutputStage::Deferred && self.footprint.blocks(range, access)
     }
 
+    /// Word `word` of the page bitmaps that deferred output guards.
+    pub(crate) fn guarded_page_words(&self, word: usize) -> (u64, u64) {
+        if self.stage == OutputStage::Deferred {
+            self.footprint.guarded_page_words(word)
+        } else {
+            (0, 0)
+        }
+    }
+
     /// Make deferred output pending, before an access whose RDRAM effect is
     /// not bounded here or a refused access that asked for it. Returns whether
     /// it did.
@@ -1436,6 +1445,10 @@ impl crate::Machine {
     /// continuation. CPU submissions first publish before paying their tick tail.
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
+        // The window clocks the RSP by itself, which a fast slice would repeat.
+        if self.fast.is_some() {
+            return false;
+        }
         // Store tracking, code capture and the retire record observe only
         // the run loop's steps.
         if self
@@ -1672,6 +1685,15 @@ impl crate::Machine {
 
     /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.
     pub(crate) fn rsp_with_dpc(&mut self) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
+        self.rsp_with_dpc_at(self.cpu.time)
+    }
+
+    /// As [`Self::rsp_with_dpc`] for an RSP whose own time differs from the
+    /// CPU's.
+    pub(crate) fn rsp_with_dpc_at(
+        &mut self,
+        time: GuestTime,
+    ) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
         let rsp = self.rsp.as_mut()?;
         Some((
             rsp,
@@ -1680,7 +1702,7 @@ impl crate::Machine {
                 device_deadlines: &mut self.device_deadlines,
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
-                time: self.cpu.time,
+                time,
                 source: Source {
                     submitter: Submitter::Rsp,
                     vi: self.vi.as_ref(),
