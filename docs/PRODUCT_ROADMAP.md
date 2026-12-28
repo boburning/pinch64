@@ -167,8 +167,8 @@ desktop player for Windows and Linux. Its [guide](../crates/pinch64-slint/README
 owns current setup and controls. The [Rust service](../crates/pinch64-player/README.md)
 owns the session, command results and recovery.
 
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the
-[cutover and acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix).
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) records the
+completed [cutover and acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix).
 M5-05 verifies delivered packages. M4-05 owns later Android integration.
 Keep the SDL desktop and Kotlin Android diagnostics available. Follow the
 [frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
