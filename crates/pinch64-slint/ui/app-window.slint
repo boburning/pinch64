@@ -216,6 +216,20 @@ export struct UpdateView {
     page: string,
 }
 
+// Home feedback is above the actions. Follow a focused command when that
+// layout grows, not on a wheel movement through unchanged content.
+component HomeAction inherits WrappedButton {
+    // A release can arrive in the same event batch, before the changed
+    // handler runs. The held key must have the current layout revision.
+    revision: "\{self.caption}/\{self.viewport.follow / 1px}/\{self.viewport.top / 1px}/\{self.viewport.height / 1px}";
+    changed viewport => {
+        if (self.viewport.follow != 0px && self.has-focus) {
+            self.cancel();
+            self.reveal(self.absolute-position.y, self.height);
+        }
+    }
+}
+
 // Keep each pair in tab order and move the same buttons on resize. Measure
 // both labels at their final width, including a wrapped or enlarged caption.
 component HomePair inherits Rectangle {
@@ -239,7 +253,7 @@ component HomePair inherits Rectangle {
     private property <length> row-height: max(a.wrapped-height, b.wrapped-height, root.primary ? 40px : 0px);
     height: self.stacked ? a.height + self.spacing + b.height : self.row-height;
 
-    a := WrappedButton {
+    a := HomeAction {
         x: !root.stacked && Theme.rtl ? parent.width - self.width : 0px;
         y: 0px;
         width: root.stacked ? parent.width : root.column;
@@ -253,7 +267,7 @@ component HomePair inherits Rectangle {
         init => { if (self.enabled && root.prefer-first) { self.focus(); } }
         clicked => { root.choose-first(); }
     }
-    b := WrappedButton {
+    b := HomeAction {
         x: root.stacked || Theme.rtl ? 0px : parent.width - self.width;
         y: root.stacked ? a.height + root.spacing : 0px;
         width: a.width;
@@ -278,7 +292,7 @@ component AnsweredRow inherits VerticalLayout {
     in property <ActionViewport> viewport;
     callback reveal(length, length);
     callback clicked();
-    row := WrappedButton {
+    row := HomeAction {
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         caption: root.caption;
@@ -1221,58 +1235,62 @@ export component AppWindow inherits Window {
                         background: Theme.surface;
                         home := ActionList {
                             content-height: content.preferred-height;
+                            follow: feedback.preferred-height;
                             content := VerticalLayout {
                                 width: home.visible-width;
                                 alignment: start;
                                 padding: root.height < 500px ? 14px : 24px;
                                 spacing: root.height < 500px ? 8px : 14px;
-                                Text {
-                                    horizontal-alignment: Theme.reading;
-                                    text: root.screen.failed ? @tr("Session stopped")
-                                        : root.recovery.status == RecoveryStatus.working ? @tr("Checking and saving progress…")
-                                        : root.screen.opening ? @tr("Opening game…")
-                                        : @tr("Open a game");
-                                    color: Theme.text;
-                                    font-size: clamp(1.2rem, 25px, 30px);
-                                    font-weight: 700;
-                                    wrap: word-wrap;
-                                }
-                                if root.screen.home && !root.busy && !root.screen.failed : Text {
-                                    horizontal-alignment: Theme.reading;
-                                    text: @tr("Choose or drop a game, ZIP or 7z file, BPS patch or cheat file.");
-                                    color: Theme.secondary;
-                                    wrap: word-wrap;
-                                }
-                                if root.settings-warning != "" && root.screen.home : Text {
-                                    horizontal-alignment: Theme.reading;
-                                    text: root.settings-warning;
-                                    color: Theme.error;
-                                    wrap: word-wrap;
-                                }
-                                if root.recovery.status != RecoveryStatus.idle && root.recovery.status != RecoveryStatus.working : RecoveryFeedback {
-                                    data: root.recovery;
-                                }
-                                if root.screen.copied-folder != "" : Text {
-                                    horizontal-alignment: Theme.reading;
-                                    text: root.copied-text;
-                                    color: Theme.text;
-                                    wrap: word-wrap;
-                                    accessible-role: text;
-                                    accessible-label: self.text;
-                                }
-                                if root.screen.status != "" : Text {
-                                    horizontal-alignment: Theme.reading;
-                                    text: root.screen.status;
-                                    color: Theme.error;
-                                    wrap: word-wrap;
-                                }
-                                if root.screen.launch-failed : Text {
-                                    horizontal-alignment: Theme.reading;
-                                    text: root.launcher-hint;
-                                    color: Theme.text;
-                                    wrap: word-wrap;
-                                    accessible-role: text;
-                                    accessible-label: self.text;
+                                feedback := VerticalLayout {
+                                    spacing: content.spacing;
+                                    Text {
+                                        horizontal-alignment: Theme.reading;
+                                        text: root.screen.failed ? @tr("Session stopped")
+                                            : root.recovery.status == RecoveryStatus.working ? @tr("Checking and saving progress…")
+                                            : root.screen.opening ? @tr("Opening game…")
+                                            : @tr("Open a game");
+                                        color: Theme.text;
+                                        font-size: clamp(1.2rem, 25px, 30px);
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.screen.home && !root.busy && !root.screen.failed : Text {
+                                        horizontal-alignment: Theme.reading;
+                                        text: @tr("Choose or drop a game, ZIP or 7z file, BPS patch or cheat file.");
+                                        color: Theme.secondary;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.settings-warning != "" && root.screen.home : Text {
+                                        horizontal-alignment: Theme.reading;
+                                        text: root.settings-warning;
+                                        color: Theme.error;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.recovery.status != RecoveryStatus.idle && root.recovery.status != RecoveryStatus.working : RecoveryFeedback {
+                                        data: root.recovery;
+                                    }
+                                    if root.screen.copied-folder != "" : Text {
+                                        horizontal-alignment: Theme.reading;
+                                        text: root.copied-text;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                        accessible-role: text;
+                                        accessible-label: self.text;
+                                    }
+                                    if root.screen.status != "" : Text {
+                                        horizontal-alignment: Theme.reading;
+                                        text: root.screen.status;
+                                        color: Theme.error;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.screen.launch-failed : Text {
+                                        horizontal-alignment: Theme.reading;
+                                        text: root.launcher-hint;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                        accessible-role: text;
+                                        accessible-label: self.text;
+                                    }
                                 }
                                 if panel.show-actions : HomePair {
                                     spacing: content.spacing;
@@ -1341,7 +1359,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     private property <string> name: PlayerMessages.game-name(game.label, game.patch, game.cheats);
-                                    row := WrappedButton {
+                                    row := HomeAction {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         caption: game.found ? parent.name : @tr("{} (not found)", parent.name);
@@ -1362,7 +1380,7 @@ export component AppWindow inherits Window {
                                     }
                                     private property <bool> resumes: game.start == GameStart.left-off
                                         || (game.start != GameStart.beginning && root.screen.resumes);
-                                    if game.continues : WrappedButton {
+                                    if game.continues : HomeAction {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 0;
@@ -1382,7 +1400,7 @@ export component AppWindow inherits Window {
                                             else { root.continue-recent(index); }
                                         }
                                     }
-                                    if !game.found : WrappedButton {
+                                    if !game.found : HomeAction {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         horizontal-stretch: 0;
@@ -1479,13 +1497,13 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if root.screen.failed : WrappedButton {
+                                if root.screen.failed : HomeAction {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
                                     caption: @tr("Close Pinch64");
                                     clicked => { root.request(Intent.quit); }
                                 }
-                                if root.screen.opening : WrappedButton {
+                                if root.screen.opening : HomeAction {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
                                     caption: @tr("Cancel");

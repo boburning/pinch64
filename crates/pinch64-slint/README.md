@@ -333,7 +333,9 @@ If a game can't open, Home shows the reason and focus returns to
 **Open game**, which carries the reason for screen readers. The same holds
 for the result after copying saves and ending the session, a startup
 warning that settings could not be read, and with `--exit-after-game`, how
-to return to the launcher.
+to return to the launcher. If feedback grows above a focused Home action,
+that action stays in view. After deliberately scrolling it out of view, a
+keyboard or controller press first reveals it; press again to use it.
 
 Very long names keep both ends of the path. When names match, Pinch64
 adds the header version and the first eight SHA-256 digits of the unpacked
