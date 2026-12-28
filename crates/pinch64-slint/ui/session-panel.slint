@@ -28,12 +28,46 @@ export component SessionPanel inherits FocusScope {
     callback look-at-recent(int);
     // The height that this panel could have.
     in property <length> room;
-    // Show as many actions as fit on the first pause page. The other
-    // pages keep their height, plus space for a state or game preview.
+    private property <bool> compact-question: root.asking && min(root.room, root.page-height) < 16rem;
+    // Keep the question above the scrolling warning. Measure the labels
+    // with the same insets as WrappedButton. A button can show just its
+    // verb and keep the full accessible name.
+    safe := Text {
+        visible: false;
+        text: root.progress.question == Question.card ? @tr("Stay paused") : @tr("Cancel");
+        accessible-role: none;
+    }
+    choice := Text {
+        visible: false;
+        y: 0px;
+        height: 0px;
+        width: root.width - 2 * body.padding - 24px;
+        wrap: word-wrap;
+        text: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
+            : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
+            : root.progress.question == Question.end ? @tr("End session")
+            : root.progress.question == Question.end-unkept ? @tr("End game anyway")
+            : root.progress.question == Question.close-unkept ? @tr("Close anyway")
+            : root.progress.question == Question.replace ? @tr("Replace state")
+            : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
+                ? @tr("Use the settings for every game")
+            : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings")
+            : @tr("Restart game");
+        accessible-role: none;
+    }
+    // Keep both verbs on Copy saves and end if the title, a line of
+    // warning text and Cancel still have room.
+    private property <bool> brief: root.compact-question && choice.preferred-width > choice.width
+        && (root.progress.question != Question.copy-end || choice.preferred-height + 6rem > root.room);
+    // Show as many actions as fit on the first pause page. Give large
+    // warnings more height. Keep the usual space for a state or game
+    // preview, including when replacing a state.
     private property <length> page-height: 440px;
     private property <length> menu-height: heading.preferred-height + body.spacing + items.preferred-height;
     out property <length> content-height: root.pause-menu
-        ? root.menu-height + 2 * body.padding : root.page-height + root.picture-room;
+        ? root.menu-height + 2 * body.padding
+        : root.asking && root.progress.question != Question.replace
+            ? max(root.page-height, 15rem) : root.page-height + root.picture-room;
     // Give a wrapped title the full space beside the preview. Only count
     // one line towards its height so the list never pays for wrapping.
     private property <length> title-size: clamp(1.2rem, 22px, 30px);
@@ -162,9 +196,15 @@ export component SessionPanel inherits FocusScope {
     focus-on-click: false;
     key-pressed(event) => {
         if (root.asking && (event.text == Key.DownArrow || event.text == Key.UpArrow)) {
-            let step = max(1px, scroll.visible-height / 2);
-            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
-                scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
+            // Page by lines, leaving one in common when two or more fit.
+            // Also align after a wheel scroll or the last partial page.
+            let line = max(1rem, choice.font-metrics.ascent - choice.font-metrics.descent);
+            let space = scroll.visible-height - items.padding-top - items.padding-bottom;
+            let rows = max(1, floor(space / line) - 1);
+            let next = event.text == Key.DownArrow
+                ? floor((1px - scroll.content-y) / line) + rows
+                : ceil((-1px - scroll.content-y) / line) - rows;
+            scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -next * line));
             return accept;
         }
         return reject;
@@ -212,15 +252,15 @@ export component SessionPanel inherits FocusScope {
         // Measure within the stage, without changing its minimum size.
         y: 0px;
         height: root.height;
-        padding: 18px;
+        padding: root.compact-question ? 10px : 18px;
         // Give up vertical padding before scrolling. Keep the full
-        // warnings, action targets and horizontal insets.
+        // warnings and action targets.
         padding-top: root.pause-menu ? clamp((root.room - root.menu-height) / 2, 10px, self.padding)
-            : root.compact-progress ? 8px : self.padding;
+            : root.compact-question || root.compact-progress ? 8px : self.padding;
         padding-bottom: self.padding-top;
         // Count the font’s extra line height toward the gaps in a tight
         // menu. Leave room for a three-line date and its result together.
-        spacing: root.pause-menu || root.compact-progress
+        spacing: root.compact-question ? 6px : root.pause-menu || root.compact-progress
             ? max(4px, root.title-size + 12px - heading.preferred-height) : 12px;
         HorizontalLayout {
             padding-right: root.pictured ? root.picture-width + 12px : 0px;
@@ -230,15 +270,17 @@ export component SessionPanel inherits FocusScope {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 horizontal-alignment: Theme.reading;
-                text: root.progress.question == Question.card ? @tr("Controller Pak warning")
-                    : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
+                text: root.progress.question == Question.card
+                        ? (root.brief ? @tr("Resume and risk erasing saves?") : @tr("Controller Pak warning"))
+                    : root.progress.question == Question.copy-end
+                        ? (root.brief ? @tr("Copy earlier saves and end?") : @tr("Copy and end during a save?"))
                     : root.progress.question == Question.end ? @tr("End during a save?")
                     : root.progress.question == Question.end-unkept ? @tr("End without keeping your place?")
                     : root.progress.question == Question.close-unkept ? @tr("Close without keeping your place?")
                     : root.progress.question == Question.replace ? @tr("Replace state?")
                     : root.progress.question == Question.restart ? @tr("Restart game?")
                     : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
-                        ? @tr("Repair this game’s picture settings?")
+                        ? (root.brief ? @tr("Use shared picture settings here?") : @tr("Repair this game’s picture settings?"))
                     : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings?")
                     : root.progress.showing ? @tr("Game progress")
                     : root.picture-page ? @tr("Picture")
@@ -717,10 +759,12 @@ export component SessionPanel inherits FocusScope {
         // Keep these actions away from scrollable content and make Cancel
         // the initial keyboard/controller target, even on a compact display.
         if root.asking : VerticalLayout {
-            spacing: 12px;
+            spacing: root.compact-question ? 6px : 12px;
             WrappedButton {
-                caption: root.progress.question == Question.card ? @tr("Stay paused") : @tr("Cancel");
+                caption: safe.text;
                 primary: root.progress.question == Question.card;
+                short-label: !root.compact-question || !self.primary ? ""
+                    : safe.preferred-width + 8px > root.width - 2 * body.padding ? @tr("Stay") : self.caption;
                 enabled: root.idle;
                 description: root.warning;
                 horizontal-stretch: 1;
@@ -728,16 +772,17 @@ export component SessionPanel inherits FocusScope {
                 clicked => { root.request(Intent.back); }
             }
             WrappedButton {
-                caption: root.progress.question == Question.card ? @tr("Resume and risk erasing saves")
-                    : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
-                    : root.progress.question == Question.end ? @tr("End session")
-                    : root.progress.question == Question.end-unkept ? @tr("End game anyway")
-                    : root.progress.question == Question.close-unkept ? @tr("Close anyway")
-                    : root.progress.question == Question.replace ? @tr("Replace state")
+                caption: choice.text;
+                short-label: !root.brief ? ""
+                    : root.progress.question == Question.card ? @tr("Resume")
+                    : root.progress.question == Question.copy-end ? @tr("Copy")
+                    : root.progress.question == Question.end || root.progress.question == Question.end-unkept ? @tr("End")
+                    : root.progress.question == Question.close-unkept ? @tr("Close")
+                    : root.progress.question == Question.replace ? @tr("Replace")
                     : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
-                        ? @tr("Use the settings for every game")
-                    : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings")
-                    : @tr("Restart game");
+                        ? @tr("Use")
+                    : root.progress.question == Question.picture-delete ? @tr("Delete")
+                    : @tr("Restart");
                 enabled: root.idle && root.progress.ready;
                 description: root.warning;
                 horizontal-stretch: 1;
