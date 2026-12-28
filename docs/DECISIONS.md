@@ -661,25 +661,28 @@ The owner decided the default, for games started in the standalone player. The o
 that more games are checked first, because a fault reaches everyone.
 
 Later that day the owner found this too complicated for a player that nobody uses yet, and left the
-choice of a simpler form to the project ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8155178483)).
-The project chose this:
+choice of a simpler form to the project
+([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8155178483)). The project
+chose this:
 
 - **The player has no engine setting.** The cost, which the owner was told, is that a player has no
-  switch to try when a game misbehaves. If testing shows that players need one, it can come back.
+  switch to try when a game misbehaves. If testing shows that players need one, it can come back. The
+  diagnostics report, and no longer the player's own pages, shows the engine in use.
 - **Previews switch on before the wider check**, and before a run on Windows with a hardware graphics
   driver. Both stay conditions for the beta.
 - A running game need not be able to move between the engines, and the libretro core need not offer the
   runtime.
+- **New speed work that only helps the exact machine stops.** Libretro, rooms, other network play,
+  input recordings and hosts other than x86-64 run on it, so they gain only from work that both
+  engines share.
 
-The rest of this section, including the conditions, is
-the project's working policy for carrying that out. Ordinary review can tighten it. Loosening it
-returns to the owner.
+The rest of this section, including the conditions, is the project's working policy for carrying that
+out. Ordinary review can tighten it. Loosening it returns to the owner.
 
 **What is adopted** is the base runtime: the game's own code on an interpreted CPU with coarser
 timing, and RSP code compiled by the Cranelift compiler that the player and the libretro core already
 ship. It needs no per-game knowledge. The research version's interpreters are C, built with Clang.
-Rust versions are tried first. If C stays, Clang becomes a package build input and
-[Dependencies](DEPENDENCIES.md) says so. Both engines are kept, and #4 owns the upkeep of the
+The product's are Rust, so its packages need no Clang. Both engines are kept, and #4 owns the upkeep of the
 runtime. Compiled CPU code, kits, native builds and enhancements stay where D33 put them.
 
 **Two contracts, named.** D23's guest-fidelity contract still governs the exact machine, which stays
@@ -689,20 +692,20 @@ game may take a slightly different course on it. A guest fault on it is a defect
 cost of speed.
 
 **Moving a running game.** If the player supports it, a game may start on the exact machine, move to
-the runtime, and move back. The rule for that follows whether the runtime can run what the game does, never how fast the host is,
-and holds no list of titles. D22 does not switch engines. What the player reports follows each move.
+the runtime, and move back. The rule for that follows whether the runtime can run what the game does,
+never how fast the host is, and holds no list of titles. D22 does not switch engines. What the player reports follows each move.
 
 **The exact machine** aims at the console's timing and is the closest match the project has. It is not a
-perfect one, so the interface and the guide call it accurate, never exact. New speed work that only
-helps the exact machine stops now. Repairs of its correctness, and of speed it loses, go on, and so
-does work that both engines share.
+perfect one, so the interface and the guide call it accurate, never exact. Repairs of its correctness,
+and of speed it loses, go on.
 
 **What a player gets once it is on.**
 
 - Every game on the runtime. The player itself takes the exact machine where the runtime doesn't cover
   the host or a feature. The runtime covers x86-64 at first.
-- The engine that really runs a game, and why if it is the exact machine, in the diagnostics report. A developer can force either engine
-  to compare a fault. That is no setting, and the guide doesn't offer it.
+- The engine that really runs a game, and why if it is the exact machine, in the diagnostics report. A
+  developer can force either engine to compare a fault. That is no setting, and the guide doesn't
+  offer it.
 - Cartridge saves that work with both engines.
 - Save states that name the engine and timing profile that made them. One that names neither comes from
   the exact machine. Loading one on the other engine,
@@ -737,8 +740,9 @@ slice changes only the default.
 3. **The Windows and Linux packages** contain the same runtime, and a game really runs on it from each
    package.
 4. **The diagnostics report names the engine that runs**, and why if it is the exact machine.
-5. **The runtime with its Rust interpreter meets the gate's speed limits**, which the version with the C
-   one met. Any later rewrite of an interpreter meets them again before it replaces the old one.
+5. **The runtime that ships meets the gate's speed limits.** The research version, with C interpreters,
+   met them. The Rust version must meet them too, and so must any later rewrite of an interpreter
+   before it replaces the old one.
 
 **The beta** also needs:
 
@@ -758,7 +762,7 @@ Speed on real hardware is evidence for the release under
 
 If the check of games does not pass and the faults cannot be repaired, the beta does not ship with the
 runtime as its default, and the choice returns to the owner. A fault that threatens progress in a
-preview is repaired before the next preview, or that preview goes back to the exact machine.
+preview is repaired before the next preview, or the next preview goes back to the exact machine.
 
 ## Graphics portability
 

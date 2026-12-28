@@ -963,8 +963,8 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 
 Keep reference CPU execution, distinct CPU/RSP semantics and the ordinary
 machine's correctness and lifetime guarantees. Continue measured RSP, audio
-and graphics work that both engines share ([D34](DECISIONS.md#d34-delivery-boundaries)). The CPU block/unit speed campaign remains
-[parked](#native-cpu-speed-parked); optional caching and scheduling need a useful
+and graphics work that both engines share ([D34](DECISIONS.md#d34-delivery-boundaries)).
+The CPU block/unit speed campaign remains [parked](#native-cpu-speed-parked); optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
 From December 23 the current native work is the **per-game factory test** and
