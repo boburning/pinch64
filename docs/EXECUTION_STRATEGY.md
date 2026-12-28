@@ -13,7 +13,7 @@ The [December 23 status](IMPLEMENTATION_PLAN.md#december-23-status) sets the
 current work under [D33](DECISIONS.md#d33-delivery-boundaries). E21 and the parallel
 base runtime gate are headless research only, apart from the [December 26 amendment](DECISIONS.md#december-26-committed-direction).
 The gate passed on December 28, and [D34](DECISIONS.md#d34-delivery-boundaries) makes the base runtime
-the first beta's standalone default once its condition is met. E20's December 20–22 checkpoints
+the first beta's standalone default once its conditions are met. E20's December 20–22 checkpoints
 closed as superseded, not as passed. Its comparisons below retain their original scope.
 
 ## Feasibility and intended outcome
@@ -962,9 +962,9 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 ## Decisions, unresolved questions and next result
 
 Keep reference CPU execution, distinct CPU/RSP semantics and the ordinary
-machine's correctness and lifetime guarantees. Continue measured default-player,
-RSP, audio and graphics work. The CPU block/unit speed campaign remains
-[parked](#native-cpu-speed-parked); optional caching and scheduling need a useful
+machine's correctness and lifetime guarantees. Continue measured RSP, audio
+and graphics work that both engines share ([D34](DECISIONS.md#d34-delivery-boundaries)).
+The CPU block/unit speed campaign remains [parked](#native-cpu-speed-parked); optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
 From December 23 the current native work is the **per-game factory test** and
