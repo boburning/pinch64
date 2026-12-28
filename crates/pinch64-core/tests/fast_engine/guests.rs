@@ -803,6 +803,66 @@ pub fn guest_after(first: impl FnOnce(&mut Vec<u32>)) -> Vec<u32> {
     words
 }
 
+/// Each pass submits a fill, misses 16 loads beside it and then only waits for
+/// the fill's interrupt. S0 sums the Counts from submission to interrupt, which
+/// show what the loads took from the fill.
+pub fn idle_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, COUNT),
+        K0 << 21 | K1 << 16 | K0 << 11 | 0x23, // subu k0, k0, k1
+        addu(S0, S0, K0),
+        // Clear the RDP's interrupt.
+        immediate(LUI, 0, T0, 0xa430),
+        immediate(ADDIU, 0, K0, 0x800),
+        immediate(SW, T0, K0, 0),
+        // Go on after the wait.
+        mfc0(K0, EPC),
+        immediate(ADDIU, K0, K0, 8),
+        mtc0(K0, EPC),
+        immediate(ADDIU, S4, S4, 1),
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    // Fill all of it and then its first lines again, which takes a little
+    // longer than a slice.
+    put(&mut words, 0x8010, 0, FILL[..6].as_flattened());
+    put(&mut words, 0x8010, 48, &[FILL[5][0] - 15 * 4, 0]);
+    put(&mut words, 0x8010, 56, FILL[6..].as_flattened());
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    // Let the RDP alone interrupt.
+    put(&mut words, 0xa430, 12, &[0x800]);
+    words.extend([
+        immediate(ORI, 0, T0, 0x0401),
+        mtc0(T0, STATUS),
+        immediate(LUI, 0, T4, 0x8030),
+    ]);
+    let pass = words.len();
+    // Fills start all over a video line.
+    words.push(addu(T3, S1, S1));
+    words.push(immediate(ANDI, T3, T3, 0x7ff));
+    words.push(immediate(ADDIU, T3, T3, 1));
+    words.extend(delay(T3));
+    words.push(mfc0(K1, COUNT));
+    words.extend(SUBMIT_FILL);
+    let list = words.len() - 2;
+    words[list] = immediate(ADDIU, T2, T2, 72);
+    // Lines that the next pass's other half replaces.
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(ANDI, S1, T3, 1),
+        T3 << 16 | T3 << 11 | 13 << 6, // sll t3, t3, 13
+        addu(T3, T3, T4),
+    ]);
+    words.extend((0..16).map(|line| immediate(LW, T3, T5, 16 * line)));
+    words.extend([immediate(BEQ, 0, 0, 0xffff), 0]);
+    again(&mut words, pass);
+    words
+}
+
 fn cartridge(words: &[u32]) -> CartridgeImage {
     let half = |value: u16| value.to_be_bytes().to_vec();
     let word = |value: u32| value.to_be_bytes().to_vec();

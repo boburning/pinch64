@@ -408,10 +408,9 @@ fn a_code_record_keeps_the_exact_engine() {
     assert_eq!(machine.engine(), Engine::Exact);
 }
 
-/// Some games run everything from pages that the TLB maps. The guest jumps
-/// into such a page and counts in S0 there, three instructions a turn.
-#[test]
-fn a_guest_in_mapped_memory_can_change_engines() {
+/// A guest that maps its own two pages at 0x1000_0000, cached, and goes on in
+/// `code` there.
+fn mapped_guest(code: &[u32]) -> Vec<u32> {
     let mut words = vec![
         0x4080_6000, // mtc0 zero, Status
         0x4080_0000, // mtc0 zero, Index
@@ -428,11 +427,21 @@ fn a_guest_in_mapped_memory_can_change_engines() {
         words.push(0x4089_0000 | register << 11); // mtc0 t1, EntryLo
     }
     words.extend([0, 0, 0x4200_0002, 0, 0]); // tlbwi
-    let count = 4 * (words.len() as u32 + 3);
+    let start = 4 * (words.len() as u32 + 3);
     words.extend([
-        0x3508_0000 | count, // ori t0, t0, count
+        0x3508_0000 | start, // ori t0, t0, code
         0x0100_0008,         // jr t0
         0,
+    ]);
+    words.extend(code);
+    words
+}
+
+/// Some games run everything from pages that the TLB maps. The guest jumps
+/// into such a page and counts in S0 there, three instructions a turn.
+#[test]
+fn a_guest_in_mapped_memory_can_change_engines() {
+    let words = mapped_guest(&[
         0x2610_0001, // count: addiu s0, s0, 1
         0x1000_fffe, // b count
         0,
@@ -504,5 +513,28 @@ fn a_page_mapped_by_one_engine_is_used_by_the_other() {
             sum == answer(passes) || sum == answer(passes + 1),
             "turn {turn}: {sum:#x} after {passes} passes"
         );
+    }
+}
+
+/// Upper mode of the MI changes uncached accesses alone, so a program in cached
+/// mapped memory goes on under it.
+#[test]
+fn mapped_code_runs_beside_the_upper_mode() {
+    let words = mapped_guest(&[
+        0x3c08_a430, // lui t0, 0xa430
+        0x2409_2000, // addiu t1, zero, 0x2000
+        0x240a_1000, // addiu t2, zero, 0x1000
+        0xad09_0000, // pass: sw t1, 0(t0), which sets it
+        0x2610_0001, // addiu s0, s0, 1
+        0xad0a_0000, // sw t2, 0(t0), which clears it
+        0x1000_fffc, // b pass
+        0,
+    ]);
+    for engine in [Engine::Exact, Engine::Fast] {
+        let mut machine = exact_machine(&words);
+        machine.set_engine(engine);
+        run(&mut machine, 100_000);
+        assert_eq!(machine.engine(), engine);
+        assert!(register(&machine, 16) > 10_000, "{engine:?}");
     }
 }

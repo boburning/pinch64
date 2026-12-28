@@ -1044,7 +1044,8 @@ fn a_state_of_another_profile_is_refused_before_it_changes_anything() {
     let decode = |machine: &Machine| {
         crate::Snapshot::from_bytes(&machine.snapshot_bytes(), machine).map(|_| ())
     };
-    let state = FastState::new(machine.cpu.time);
+    let now = machine.cpu.time;
+    let state = FastState::new(now);
     machine.fast = Some(Box::new(state.clone()));
     assert_eq!(decode(&machine), Ok(()));
     machine.fast = Some(Box::new(FastState {
@@ -1052,12 +1053,62 @@ fn a_state_of_another_profile_is_refused_before_it_changes_anything() {
         ..state.clone()
     }));
     assert_eq!(decode(&machine), Err(crate::m1::SnapshotError::OtherTiming));
-    machine.fast = Some(Box::new(FastState {
-        data: vec![0; DATA_LINES - 1],
-        ..state
-    }));
-    assert_eq!(
-        decode(&machine),
-        Err(crate::m1::SnapshotError::InvalidState)
-    );
+    let damaged = [
+        FastState {
+            data: vec![0; DATA_LINES - 1],
+            ..state.clone()
+        },
+        // The slice would never end.
+        FastState {
+            slice_end: u64::MAX,
+            ..state.clone()
+        },
+        // The RSP is ahead of the CPU.
+        FastState {
+            rsp_time: 2 * now.ticks() + 1,
+            ..state
+        },
+    ];
+    for state in damaged {
+        machine.fast = Some(Box::new(state));
+        assert_eq!(
+            decode(&machine),
+            Err(crate::m1::SnapshotError::InvalidState)
+        );
+    }
+}
+
+/// A restored RSP must not have to run most of guest time again.
+#[test]
+fn a_running_rsp_is_never_far_behind() {
+    let now = crate::GuestTime::from_ticks(1 << 40);
+    let mut state = FastState::new(now);
+    state.rsp_time -= 2 * SLICE;
+    assert!(state.valid(now, true));
+    state.rsp_time = 0;
+    assert!(!state.valid(now, true));
+    // One that is halted has nothing to catch up with.
+    assert!(state.valid(now, false));
+}
+
+/// The address after the last one is zero.
+#[test]
+fn code_can_end_at_the_top_of_the_address_space() {
+    let mut bench = Bench::new();
+    bench.map[0xfffff] = CODE & 0x1fff_ffff;
+    let mut probe = blank(0xffff_fff4);
+    let words = [
+        i(ADDIU, 6, 6, 3),
+        // A branch that is not taken, with its delay slot.
+        i(5, 0, 0, 8),
+        i(ADDIU, 6, 6, 5),
+    ];
+    write(&mut probe.ram, CODE + 0xff4, &words);
+    assert_eq!(bench.burst(&mut probe, 100).0, End::Step);
+    assert_eq!((probe.pc, probe.gpr[6]), (0, 8));
+
+    // A branch whose delay slot would be at zero stays there.
+    let mut probe = blank(0xffff_fffc);
+    write(&mut probe.ram, CODE + 0xffc, &[i(4, 0, 0, 8)]);
+    assert_eq!(bench.burst(&mut probe, 100).0, End::Step);
 }

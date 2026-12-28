@@ -149,6 +149,9 @@ impl Machine {
             .code_observer
             .as_ref()
             .is_some_and(|observer| observer.retire.is_some());
+        // A request changes none of what this depends on: when the exact engine
+        // takes over within one, the host does not want the fast one.
+        let awaits_fast = !INTEGER_IR && self.awaits_fast();
         let mut idle_probes = poll::Probes::default();
         let mut retired = 0;
         let mut ir_retired = 0;
@@ -276,7 +279,7 @@ impl Machine {
                 && !displaced
                 && !watch_pending
                 && !tracking_stores
-                && !self.awaits_fast();
+                && !awaits_fast;
             // Idle windows still pass at once. Everything that runs code
             // in a batch stays off, so each instruction passes the step.
             let may_run = may_batch && !counting_retired;
@@ -302,7 +305,7 @@ impl Machine {
                 self.flush_cpu_pipeline();
                 break ExecutionExit::InterruptDelivered;
             }
-            if !INTEGER_IR && self.awaits_fast() {
+            if awaits_fast {
                 if self.try_enter_fast() {
                     let exit;
                     (exit, retired) = self.run_fast(&request, retired);
@@ -2062,9 +2065,19 @@ impl Machine {
 
     /// The fast engine's coherent memory takes cached accesses as uncached
     /// ones. They keep bypassing the MI Upper and Repeat modes.
-    #[inline(always)]
     fn fast_cached(&self, address: VirtualAddress) -> bool {
-        self.fast.is_some() && address.is_kseg0()
+        self.fast.is_some()
+            && self.cop0.as_ref().is_some_and(|cop0| {
+                if address.is_kseg0() {
+                    cop0.cached_kseg0()
+                } else {
+                    address.kseg1_physical().is_none()
+                        && matches!(
+                            cop0.tlb.translate(address, Access::Load),
+                            Translation::Mapped(TranslatedAddress { cached: true, .. })
+                        )
+                }
+            })
     }
 
     fn mi_upper_active(&self) -> bool {

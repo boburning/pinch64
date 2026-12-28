@@ -281,6 +281,53 @@ fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
     }
 }
 
+/// The RSP sums DPC_CURRENT, which it reads up to a tick behind the CPU. Where
+/// a request starts must not show it a later value. That needs an unlucky
+/// place, so this takes many.
+#[test]
+fn many_requests_do_not_change_what_the_rsp_reads() {
+    let digest = |guest, defer, request| {
+        let mut run = Run::new(Host {
+            guest,
+            defer,
+            request,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(9_000_000));
+        run.machine.state_digest()
+    };
+    std::thread::scope(|scope| {
+        for guest in [list_guest, busy_guest] {
+            scope.spawn(move || {
+                let expected = digest(guest, false, None);
+                for (defer, request) in [(true, 1), (false, 97)] {
+                    assert_eq!(digest(guest, defer, Some(request)), expected, "{request}");
+                }
+            });
+        }
+    });
+}
+
+/// What the CPU's line fills take from the RDP does not depend on whether the
+/// host looks while the CPU waits.
+#[test]
+fn an_event_within_a_wait_changes_nothing() {
+    let end = 8_000_000;
+    let sums = |every: u64| {
+        let mut run = Run::new(Host {
+            guest: idle_guest,
+            ..Host::default()
+        });
+        for at in (4_000_000..=end).step_by(every as usize) {
+            run.run_until(GuestTime::from_ticks(at));
+        }
+        run.run_until(GuestTime::from_ticks(end));
+        assert!(run.register(S4) > 200, "{} fills", run.register(S4));
+        [S0, S1, S4].map(|register| run.register(register))
+    };
+    assert_eq!(sums(1009), sums(end));
+}
+
 #[test]
 fn an_interrupt_comes_before_the_device_access_that_finds_it() {
     let mut run = Run::new(Host {

@@ -250,7 +250,7 @@ impl Burst<'_> {
                     Flow::Next | Flow::Transfer(false) => {
                         spent += 1;
                         self.fetched(pc, at);
-                        pc += 4;
+                        pc = pc.wrapping_add(4);
                         at += 4;
                         pc & 0xffc == 0
                     }
@@ -258,7 +258,7 @@ impl Burst<'_> {
                         spent += 2;
                         self.stalls += 1;
                         self.fetched(pc, at);
-                        pc += 4;
+                        pc = pc.wrapping_add(4);
                         at += 4;
                         pc & 0xffc == 0
                     }
@@ -269,7 +269,7 @@ impl Burst<'_> {
                         link,
                     } => {
                         let place = if ends_page(pc) {
-                            let place = self.fetch(pc + 4);
+                            let place = self.fetch(pc.wrapping_add(4));
                             if self.publish.is_some() {
                                 break 'burst End::Step;
                             }
@@ -282,7 +282,7 @@ impl Burst<'_> {
                             if idles && target == pc && next == Some(0) {
                                 break 'burst End::Idle;
                             }
-                            self.set(link, pc + 8);
+                            self.set(link, pc.wrapping_add(8));
                             spent += 1;
                             self.fetched(pc, at);
                             let done = match next {
@@ -292,12 +292,12 @@ impl Burst<'_> {
                             };
                             let (true, Some(place)) = (done, place) else {
                                 self.slot = Some((pc, target));
-                                pc += 4;
+                                pc = pc.wrapping_add(4);
                                 break 'burst End::Step;
                             };
-                            self.fetched(pc + 4, place);
+                            self.fetched(pc.wrapping_add(4), place);
                         } else {
-                            self.set(link, pc + 8);
+                            self.set(link, pc.wrapping_add(8));
                             self.fetched(pc, at);
                         }
                         spent += 1;
@@ -327,7 +327,7 @@ impl Burst<'_> {
         let branch = matches!(word.entry(), 1..=7 | 0x14..=0x17 | 0x48 | 0x49)
             || word.opcode() == 0x11 && word.rs() == 8;
         if branch || word.opcode() >= 0x20 && !ends_page(pc) {
-            let _ = self.fetch(pc + 4);
+            let _ = self.fetch(pc.wrapping_add(4));
         }
         self.publish.is_none()
     }
@@ -1194,9 +1194,9 @@ impl Burst<'_> {
 fn branch(word: Word, pc: u64, taken: bool, likely: bool, link: usize) -> Result<Flow, Refused> {
     Ok(Flow::Branch {
         target: if taken {
-            (pc + 4).wrapping_add(word.immediate() << 2)
+            pc.wrapping_add(4).wrapping_add(word.immediate() << 2)
         } else {
-            pc + 8
+            pc.wrapping_add(8)
         },
         slot: taken || !likely,
         idles: word.0 == 0x1000_ffff,
@@ -1207,7 +1207,7 @@ fn branch(word: Word, pc: u64, taken: bool, likely: bool, link: usize) -> Result
 #[inline(always)]
 fn jump(word: Word, pc: u64, link: usize) -> Result<Flow, Refused> {
     Ok(Flow::Branch {
-        target: (pc + 4) & !0x0fff_ffff | u64::from(word.0 & 0x03ff_ffff) << 2,
+        target: pc.wrapping_add(4) & !0x0fff_ffff | u64::from(word.0 & 0x03ff_ffff) << 2,
         slot: true,
         idles: link == 0,
         link,

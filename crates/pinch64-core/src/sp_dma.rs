@@ -320,13 +320,15 @@ impl SpDma {
     }
 
     /// Copy everything the active and queued transfers still owe. Memory and
-    /// registers end as after the last beat.
+    /// registers end as after the last beat. `written` gets each range of
+    /// RDRAM that a transfer wrote.
     pub(crate) fn finish(
         &mut self,
         memory: &mut SpLocalMemory,
         dram: &mut [u8],
         mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: crate::ri::RdramMap,
+        mut written: impl FnMut(&[u8], std::ops::Range<usize>),
     ) {
         while self.active.is_some() {
             // The run stops before the row's last beat, which moves on to
@@ -340,7 +342,10 @@ impl SpDma {
             } else {
                 BEAT_BYTES
             };
-            self.transfer(memory, dram, hidden.as_deref_mut(), layout, bytes);
+            let start = self.transfer(memory, dram, hidden.as_deref_mut(), layout, bytes);
+            if let Some(start) = start {
+                written(dram, start..start + bytes as usize);
+            }
         }
         self.dmem_beat = None;
     }
@@ -475,6 +480,54 @@ mod tests {
             assert_eq!(next, 19, "{beats} beats");
         }
         assert_eq!(SpDma::next_row_ticks(63 * BEAT_BYTES), 2);
+    }
+
+    /// Two transfers with rows and skips, the first over the end of DMEM.
+    #[test]
+    fn finishing_at_once_copies_what_the_beats_would() {
+        let layout = crate::ri::RdramMap::Linear(0x4000);
+        for length in [0x08, 0x0c] {
+            for beats in [0, 1, 20, 100] {
+                let mut dma = SpDma::default();
+                let mut memory = SpLocalMemory::default();
+                let mut dram: Vec<u8> = (0..0x4000).map(|at| (at % 251) as u8).collect();
+                let bank: [u8; 0x1000] = std::array::from_fn(|at| (at % 241) as u8);
+                memory.dma_bytes(0, 0x1000).copy_from_slice(&bank);
+                for (sp, address) in [(0x0f80, 0x100), (0x0100, 0x2008)] {
+                    assert!(dma.write(0x00, sp));
+                    assert!(dma.write(0x04, address));
+                    // Four rows of 200 bytes, 48 bytes apart.
+                    assert!(dma.write(length, 48 << 20 | 3 << 12 | 199));
+                }
+                let mut stepped = Vec::new();
+                for now in 0..beats {
+                    stepped.extend(dma.advance(now, &mut memory, &mut dram, None, || layout));
+                }
+                let mut at_once = stepped.clone();
+                let (mut other, mut other_memory) = (dma, memory.clone());
+                let mut other_dram = dram.clone();
+                let mut now = beats;
+                while dma.active() {
+                    stepped.extend(dma.advance(now, &mut memory, &mut dram, None, || layout));
+                    now += 1;
+                }
+                other.finish(
+                    &mut other_memory,
+                    &mut other_dram,
+                    None,
+                    layout,
+                    |_, range| at_once.extend(range.step_by(8)),
+                );
+                assert!(!other.active());
+                assert!(other_dram == dram);
+                assert_eq!(at_once, stepped);
+                let bank = memory.dma_bytes(0, 0x1000).to_vec();
+                assert!(bank == *other_memory.dma_bytes(0, 0x1000));
+                for register in [0x00, 0x04, 0x08, 0x0c] {
+                    assert_eq!(other.read(register), dma.read(register));
+                }
+            }
+        }
     }
 
     #[test]

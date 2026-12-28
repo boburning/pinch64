@@ -552,8 +552,16 @@ impl Rsp {
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: crate::ri::RdramMap,
+        mut observer: Option<&mut crate::ai_activity::AiObserver>,
     ) {
-        self.dma.finish(&mut self.memory, dram, hidden, layout);
+        self.dma
+            .finish(&mut self.memory, dram, hidden, layout, |dram, range| {
+                if let Some(observer) = observer.as_deref_mut() {
+                    for offset in range.step_by(crate::sp_dma::BEAT_BYTES as usize) {
+                        observer.sp_write(offset, dram);
+                    }
+                }
+            });
     }
 
     /// Whether the word at the PC is a COP0 move to or from the DPC.

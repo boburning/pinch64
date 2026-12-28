@@ -67,6 +67,10 @@ pub enum Engine {
 const PROFILE: u8 = 1;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
+/// More ticks than a slice, the instruction at its end and what that owes can
+/// put a running RSP and the devices behind the CPU. It only refuses damaged
+/// states, which would make them catch up without end.
+pub(crate) const MOST_BEHIND: u64 = 1 << 20;
 /// Ticks that a line fill takes, for code and for data.
 const LINE_FILL: u32 = 44;
 /// Half ticks that an RSP word takes.
@@ -115,9 +119,15 @@ impl FastState {
         self.profile == PROFILE
     }
 
-    /// Whether the line records of a restored state are whole.
-    pub(crate) fn valid(&self) -> bool {
-        self.fetched.len() == FETCH_LINES && self.data.len() == DATA_LINES
+    /// Whether a restored state is one that a machine can reach at `now`.
+    pub(crate) fn valid(&self, now: crate::GuestTime, rsp_active: bool) -> bool {
+        let now = now.ticks();
+        self.fetched.len() == FETCH_LINES
+            && self.data.len() == DATA_LINES
+            && now < u64::MAX / 4
+            && self.slice_end <= now + SLICE
+            && self.rsp_time <= 2 * now
+            && (!rsp_active || self.rsp_time / 2 >= now.saturating_sub(MOST_BEHIND))
     }
 
     /// The earliest time at which the guest can next observe the DPC. The
@@ -306,7 +316,13 @@ impl Machine {
     /// a few instructions. The first time, the fast engine waits for code in
     /// RDRAM, which the boot code reaches within a second. The exact engine
     /// keeps the guest while a code record or replay observes it, and runs any
-    /// machine that is no whole console.
+    /// machine that is no whole console. While it waits, it takes every
+    /// instruction by itself, so a guest that never runs from RDRAM is slow.
+    ///
+    /// On the fast engine a [`RunRequest`] ends less exactly: an event is
+    /// reported at the end of its slice, `stop_at` does not stop at a delay
+    /// slot that runs with its branch, and a request can retire one instruction
+    /// more than its budget.
     ///
     /// This is host policy. Snapshots carry the state of either engine, and
     /// [`Self::restore`] keeps the choice made here.
@@ -445,7 +461,12 @@ impl Machine {
         }
         let layout = self.rdram_map();
         let rsp = self.rsp.as_mut().expect("checked");
-        rsp.finish_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+        rsp.finish_dma(
+            &mut self.ram,
+            self.hidden_rdram.as_mut(),
+            layout,
+            self.ai_observer.as_deref_mut(),
+        );
         if let Some(ri) = self.ri.as_mut() {
             ri.forget_read_rows();
         }
@@ -474,6 +495,12 @@ impl Machine {
             return Ok(false);
         }
         let time = self.cpu.time;
+        // A host's request makes the devices due at the next sync. The RDP
+        // must get here without one too, or the RSP, which can be a tick
+        // behind, would read another DPC_CURRENT next.
+        if let Some(dp) = self.dp.as_mut() {
+            dp.advance(time);
+        }
         while self.device_deadlines.next <= time.ticks() {
             self.advance_devices(time);
             if let Some(vi) = self.vi.as_mut() {
@@ -868,10 +895,13 @@ impl Machine {
         let time = self.cpu.time;
         let slice_end = self.fast_state().slice_end;
         let mut end = slice_end;
-        if !self
-            .rsp
-            .as_ref()
-            .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+        // What line fills take from the RDP counts at the slice's end.
+        let settled = self.fast_state().traffic == 0;
+        if settled
+            && !self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_active)
         {
             let timer = self
                 .cop0

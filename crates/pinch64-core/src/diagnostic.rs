@@ -255,11 +255,19 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
-        // The fast engine keeps no guest caches. Within its slices, devices
-        // can be behind the CPU.
-        let in_step = self.fast.is_none();
+        // The fast engine keeps no guest caches. Within its slices, the RSP
+        // and the devices can be behind the CPU.
+        let (mut dp_time, mut vi_time) = (self.cpu.time, self.cpu.time.ticks());
+        let rsp_active = self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active);
+        if let Some(fast) = &self.fast {
+            dp_time = fast.dpc_time(self.cpu.time);
+            vi_time = vi_time.saturating_sub(crate::reference::fast::MOST_BEHIND);
+        }
         if self.fast.as_ref().is_some_and(|fast| {
-            !fast.valid()
+            !fast.valid(self.cpu.time, rsp_active)
                 || self.hidden_rdram.is_none()
                 || self.icache.is_some()
                 || self.dcache.is_some()
@@ -274,15 +282,14 @@ impl SnapshotState<Box<[u8]>> {
                 self.cpu.time.ticks(),
                 self.cpu_stall.is_some() && self.rsp.is_some(),
             )
-            || in_step
-                && self
-                    .dp
-                    .as_ref()
-                    .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
-            || in_step
-                && self.vi.as_ref().is_some_and(|vi| {
-                    !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some())
-                })
+            || self
+                .dp
+                .as_ref()
+                .is_some_and(|dp| !dp.valid_completion(dp_time.ticks()))
+            || self
+                .vi
+                .as_ref()
+                .is_some_and(|vi| !vi.valid_reads(vi_time, self.cpu_stall.is_some()))
         {
             return false;
         }
