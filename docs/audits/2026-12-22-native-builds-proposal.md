@@ -69,7 +69,7 @@ This proposal sets no dates. Work is ordered by what depends on what: each phase
 
 ## 4. Architecture
 
-**One runtime plays every game. A kit turns on switches.** Each switch is checked against the setting below it, and a switch that fails its check stays off while the game keeps working. This is the proposed design. Until the owner decides the D23 and D30 row in [section 9](#9-decisions-for-the-owner), Exact stays the player's default and the base runtime stays research.
+**One runtime plays every game. A kit turns on switches.** Each switch is checked against the setting below it, and a switch that fails its check stays off while the game keeps working. This is the proposed design. Until the owner decides the D23 and D30 row in [section 9](#9-decisions-for-the-owner), Exact stays the player's default and the base runtime stays research. The owner decided on December 28: [D34](../DECISIONS.md#d34-delivery-boundaries).
 
 | Switch | Off: always works | On: from a kit | Needs | Checked by |
 |---|---|---|---|---|
@@ -331,7 +331,7 @@ Every game runs on it, with or without a kit, so it is no longer a side track. P
 
 **Order.** Work on this gate runs alongside phase A, not after it. The Steam Deck totals in [section 5](#5-phase-a--the-factory-test) put the research runtime, with idle waits passed, at 11.7–15.1 ms per field in three attract sequences, under a field's 16.7 ms, where the ordinary machine took 1.6 to 2.0 times a field. A later run of six attract sequences there took 11.1–15.3 ms in five and 17.5 ms in the sixth. So this gate is the nearest gain a player would see. That is a reason for the order, not evidence that the gate passes: the first run was three games without play, and the gate is six games in play, measured in the cloud.
 
-Whether the base runtime may be a default, or the beta's mode, stays the owner's decision. D23's one guest-fidelity contract does not allow it today.
+Whether the base runtime may be a default, or the beta's mode, stays the owner's decision. D23's one guest-fidelity contract does not allow it today. The gate passed on December 28, and the owner then decided: [D34](../DECISIONS.md#d34-delivery-boundaries).
 
 ## 8. If the test fails
 
@@ -370,7 +370,7 @@ The owner gave these answers in the planning session on 2026-12-22 and 2026-12-2
 | E20 checkpoints on #3 and #4 | Close as superseded, not as passed |
 | [#10](https://github.com/boburning/pinch64/issues/10): compiled CPU units in the ordinary machine | Stop further recognizers and units. Keep the measured results |
 | Kits and the publication rule | No published code maps for now. Maps stay in private sessions and the Build step derives them on the player's device. Revisit if that proves too slow, or if phase A shows that [curated entries](#curated-data-and-a-finite-catalogue) improve builds enough to be worth shipping. Guarded patches and routes are not answered yet |
-| D23 and D30: coarse timing in the player | Intended: allowed only as a named, opt-in mode after its gate. Approval is recorded after the gate's result, as [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) requires. Whether the beta ships it stays open. Exact stays the default |
+| D23 and D30: coarse timing in the player | Intended: allowed only as a named, opt-in mode after its gate. Approval is recorded after the gate's result, as [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) requires. Whether the beta ships it stays open. Exact stays the default. Decided on December 28: [D34](../DECISIONS.md#d34-delivery-boundaries) |
 | Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
 | The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head. Done: a third reviewer read the review fixes, the one sentence it required was changed, and the change was merged as `e97f7495` |
 | Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals and the split inside the emulation thread, both in section 5. In wall time the order holds on that device. Confirmed by the owner on December 23: graphics work stays ahead of CPU work, and one more measurement, of what the publishing wait is, was agreed. That session has since reported it, also in section 5. The owner then authorized one research-only experiment on that wait, as D33 bounds it. That session ran it, and section 5 records the result: by the rule fixed before the run it is worth a proposal at one of two settings. The owner then parked it, as [section 7](#7-the-base-runtime) records. Nothing is adopted, and this authorizes no other graphics work |
