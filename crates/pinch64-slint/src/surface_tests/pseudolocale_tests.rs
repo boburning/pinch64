@@ -841,6 +841,22 @@ fn compact_keyboard_has_full_translated_actions_and_visible_focus() {
                 "keyboard-compact-long-focus"
             },
         );
+        // Keep a real speed binding and a long, remapped conflicting hotkey.
+        let mut keys = vec![slint::SharedString::from(" "); 32];
+        keys[19] = "Tab".into();
+        keys[26] = "F12".into();
+        view.keys = ModelRc::new(VecModel::from(keys));
+        ui.set_keyboard(view.clone());
+        let fast = label(&format!("{} · Tab", label("Fåšt-förwård····")));
+        app::menu::navigate(
+            &ui,
+            pinch64_player::Phase::Paused,
+            pinch64_player::Pending::None,
+            vec![pinch64_player::MenuCommand::Next; 21],
+        );
+        draw(&ui, true);
+        within_scroll(&ui, "KeyboardPanel", &fast);
+        button(&ui, &fast).invoke_accessible_default_action();
         view.capture = 20;
         ui.set_keyboard(view.clone());
         draw(&ui, true);
@@ -856,6 +872,90 @@ fn compact_keyboard_has_full_translated_actions_and_visible_focus() {
                 "keyboard-compact-long-capture"
             },
         );
+        // Even on a short page, keep at least an em in common so both
+        // page boundaries cannot cut through the same word.
+        let prompt = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::feedback-text")
+            .next()
+            .unwrap();
+        let scroll = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        let bottom = scroll.absolute_position().y + scroll.size().height;
+        for page in 1..=32 {
+            let before = prompt.absolute_position().y;
+            if before + prompt.size().height <= bottom + 1. {
+                break;
+            }
+            app::menu::navigate(
+                &ui,
+                pinch64_player::Phase::Paused,
+                pinch64_player::Pending::None,
+                vec![pinch64_player::MenuCommand::ScrollDown],
+            );
+            draw(&ui, true);
+            let after = prompt.absolute_position().y;
+            assert!(before > after);
+            assert!(scroll.size().height - (before - after) >= ui.get_text_size());
+            assert_eq!(ui.get_keyboard().capture, 20);
+            capture(&ui, &format!("keyboard-paged-{mode}-{page}"));
+        }
+        assert!(prompt.absolute_position().y + prompt.size().height <= bottom + 1.);
+        view.capture = 0;
+        view.status = KeyboardStatus::Failed;
+        ui.set_keyboard(view.clone());
+        draw(&ui, true);
+        inside(&ui, &done);
+        inside(&ui, &reset);
+        within_scroll(&ui, "KeyboardPanel", &fast);
+        let title = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::short-title")
+            .next()
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        assert!(!title.accessible_label().unwrap().is_empty());
+        assert!(
+            title.absolute_position().y + title.size().height <= list.absolute_position().y + 1.
+        );
+        capture(
+            &ui,
+            if rtl {
+                "keyboard-result-rtl"
+            } else {
+                "keyboard-result-long"
+            },
+        );
+        view.status = KeyboardStatus::Taken;
+        view.other_row = 27;
+        ui.set_keyboard(view);
+        draw(&ui, true);
+        assert!(title.accessible_label().unwrap().contains("F12"));
+        capture(&ui, &format!("keyboard-conflict-{mode}"));
+        within_scroll(&ui, "KeyboardPanel", &fast);
+        app::menu::navigate(
+            &ui,
+            pinch64_player::Phase::Paused,
+            pinch64_player::Pending::None,
+            vec![pinch64_player::MenuCommand::Next; 7],
+        );
+        draw(&ui, true);
+        capture(
+            &ui,
+            if rtl {
+                "keyboard-hotkey-rtl"
+            } else {
+                "keyboard-hotkey-long"
+            },
+        );
+        let hotkey = i_slint_backend_testing::ElementQuery::from_root(&ui)
+            .match_descendants()
+            .find_all()
+            .into_iter()
+            .filter(|row| row.accessible_enabled() == Some(true))
+            .filter_map(|row| row.accessible_label())
+            .find(|text| text.contains("F12"))
+            .unwrap();
+        within_scroll(&ui, "KeyboardPanel", &hotkey);
         ui.hide().unwrap();
     }
     slint::select_bundled_translation("").unwrap();

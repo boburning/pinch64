@@ -253,9 +253,19 @@ fn keyboard_controls(ui: &AppWindow) {
     inside(ui, "Reset all keys");
     inside(ui, "Stick left · Left");
     // One-handed layouts, above the keys, replace every game key at once.
-    for (label, action) in [
-        ("Left-hand keys", KeyboardAction::LeftHand),
-        ("Right-hand keys", KeyboardAction::RightHand),
+    for (label, action, status, message) in [
+        (
+            "Left-hand keys",
+            KeyboardAction::LeftHand,
+            KeyboardStatus::LeftHand,
+            "the stick on W A S D",
+        ),
+        (
+            "Right-hand keys",
+            KeyboardAction::RightHand,
+            KeyboardStatus::RightHand,
+            "the stick on I J K L",
+        ),
     ] {
         let layout = button(ui, label);
         assert!(
@@ -266,6 +276,11 @@ fn keyboard_controls(ui: &AppWindow) {
         );
         layout.invoke_accessible_default_action();
         assert_eq!(last.take(), Some((action, 0)));
+        editor.status = status;
+        ui.set_keyboard(editor.clone());
+        assert!(layout.accessible_description().unwrap().contains(message));
+        editor.status = KeyboardStatus::Ready;
+        ui.set_keyboard(editor.clone());
     }
     editor.capture = 9;
     ui.set_keyboard(editor.clone());
@@ -340,21 +355,69 @@ fn keyboard_controls(ui: &AppWindow) {
     editor.capture = 0;
     editor.status = KeyboardStatus::Ready;
     ui.set_keyboard(editor.clone());
-    for (status, message) in [
-        (KeyboardStatus::LeftHand, "the stick on W A S D"),
-        (KeyboardStatus::RightHand, "the stick on I J K L"),
-        (KeyboardStatus::SpeedFailed, "Couldn’t save the speed keys"),
-        (KeyboardStatus::SpeedUnreadable, "speed keys can’t change"),
-        (KeyboardStatus::Taken, "A hotkey has that key"),
+    // Ordinary navigation should not add empty live regions to the tree.
+    let announcements = || {
+        ElementHandle::find_by_element_type_name(ui, "KeyboardPanel")
+            .next()
+            .unwrap()
+            .query_descendants()
+            .match_predicate(|e| e.accessible_live_region().is_some())
+            .find_all()
+    };
+    assert!(announcements().is_empty());
+    // Announce the result on its own control, once. Leaving the editor
+    // after a change should not read that message a second time.
+    for (status, source, message) in [
+        (
+            KeyboardStatus::SpeedUnreadable,
+            "Fast-forward · Tab",
+            "speed keys can’t change",
+        ),
+        (
+            KeyboardStatus::Taken,
+            "Fast-forward · Tab",
+            "A hotkey has that key",
+        ),
+        (
+            KeyboardStatus::SpeedFailed,
+            "Reset all keys",
+            "Couldn’t save the speed keys",
+        ),
     ] {
+        button(ui, source).invoke_accessible_default_action();
         editor.status = status;
         ui.set_keyboard(editor.clone());
         assert!(
-            button(ui, "Done")
+            button(ui, source)
                 .accessible_description()
                 .unwrap()
                 .contains(message)
         );
+        assert!(
+            button(ui, "Done")
+                .accessible_description()
+                .unwrap_or_default()
+                .is_empty()
+        );
+        let repeated = || {
+            announcements()
+                .into_iter()
+                .filter(|e| {
+                    e.accessible_live_region()
+                        == Some(i_slint_backend_testing::AccessibleLiveness::Polite)
+                })
+                .map(|e| e.accessible_label().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(repeated().is_empty());
+        if status == KeyboardStatus::SpeedUnreadable {
+            for _ in 0..2 {
+                button(ui, source).invoke_accessible_default_action();
+                let spoken = repeated();
+                assert_eq!(spoken.len(), 1);
+                assert!(spoken[0].contains(message));
+            }
+        }
     }
     editor.readable = false;
     ui.set_keyboard(editor);
