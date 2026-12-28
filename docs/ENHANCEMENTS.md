@@ -328,6 +328,50 @@ request budget while the VI is blank. It reports fields, not drawn frames,
 and uses the live input sample. Stepped audio is dropped. Saves are written
 through, so it does not isolate effects, and it records no movie.
 
+## Native builds
+
+Native builds ([D33](DECISIONS.md#d33-delivery-boundaries)) compile a game's
+functions ahead of time for the base runtime. D33 leaves enhancements for built
+games open until their evidence exists, so this section adds none and decides
+none. The notes below say how the existing roadmap bears on that later
+decision.
+
+- **Host-only enhancements** (resolution, output scaling, filtering, shaders,
+  capture and speed controls) sit outside the CPU engine. Compiled code must
+  keep the interpreted base runtime's guest-visible results, and each claim
+  still needs evidence on the engine it is made for. Input, save states and
+  progress on the runtime follow [D34](DECISIONS.md#d34-delivery-boundaries).
+- **Game modifications** (M6-25) keep their two mechanisms. A file patch,
+  prepared by M6-19, gives different exact content, so a code map or compiled
+  function made for the unpatched game cannot be assumed to apply to it.
+  Runtime cheats keep the content's identity and must follow the existing
+  instruction-visibility and invalidation contract, including for compiled
+  code.
+- **Compiled code keeps the runtime's timing.** Native builds run on the base
+  runtime, whose timing is coarser than the exact machine's
+  ([D34](DECISIONS.md#d34-delivery-boundaries)). The owner decided on December
+  28, 2026
+  ([recorded on #2299](https://github.com/boburning/pinch64/issues/2299#issuecomment-8160437389))
+  that compiled code adds no second, looser timing mode for now: speed work
+  keeps guest-visible results identical to the interpreted base runtime. A
+  looser named profile
+  ([#2230](https://github.com/boburning/pinch64/issues/2230)) is revisited only
+  if that falls short of the mark recorded there. Slowdown removal, which the
+  native builds proposal describes as a per-game timing setting, is not
+  decided here; guest overclocking stays the deferred experiment under
+  [Game enhancements and cheats](#game-enhancements-and-cheats).
+- **Higher frame rates and a wider view** depend on the game or on scene
+  information, as [Smoothness](#smoothness-display-modes-and-capture) and
+  [program analysis](#where-program-analysis-can-help) say. A faster CPU
+  engine does not supply either. A code map may help M6-01 find transforms or
+  anchors; that is a research question, not a commitment.
+- **The exact machine stays the reference.** Route comparisons between patched
+  and unpatched content are one option for M6-25 evidence of a patch's
+  declared effect, not a new requirement.
+
+Nothing here authorizes a second renderer, an adopted recompilation stack or a
+universal enhancement switch.
+
 ## Qualification and completion
 
 Use [enhancement qualification](TESTING.md#enhancement-qualification) and the

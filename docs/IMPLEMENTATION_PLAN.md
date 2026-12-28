@@ -1089,9 +1089,7 @@ one game at a time. The player, its defaults and its timing still do not change.
 
 **December 28 decision.** The [base runtime's gate passed](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349),
 and the owner chose the base runtime as the first beta's standalone default ([D34](DECISIONS.md#d34-delivery-boundaries)). Under #4
-it moves from research into the product crates in reviewed slices, off by default,
-followed by the player wiring and the slice that changes the default for
-previews. There is no engine setting, and libretro's default stays exact. The
+it moves from research into the product crates in reviewed slices, and is the player's default for previews. There is no engine setting, and libretro's default stays exact. The
 [wider check of games](DECISIONS.md#condition-for-switching-it-on) on a frozen commit comes before the beta. M5-04
 then qualifies the release with it.
 
@@ -1102,6 +1100,15 @@ then qualifies the release with it.
    native build's time goes. No trial has shown a reliable CPU saving. Its
    answer informs what the catalogue is for. Within that, games are still
    chosen by how cheaply they can be brought up.
+   Done on December 28: at the pinned revision the native build used more
+   emulation-thread time than the interpreted base runtime in three games of
+   five.
+   The first speed item follows in
+   [#2299](https://github.com/boburning/pinch64/issues/2299): make compiled
+   game code cheaper than interpreting it, with guest-visible results
+   unchanged. No speed claim is made for native builds before its gate passes.
+   [Enhancements for built games](ENHANCEMENTS.md#native-builds) remain open
+   under D33.
 2. [#2127](https://github.com/boburning/pinch64/issues/2127): land the runtime
    in `main` with a trial in CI on a public test cartridge, before more
    catalogue games are brought up.

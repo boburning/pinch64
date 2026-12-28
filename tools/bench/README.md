@@ -2376,8 +2376,8 @@ capture order. It reports differences from the first sample. It requires
 matching input digests, request counts, guest audio batch totals, last
 complete worker window duration, phase, backend, save board, controller
 modes, Pak choices and memory settings.
-For Slint it also matches guest ticks, the RSP engine and the effective
-scale. Use one toolkit and version per comparison. A Slint report needs
+For Slint it also matches guest ticks, the engine (fast or exact), the RSP
+engine and the effective scale. Use one toolkit and version per comparison. A Slint report needs
 an identified Winit presentation path and guest Vulkan device. The UI
 and guest renderers can use different APIs.
 

@@ -910,8 +910,12 @@ pub enum EngineChoice {
 }
 
 impl EngineChoice {
-    /// The exact engine, until decision D34's conditions for previews are met.
-    const DEFAULT: Self = Self::Default(Engine::Exact);
+    /// The fast engine where it is qualified (decision D34).
+    const DEFAULT: Self = Self::Default(if cfg!(target_arch = "x86_64") {
+        Engine::Fast
+    } else {
+        Engine::Exact
+    });
 
     fn at_launch() -> Self {
         let forced = std::env::var_os("PINCH64_ENGINE");

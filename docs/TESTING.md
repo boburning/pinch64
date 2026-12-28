@@ -1350,7 +1350,7 @@ restored bytes match. For gaps in coverage see the
 [core notes](../crates/pinch64-core/src/code_record.rs) (addresses past
 RDRAM, chip aliases, MI Repeat). A later write of identical bytes can
 leave an older attribution. The run stays on the stepped CPU path, so it is
-slower, and native retirement cannot be required with it.
+slower.
 The record then also has `read` entries: per CPU load PC (`pc`), merged
 cartridge extents (`cartridge`, `length`) of ROM bytes that loads read back
 from RDRAM after a PI copy, with the `ticks` of the earliest read in each.
@@ -2299,7 +2299,7 @@ second process that starts from a state must report the same later fields,
 trace rows, pictures and final state digest. Their guests fold every poll
 reply into RDRAM, sound and the picture, so the result depends on the
 whole input history. They also check each refusal above, a state with a
-save, a Controller Pak, cheats, the Expansion Pak and the native engine,
+save, a Controller Pak, cheats and the Expansion Pak,
 and, on Unix, a write that fails under a file size limit. A state above
 64 MiB is not reached by a public guest, so only the read limit is
 tested. The picture tests recompute each signature, `luma` and `delta`
@@ -3698,7 +3698,7 @@ Transfer Pak cases by appending `cartridge_transfer_pak::`.
 | Integer and floating-point arithmetic | core: `generated_integer`, `integer_overflow`, `reference_hi_lo`, `reference_shifts`, `generated_cop1`, `reference_cop1_computation`, `console_cop1_hashes` | NEC VR4300 manual, IEEE 754, recorded console divisions and COP1 hashes. Emulator: ares for some shift, division and overflow operands |
 | Address translation, exceptions and interrupts | core: `reference_tlb`, `cop0_tlb_exceptions`, `cop0_address_error`, `cop0_interrupts`, `cop0_timer` | NEC VR4300 manual, nemu64-test cases |
 | Cache visibility and replaced code | core: `reference_dcache`, `reference_icache`, `generated_memory` | NEC VR4300 manual, a separate cache model, nemu64-test cases |
-| Generated CPU and RSP code | core library tests under `reference::native` and `rsp::blocks` | Agreement with stepped execution. The other rows check stepped execution itself |
+| Batched CPU runs and generated RSP code | core library tests under `reference::resident`, `reference::fast` and `rsp::blocks` | Agreement with stepped execution. The other rows check stepped execution itself |
 | CPU, memory and RCP timing | core: `dpc_counters`, and the library tests under `boot::tests`, `dp::`, `rsp_pipeline::`, `rsp::issue_timing_tests` and `sp_dma::` | Accu64 and N64Research console captures, N64brew, nemu64-test cases. Emulator: CEN64 for the base uncached access and fallback data-cache fill, ares for the fallback write-back, RSP scalar stalls and operand tables, and some DP status and FREEZE rules |
 | DMA order, partial transfers and device interrupts | core: `pi_dma`, `pi_sram`, `sp_dma`, `sp_interrupts`, `cartridge_ai` | N64brew, recorded PI DMA captures, nemu64-test cases. Emulator: ares for open bus, paired SP interrupt commands and 32 KiB SRAM aliasing |
 | RSP programs and their DMA | core: `rsp_reference`, `rsp_dpc`, and the library tests under `rsp::` and `rsp_vector::` | SGI RSP guide, N64brew, nemu64-test cases. Emulator: ares for a frozen XBUS fetch |
@@ -3739,8 +3739,12 @@ check that the log names a passing test for each library path and name prefix
 in the table.
 
 Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
-Build headless as below and walk the ROM. The packaged player uses the reference CPU with compiled
-RSP blocks. The walk doesn't record those blocks, so also run its ROM once and
+Build headless as below and walk the ROM. That covers the exact engine, which
+rooms and libretro use.
+The fast engine, which games in the packaged player use, has
+[its own tests](../crates/pinch64-core/src/reference/fast/tests.rs) and
+the [wide check of games](DECISIONS.md#condition-for-switching-it-on).
+Both use compiled RSP blocks. The walk doesn't record those blocks, so also run its ROM once and
 require them:
 
 ```sh

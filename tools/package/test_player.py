@@ -502,7 +502,7 @@ class ProfileGuided(TemporaryFiles):
         self.commands = []
         self.directories = {}
 
-    def fake_run(self, images=("b", "a"), profiles=True, combined=None):
+    def fake_run(self, images=("b", "a"), profiles=True, combined=None, fast=True):
         def run(cmd, cwd=None, env=None):
             self.commands.append((cmd, env))
             self.directories[tuple(cmd)] = cwd
@@ -518,6 +518,7 @@ class ProfileGuided(TemporaryFiles):
                     self.write(Path(cmd[3]) / f"{image}.z64")
             elif cmd[1:3] == ["cartridge", "run"] and profiles:
                 Path(env["LLVM_PROFILE_FILE"]).write_bytes(b"raw")
+                return json.dumps({"engine": "fast"} if "--fast" in cmd and fast else {})
             elif cmd[1:2] == ["merge"]:
                 Path(cmd[cmd.index("-o") + 1]).write_bytes(b"merged")
             elif cmd[1:2] == ["--version"]:
@@ -551,10 +552,11 @@ class ProfileGuided(TemporaryFiles):
         runs = [(c, e) for c, e in self.commands if c[1:3] == ["cartridge", "run"]]
         # A bare name from the image directory: argument parsing counts follow
         # the path length, which differs between the build and verify trees.
-        self.assertEqual([c[-1] for c, _ in runs], ["a.z64", "b.z64", "training.z64"])
+        self.assertEqual([(c[-1], "--fast" in c) for c, _ in runs], [
+            (image, fast) for image in ("a.z64", "b.z64", "training.z64") for fast in (True, False)])
         self.assertEqual((self.root / "pgo-images/training.z64").read_bytes(), b"scene")
         self.assertEqual([c[c.index("--fields") + 1] for c, _ in runs],
-                         [str(n) for n in (45, 45, player.SCENE_FIELDS)])
+                         [str(n) for n in (45, 45, 45, 45, player.SCENE_FIELDS, player.SCENE_FIELDS)])
         for cmd, _ in runs:
             self.assertEqual(self.directories[tuple(cmd)], self.root / "pgo-images")
         for cmd, env in runs:
@@ -562,7 +564,6 @@ class ProfileGuided(TemporaryFiles):
             # Hosted Windows runners have no Vulkan device.
             self.assertNotIn("--render", cmd)
             self.assertIn("--discard-draws", cmd)
-            self.assertEqual(Path(env["LLVM_PROFILE_FILE"]).name, Path(cmd[-1]).stem + ".profraw")
         merge, index = [c for c, _ in self.commands if c[1:2] == ["merge"]]
         self.assertEqual(merge[0], str(self.profdata))
         self.assertIn("--text", merge)
@@ -572,7 +573,8 @@ class ProfileGuided(TemporaryFiles):
         self.assertEqual(exclude, "--no-function=cranelift|RandomState|"
                                   "pinch64_host6render|pinch64_rdp")
         self.assertEqual([Path(f).name for f in merge[merge.index("-o") + 2:]],
-                         ["a.profraw", "b.profraw", "training.profraw"])
+                         [f"{image}-{engine}.profraw" for image in ("a", "b", "training")
+                          for engine in ("fast", "exact")])
         text = self.root / "player.proftext"
         self.assertEqual(index[1:], ["merge", "-o", str(merged), str(text)])
         self.assertEqual(merged, self.root / "player.profdata")
@@ -627,7 +629,8 @@ class ProfileGuided(TemporaryFiles):
     def test_missing_tools_trainer_images_or_profiles_fail(self):
         cases = {
             "no generated training images": dict(images=()),
-            "training wrote no profile": dict(profiles=False),
+            "training wrote no fast profile": dict(profiles=False),
+            "did not run on the fast engine": dict(fast=False),
         }
         for message, options in cases.items():
             with self.subTest(message), tempfile.TemporaryDirectory() as work, \

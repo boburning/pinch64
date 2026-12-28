@@ -2649,9 +2649,7 @@ encoded FPR, including register zero. Count a match only once.
   loaded operand. Model either input symmetrically. The probe varies
   the left input.
 
-The wait is additional to a miss. Native blocks account for internal
-pairs and leave the last load's wait pending if its successor did
-not retire. The timing of the split, effects on a refused successor
+The wait is additional to a miss. The timing of the split, effects on a refused successor
 and generalization across register modes are inferred. Other transfer
 widths, operations and uncached producers retain their prior timing.
 This does not resolve cold triple spacing or scanout contention.
@@ -3403,7 +3401,7 @@ A failed SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 While the CPU owes [stall ticks](../crates/pinch64-core/src/reference.rs)
-and SP DMA is active, reference execution and native fallback can
+and SP DMA is active, reference execution can
 service the transfer through a request event, strictly before the
 next device or Compare deadline. Every CPU tick still advances DMA
 before any due RSP issue. Only beats need the current RDRAM mapping.
@@ -3442,7 +3440,7 @@ Use individual beats for bank wraps, IMEM, mapping exceptions and
 row transitions. The next RSP issue still sees its own tick's DMA
 first.
 
-On the timed CPU, reference execution and native fallback can
+On the timed CPU, reference execution can
 [retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
 between observations. Every issue checks the live instruction cache in
 kernel mode. Register instructions, control flow and aligned integer or
@@ -3529,11 +3527,6 @@ a leading RSP returns to its saved state and replays to the CPU's tick.
 Every observation and the state between requests therefore match clocking
 one tick at a time. The lead's length is host scheduling state.
 
-While the RSP is running, generated CPU regions can
-consume only ticks the RSP has already clocked locally. The limit includes
-stalls. These regions cannot touch SP memory or registers or write DPC
-registers. Active SP DMA still prevents entry. Ordinary stepping handles
-the next external RSP issue, including BREAK and any resulting interrupt.
 Integer IR stays in lockstep as the oracle for this equivalence.
 
 Under the CPU clock, an RSP tick issues one instruction or a pair, and
@@ -4981,16 +4974,13 @@ comparable only with each other.
 A renderer failure surfaces at the batch's publication rather than at the
 submission, so the host halts after any audio, IS-Viewer text or save writes
 the guest produced in between. Any request without deferral publishes
-deferred output on entry. With deferral enabled, generated CPU code may
-continue if its instructions are resident. Register work, data-cache hits
+deferred output on entry. Register work, data-cache hits
 and cache walks that cannot issue a writeback need no check. A cached
 store may dirty a line on a page the RDP writes. The dirty line stays
 distinct from RDRAM, just as in ordinary execution. A data-cache fill in a
-native block or a resident run checks the line and any dirty victim
+resident run checks the line and any dirty victim
 against the deferred footprint, as stepping does, and leaves the fill to
-stepping where that check would publish. Loop regions with possible
-uncached transfers, including conditional paths, remain ineligible until
-publication and revalidation.
+stepping where that check would publish.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
@@ -6417,12 +6407,10 @@ RAM. CPU effects precede service on that tick. Other DMA on the same tick
 leaves history unknown. No memory bytes, renderer work, line events,
 interrupts or refresh advances arise from an in-line request.
 
-Cached idle and resident native loops may consume several requests
+Cached idle and resident loops may consume several requests
 together at the end of a committed interval with no competing RDRAM
 transfer. Preserve every row update through that tick. Stop before the
-next line, DMA or timer and respect all observation boundaries. Generated
-uncached stores still stop before each request to keep their row
-invalidation in order.
+next line, DMA or timer and respect all observation boundaries.
 
 The grouping, exact phase, effects of register writes within a line
 and extension beyond the measured NTSC layouts are estimates. No row
@@ -6718,7 +6706,7 @@ different values when SP DMA advances during the first read's modeled stall.
 Computing both reads before advancing that work changes the second observation.
 Use smaller exits or qualified helpers where a larger region cannot preserve it.
 
-Reference execution and native fallback can retire a cached kernel
+Reference execution can retire a cached kernel
 `beq $zero, $zero, .` with a `nop` delay slot from the current instruction
 cache. A [cached flag wait](../crates/pinch64-core/src/reference/idle.rs)
 can also retire a taken branch and the unchanged load in its slot.
@@ -6866,8 +6854,8 @@ persisted snapshots retain D31's current compatibility boundary.
 
 `Machine::set_engine` lets a host run the same guest on the
 [fast engine](../crates/pinch64-core/src/reference/fast.rs). It is off unless
-a host asks for it. The headless `--fast` does, and so does a developer who
-sets `PINCH64_ENGINE=fast` for the [player](../crates/pinch64-player/README.md)
+a host asks for it. The [player](../crates/pinch64-player/README.md) does for
+games played alone on x86-64, and the headless tool with `--fast`
 ([D34](DECISIONS.md#d34-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states

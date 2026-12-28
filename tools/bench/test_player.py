@@ -168,6 +168,9 @@ class PlayerComparison(unittest.TestCase):
         self.assertEqual(result["guest_ticks"], 187_500_000)
         self.assertEqual(result["worker"]["late_bursts"], 2)
         self.assertEqual(result["audio"]["trimmed_frames"], 3)
+        after["session"]["timing_contract"] = "fast"
+        self.compare(before, after, qpc=QPC, error="same build")
+        after = slint(markers()[1])
         after["session"]["rsp_engine"] = "reference"
         self.compare(before, after, qpc=QPC, error="same build")
         self.compare(before, markers()[1], qpc=QPC, error="same build")

@@ -1319,8 +1319,6 @@ impl Cartridge {
         self.session
             .restore_owned(state)
             .map_err(StateRefusal::other)?;
-        // Keep only productive blocks. Entry still checks the restored
-        // instruction view. Refusals above leave the running engine intact.
         self.busy_at_restore = self.busy_accesses();
         // Only a completed restore supersedes later pre-run memory writes.
         self.started = true;

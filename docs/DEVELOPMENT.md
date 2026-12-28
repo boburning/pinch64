@@ -1162,10 +1162,9 @@ checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 The Linux x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
-core's generated CPU and RSP code comparisons, their long ignored sweeps at
-default sizes, and the native backend's tests on GitHub's standard
-`ubuntu-24.04-arm` runner, which is free for public repositories; it needs no
-system packages. This is unit-level execution of AArch64 generated code on a
+core's CPU and generated RSP code comparisons, their long ignored sweeps, and
+the native backend's tests on GitHub's standard `ubuntu-24.04-arm` runner,
+which is free for public repositories; it needs no system packages. This is unit-level execution of AArch64 generated code on a
 cloud server CPU, not Arm64 or Android qualification. The long-sweep step fails
 unless both sweeps run, and it keeps their reach counts in the log. The Windows
 job runs the whole interface suite, because a change to any screen can fail
@@ -1227,8 +1226,7 @@ The test job also runs the ordinary CLI by default, compiles a synthetic
 plan with Clang and checks the output without loading it.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
-libretro cartridge paths. The libretro CPU check exercises native progress,
-reset and restore without a renderer. CI lints the standalone player service and
+libretro cartridge paths. CI lints the standalone player service and
 tests it without Slint. Keep `pinch64-player` in the workspace command so
 its features still reach the other crates. After the unfiltered workspace
 tests pass, CI asks Cargo for the player library test executable in both
@@ -1241,10 +1239,11 @@ The workspace step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
 loopback tests. They run one at a time in a child of the same test binary
 so another room can use SDL in the parent. The child must report exactly
 one pass for its own test. The chosen-port case excludes those children
-while releasing and rebinding its socket. The progress tests then run again
-with `PINCH64_ENGINE=fast`. For diagnosis run
+while releasing and rebinding its socket. For diagnosis run
 `cargo test --locked -p pinch64-player --lib player::room_tests` with the
 variable set, then unset it for the ordinary in-process path.
+The progress tests then run again with `PINCH64_ENGINE=accurate`, the
+engine that the player doesn't choose on x86-64.
 
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling
@@ -1254,8 +1253,8 @@ The separate [Linux player workflow](../.github/workflows/player.yml)
 lints the desktop binary and tests the generated Slint controls and headless
 contrast snapshots. On Ubuntu 24.04 it checks [file drops and screen wake](TESTING.md#x11-connections)
 on a private X server with only an abstract socket. It then boots a public guest
-on X11 with the software UI and a Vulkan guest renderer, on each engine. It runs on relevant PRs
-and pushes to main.
+on X11 with the software UI and a Vulkan guest renderer,
+on each engine. It runs on relevant PRs and pushes to main.
 The [Windows player workflow](../.github/workflows/windows-player.yml)
 builds and tests a native candidate for packaging changes. Both workflows
 gate [preview releases](#preview-releases). Neither supplies `Required`.

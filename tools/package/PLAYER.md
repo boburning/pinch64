@@ -301,7 +301,9 @@ don't run the file, and [report it privately](https://github.com/boburning/pinch
 
 ## Known limits
 
-These problems are known, so you don't need to report them:
+These problems were found before games ran in a new way, described below. It
+should help with the slow ones, but they haven't all been checked again. If you
+still notice one of them, a report helps:
 
 - **Steam Deck:** too slow for now. The three games tried there with an earlier
   version ran at about half speed, with broken sound.
@@ -313,9 +315,9 @@ These problems are known, so you don't need to report them:
   entrance to the village in Banjo-Tooie and the crowded start in F-Zero X. They
   show fewer new pictures, and some games may also run slower there. Pinch64's
   drawing time now follows more of the published measurements of a real N64, but
-  none of them covers these scenes. If you notice it in another game, a report
-  helps. The file screen of Ocarina of Time also shows about half as many new
-  pictures as before, but there recordings of a real N64 show the same.
+  none of them covers these scenes. The file screen of Ocarina of Time also
+  shows about half as many new pictures as before, but there recordings of a
+  real N64 show the same.
 - **Nintama Rantarou 64 Game Gallery:** the picture can freeze soon after you
   start a game in it, while the sound goes on.
 
@@ -323,15 +325,19 @@ These things haven't been tested enough yet, so
 [reports help](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml).
 The end of this guide says what to include.
 
-- **Other computers.** Full speed is checked in a few games on one Windows PC,
-  with a Ryzen 7 5700X and a Radeon RX 9070 XT. A slower processor may not keep
+- **The new way games run.** This version runs games in a new, much faster way.
+  It has been tried in far fewer games than the old one. If a game stops,
+  freezes or acts oddly, please report it, also if it worked before.
+- **Other computers.** Full speed was checked in a few games on one Windows PC,
+  with a Ryzen 7 5700X and a Radeon RX 9070 XT, before the change above. A slower processor may not keep
   up. Graphics cards from other makers, and speed on a Linux desktop, aren't
   tested.
 - **Later parts of games.** Most games are only tried in their menus and early
   play.
 - **Real gamepads and vibration.** The tests use simulated gamepads.
 - **Playing over a network.** The tests use one computer or a simulated
-  network, not two real computers.
+  network, not two real computers. Games still run the slower, older way
+  there, so a game can be slower with another player than alone.
 
 ## If the player won't start
 

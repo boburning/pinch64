@@ -306,8 +306,8 @@ jobs:
           else
             cargo test --locked "${service[@]}"
           fi
-          # Save states, Continue, rewind, saves and reset again on the fast engine.
-          PINCH64_ENGINE=fast cargo test --locked "${service[@]}" -- player::progress_tests
+          # Save states, Continue, rewind, saves and reset again on the accurate engine.
+          PINCH64_ENGINE=accurate cargo test --locked "${service[@]}" -- player::progress_tests
           cargo test --locked -p pinch64-slint
       - name: End a room on a full disk
         # Real ENOSPC in the last write. The test fills a dedicated, empty
@@ -480,19 +480,23 @@ jobs:
         run: |
           cargo test --locked -p pinch64-core --features native-rsp --lib
           cargo test --locked -p pinch64-native
-      - name: Run the long generated-code comparison on Arm64
+      - name: Run the long CPU and RSP comparisons on Arm64
         # Ignored elsewhere for time. Here it uses the job's spare minutes.
         # Fail if a rename leaves the name matching nothing, and keep its
         # reach counts in the log.
         shell: bash
+        env:
+          # About four minutes. The ordinary test runs 48.
+          PINCH64_RESIDENT_CASES: "250"
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/long-sweeps.log"
           cargo test --locked -p pinch64-core --features native-rsp --lib -- \
             --ignored --exact --nocapture \
             rsp::blocks::tests::compiled_blocks_match_the_interpreter_on_many_seeds \
+            reference::resident::tests::generated::every_family_matches_stepped_execution_on_many_cases \
             2>&1 | tee "$log"
-          grep -q "^test result: ok\. 1 passed" "$log"
+          grep -q "^test result: ok\. 2 passed" "$log"
 
   windows:
     name: Windows Slint checks

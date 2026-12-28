@@ -99,3 +99,85 @@ fn faults_in_a_displaced_slot_save_the_inner_jump() {
         assert_eq!(guest.cpu.pc.0, vector, "{word:08x}");
     }
 }
+
+#[test]
+fn transfers_in_a_slot_agree_in_every_engine() {
+    // Each pass of a loop runs one pair, words 7 and 8, on cached code.
+    // Words 9 to 16 each set their own bit of v1. T is word 12, U word 15
+    // and EPC names word 16. The jump, BEQL and ERET results come from
+    // nemu64-test 2084333, and the other likely forms are inferred.
+    let at = |word: u64| ENTRY.0 + 4 * word;
+    let (to_t, to_u) = (jump(at(12)), jump(at(15)));
+    let untaken = 0x1400_0004; // bne zero, zero, T
+    let taken = 0x1000_0004; // beq zero, zero, T
+    let likely = 0x5000_0004; // beql zero, zero, T
+    let old = 0x7000; // ra before the pair
+    for (outer, inner, marks, link) in [
+        (untaken, to_u, 0xc1, old),
+        (untaken, to_u | 0x0400_0000, 0xc1, at(10)), // jal U
+        (untaken, 0x01c0_0008, 0xc1, old),           // jr t6
+        (untaken, 0x01c0_f809, 0xc1, at(10)),        // jalr ra, t6
+        (to_t, 0x5000_0003, 0xc8, old),              // beql zero, zero, U
+        (to_t, 0x51c0_0003, 0xf0, old),              // beql t6, zero, U: untaken
+        (likely, 0x5000_0003, 0xc8, old),
+        (likely, 0x51c0_0003, 0xf0, old),
+        (to_t, 0x0413_0003, 0xc8, at(13)), // bgezall zero, U
+        (to_t, 0x0412_0003, 0xf0, at(13)), // bltzall zero, U: untaken
+        (to_t, 0x4502_0003, 0xc8, old),    // bc1fl U
+        (to_t, 0x4503_0003, 0xf0, old),    // bc1tl U: untaken
+        (untaken, 0x4200_0018, 0x80, old), // eret
+        (taken, 0x4200_0018, 0x80, old),
+        (to_t, 0x4200_0018, 0x80, old),
+    ] {
+        let mut words = vec![
+            0x0000_1825, // or v1, zero, zero
+            0x341f_7000, // ori ra, zero, $7000
+        ];
+        words.extend([0x258c_0001; 5]); // addiu t4, t4, 1
+        words.extend([outer, inner]);
+        words.extend((0..8).map(|bit| 0x3463_0000 | 1 << bit)); // ori v1, v1, 1 << bit
+        words.extend([
+            0x25ad_ffff, // addiu t5, t5, -1
+            0x15a0_ffed, // bne t5, zero, word 0
+            0,
+            0,
+        ]);
+        let start = |passes| {
+            let mut m = warm(&words);
+            let cop0 = m.cop0.as_mut().unwrap();
+            cop0.status |= 0x2000_0000;
+            cop0.epc = VirtualAddress(at(16));
+            m.cpu.gpr[13] = passes;
+            m.cpu.gpr[14] = at(15);
+            m
+        };
+        let end = |instructions| RunRequest {
+            stop_at: Some(VirtualAddress(at(20))),
+            ..budget(instructions)
+        };
+        // Runs cut and restored at every boundary or at every fifth, and one
+        // whole run.
+        for part in [1, 5, 1000] {
+            let label = format!("{outer:08x} {inner:08x} {part}");
+            let mut control = start(3);
+            let expected = control.run_integer_ir(end(1000)).run;
+            assert_eq!(expected.exit, ExecutionExit::ReachedPc, "{label}");
+            assert_eq!(control.cpu.gpr[3], marks, "{label}");
+            assert_eq!(control.cpu.gpr[31], link, "{label}");
+            assert_eq!(control.cpu.gpr[12], 15, "{label}");
+            let mut guest = start(3);
+            let mut retired = 0;
+            loop {
+                let report = guest.run(end(part));
+                retired += report.retired;
+                if report.exit == ExecutionExit::ReachedPc {
+                    break;
+                }
+                assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{label}");
+                guest = copy(&guest);
+            }
+            assert_eq!(retired, expected.retired, "{label}");
+            assert_eq!(guest.state_digest(), control.state_digest(), "{label}");
+        }
+    }
+}

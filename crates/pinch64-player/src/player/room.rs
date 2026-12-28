@@ -1567,6 +1567,17 @@ mod tests {
         assert!(machine.session.has_changed_boot_code());
     }
 
+    /// Both players must get the same results, whatever computer they use.
+    #[test]
+    fn a_room_runs_on_the_exact_engine() {
+        let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, false).unwrap();
+        for _ in 0..3 {
+            machine.run(Default::default(), 0);
+            assert_eq!(machine.session.engine(), pinch64_core::Engine::Exact);
+        }
+    }
+
     /// A pause that this player took back too late, and asks for again before
     /// the next request, is not over twice.
     #[test]

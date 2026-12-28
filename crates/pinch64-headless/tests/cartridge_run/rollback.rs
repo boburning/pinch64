@@ -287,7 +287,7 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
 /// cycle through 64 lines of a framebuffer nobody clears, so a restore that
 /// keeps the predicted renderer state shows in later pictures. With
 /// `hot_loop`, port 2's byte is instead added to the colour 1024 times in
-/// a loop, so generated code computes the RDP's input.
+/// a loop, so batched CPU code computes the RDP's input.
 #[cfg(feature = "rdp")]
 pub(super) fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
     const DRAW: u32 = RDP_LIST + 128;

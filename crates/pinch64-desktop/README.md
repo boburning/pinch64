@@ -499,9 +499,7 @@ not compare digests across stages.
 **Check the backend before stepping**
 
 Read `engine` and `renderer` in `hello` or `observe` before sending input.
-The CPU choice is `reference` or `native`. Check the native `execution`
-counters after stepping to see how much ran as native code and how much
-fell back to reference.
+The CPU is always `reference`.
 
 | `renderer.status` | Meaning |
 | --- | --- |

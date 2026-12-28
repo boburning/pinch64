@@ -26,7 +26,7 @@ result; they are not an obligation to ship every candidate.
 | D07 | paraLLEl-RDP as the initial production RDP implementation | Approved starting choice | Reuse the established implementation and existing comparison infrastructure. Validate scheduling, memory visibility, VI, and complete state integration; add focused independent checks where they resolve a gap. |
 | D08 | Current Vulkan tooling and an explicit runtime capability profile | Approved | Establish the current PC profile from the selected renderer and actual desktop/libretro integration; qualify additional host profiles separately. |
 | D09 | Retain paraLLEl-RDP's existing shader pipeline initially | Approved starting choice | A shader-language migration or replacement renderer requires a demonstrated need. Slang is a conditional experiment, not initial delivery work. |
-| D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
+| D10 | Cranelift as the first CPU native backend | Approved starting choice. The path built on it is [removed](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed); Cranelift compiles RSP blocks | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
 | D11 | Complementary optimizing backend; LLVM and MLIR remain conditional | Conditional experiment | For a measured compiler limitation, compare representative CPU regions or selected RSP workloads under the same guest effects and continuation. LLVM AOT/ORC is a candidate; MLIR needs its own representation or transformation benefit. Neither is a prerequisite to AOT or a universal runtime dependency. |
 | D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
 | D13 | Slint product frontend with a Slint-independent Rust player library and narrow presentation adapter | Owner approved December 18, 2026 | Keep the Rust services and Slint adapter together in a single desktop cutover. Verify [W0–W6 and A01–A20](SLINT_MIGRATION.md) under #370. Android has separate platform acceptance. [Frontend direction](FRONTEND.md) |
@@ -50,7 +50,7 @@ result; they are not an obligation to ship every candidate.
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
-| D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Not yet delivered: the exact machine stays the default in `main` until the [condition for previews](#condition-for-switching-it-on) is met. The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
+| D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -505,12 +505,14 @@ Closed or stopped:
   [candidates' results](IMPLEMENTATION_PLAN.md#december-22-status) and the checkpoint table stay as a record.
 - **Compiled CPU units in the ordinary machine** ([#10](https://github.com/boburning/pinch64/issues/10)):
   no further recognizers or units. The measured results stay.
-- **The native CPU path** was frozen here and removed on December 28, 2026. It never
-  [beat the interpreter on retail play](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed),
-  no shipped package contained it, and [D34](#d34-delivery-boundaries) puts the speed work on the base
-  runtime. The project removed it once the owner asked it, that day, to work on whichever engine best
-  meets the long-term goal and to avoid unneeded technical debt. This came before the proposal's code
-  generator comparison, which doesn't use it.
+- **The native CPU path** was frozen here, and its removal was to be decided after the proposal's code
+  generator comparison. On December 28, 2026 the owner decided to remove it without waiting for that
+  comparison. Nothing shipped uses it, compiled-code work continues on the
+  [base runtime](#d34-delivery-boundaries), and the comparison would reuse little of it: it compiled
+  short pieces that call back into the machine for memory and floating point, where the comparison is
+  about whole functions. Commit
+  [`872b44b2`](https://github.com/boburning/pinch64/tree/872b44b205e8ee126eeeac9adb10943d6e66bac0)
+  is the last recorded one that contains it. Its [measurements](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed) stay.
 
 Unchanged:
 
@@ -518,7 +520,6 @@ Unchanged:
   On December 23 the owner intended coarse timing in the player only as a named, opt-in mode, to be
   approved after its gate's result, as [reconsidering a choice](#reconsidering-a-choice) requires, and
   left open whether the beta may ship it. [D34](#d34-delivery-boundaries) decided that on December 28.
-  Exact stays the default until D34's condition for previews is met.
 - **Publication.** No kit publishes a code map, a patch or a route derived from a commercial ROM.
   Such maps stay in private sessions under the [private-input rules](../tools/bench/README.md#private-test-inputs).
   Revisit if deriving the map on the player's device proves too slow, or if phase A shows that
@@ -726,8 +727,9 @@ adopted for the beta, the wider check of games runs with it.
 
 ### Condition for switching it on
 
-The runtime moves into the product in reviewed slices that leave the exact machine the default. A last
-slice changes only the default.
+The runtime moved into the product in reviewed slices that left the exact machine the default. A last
+slice changed only the default, with the evidence for the previews' conditions in
+[its pull request](https://github.com/boburning/pinch64/pull/2323).
 
 **Previews** switch on when all of this holds:
 

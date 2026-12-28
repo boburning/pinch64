@@ -366,9 +366,11 @@ available for every unsupported case.
 At the audited revision, the shared `Machine`, executable semantic IR, guest
 cache model and explicit unfinished operations provide strong foundations.
 A compiled CPU path compiled bounded loops and hot blocks on top of that
-machine until December 28, 2026. It never beat the interpreter on retail play
-and was [removed](#native-cpu-speed-measured-and-removed). Its last version is
-in the history at `85353869`.
+machine until December 28, 2026. On December 15 it ran three retail games about
+8 to 11% faster than the interpreter
+([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7731641400)).
+After the interpreter improved it used 1.09 to 1.15 times the interpreter's
+CPU time instead, and it was [removed](#native-cpu-speed-measured-and-removed). Commit `872b44b2` still contains it.
 
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing
@@ -725,8 +727,11 @@ not reopen the question.
 
 ### Native CPU speed (measured and removed)
 
-The compiled CPU path was removed on December 28, 2026, under
-[D33](DECISIONS.md#d33-delivery-boundaries). This section keeps what it measured.
+The owner decided on December 28, 2026 to remove the compiled CPU path, without
+waiting for the native builds proposal's code generator comparison.
+[D33](DECISIONS.md#d33-delivery-boundaries) gives the reasons. Commit
+[`872b44b2`](https://github.com/boburning/pinch64/tree/872b44b205e8ee126eeeac9adb10943d6e66bac0)
+is the last recorded one that contains it. This section keeps what it measured.
 
 These historical rules governed the measured block, trace,
 prepared-unit and resident-unit campaigns, including their tested relaxed
