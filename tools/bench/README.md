@@ -1860,6 +1860,7 @@ python3 -I tools/bench/explore.py script --out "$work/start.script" --fields 300
 python3 -I tools/bench/explore.py run --binary target/release/pinch64 --work "$work/x" \
   --seed 1 --rounds 60 --fields 600 --keep 50 \
   --start-fields 3000 --start-script "$work/start.script" IMAGE.z64
+# If interrupted, repeat the same run with --resume and the same work directory.
 python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 "$work"/x/nodes/*/retire.json
 python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "$work/x" \
   --out "$work/DERIVED.z64" IMAGE.z64
@@ -1892,8 +1893,9 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   segments, as [`derived_image.py`](#derive-an-image-from-guest-memory)
   does. `--expansion-pak` dumps 8 MiB.
 - **Everything follows from the image, the build, the options and the
-  seed.** The work directory must be new. `run` prints its manifest and
-  writes it to `manifest.json`: the options, and for each kept segment
+  seed.** Unless explicitly resuming, the work directory must be new.
+  `run` prints its manifest and writes it to `manifest.json`: the options,
+  and for each kept segment
   its parent, style, fields, new pairs and the SHA-256 of its whole input
   script and of its retire record. `image` prints the layout of
   `derived_image.py` with each part's segment and field count. A second
@@ -1903,8 +1905,35 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   which this tool also uses. The manifest therefore records the Python
   version in `python`, and a recipe states it. The pinned draws of
   `test_explore.py` show whether another version draws the same.
+- **`run --resume`** continues only the identical recipe in the existing
+  work directory. Repeat all arguments, adding `--resume`. The local
+  `recipe.json` binds the cartridge bytes, executable, launch and search
+  options, original start script bytes (if supplied), Python executable,
+  version, implementation and random module, and the explorer tool sources.
+  It is not part of the version 1 scorer manifest. Keep the whole directory
+  private and unchanged, and use the same host runtime, libraries and
+  environment. The recipe does not establish that these are equivalent.
+  Identity is checked when invoking the tool, not continuously: keep the
+  cartridge, start script and executable unchanged during the run. Do not
+  rebuild or replace the executable at the same path while it is running.
+  Both `run` and `image` resolve a bare executable name using the host's
+  PATH search; use an explicit path, including `./pinch64` for a local
+  executable, to select it instead.
+  Each attempt commits by renaming its complete directory on the same local
+  filesystem. Its `receipt.json` records the input and decision, and hashes
+  the kept snapshot and retire record. A rejected attempt retains only its
+  input and receipt, including the gain below the keep threshold. A small
+  progress watermark detects missing committed attempts and may lag the
+  last atomic rename by one if interrupted. Resume replays the original
+  seeded draws and parent visits, validates the receipts, kept artifacts and
+  coverage, and runs only the first uncommitted attempt and those after it.
+  It discards leftover `.pending-*` directories, not committed artifacts.
+  It refuses mismatched recipes or inconsistent evidence. If already
+  complete, it verifies and prints the same manifest without running the
+  guest. Old work directories without a recipe and receipts cannot resume;
+  their completed manifests remain usable by `image` and the scorer.
 - A kept segment's files are `nodes/NNNN/input.script` (the whole input
-  from boot), `retire.json`, `state` and, after `image`,
+  from boot), `retire.json`, `state`, `receipt.json` and, after `image`,
   `memory-400000.bin` (`memory-800000.bin` with `--expansion-pak`). A
   record from a snapshot equals the one a run from boot writes with the
   same script, `--fields` and `--retire-from`, and so does the memory.
@@ -1923,16 +1952,25 @@ Limits:
   manifest says how many pairs each segment added, which shows when a
   run has stopped finding code.
 - **Runs are in sequence.** `--tries` adds segments to a round, not
-  processes. Run one process for each game.
+  processes. Run one process for each game and one writer per work directory.
+  A run lock also excludes another explorer on the same work directory. On
+  POSIX a worker that outlives the explorer retains this lock until it exits.
+  On Windows ensure the previous `pinch64` child has stopped before resuming.
+  Recovery covers process interruption on a local filesystem, not sudden
+  power loss, deliberate modification or deletion of the whole journal.
 - **Shown on one kind of host.** Equal digests on a second host with
   another renderer are not shown; a dump of a rendered run includes what
   the renderer wrote back.
-- **The manifest names no build.** A recipe has to state the commit and
-  features of `pinch64`. Environment variables that change how `pinch64`
-  runs reach it unchanged.
-- **One failed run ends the exploration** with no manifest, and it does
-  not resume. Past 9,999 kept segments the directory names no longer sort
-  in order.
+- **The manifest names no build.** The local resume recipe checks the
+  executable bytes, not its commit or build features; the reproducible
+  scorer recipe must still state those. Environment variables that change
+  how `pinch64` runs reach it unchanged. A snapshot hash checks file
+  identity, not the semantic correctness of restored guest state.
+- **One failed run stops the current invocation** with no completed
+  manifest. Resume after fixing the interruption without changing the
+  recipe. If interrupted before the initial local recipe is published,
+  start a new directory; no guest attempt has been committed. Past 9,999
+  kept segments the directory names no longer sort in order.
 - Retired code outside KSEG0 and KSEG1 of RDRAM is not counted by `image`.
 - Output and work files of a private game are private.
 
