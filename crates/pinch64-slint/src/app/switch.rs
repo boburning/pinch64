@@ -908,3 +908,306 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     assert!(app.borrow().closing);
     Desktop::finish(app).unwrap();
 }
+
+// This deliberately runs real guest time, unlike the short transition test.
+// Run explicitly with --ignored --exact app::switch::switch_games_retains_actual_moments_and_recovers_late_failure.
+#[cfg(slint_inspection)]
+#[test]
+#[ignore = "actual retained-moment journey; requires Vulkan and sustained guest execution"]
+fn switch_games_retains_actual_moments_and_recovers_late_failure() {
+    use super::setup::folder::tests::connect;
+    use crate::{SettingsPage, guest};
+    use pinch64_player::{PakChoice, StateResult, can_go_on};
+    use sha2::{Digest, Sha256};
+    use slint::Model;
+    use std::{
+        cell::RefCell,
+        fs,
+        path::{Path, PathBuf},
+        rc::Rc,
+        thread,
+        time::Duration,
+    };
+
+    struct Journey {
+        ui: AppWindow,
+        app: Rc<RefCell<Desktop>>,
+    }
+    impl Journey {
+        fn connect(profile: &Path) -> Self {
+            let (ui, app) = connect(profile, false, None);
+            Self { ui, app }
+        }
+        fn until(&self, label: &str, limit: u64, done: impl Fn(&Desktop) -> bool) {
+            let begun = Instant::now();
+            while !done(&self.app.borrow()) {
+                {
+                    let app = self.app.borrow();
+                    let view = &app.view;
+                    assert!(
+                        begun.elapsed().as_secs() < limit,
+                        "{label}: {:?}/{:?}, {:?}, {} ticks",
+                        view.phase,
+                        view.pending,
+                        view.problem,
+                        view.guest_ticks
+                    );
+                }
+                self.app.borrow_mut().observe(&self.ui, false);
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn still(&self, phase: Phase) {
+            self.until("settled phase", 90, |app| {
+                app.view.phase == phase && app.view.pending == Pending::None
+            });
+            assert_eq!(self.app.borrow().view.problem, Problem::None);
+        }
+        fn begin(&self, game: &Path) {
+            assert!(
+                self.app
+                    .borrow_mut()
+                    .open(&self.ui, game.to_owned(), None, GameOpen::Listed)
+            );
+            self.until("fresh game", 90, |app| {
+                app.view.phase == Phase::Playing || app.view.problem != Problem::None
+            });
+            assert_eq!(self.app.borrow().view.problem, Problem::None);
+            self.still(Phase::Playing);
+            assert!(self.app.borrow().view.vulkan.is_some());
+        }
+        fn earn(&self, ticks: u64) {
+            self.still(Phase::Playing);
+            let begun = Instant::now();
+            while self.app.borrow().view.guest_ticks < ticks {
+                {
+                    let mut app = self.app.borrow_mut();
+                    assert_eq!(app.view.phase, Phase::Playing);
+                    assert_eq!(app.view.problem, Problem::None);
+                    assert!(
+                        begun.elapsed().as_secs() < 600,
+                        "guest did not reach {ticks}: {}",
+                        app.view.guest_ticks
+                    );
+                    app.player.set_fast_forward(true);
+                    app.observe(&self.ui, false);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            self.app.borrow_mut().player.set_fast_forward(false);
+            eprintln!(
+                "Guest reached {ticks} after {:.2?} wall time with fast-forward requested",
+                begun.elapsed()
+            );
+        }
+        fn pause(&self) -> u64 {
+            self.until("remembered playing", 90, |app| {
+                app.recents.playing().is_some() && app.view.pending == Pending::None
+            });
+            assert!(self.app.borrow_mut().player.request(Action::Pause));
+            self.still(Phase::Paused);
+            assert!(self.ui.get_screen().keeps_place);
+            let ticks = self.app.borrow().view.guest_ticks;
+            assert!(ticks >= KEEPS_END_TICKS);
+            eprintln!("{} paused at {ticks}", self.ui.get_game_name());
+            ticks
+        }
+        fn end(&self) {
+            self.ui.invoke_request(Intent::EndGame);
+            self.still(Phase::Home);
+            assert_eq!(self.app.borrow().view.unkept_ends, 0);
+        }
+        fn other(&self, game: &Path) -> i32 {
+            self.ui.invoke_request(Intent::SwitchGames);
+            assert_eq!(self.ui.get_progress().settings, SettingsPage::Switch);
+            self.until("other retained point", 90, |app| {
+                !app.recents.going_on_pending()
+                    && app.recents.others().any(|row| {
+                        app.recents.games()[row].path == game && app.recents.left_off(row).is_some()
+                    })
+            });
+            let app = self.app.borrow();
+            let row = app
+                .recents
+                .others()
+                .find(|&row| app.recents.games()[row].path == game)
+                .unwrap() as i32;
+            assert!(
+                self.ui
+                    .get_switch_games()
+                    .iter()
+                    .any(|other| other.row == row && other.game.continues)
+            );
+            row
+        }
+        fn loaded(&self, digest: [u8; 32], ticks: u64, pak: PakChoice) {
+            self.until("actual loaded moment", 90, |app| {
+                app.view.save_digest == digest
+                    && app.view.state_result == StateResult::Loaded
+                    && app.next.is_none()
+            });
+            {
+                let app = self.app.borrow();
+                assert_eq!(app.view.save_digest, digest);
+                assert_eq!(app.view.guest_ticks, ticks);
+                assert_eq!(app.view.installed_paks[0], pak);
+                assert!(app.view.vulkan.is_some());
+            }
+            eprintln!("{} actually restored at {ticks}", self.ui.get_game_name());
+            self.still(Phase::Playing);
+        }
+        fn continue_home(&self, game: &Path) {
+            self.until("Home retained point", 90, |app| {
+                !app.recents.going_on_pending()
+                    && app.recents.games().iter().enumerate().any(|(row, entry)| {
+                        entry.path == game && app.recents.left_off(row).is_some()
+                    })
+            });
+            let row = self
+                .app
+                .borrow()
+                .recents
+                .games()
+                .iter()
+                .position(|entry| entry.path == game)
+                .unwrap();
+            assert!(self.ui.get_recent_games().row_data(row).unwrap().continues);
+            self.ui.invoke_continue_recent(row as i32);
+        }
+        fn finish(self) {
+            self.app.borrow_mut().closing = true;
+            Desktop::finish(self.app).unwrap();
+        }
+    }
+    fn fixture(profile: &Path, path: &Path, count: usize, pak: u8) -> ([u8; 32], PathBuf, PathBuf) {
+        let mut code = Vec::new();
+        for _ in 0..count {
+            code.extend(guest::count_sram(0xc00));
+        }
+        code.extend(guest::vi_ntsc(0x10_0000));
+        code.extend([0x1000_ffff, 0]);
+        assert!(0x400 + 4 * code.len() < 0xc00);
+        let rom = guest::rom(code);
+        let digest: [u8; 32] = Sha256::digest(&rom).into();
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        fs::write(path, rom).unwrap();
+        let mut ports = b"P64PRT\x02".to_vec();
+        ports.extend(digest);
+        ports.extend([1, 3, 3, 3, pak, 3, 3, 3]);
+        fs::write(profile.join(format!("ports-{hex}.bin")), ports).unwrap();
+        (
+            digest,
+            profile.join("saves").join(format!("{hex}.sav")),
+            profile.join("states").join(format!("{hex}-end.state")),
+        )
+    }
+    fn expected(counter: u32) -> Vec<u8> {
+        let mut save = vec![0xff; 32 * 1024];
+        save[..4].copy_from_slice(&counter.to_be_bytes());
+        save
+    }
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = tempfile::tempdir().unwrap();
+    let profile = folder.path().join("profile");
+    fs::create_dir(&profile).unwrap();
+    let [a, b] = ["a.z64", "b.z64"].map(|name| folder.path().join(name));
+    let (ad, asave, aend) = fixture(&profile, &a, 1, 0);
+    let (bd, bsave, bend) = fixture(&profile, &b, 2, 2);
+    let preserved = || {
+        assert_eq!(fs::read(&asave).unwrap(), expected(0));
+        assert_eq!(fs::read(&bsave).unwrap(), expected(1));
+    };
+    let kept = |digest, end: &Path| {
+        assert!(end.is_file());
+        assert!(can_go_on(&profile, &digest, false));
+    };
+
+    let journey = Journey::connect(&profile);
+    journey.begin(&a);
+    journey.earn(KEEPS_END_TICKS + KEEPS_END_TICKS / 60);
+    let mut at = journey.pause();
+    assert_eq!(
+        journey.app.borrow().view.installed_paks[0],
+        PakChoice::NoPak
+    );
+    assert!(!aend.exists());
+    journey.end();
+    kept(ad, &aend);
+    assert_eq!(fs::read(&asave).unwrap(), expected(0));
+
+    journey.begin(&b);
+    journey.earn(KEEPS_END_TICKS + KEEPS_END_TICKS / 10);
+    let mut bt = journey.pause();
+    assert_ne!(at, bt);
+    assert_eq!(
+        journey.app.borrow().view.installed_paks[0],
+        PakChoice::Rumble
+    );
+    assert!(!bend.exists());
+    let row = journey.other(&a);
+    journey.ui.invoke_switch_game(row, true);
+    journey.loaded(ad, at, PakChoice::NoPak);
+    kept(bd, &bend);
+    preserved();
+
+    // A -> B -> A; each departure really ends and retains its moment.
+    at = journey.pause();
+    let row = journey.other(&b);
+    journey.ui.invoke_switch_game(row, true);
+    journey.loaded(bd, bt, PakChoice::Rumble);
+    kept(ad, &aend);
+    preserved();
+    bt = journey.pause();
+    let row = journey.other(&a);
+    journey.ui.invoke_switch_game(row, true);
+    journey.loaded(ad, at, PakChoice::NoPak);
+    kept(bd, &bend);
+    preserved();
+
+    // Advance A beyond the earlier moment before making B disappear.
+    journey.earn(at + KEEPS_END_TICKS / 60);
+    at = journey.pause();
+    let b_point_before_failure = fs::read(&bend).unwrap();
+    let row = journey.other(&b);
+    journey.ui.invoke_switch_game(row, true);
+    journey.until("accepted real preflight and End", 90, |app| {
+        app.next
+            .as_ref()
+            .is_some_and(|next| next.game.path == b && next.identity.is_some())
+    });
+    let away = b.with_extension("away");
+    fs::rename(&b, &away).unwrap();
+    journey.until("late open failure at Home", 90, |app| {
+        app.view.phase == Phase::Home
+            && app.view.pending == Pending::None
+            && app.next.is_none()
+            && matches!(app.view.problem, Problem::ReadGame | Problem::SwitchChanged)
+    });
+    kept(ad, &aend);
+    assert_eq!(fs::read(&bend).unwrap(), b_point_before_failure);
+    preserved();
+    journey.continue_home(&a);
+    journey.loaded(ad, at, PakChoice::NoPak);
+    fs::rename(&away, &b).unwrap();
+    kept(bd, &bend);
+    preserved();
+    at = journey.pause();
+    journey.end();
+    kept(ad, &aend);
+    journey.finish();
+
+    // New Desktop, new worker and only the same ordinary saves and states.
+    let cold = Journey::connect(&profile);
+    cold.continue_home(&a);
+    cold.loaded(ad, at, PakChoice::NoPak);
+    preserved();
+    cold.pause();
+    let row = cold.other(&b);
+    cold.ui.invoke_switch_game(row, true);
+    cold.loaded(bd, bt, PakChoice::Rumble);
+    preserved();
+    cold.pause();
+    cold.end();
+    cold.finish();
+    preserved();
+}
