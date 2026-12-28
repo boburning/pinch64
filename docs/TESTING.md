@@ -5577,6 +5577,17 @@ native player, follow an exposed part of the picture through Pause, Game
 setup, Gamepads and Resume. Check a screenshot and state preview separately
 for the original colors.
 
+Check movement before waiting for the list to settle. At 420 × 400 with
+double text, use Shift+Tab from Resume to reach Diagnostics. Tab back to
+Resume and press Enter promptly. Try the same with the D-pad and confirm.
+Each new action should be fully visible and work on the first press.
+Then hide the focused Diagnostics button with the wheel and switch away
+and back. The first Enter should only reveal it. The next opens the report.
+Run the capture command with
+`surface_tests::visibility_tests::a_new_pause_action_takes_one_press_before_the_next_scroll_frame`.
+It records the first frame after wrapping to Resume and checks both
+motion preferences without a timing threshold.
+
 For Game progress, compare the slot date, result and focused action after
 saving and after Cancel. Scroll the warning to the end before dismissing it.
 On the native player, listen for a single warning on each visit and the
