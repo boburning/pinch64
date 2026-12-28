@@ -76,6 +76,32 @@ impl Mounted {
         Self(parts.concat().try_into().expect("one of each for a port"))
     }
 
+    /// Expected mounted identity from the same resolved launch choices used
+    /// by Progress::boot. A dedicated game card is still a Controller Pak
+    /// on the guest bus. A mounted Game Boy cartridge cannot be a retained
+    /// end's destination (the same rule as go_on_reader).
+    pub(crate) fn for_launch(
+        paks: [PakChoice; PORTS],
+        assigned: [Option<usize>; PORTS],
+        game_boys: [bool; PORTS],
+    ) -> Option<Self> {
+        let mut mounted = [0; MOUNTED];
+        for (port, pak) in paks.into_iter().enumerate() {
+            let (device, card) = match pak {
+                PakChoice::Controller => (pak, assigned[port].unwrap_or(port) + 1),
+                PakChoice::GameCard if port == 0 => {
+                    (PakChoice::Controller, progress::GAME_CARD_INDEX + 1)
+                }
+                PakChoice::GameCard => return None,
+                PakChoice::Transfer if game_boys[port] => return None,
+                _ => (pak, 0),
+            };
+            mounted[port] = device as u8;
+            mounted[PORTS + port] = card as u8;
+        }
+        Some(Self(mounted))
+    }
+
     /// Whether a state that needs these can load with `now` in the
     /// controllers, or why not.
     pub(crate) fn fits(self, now: Self) -> Result<(), StateResult> {
@@ -678,7 +704,7 @@ pub fn left_off_picture(profile: &Path, game: &[u8; 32], cheats: bool) -> Option
 /// Opening the game checks everything.
 pub fn can_go_on(profile: &Path, game: &[u8; 32], cheats: bool) -> bool {
     let (folder, end) = kept_end(profile, game, cheats);
-    let offered = go_on_from(&folder, &end, *game);
+    let offered = go_on_from(&folder, &end, *game, None);
     offered.unwrap_or_else(|error| {
         if !matches!(
             error.kind(),
@@ -691,13 +717,14 @@ pub fn can_go_on(profile: &Path, game: &[u8; 32], cheats: bool) -> bool {
 }
 
 /// The offered point must still have an intact envelope and suitable launch
-/// hardware. This cannot establish payload validity, mounted-media identity
-/// or a working renderer without opening the destination session.
+/// hardware and resolved accessory slots. The actual open and restoration
+/// still check the complete payload, mounted progress and renderer.
 pub(crate) fn preflight_left_off(
     profile: &Path,
     game: &[u8; 32],
     cheats: bool,
     hardware: LaunchHardware,
+    mounted: Mounted,
 ) -> bool {
     let (folder, end) = kept_end(profile, game, cheats);
     let check = || -> io::Result<bool> {
@@ -719,18 +746,51 @@ pub(crate) fn preflight_left_off(
         {
             return Ok(false);
         }
-        go_on_reader(Cursor::new(&bytes), time, &folder, *game, Some(hardware))
+        go_on_reader(
+            Cursor::new(&bytes),
+            time,
+            &folder,
+            *game,
+            Some((hardware, mounted)),
+        )
     };
     check().unwrap_or(false)
 }
 
-fn go_on_from(folder: &Path, end: &Path, game: [u8; 32]) -> io::Result<bool> {
+/// After ending the departing game, its save can have changed a shared
+/// card or the destination settings can have changed. Check the small
+/// header and freshness before opening any progress. The actual restore
+/// checks the complete envelope, payload and mounted progress, so do not
+/// reread the entire state here just to repeat that check.
+pub(crate) fn launch_left_off(
+    profile: &Path,
+    game: &[u8; 32],
+    cheats: bool,
+    hardware: LaunchHardware,
+    mounted: Mounted,
+) -> bool {
+    let (folder, end) = kept_end(profile, game, cheats);
+    go_on_from(&folder, &end, *game, Some((hardware, mounted))).unwrap_or(false)
+}
+
+fn go_on_from(
+    folder: &Path,
+    end: &Path,
+    game: [u8; 32],
+    expected: Option<(LaunchHardware, Mounted)>,
+) -> io::Result<bool> {
     // Opening a pipe or a device could wait forever.
     let kept = fs::metadata(end)?;
     if !kept.is_file() {
         return Ok(false);
     }
-    go_on_reader(fs::File::open(end)?, kept.modified()?, folder, game, None)
+    go_on_reader(
+        fs::File::open(end)?,
+        kept.modified()?,
+        folder,
+        game,
+        expected,
+    )
 }
 
 fn go_on_reader(
@@ -738,7 +798,7 @@ fn go_on_reader(
     time: SystemTime,
     folder: &Path,
     game: [u8; 32],
-    expected: Option<LaunchHardware>,
+    expected: Option<(LaunchHardware, Mounted)>,
 ) -> io::Result<bool> {
     let mut tag = [0; TAG.len()];
     file.read_exact(&mut tag)?;
@@ -756,8 +816,14 @@ fn go_on_reader(
         .read_to_end(&mut head)?;
     if !CartridgeSnapshot::written_by(&head).is_some_and(|(_, hardware)| {
         hardware.eeprom_mode == EepromMode::Timed
-            && expected.is_none_or(|expected| hardware == expected)
+            && expected.is_none_or(|(expected, _)| hardware == expected)
     }) {
+        return Ok(false);
+    }
+    // A switch must not retire the live game merely to discover that the
+    // destination requires a different card or an accessory to be removed.
+    // The ordinary Home or Pause continuation can still offer TakePakOut.
+    if expected.is_some_and(|(_, expected)| expected != Mounted(mounted)) {
         return Ok(false);
     }
     let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);

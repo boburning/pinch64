@@ -1005,6 +1005,7 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
             ui.get_folders().status == FolderStatus::Ready
         });
         assert!(ui.get_folders().showing && ui.get_screen().modal);
+        assert_eq!(Path::new(ui.get_folders().folder.as_str()), games);
         ui.get_folder_rows()
             .iter()
             .map(|row| row.text.to_string())
@@ -1043,11 +1044,29 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
         press(MenuCommand::TogglePause);
         assert!(!ui.get_folders().showing && !ui.get_screen().modal);
         assert_eq!(ui.get_screen().status, "");
-        // Nothing scrolled to that row yet, so one press only shows it.
+        // A returned row may already be visible. A fresh press opens
+        // its picker then; another press would enter the first folder.
+        // Only use a second press when a hidden row had to be revealed.
+        assert_eq!(ui.get_setup().focus, crate::SetupAction::OpenPatched);
+        let scroll = ElementHandle::find_by_element_id(&ui, "SetupPanel::scroll")
+            .next()
+            .expect("visible setup");
+        let row = button(&ui, "Open with a patch…");
+        let top = row.absolute_position().y - scroll.absolute_position().y;
+        let visible = top >= -1. && top + row.size().height <= scroll.size().height + 1.;
         press(MenuCommand::Activate);
-        press(MenuCommand::Activate);
+        if !ui.get_folders().showing {
+            assert!(
+                !visible,
+                "a visible returned row must open on the first press"
+            );
+            assert_eq!(ui.get_setup().focus, crate::SetupAction::OpenPatched);
+            within_scroll(&ui, "SetupPanel", "Open with a patch…");
+            press(MenuCommand::Activate);
+        }
+        assert!(ui.get_folders().showing);
     }
-    files();
+    assert_eq!(files(), ["more (folder)", "Fix.BPS"]);
     press(MenuCommand::TogglePause);
     ui.invoke_setup_action(
         crate::SetupAction::Back,

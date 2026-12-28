@@ -2172,10 +2172,14 @@ adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
 written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
 `--route` adds [`route`](#routes) (`sha256`, `grid`, `status`,
 `actions[]`, and `script_out` with `--route-script-out`).
-`--no-vi-gamma-dither` adds `vi_gamma_dither`, always `false`. `--fast` adds
-`engine`, always `fast`, if the [fast engine](ARCHITECTURE.md#fast-engine) ran
-the guest at the end. Its guest times, digests and pictures are not comparable
-with those of a run without it.
+`--no-vi-gamma-dither` adds `vi_gamma_dither`, always `false`.
+`--discard-draws` adds `draws_discarded`, always `true`: RDP commands and their
+timing ran without a renderer. Memory that the guest draws into, and the state
+digest with it, can differ from a `--render` run, and so can a guest that reads
+its pixels back.
+`--fast` adds `engine`, always `fast`, if the
+[fast engine](ARCHITECTURE.md#fast-engine) ran the guest at the end. Its guest
+times, digests and pictures are not comparable with those of a run without it.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore
@@ -5596,6 +5600,18 @@ saving and after Cancel. Scroll the warning to the end before dismissing it.
 On the native player, listen for a single warning on each visit and the
 correct result on return. Check identical hotkey results in succession.
 An accessible description can be present even when a reader skips it.
+
+For session warnings, use the capture command with
+`surface_tests::visibility_tests::a_large_warning_leaves_both_answers_in_sight`
+and
+`surface_tests::visibility_tests::a_long_translation_keeps_the_card_question_readable`.
+Compare the question and the focused button together, including when the
+button shows just the verb. At 420 × 400 with enlarged text, read the whole
+warning with Up and Down or the D-pad. Check the first and last lines and
+the transition between them. Moving through the warning must leave Cancel
+or Stay paused selected. Hold the opening press across the delay and resize.
+Move to the other answer, check the full warning with a reader and cancel
+without changing any saves. Check Replace with and without its preview.
 
 When changing a shared action, check focus separately from invocation.
 On a fresh Home, ask AT-SPI (`Component.GrabFocus`) or Windows UI Automation

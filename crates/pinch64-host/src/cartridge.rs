@@ -1127,6 +1127,9 @@ pub struct CartridgeSession {
     pending_pictures: bool,
     #[cfg(feature = "rdp")]
     prepared_pipelines: bool,
+    /// Diagnostic: RDP submissions complete without drawing anything.
+    #[cfg(feature = "rdp")]
+    discard_draws: bool,
     /// The player's active cheats, never empty.
     cheats: Option<Cheats>,
     /// Whether codes have started in this boot: whether a request boundary
@@ -1307,6 +1310,8 @@ impl CartridgeSession {
             pending_pictures: false,
             #[cfg(feature = "rdp")]
             prepared_pipelines: false,
+            #[cfg(feature = "rdp")]
+            discard_draws: false,
             cheats: None,
             cheats_started: false,
             gameshark_button: false,
@@ -1773,6 +1778,10 @@ impl CartridgeSession {
         }
         self.halted = None;
         #[cfg(feature = "rdp")]
+        if self.discard_draws {
+            assert!(self.machine.set_rdp_output(pinch64_core::RdpOutput::Host));
+        }
+        #[cfg(feature = "rdp")]
         if self.renderer_attached() {
             assert!(self.machine.set_rdp_output(pinch64_core::RdpOutput::Host));
             // Cold boot discards the previous frame and continuation. Destroy
@@ -1936,7 +1945,7 @@ impl CartridgeSession {
         #[cfg(feature = "rdp")]
         let mut rendered = false;
         #[cfg(feature = "rdp")]
-        let defer = self.renderer.as_ref().is_some_and(Renderer::defers);
+        let defer = self.discard_draws || self.renderer.as_ref().is_some_and(Renderer::defers);
         #[cfg(feature = "rdp")]
         self.machine.set_rdp_deferral(defer);
         #[cfg(feature = "native-rsp")]
@@ -2017,6 +2026,12 @@ impl CartridgeSession {
                     return CartridgeField::NoField;
                 }
                 #[cfg(feature = "rdp")]
+                ExecutionExit::RdpOutputPending if self.discard_draws => {
+                    if let Err(halted) = self.discard_pending() {
+                        return halted;
+                    }
+                }
+                #[cfg(feature = "rdp")]
                 ExecutionExit::RdpOutputPending => {
                     let renderer = self
                         .renderer
@@ -2061,6 +2076,9 @@ impl CartridgeSession {
         if !self.machine.publish_rdp_output() {
             return Ok(false);
         }
+        if self.discard_draws {
+            return self.discard_pending().map(|()| true);
+        }
         let renderer = self
             .renderer
             .as_mut()
@@ -2069,6 +2087,22 @@ impl CartridgeSession {
             Ok(_) => Ok(true),
             Err(error) => Err(self.halt(Halt::Render(error))),
         }
+    }
+
+    /// Complete the pending submission as if it had drawn nothing.
+    #[cfg(feature = "rdp")]
+    fn discard_pending(&mut self) -> Result<(), CartridgeField> {
+        let capture = self
+            .machine
+            .take_rdp_commands()
+            .expect("only a profile with a DPC submits RDP output");
+        if capture.incomplete {
+            return Err(self.halt(Halt::Render(RenderError::IncompleteCapture)));
+        }
+        self.machine
+            .complete_rdp(&[])
+            .expect("the submission is pending");
+        Ok(())
     }
 
     fn present(&mut self) -> CartridgeField {
@@ -2319,8 +2353,8 @@ impl CartridgeSession {
             return None;
         }
         #[cfg(feature = "rdp")]
-        if matches!(self.halted, Some(Halt::Render(_))) {
-            // The renderer cannot supply a confirmed continuation.
+        if self.discard_draws || matches!(self.halted, Some(Halt::Render(_))) {
+            // No renderer can supply a confirmed continuation.
             return None;
         }
         #[cfg(feature = "rdp")]
@@ -2417,6 +2451,10 @@ impl CartridgeSession {
             return Err(RestoreError::OtherAccessories);
         }
         snapshot.check_cheats(self)?;
+        #[cfg(feature = "rdp")]
+        if self.discard_draws {
+            return Err(RestoreError::OtherRenderer);
+        }
         if snapshot.rendered() != self.renderer_attached() {
             return Err(RestoreError::OtherRenderer);
         }
@@ -2744,6 +2782,7 @@ impl CartridgeSession {
     /// its RDRAM size does not match the session's Expansion Pak choice.
     pub fn attach_renderer(&mut self, mut renderer: Renderer) -> bool {
         if self.renderer_attached()
+            || self.discard_draws
             || renderer.rdram_bytes() != self.renderer_rdram_bytes()
             || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host)
         {
@@ -2757,6 +2796,20 @@ impl CartridgeSession {
             renderer.prepare_pipelines();
         }
         self.renderer = Some(renderer);
+        true
+    }
+
+    /// Diagnostic: complete every RDP submission without drawing, so that a
+    /// host without a graphics device runs the guest and the RDP's timing.
+    /// Color, depth and TMEM keep their old contents, so a guest that reads
+    /// them back sees the wrong values, and there are no pictures. Call it
+    /// where [`Self::attach_renderer`] could be called instead. Returns
+    /// `false` if a renderer is attached or the RDP is in use.
+    pub fn discard_draws(&mut self) -> bool {
+        if self.renderer_attached() || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host) {
+            return false;
+        }
+        self.discard_draws = true;
         true
     }
 
@@ -3339,6 +3392,37 @@ mod tests {
         let mut same = with_drive(ipl(0), Some(blank_disk()));
         same.restore(&beside_snapshot).unwrap();
         assert!(same.machine.disk_image().is_some());
+    }
+
+    #[cfg(feature = "rdp")]
+    #[test]
+    fn discarded_draws_survive_a_reset_and_refuse_states() {
+        let boot = || {
+            let image = include_bytes!(
+                "../../pinch64-headless/tests/fixtures/libdragon-rdp-scene/rdpscene.z64"
+            );
+            CartridgeSession::boot(image.to_vec(), None).unwrap()
+        };
+        let snapshot = boot().snapshot().unwrap();
+        let mut session = boot();
+        assert!(session.discard_draws());
+        let run = |session: &mut CartridgeSession| {
+            for _ in 0..12 {
+                let field = session.run_field(ControllerState::default());
+                assert!(!matches!(field, CartridgeField::Halted(_)), "{field:?}");
+            }
+            session.machine.state_digest()
+        };
+        let first = run(&mut session);
+        // The scene has used the RDP, so its output can no longer change hands.
+        assert!(!session.discard_draws());
+        assert!(session.snapshot().is_none());
+        assert!(matches!(
+            session.restore(&snapshot),
+            Err(RestoreError::OtherRenderer)
+        ));
+        session.reset();
+        assert_eq!(run(&mut session), first);
     }
 
     #[test]

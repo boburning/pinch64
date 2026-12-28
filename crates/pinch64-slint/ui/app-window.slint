@@ -354,6 +354,12 @@ export component AppWindow inherits Window {
     // menu even when the other players are still playing.
     private property <bool> session-menu: !root.room.playing && !root.screen.quick
         && (root.screen.paused || root.screen.interrupted);
+    private property <bool> question: root.session-menu && root.progress.question != Question.none;
+    // A short window can give the passive game header to the warning.
+    // Keep it on taller windows even at double text. Restore the usual
+    // Game progress insets before a state preview could appear.
+    private property <bool> expand-question: root.question && root.height < 18rem
+        && root.height < (root.progress.question == Question.replace ? 480px : 550px);
     // The menu of a room asks whether to restart the game.
     private property <bool> asking-restart;
     // Its page with the picture. While the game goes on, the progress is that
@@ -700,9 +706,13 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
+            // Fit the window before deciding whether a header fits.
+            y: 0px;
+            height: root.height;
             // Reports, Home setup and archive imports can use this space.
             // None of them has interactive header controls.
-            if !root.reporting && !root.showing-controls && (!root.screen.full || !(root.screen.playing || root.screen.quick))
+            if !root.reporting && !root.showing-controls && !root.expand-question
+                && (!root.screen.full || !(root.screen.playing || root.screen.quick))
                 && !(root.screen.home && (root.configuring || (root.screen.choosing && root.recovery.importing))) : Rectangle {
                 background: Theme.header;
                 height: controls.preferred-height + (status.below ? status.height + 12px : 0px);
@@ -1111,7 +1121,8 @@ export component AppWindow inherits Window {
                         back => { root.request(Intent.back); }
                     }
                     if root.progress.details == "" : SessionPanel {
-                        width: min(stage.width - 32px, 500px);
+                        width: min(stage.width - (root.expand-question ? 8px : 32px),
+                            root.question ? max(500px, 18rem) : 500px);
                         height: min(self.room, self.content-height);
                         screen: root.screen;
                         progress: root.progress;
@@ -1121,7 +1132,7 @@ export component AppWindow inherits Window {
                         game-name(game, patch, cheats) => { PlayerMessages.game-name(game, patch, cheats) }
                         switch-game(row, continues) => { root.switch-game(row, continues); }
                         look-at-recent(row) => { root.look-at-recent(row); }
-                        room: stage.height - 24px;
+                        room: stage.height - (root.expand-question ? 8px : 24px);
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
                         return-to-keyboard: root.keyboard.return-focus && !root.keyboard.controls;

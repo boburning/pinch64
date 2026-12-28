@@ -1008,6 +1008,215 @@ fn restart_keeps_the_resume_instruction_visible_on_a_compact_desktop() {
 }
 
 #[test]
+fn a_large_warning_leaves_both_answers_in_sight() {
+    use Question::*;
+
+    testing_backend();
+    for (question, size, name) in [
+        (EndUnkept, 38., "End game anyway"),
+        (CloseUnkept, 42., "Close anyway"),
+        (End, 56., "End session"),
+        (CopyEnd, 56., "Copy saves and end"),
+        (Restart, 56., "Restart game"),
+        (Replace, 56., "Replace state"),
+        (Card, 56., "Resume and risk erasing saves"),
+        (PictureDamaged, 56., "Use the settings for every game"),
+        (PictureNewer, 56., "Use the settings for every game"),
+        (
+            PictureDelete,
+            56.,
+            "Delete this game’s own picture settings",
+        ),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.on_desktop_text(move || size / 2.);
+        ui.set_screen(Screen {
+            paused: true,
+            text_size: 200,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            showing: matches!(question, CopyEnd | Restart | Replace),
+            programming: matches!(question, CopyEnd | Restart | End),
+            question,
+            warning: if question == Card {
+                CardWarning {
+                    port: 1,
+                    card: 3,
+                    ..Default::default()
+                }
+            } else {
+                CardWarning::default()
+            },
+            key: "large".into(),
+            slot: 2,
+            saved: "2026-12-21 11:09".into(),
+            has_state: true,
+            unkept: true,
+            ..Default::default()
+        });
+        let approvals = Rc::new(RefCell::new(Vec::new()));
+        let seen = approvals.clone();
+        ui.on_confirm(move |key| seen.borrow_mut().push(key.to_string()));
+        ui.show().unwrap();
+        draw(&ui);
+        let cancel = if question == Card {
+            "Stay paused"
+        } else {
+            "Cancel"
+        };
+        inside(&ui, cancel);
+        inside(&ui, name);
+        let safe = button(&ui, cancel);
+        let action = button(&ui, name);
+        assert_eq!(action.accessible_enabled(), Some(false));
+        if question == CopyEnd {
+            // The full answer takes two lines on the taller page. Resize
+            // the same question without replacing its action or arming it.
+            for (height, heading, frame) in [
+                (690., "Copy and end during a save?", "warning-copy-tall"),
+                (400., "Copy earlier saves and end?", "warning-copy-short"),
+            ] {
+                ui.window().set_size(LogicalSize::new(420., height));
+                draw(&ui);
+                assert!(
+                    ElementHandle::find_by_accessible_label(&ui, heading)
+                        .next()
+                        .is_some()
+                );
+                assert_eq!(action.accessible_label().unwrap(), name);
+                assert_eq!(action.accessible_enabled(), Some(false));
+                inside(&ui, cancel);
+                inside(&ui, name);
+                capture(&ui, frame);
+            }
+        }
+        let warning = safe.accessible_description().unwrap();
+        assert_eq!(action.accessible_description().unwrap(), warning);
+        let text = ElementHandle::find_by_accessible_label(&ui, &warning)
+            .next()
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let offset = || text.absolute_position().y - list.absolute_position().y;
+        let height = list.size().height;
+        assert!(offset() >= -1. && offset() + size <= height);
+        assert!(list.absolute_position().y + height <= safe.absolute_position().y);
+        assert!(safe.absolute_position().y + safe.size().height <= action.absolute_position().y);
+        if question == EndUnkept {
+            capture(&ui, "warning-end-pending");
+        }
+
+        ui.set_progress(ProgressView {
+            ready: true,
+            ..ui.get_progress()
+        });
+        draw(&ui);
+        assert_eq!(action.accessible_enabled(), Some(true));
+        if question == PictureNewer {
+            let first = offset();
+            wheel(&ui, &list, false, -20.);
+            let partial = offset();
+            assert!(partial < first && partial > first - size);
+            keystroke(&ui, Key::DownArrow);
+            assert!(offset() < partial && first - offset() <= height);
+            keystroke(&ui, Key::UpArrow);
+            assert!((offset() - first).abs() < 1.);
+        }
+        // The single-line answer uses the same font. Check that no
+        // warning line falls between two stops, including fonts with
+        // extra space between lines. Layout rounds each box up.
+        let label = safe
+            .query_descendants()
+            .match_id("Button::label")
+            .find_first()
+            .unwrap();
+        assert!(label.size().height > 0.);
+        let lines = (text.size().height / label.size().height).round() as usize;
+        assert!(lines > 0);
+        let line = text.size().height / lines as f32;
+        let mut stops = vec![offset()];
+        let presses = (text.size().height / size).ceil() as usize + 1;
+        for _ in 0..presses {
+            if offset() + text.size().height <= height + 1. {
+                break;
+            }
+            let start = offset();
+            app::menu::navigate(
+                &ui,
+                Phase::Paused,
+                Pending::None,
+                vec![MenuCommand::ScrollDown],
+            );
+            let travel = start - offset();
+            stops.push(offset());
+            assert!(
+                travel > 0. && travel <= height + 1.,
+                "{question:?} moved {travel} in {height}"
+            );
+        }
+        assert!(offset() + text.size().height <= height + 1.);
+        for row in 0..lines {
+            assert!(
+                stops.iter().any(|y| {
+                    let top = y + row as f32 * line;
+                    top >= -1. && top + line <= height + 1.
+                }),
+                "{question:?} skipped line {row} of {lines}"
+            );
+        }
+        // Reading leaves focus on the safe answer. Tab once to consent.
+        keystroke(&ui, Key::Tab);
+        inside(&ui, cancel);
+        inside(&ui, name);
+        match question {
+            EndUnkept => capture(&ui, "warning-end-read"),
+            Card => capture(&ui, "warning-card-read"),
+            PictureDelete => capture(&ui, "warning-delete-read"),
+            _ => {}
+        }
+        assert!(approvals.borrow().is_empty());
+        keystroke(&ui, Key::Return);
+        assert_eq!(approvals.take(), ["large"]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn a_long_translation_keeps_the_card_question_readable() {
+    let ui = compact();
+    pseudolocale(&ui, "long").unwrap();
+    ui.set_text_size(56.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        question: Question::Card,
+        warning: CardWarning {
+            port: 1,
+            card: 3,
+            ..Default::default()
+        },
+        ready: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    inside(&ui, "⟦Štåý·· påüšéd··⟧");
+    inside(&ui, "⟦Réšümé·· åñd· rîšk·· éråšîñg··· šåvéš··⟧");
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    assert!(list.size().height >= 56.);
+    capture(&ui, "warning-long-card");
+    ui.hide().unwrap();
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
 fn canceling_end_keeps_resume_in_sight_with_end_game() {
     cancel_end(24., 0, "end-canceled");
 }
@@ -1015,7 +1224,7 @@ fn canceling_end_keeps_resume_in_sight_with_end_game() {
 #[test]
 fn canceling_after_reading_a_long_warning_reveals_end_game() {
     // Cancel partway through the message, without scrolling back up.
-    cancel_end(42., 15, "end-read-canceled");
+    cancel_end(42., 3, "end-read-canceled");
 }
 
 fn cancel_end(size: f32, steps: usize, frame: &str) {

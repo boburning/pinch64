@@ -3440,6 +3440,17 @@ fn waiting_game(profile: &Path) -> Active {
     boot(profile, "wait.z64", bytes)
 }
 
+fn switch_settings(expansion: Option<bool>) -> SwitchSettings {
+    SwitchSettings {
+        expansion,
+        presence: [Presence::Auto; gamepad::PORTS],
+        session_ports: 0,
+        requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
+        session_paks: 0,
+        game_boys: [false; gamepad::PORTS],
+    }
+}
+
 #[test]
 fn a_switch_checks_the_remembered_game_and_offered_point_without_opening_progress() {
     let scratch = Scratch::new("switch-preflight");
@@ -3460,11 +3471,25 @@ fn a_switch_checks_the_remembered_game_and_offered_point_without_opening_progres
     };
     let untouched = scratch.0.join("unopened");
     assert_eq!(
-        check_switch(&game, &untouched, None, expansion, &cancel),
+        check_switch(
+            &game,
+            &untouched,
+            None,
+            &switch_settings(expansion),
+            &cancel
+        ),
         Ok(identity)
     );
     assert!(!untouched.exists());
-    let check = |point| check_switch(&game, &scratch.0, point, expansion, &cancel);
+    let check = |point| {
+        check_switch(
+            &game,
+            &scratch.0,
+            point,
+            &switch_settings(expansion),
+            &cancel,
+        )
+    };
     assert_eq!(check(Some(digest)), Err(SwitchRefusal::LeftOff));
     step(&mut active);
     assert!(active.prepare_return(false));
@@ -3481,7 +3506,7 @@ fn a_switch_checks_the_remembered_game_and_offered_point_without_opening_progres
             &game,
             &scratch.0,
             Some(digest),
-            expansion.map(|value| !value),
+            &switch_settings(expansion.map(|value| !value)),
             &cancel
         ),
         Err(SwitchRefusal::LeftOff)
@@ -3528,6 +3553,202 @@ fn a_switch_checks_the_remembered_game_and_offered_point_without_opening_progres
 }
 
 #[test]
+fn a_switch_preflights_the_destination_title_and_window_accessory_choices() {
+    let scratch = Scratch::new("switch-media");
+    let folder = &scratch.0;
+    assert_eq!(crate::progress::create_card(folder, 42).unwrap(), 1);
+    let mut active = boot_with(
+        folder,
+        "card.z64",
+        counting_game(),
+        Fitted {
+            paks: [
+                PakChoice::Controller,
+                PakChoice::Rumble,
+                PakChoice::NoPak,
+                PakChoice::Transfer,
+            ],
+            ..Fitted::default()
+        },
+    );
+    let digest = active.session.cartridge_sha256();
+    let game = Played {
+        path: folder.join("card.z64"),
+        digest: Some(digest),
+        patched: None,
+        add_on: None,
+    };
+    let mut settings = switch_settings(Some(active.session.hardware().expansion_pak));
+    settings.requested_paks[3] = PakPreference::Manual(PakChoice::Transfer);
+    let title = GamePorts {
+        paks: [GamePorts::card_code(0), Some(2), None, None],
+        ..GamePorts::default()
+    };
+    title.save(folder, digest, GamePorts::default()).unwrap();
+    // Independently generated actual mounted state: no prediction based
+    // on the file we are about to read.
+    assert_eq!(active.progress.cards(), [1, 0, 0, 0]);
+    assert!(active.session.rumble().is_none());
+    assert!(active.session.extra_rumble(1).is_some());
+    assert!(transfer_pak(&active.session, 3).is_some());
+    step(&mut active);
+    assert!(active.prepare_return(false));
+    assert!(active.keep_end());
+    drop(active);
+    let end = kept_state(folder);
+    let original = fs::read(&end).unwrap();
+    let names = |path: &Path| {
+        let mut names: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let card_files = names(&folder.join("paks"));
+    let cancel = AtomicBool::new(false);
+    let check = |settings: &SwitchSettings, continues: bool| {
+        check_switch(
+            &game,
+            folder,
+            continues.then_some(digest),
+            settings,
+            &cancel,
+        )
+    };
+    let good = check(&settings, true).unwrap();
+
+    let changed_card = GamePorts {
+        paks: [GamePorts::card_code(1), Some(2), None, None],
+        ..title
+    };
+    changed_card.save(folder, digest, title).unwrap();
+    assert!(crate::can_go_on(folder, &digest, false));
+    assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
+    assert_eq!(check(&settings, false), Ok(good));
+
+    // A successful check can precede the title change. The real worker
+    // must refuse the old selection before boot (no new card or profile
+    // publication), rather than simply fail the post-boot state restore.
+    {
+        let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+        let mut player = Player::new(|| {}).unwrap();
+        player.expansion = settings.expansion;
+        player.requested_paks = settings.requested_paks;
+        assert!(player.open_switch(game.path.clone(), None, folder.clone(), good, Some(digest)));
+        let view = wait_for(&mut player, &|view| {
+            view.pending == Pending::None && view.problem != Problem::None
+        });
+        assert_eq!(
+            (view.phase, view.problem),
+            (Phase::Home, Problem::SwitchChanged)
+        );
+        player.finish().unwrap();
+    }
+    assert_eq!(names(&folder.join("paks")), card_files);
+    assert_eq!(fs::read(&end).unwrap(), original);
+    title.save(folder, digest, changed_card).unwrap();
+    assert_eq!(check(&settings, true), Ok(good));
+
+    // A departing game sharing this card can publish progress after the
+    // first check. A later timestamp alone must prevent opening progress.
+    let card = folder.join("paks").join("controller-1.mpk");
+    let card_bytes = fs::read(&card).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(&card).unwrap();
+    let old_time = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(fs::metadata(&end).unwrap().modified().unwrap() + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
+    {
+        let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+        let mut player = Player::new(|| {}).unwrap();
+        player.expansion = settings.expansion;
+        player.requested_paks = settings.requested_paks;
+        assert!(player.open_switch(game.path.clone(), None, folder.clone(), good, Some(digest)));
+        let view = wait_for(&mut player, &|view| {
+            view.pending == Pending::None && view.problem != Problem::None
+        });
+        assert_eq!(
+            (view.phase, view.problem),
+            (Phase::Home, Problem::SwitchChanged)
+        );
+        player.finish().unwrap();
+    }
+    assert_eq!(fs::read(&end).unwrap(), original);
+    assert_eq!(fs::read(&card).unwrap(), card_bytes);
+    file.set_modified(old_time).unwrap();
+    drop(file);
+    assert_eq!(check(&settings, true), Ok(good));
+
+    // A window override wins over the matching title binding.
+    settings.requested_paks[0] = PakPreference::Manual(PakChoice::NoPak);
+    settings.session_paks = 1;
+    assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
+    settings.requested_paks[0] = PakPreference::Manual(PakChoice::Controller);
+    assert_eq!(check(&settings, true), Ok(good));
+    settings.session_paks = 0;
+    settings.presence[1] = Presence::Empty;
+    settings.session_ports = 1 << 1;
+    assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
+    settings.session_ports = 0;
+    settings.presence[1] = Presence::Auto;
+
+    // A newly inserted Game Boy cartridge isn't the empty Transfer Pak
+    // in the saved point. No ROM need be opened to know it's different.
+    settings.game_boys[3] = true;
+    assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
+    assert_eq!(check(&settings, false), Ok(good));
+    settings.game_boys[3] = false;
+    assert_eq!(check(&settings, true), Ok(good));
+    assert_eq!(fs::read(&end).unwrap(), original);
+    assert_eq!(names(&folder.join("paks")), card_files);
+}
+
+#[test]
+fn a_switch_distinguishes_a_dedicated_game_card_from_numbered_media() {
+    let scratch = Scratch::new("switch-game-card");
+    let mut active = boot_with(
+        &scratch.0,
+        "dedicated.z64",
+        counting_game(),
+        Fitted {
+            paks: [
+                PakChoice::GameCard,
+                PakChoice::NoPak,
+                PakChoice::NoPak,
+                PakChoice::NoPak,
+            ],
+            ..Fitted::default()
+        },
+    );
+    let digest = active.session.cartridge_sha256();
+    let game = Played {
+        path: scratch.0.join("dedicated.z64"),
+        digest: Some(digest),
+        patched: None,
+        add_on: None,
+    };
+    let mut settings = switch_settings(Some(active.session.hardware().expansion_pak));
+    settings.requested_paks[0] = PakPreference::Manual(PakChoice::GameCard);
+    // The guest sees a Controller Pak but the profile owns a different card.
+    assert_eq!(active.progress.cards(), [5, 0, 0, 0]);
+    step(&mut active);
+    assert!(active.prepare_return(false));
+    assert!(active.keep_end());
+    drop(active);
+    let cancel = AtomicBool::new(false);
+    let check = |settings: &SwitchSettings| {
+        check_switch(&game, &scratch.0, Some(digest), settings, &cancel)
+    };
+    assert!(check(&settings).is_ok());
+    settings.requested_paks[0] = PakPreference::Manual(PakChoice::Controller);
+    assert_eq!(check(&settings), Err(SwitchRefusal::LeftOff));
+    settings.requested_paks[0] = PakPreference::Manual(PakChoice::GameCard);
+    settings.requested_paks[1] = PakPreference::Manual(PakChoice::GameCard);
+    assert_eq!(check(&settings), Err(SwitchRefusal::LeftOff));
+}
+
+#[test]
 fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
     let scratch = Scratch::new("switch-recipe");
     let rom =
@@ -3560,7 +3781,7 @@ fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
             patch: Some(patch.clone()),
         }),
     };
-    let check = |game: &Played| check_switch(game, &profile, None, None, &cancel);
+    let check = |game: &Played| check_switch(game, &profile, None, &switch_settings(None), &cancel);
     let identity = check(&game).unwrap();
     assert!(
         matches!(identity, SwitchIdentity::Image { source, played, cheats: Some(_) } if source == image.sha256() && played == patched.sha256())
@@ -3622,7 +3843,7 @@ fn a_switch_checks_actual_destination_identity_before_any_progress() {
         add_on: None,
     };
     let cancel = AtomicBool::new(false);
-    let identity = check_switch(&game, &profile, None, None, &cancel).unwrap();
+    let identity = check_switch(&game, &profile, None, &switch_settings(None), &cancel).unwrap();
     let SwitchIdentity::Image { played, .. } = identity else {
         panic!("expected one image");
     };
@@ -3657,7 +3878,7 @@ fn a_switch_checks_actual_destination_identity_before_any_progress() {
     refused(&mut player);
     game.digest = Some(played);
     assert_eq!(
-        check_switch(&game, &profile, None, None, &cancel),
+        check_switch(&game, &profile, None, &switch_settings(None), &cancel),
         Err(SwitchRefusal::Changed)
     );
     game.digest = None;
@@ -3666,11 +3887,17 @@ fn a_switch_checks_actual_destination_identity_before_any_progress() {
     // the deliberate ordinary chooser available on a new Beginning.
     game.patched = Some(played);
     assert_eq!(
-        check_switch(&game, &profile, Some(played), None, &cancel),
+        check_switch(
+            &game,
+            &profile,
+            Some(played),
+            &switch_settings(None),
+            &cancel
+        ),
         Err(SwitchRefusal::LeftOff)
     );
     assert_eq!(
-        check_switch(&game, &profile, None, None, &cancel),
+        check_switch(&game, &profile, None, &switch_settings(None), &cancel),
         Ok(SwitchIdentity::Archive)
     );
     assert!(player.open_switch(

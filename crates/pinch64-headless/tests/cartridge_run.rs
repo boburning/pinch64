@@ -2018,6 +2018,10 @@ mod homebrew_crash;
 #[path = "cartridge_run/homebrew_overlay.rs"]
 mod homebrew_overlay;
 
+#[cfg(feature = "rdp")]
+#[path = "cartridge_run/homebrew_training.rs"]
+mod homebrew_training;
+
 #[path = "cartridge_run/homebrew_gdb.rs"]
 mod homebrew_gdb;
 

@@ -109,7 +109,8 @@ a timing-contract change can invalidate code whose bytes match
   still charges and orders them as the contract says.
 - Exact stays the default. The owner intends coarse timing only as a named,
   opt-in mode. It needs its gate's result and then the owner's recorded
-  approval, as D33 says. D23 does not allow it today.
+  approval, as D33 says. D23 does not allow it today. (Decided on December 28:
+  [D34](../DECISIONS.md#d34-delivery-boundaries).)
 - Fallback between compiled and interpreted code stays inside the active
   contract. Automatic quality control never selects a contract.
 - No promise that one coarse contract suits every title. Launch resolution
@@ -396,7 +397,7 @@ below. Against that:
 | A. Contracts and ownership made concrete | Small. The classification in [section 4](#4-contract-and-technique) belongs with work on the base runtime's gate |
 | B. Resumable prepared CPU execution | The factory test's native-build question exercises interrupts and resumed threads in its replay and live run. The checkpoint with compiled code withheld is not in that question and is not added. No separate start |
 | C. Knowledge connected to one consumer | The factory test's code map is that consumer |
-| D. The runtime in the player | Not authorized. It needs the gate's result and the owner's approval of coarse timing |
+| D. The runtime in the player | Not authorized. It needs the gate's result and the owner's approval of coarse timing. On December 28 the owner approved the base runtime as the first beta's standalone default. [D34](../DECISIONS.md#d34-delivery-boundaries) sets the project's policy for moves between the engines during play |
 | E. Graphics and output measured and improved | A Steam Deck session reported the split on December 23, and the proposal's [section 5](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) records it. The owner then confirmed the order of graphics work before CPU work, as [D33](../DECISIONS.md#d33-delivery-boundaries) records. D33 also bounds one research-only experiment on the publishing wait, whose result section 5 records. The owner then parked it. Any other improvement, and adopting that one, needs its own decision |
 | F. More games, profiles, platforms and enhancements | Not authorized. Phases B to E of the proposal cover it |
 
@@ -404,7 +405,7 @@ below. Against that:
 A plugin interface or externally loaded game plugins. A service-replacement
 runtime without a measured benefit and a continuation proof; phase A's one
 trial of the kernel switch in its outcome table is unchanged. Switching
-contracts during play. Universal checkpoint compatibility. Arbitrary
+contracts during play (D34 now covers this for the base runtime). Universal checkpoint compatibility. Arbitrary
 combinations of timing, kernel, renderer and patch switches. Published code
 maps. A mandatory catalogue or complete map. Removing the frozen native CPU
 path before the code generator comparison. Replacing Slint or paraLLEl-RDP for
