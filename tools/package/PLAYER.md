@@ -307,8 +307,9 @@ still notice one of them, a report helps:
 
 - **Steam Deck:** too slow for now. The three games tried there with an earlier
   version ran at about half speed, with broken sound.
-- **Short gaps in the sound while a game starts.** Super Mario 64, Mario Kart 64
-  and Ocarina of Time lost up to about 0.1 seconds in all before play began.
+- **Short gaps in the sound before play begins,** for example while a game or a
+  course loads. In tests on the PC described below, Super Mario 64, Mario Kart 64
+  and Ocarina of Time each lost up to about 0.12 seconds in total.
 - **Some games are less smooth in places than in Preview 17.** Examples are the
   entrance to the village in Banjo-Tooie and the crowded start in F-Zero X. They
   show fewer new pictures, and some games may also run slower there. Pinch64's
