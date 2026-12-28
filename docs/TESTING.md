@@ -5491,6 +5491,10 @@ For the original Slint cutover see the
 [W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order),
 [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) and
 [completion evidence](https://github.com/boburning/pinch64/issues/370#issuecomment-7881362762).
+Keep the applicable checks. A03 describes the engine default at cutover.
+For current builds, compare the [desktop report](../crates/pinch64-player/README.md#reading-a-desktop-report)
+with [D34](DECISIONS.md#d34-delivery-boundaries) for the host and session
+under test.
 
 The following evidence covers the earlier Qt frontend. Preserve the
 assertions and reproduce results at the measured revision. The early runs
