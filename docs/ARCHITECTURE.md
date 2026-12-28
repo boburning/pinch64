@@ -6450,7 +6450,7 @@ The latest field-start tick is host pacing state and
 is excluded. See
 [pinned ares VI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vi/vi.cpp)
 and [pinned libdragon VI presets](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/vi.h).
-`cargo test --locked -p pinch64-core --test cartridge_vi` runs the directed
+`cargo test --locked -p pinch64-core --test rcp cartridge_vi::` runs the directed
 cases, and `production_ipl3_guest_video_fields_follow_the_destination_clock`
 in `cartridge_ipl3` covers both region clocks after a normal IPL3 boot.
 

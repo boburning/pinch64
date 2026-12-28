@@ -41,7 +41,7 @@ MIPS IV Instruction Set rev. 3.2, Appendix A, entries LWU (A-104), LD (A-80)
 and SD (A-126). Doubleword device transactions are outside this subset.
 The directed tests check big-endian byte order, word extension, and
 before-effect exits that preserve an unretired delay slot. Run
-`cargo test --locked -p pinch64-core --test aligned_load_store`. These
+`cargo test --locked -p pinch64-core --test cpu aligned_load_store::`. These
 expectations are documentation-derived.
 
 BEQL, BNEL, BLEZL and BGTZL use the branch-likely rules in MIPS IV
@@ -64,7 +64,7 @@ agree on less than or equal to zero. The directed tests use those
 predicates, with no new hardware measurement.
 
 The reference shift cases in `cargo test --locked -p pinch64-core
---test reference_shifts` cover the word and doubleword variable count masks,
+--test cpu reference_shifts::` cover the word and doubleword variable count masks,
 sign extension, arithmetic fill and the extended immediate encodings.
 The COP0-enabled cases exercise non-sign-extended right-shift operands
 using the VR4300 hardware probes for immediate shifts and the pinned ares
@@ -73,14 +73,14 @@ exercise precise unsupported exits for those operands.
 [Reference CPU behavior](ARCHITECTURE.md#kernel-address-error-test-profile)
 
 The COP0 address-error test profile exercises exception entry, guest handler
-fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
+fetch and ERET with `cargo test --locked -p pinch64-core --test system_control cop0_address_error::`.
 The source is NEC VR4300 User's Manual U10504EJ7V0UM00 §§5.2, 5.4.6,
 6.3.5–7, 6.4.2 and 6.4.7. Nested EXL behavior was cross-checked against QEMU
 at `698104725efad4b29079d857dfdebbd804e34c99`, in
 `target/mips/tcg/system/tlb_helper.c`. The harness uses authored instruction
 words in checked RAM and preserves the M0/M1 test loaders and M1 byte format.
 
-`cargo test --locked -p pinch64-core --test cop0_timer` controls COP0 Count
+`cargo test --locked -p pinch64-core --test system_control cop0_timer::` controls COP0 Count
 and Compare through guest instructions. It checks wraparound, pending-bit
 order at a deterministic event boundary, persistence across further
 retirements, and acknowledgement after restore. Expectations follow NEC
@@ -108,7 +108,7 @@ unqualified.
 
 A debugger drives the reference engine with `Machine::run`. These are the
 semantics it can rely on, checked on cartridge code by
-`cargo test --locked -p pinch64-core --test debug_stops`:
+`cargo test --locked -p pinch64-core --test cpu debug_stops::`.
 
 - **Breakpoints.** `RunRequest::stop_at` stops before the instruction at that PC is fetched, and the report is `ReachedPc`. A stop at the current PC retires nothing. To continue, run one instruction with no stop, then run to the breakpoint again.
 - **Delay slots.** A stop or step at a delay slot reports the pending branch in `CpuObservation::delay_slot`. A jump-and-link has already written its link register by then.
@@ -312,13 +312,13 @@ Header layout and ROM aperture follow the
 qualifies the raw container shape. CIC, header checksums, boot behavior,
 and cartridge hardware selection require separate guest evidence.
 
-`cargo test --locked -p pinch64-core --test cartridge_bus` exercises direct
+`cargo test --locked -p pinch64-core --test peripherals cartridge_bus::` exercises direct
 instruction fetch and aligned word loads from the normalized image.
 The authored test uses unfetched header/IPL3 bytes and verifies both uncached
 kernel aliases, complete-range reads, before-effect exits for unsupported
 widths and writes, and snapshot continuation with the same content identity.
 
-`cargo test --locked -p pinch64-core --test sp_local_memory` runs a cartridge
+`cargo test --locked -p pinch64-core --test rcp sp_local_memory::` runs a cartridge
 test that installs CPU instructions in DMEM and calls them through the
 uncached mapping. It checks mirror access, IMEM isolation and replay from a
 live delay slot. The aperture and access scope follow N64brew

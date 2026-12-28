@@ -22,73 +22,13 @@
 
 use std::sync::Arc;
 
+use super::{ENTRY, image, machine, transfer};
 use pinch64_core::{
-    Accessory, CartridgeImage, ControllerState, ExecutionExit, GUEST_TICKS_PER_SECOND,
-    GameBoyCartridge, GameBoyClock, GameBoyMapper, GuestTime, Machine, PhysicalAddress, RunReport,
-    RunRequest, VirtualAddress,
+    Accessory, ControllerState, GUEST_TICKS_PER_SECOND, GameBoyCartridge, GameBoyClock,
+    GameBoyMapper, GuestTime, Machine, VirtualAddress,
 };
 
 const PORT_1: usize = 0;
-const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
-const FRAME: u32 = 0x200;
-const REPLY: u32 = 0x280;
-
-const TRANSFER: [u32; 13] = [
-    0x3c08_a480, // lui t0, $a480, SI
-    0x3409_0200, // ori t1, zero, $200, request
-    0xad09_0000, // sw t1, SI_DRAM_ADDR
-    0x3c0a_1fc0, // lui t2, $1fc0
-    0x354a_07c0, // ori t2, t2, $7c0
-    0xad0a_0010, // sw t2, WR64B
-    0,
-    0xad00_0018, // acknowledge the completed WR64B
-    0x3409_0280, // ori t1, zero, $280, response
-    0xad09_0000, // sw t1, SI_DRAM_ADDR
-    0xad0a_0004, // sw t2, RD64B
-    0,           // let the reply commit
-    0xad00_0018, // acknowledge the completed RD64B
-];
-
-fn machine(transfers: usize) -> Machine {
-    let mut rom = vec![0; 0x1000 + transfers * TRANSFER.len() * 4];
-    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
-    for (bytes, word) in rom[0x1000..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(TRANSFER.repeat(transfers))
-    {
-        *bytes = word.to_be_bytes();
-    }
-    let image = CartridgeImage::from_bytes(rom).unwrap();
-    Machine::load_cartridge_test_program(image, ENTRY).unwrap()
-}
-
-/// Run one frame through WR64B and RD64B and return PIF RAM as read back.
-fn transfer(machine: &mut Machine, frame: [u8; 64]) -> [u8; 64] {
-    for (offset, byte) in frame.into_iter().enumerate() {
-        machine
-            .record_test_write(PhysicalAddress(FRAME + offset as u32), byte)
-            .unwrap();
-    }
-    let retired = TRANSFER.len() as u64;
-    assert_eq!(
-        machine.run(RunRequest {
-            stop_at: None,
-            instruction_budget: retired,
-            event_at: None
-        }),
-        RunReport {
-            exit: ExecutionExit::BudgetExhausted,
-            retired
-        }
-    );
-    machine
-        .observe_bytes(PhysicalAddress(REPLY), 64)
-        .unwrap()
-        .try_into()
-        .unwrap()
-}
 
 /// Run one packet on `port` (0 for port 1), the channels before it skipped
 /// with zero bytes as libdragon addresses a single port, and return its RX
@@ -451,19 +391,8 @@ fn transfer_pak_media_changes_the_digest() {
 
 #[test]
 fn port_1_holds_a_transfer_pak_from_launch() {
-    let mut rom = vec![0; 0x1000 + 12 * TRANSFER.len() * 4];
-    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
-    for (bytes, word) in rom[0x1000..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(TRANSFER.repeat(12))
-    {
-        *bytes = word.to_be_bytes();
-    }
-    let image = CartridgeImage::from_bytes(rom).unwrap();
     let mut machine =
-        Machine::load_cartridge_test_program_with_transfer_pak(image, ENTRY, Some(mounted()))
+        Machine::load_cartridge_test_program_with_transfer_pak(image(12), ENTRY, Some(mounted()))
             .unwrap();
     assert_eq!(machine.extra_transfer_pak(PORT_2), None);
     assert_eq!(machine.cartridge_controller_pak(), None);

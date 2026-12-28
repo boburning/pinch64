@@ -204,7 +204,7 @@ should target a defined boundary; optional solver assistance must resolve a real
 uncertainty rather than becoming a universal proof prerequisite.
 
 Run the cartridge dump properties with
-`cargo test --locked -p pinch64-core --test cartridge_properties`.
+`cargo test --locked -p pinch64-core --test properties cartridge_properties::`.
 They use bounded, fixed-seed inputs and independently encoded dump formats.
 Failures report the shrunk input without writing to the checkout. Preserve a
 useful minimized input as an explicit regression case.
@@ -224,7 +224,7 @@ cost cannot establish whether an interrupt can land during the refill.
    Accu64, and the [nemu64-test baseline](#nemu64-test-baseline). Match the
    initial state, stimulus, units and observation point. Distinguish a test
    author's expectation from a measured console result. The
-   [signed DIV regression](../crates/pinch64-core/tests/reference_hi_lo.rs)
+   [signed DIV regression](../crates/pinch64-core/tests/cpu/reference_hi_lo.rs)
    shows how to reuse a recording offline.
 2. For a gap, reduce the failure to a public case or authored probe. Consult
    [Peter Lemon's examples](https://github.com/PeterLemon/N64) where relevant.
@@ -613,7 +613,7 @@ checks the interrupt PC and exact ERET resumption after release.
 
 For SP DMA start and row timing run
 `cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
-and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the
+and `cargo test --locked -p pinch64-core --test rcp sp_dma::`. Mirror the
 console fixture's RSP program and observer where the model distinguishes
 them, and prefer contrasts to absolute release-to-interrupt times.
 
@@ -654,7 +654,7 @@ to separate idle-loop work from the cost of stalled transfers.
 
 For DPC word reads run
 `cargo test --locked -p pinch64-core --lib dpc_reads` and
-`cargo test --locked -p pinch64-core --test dpc_counters --test dp_registers`.
+`cargo test --locked -p pinch64-core --test rcp -- dpc_counters:: dp_registers::`.
 Compare the [dependent CURRENT and register-copy windows](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
 with both instruction lines warm. Vary the entry phase and check the
 shorter dependent OR window separately. Across a mid-stall restore,
@@ -3840,9 +3840,9 @@ and refusal if the return address can change. For up to four live cached
 inputs, reject even a pre-call change to a load base. Count the caller
 through the call slot on early exits from the leaf.
 
-The [HI/LO tests](../crates/pinch64-core/tests/reference_hi_lo.rs)
+The [HI/LO tests](../crates/pinch64-core/tests/cpu/reference_hi_lo.rs)
 exercise signed DIV with full-width operands. Run
-`cargo test --locked -p pinch64-core --test reference_hi_lo`. The random
+`cargo test --locked -p pinch64-core --test cpu reference_hi_lo::`. The random
 sweep regenerates inputs offline with the [CC0 generator](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/src/test_main.c#L8-L10)
 from seeds 2 and 65521, advancing both before each DIV. Check the four
 big-endian doublewords RS, RT, LO and HI per row against the SHA-256
@@ -4550,7 +4550,13 @@ emulator, as the comment beside each says. When a fix changes one of these
 mechanisms, extend its row's targets. Add a row for a mechanism that no row
 covers, not for each game.
 
-| Mechanism | Test targets | Expectations from |
+The core entries name test targets or modules in
+[`pinch64-core/tests`](../crates/pinch64-core/tests). Each directory with
+`main.rs` builds one test binary. Run all controller checks with
+`cargo test --locked -p pinch64-core --test controllers` or just the
+Transfer Pak cases by appending `cartridge_transfer_pak::`.
+
+| Mechanism | Test targets and modules | Expectations from |
 | --- | --- | --- |
 | Integer and floating-point arithmetic | core: `generated_integer`, `integer_overflow`, `reference_hi_lo`, `reference_shifts`, `generated_cop1`, `reference_cop1_computation`, `console_cop1_hashes` | NEC VR4300 manual, IEEE 754, recorded console divisions and COP1 hashes. Emulator: ares for some shift, division and overflow operands |
 | Address translation, exceptions and interrupts | core: `reference_tlb`, `cop0_tlb_exceptions`, `cop0_address_error`, `cop0_interrupts`, `cop0_timer` | NEC VR4300 manual, nemu64-test cases |
