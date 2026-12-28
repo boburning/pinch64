@@ -3,6 +3,7 @@
 //! Public guests, with the ELF packaging from fast_engine/guests.rs.
 //! These use the ordinary core as an independent boot and register control.
 
+mod draw;
 mod rsp;
 
 use pinch64_core as exact;

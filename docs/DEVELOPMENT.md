@@ -1236,6 +1236,10 @@ The [cartridge RSP tests](../tools/bench/README.md#check-the-cartridge-rsp-inter
 also require live C RSP retirements, takeover during a task, clock samples,
 both branch-slot paths, single stepping, interrupt and DPC handling,
 IMEM replacement by DMA and vector state across device steps.
+For [host drawing](../tools/bench/README.md#check-cartridge-drawing-and-retry),
+require the named results for CPU and RSP submission, deferred reads, writes
+and DMA, recovery after rejection, capture limits, default refusal and
+publication of multiple passes with the ordinary fast engine's timing.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and
