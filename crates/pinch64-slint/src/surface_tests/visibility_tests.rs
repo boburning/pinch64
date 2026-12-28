@@ -1704,7 +1704,7 @@ fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
     assert_eq!(requests.take(), [(KeyboardAction::Back, 0)]);
     view.capture = 0;
     view.status = KeyboardStatus::Canceled;
-    ui.set_keyboard(view);
+    ui.set_keyboard(view.clone());
     draw(&ui);
     for (width, height) in [(800., 600.), (420., 400.)] {
         ui.window().set_size(LogicalSize::new(width, height));
@@ -1731,6 +1731,180 @@ fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
     );
     draw(&ui);
     assert_eq!(requests.take(), [(KeyboardAction::Choose, 26)]);
+    // Rewind accepts the same physical keys as fast-forward but can't toggle.
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Next; 5],
+    );
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 31)]);
+    view.capture = 32;
+    view.status = KeyboardStatus::Ready;
+    ui.set_keyboard(view);
+    draw(&ui);
+    let prompt = button(&ui, "Cancel").accessible_description().unwrap();
+    assert!(prompt.contains("Tab") && prompt.contains("punctuation") && prompt.contains("Rewind"));
+    assert!(!prompt.contains("Shift"));
+    inside(&ui, "Cancel");
+    let title = ElementHandle::find_by_accessible_label(&ui, "Key for Rewind")
+        .next()
+        .unwrap();
+    let hint = ElementHandle::find_by_accessible_label(&ui, "Scroll with PgUp/PgDn or D-pad")
+        .next()
+        .unwrap();
+    let top = title.absolute_position().y;
+    assert!(top + title.size().height <= hint.absolute_position().y + 1.);
+    capture(&ui, "keyboard-compact-rewind");
+    let message = ElementHandle::find_by_accessible_label(&ui, &prompt)
+        .next()
+        .unwrap();
+    let start = message.absolute_position().y;
+    for command in [MenuCommand::ScrollDown, MenuCommand::ScrollUp] {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+        assert_eq!(title.absolute_position().y, top);
+        let y = message.absolute_position().y;
+        if command == MenuCommand::ScrollDown {
+            assert!(y < start);
+        } else {
+            assert!((y - start).abs() < 1.);
+        }
+        assert_eq!(ui.get_keyboard().capture, 32);
+        assert!(requests.borrow().is_empty());
+    }
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Activate],
+    );
+    assert_eq!(requests.take(), [(KeyboardAction::Back, 0)]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_key_conflict_stays_visible_with_its_mapping() {
+    use MenuCommand::{Activate, Next};
+
+    let ui = compact();
+    ui.set_text_size(24.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let mut keys = vec![slint::SharedString::from("X"); 32];
+    keys[19] = "Tab".into();
+    keys[20] = "F8".into();
+    keys[21] = "F2".into();
+    keys[31] = "`".into();
+    let mut view = KeyboardView {
+        showing: true,
+        readable: true,
+        key: "initial".into(),
+        keys: ModelRc::new(VecModel::from(keys)),
+        ..Default::default()
+    };
+    ui.set_keyboard(view.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    ui.show().unwrap();
+    draw(&ui);
+    let navigate = |commands| app::menu::navigate(&ui, Phase::Paused, Pending::None, commands);
+    navigate(vec![Next; 22]);
+    navigate(vec![Activate]);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 19)]);
+    view.capture = 20;
+    view.key = "capture".into();
+    ui.set_keyboard(view.clone());
+    draw(&ui);
+    inside(&ui, "Cancel");
+    view.capture = 0;
+    view.status = KeyboardStatus::Taken;
+    view.other_row = 22;
+    view.key = "result".into();
+    ui.set_keyboard(view.clone());
+    let mapping = "Fast-forward · Tab";
+    let reason = "Quick save uses F2. Change its key first.";
+    for (w, h, size, name) in [
+        (420., 400., 24., "keyboard-conflict-narrow"),
+        (1060., 690., 24., "keyboard-conflict-wide"),
+        (420., 400., 35., "keyboard-conflict-large"),
+    ] {
+        ui.set_text_size(size);
+        ui.window().set_size(LogicalSize::new(w, h));
+        draw(&ui);
+        within_scroll(&ui, "KeyboardPanel", mapping);
+        inside(&ui, "Reset all keys");
+        inside(&ui, "Done");
+        assert_eq!(
+            button(&ui, mapping).accessible_description().as_deref(),
+            Some(reason)
+        );
+        assert!(
+            button(&ui, "Reset all keys")
+                .accessible_description()
+                .unwrap_or_default()
+                .is_empty()
+        );
+        let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        capture(&ui, name);
+        let header = |label| {
+            let text = ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap();
+            let y = text.absolute_position().y;
+            let bottom = y + text.size().height;
+            assert!(
+                y > 0. && bottom > y && bottom < list.absolute_position().y,
+                "missing result {label} at {w}×{h}, {size}px"
+            );
+            (y, bottom)
+        };
+        if size > 30. {
+            header("F2 in use by Quick save");
+        } else {
+            let (_, end) = header("Keyboard · Controller 1");
+            let (start, _) = header(reason);
+            assert!(start > end, "result overlaps the heading at {w}×{h}");
+        }
+    }
+    assert!(
+        button(&ui, "Done")
+            .accessible_description()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    // Check neighboring actions where they are exposed to accessibility.
+    navigate(vec![Next]);
+    draw(&ui);
+    assert!(
+        button(&ui, "Slow motion · F8")
+            .accessible_description()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    navigate(vec![MenuCommand::Previous]);
+    draw(&ui);
+    // Scrolling the long explanation must not change the return target.
+    let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, true, 100_000.);
+    let detail = ElementHandle::find_by_accessible_label(&ui, reason)
+        .next()
+        .unwrap();
+    assert!(detail.absolute_position().y >= list.absolute_position().y - 1.);
+    assert!(detail.absolute_position().y < list.absolute_position().y + list.size().height);
+    navigate(vec![Activate]);
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "KeyboardPanel", mapping);
+    navigate(vec![Activate]);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 19)]);
     ui.hide().unwrap();
 }
 

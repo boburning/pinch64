@@ -166,6 +166,17 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollDown) => Key::DownArrow,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Previous) => Key::Backtab,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Next) => Key::Tab,
+            // During key capture the sole action is Cancel. Let the D-pad
+            // read the prompt without sending a physical binding to the editor.
+            (Pending::None, Phase::Paused, MenuCommand::ScrollUp | MenuCommand::ScrollDown)
+                if ui.get_keyboard().capture > 0 =>
+            {
+                if command == MenuCommand::ScrollUp {
+                    Key::PageUp
+                } else {
+                    Key::PageDown
+                }
+            }
             (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::ScrollUp)
                 if reading() =>
             {

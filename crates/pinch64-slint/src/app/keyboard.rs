@@ -83,6 +83,21 @@ fn speed_change(speed: SpeedSettings, row: usize, code: u8) -> Option<SpeedSetti
     speed.bind(control(row)?, code)
 }
 
+/// One-based row that owns a key before an edit. On success it shows
+/// the other side of a swap. On rejection it explains what to change.
+fn other_row(keys: &[u8; KEY_COUNT], speed: SpeedSettings, row: usize, code: u8) -> i32 {
+    let other = if PLAYER_ROWS.contains(&row) {
+        SpeedSettings::controls()
+            .position(|control| speed.key(control) == code)
+            .map(|index| KEY_COUNT + index)
+    } else {
+        keys.iter().position(|&key| key == code)
+    };
+    other
+        .filter(|&index| index != row)
+        .map_or(0, |index| (index + 1) as i32)
+}
+
 /// The window's key text for each bound hotkey. Hotkeys are F1 to F12.
 pub(super) fn hotkey_keys(hotkeys: [u8; HOTKEYS]) -> ModelRc<SharedString> {
     use slint::platform::Key::*;
@@ -232,6 +247,9 @@ impl super::Desktop {
         let editor = &mut self.keyboard.view;
         // Retain the selected row until completion so the user returns
         // to it even if the save took several event-loop turns.
+        editor.other_row = binding.map_or(0, |(row, code)| {
+            other_row(self.player.keys(), self.player.speed(), row, code)
+        });
         let queued = match binding {
             Some((row, code)) if PLAYER_ROWS.contains(&row) => {
                 let Some(next) = speed_change(self.player.speed(), row, code) else {
@@ -492,6 +510,14 @@ mod tests {
         assert_eq!(quick.hotkeys[..3], [key::F9, key::F1, key::F2]);
         // Frame advance can't move to Tab, so fast-forward can't take F9.
         assert_eq!(speed_change(defaults, 19, key::F9), None);
+        // The conflict should name the current owner, even after a swap.
+        let keys = *b"<>v^TGFHXCASZIKJL\rD";
+        assert_eq!(other_row(&keys, defaults, 19, key::F9), 24);
+        assert_eq!(speed_change(quick, 19, key::F9), None);
+        assert_eq!(other_row(&keys, quick, 19, key::F9), 22);
+        assert_eq!(other_row(&keys, quick, 0, b'>'), 2);
+        assert_eq!(other_row(&keys, quick, 1, b'>'), 0);
+        assert_eq!(other_row(&keys, quick, 1, b'W'), 0);
         let rewind = speed_change(defaults, 31, key::F12).unwrap();
         assert_eq!((rewind.rewind_key, rewind.fast_key), (key::F12, key::TAB));
         assert_eq!(speed_change(defaults, 32, 0xF3), None);

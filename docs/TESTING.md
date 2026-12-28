@@ -5534,6 +5534,15 @@ wrapping, focus and held feedback. Match the host, fonts, viewport and theme
 when comparing renders. Use the assertions for regressions and inspect the
 affected journey in the native player for real input and presentation.
 
+For keyboard edits, use the same capture command with just
+`surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`
+and
+`surface_tests::pseudolocale_tests::compact_keyboard_has_full_translated_actions_and_visible_focus`.
+Check the result, the focused key and both footer actions together. On a
+fresh profile assign F2 to Fast-forward twice. Each attempt should identify
+Quick save and leave Tab in place. Listen as you tab through unrelated
+mappings. Verify a successful swap separately.
+
 For Game progress, compare the slot date, result and focused action after
 saving and after Cancel. Scroll the warning to the end before dismissing it.
 On the native player, listen for a single warning on each visit and the
