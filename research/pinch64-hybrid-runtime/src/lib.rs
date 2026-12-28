@@ -744,6 +744,11 @@ impl Drop for Hybrid {
 
 impl FlatEngine for Hybrid {
     fn burst(&mut self, burst: &mut FlatBurst<'_>) -> FlatExit {
+        static RUST: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("PINCH64_HYBRID_RUST").is_some());
+        if *RUST && (self.options.rsp_only || self.preparer.is_none()) {
+            return flat::interpret(burst);
+        }
         let ram_bytes = burst.ram.len();
         {
             let code = self

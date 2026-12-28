@@ -59,6 +59,9 @@
 use super::*;
 use crate::dp::contention;
 
+mod interpreter;
+pub use interpreter::interpret;
+
 /// The timing parameters under test, one set of values for every title.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Contract {
