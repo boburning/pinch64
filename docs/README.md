@@ -11,12 +11,17 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 
 ## User guidance and community input
 
-The root README routes [players to the relevant guide](../README.md#try-or-develop-pinch64)
+The root README routes [players to first launch](../README.md#try-the-standalone-player)
 and [questions to the current help route](../README.md#questions-and-help).
 Keep durable user and contributor guidance in reviewed repository documents.
 [Releases](https://github.com/boburning/pinch64/releases) identify published packages
 and link their matching guides; the [site guide](../tools/site/README.md)
 owns presentation of canonical release and compatibility inputs.
+
+When first launch, platforms, project direction or a linked destination
+changes, update any affected README and site text in the same PR.
+Keep versions, asset lists and test counts at their sources. A new preview
+or retest alone needs no README edit.
 
 Apply [instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes)
 to community input. Record accepted work in a self-contained Issue under the
