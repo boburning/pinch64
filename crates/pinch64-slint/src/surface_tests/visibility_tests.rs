@@ -685,16 +685,24 @@ fn check_end(over_bar: bool) {
     );
     within_scroll(&ui, "SessionPanel", label);
 
-    ui.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Space.into(),
-    });
-    hide();
-    wheel(&ui, &list, over_bar, 100_000.);
-    within_scroll(&ui, "SessionPanel", label);
-    ui.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Space.into(),
-    });
-    assert!(requests.borrow().is_empty(), "revived a held action");
+    for resize in [false, true] {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Space.into(),
+        });
+        hide();
+        if resize {
+            // Slint reveals the focused row when the window is resized.
+            ui.window().set_size(LogicalSize::new(420., 416.));
+            draw(&ui);
+        } else {
+            wheel(&ui, &list, over_bar, 100_000.);
+        }
+        within_scroll(&ui, "SessionPanel", label);
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Space.into(),
+        });
+        assert!(requests.borrow().is_empty(), "revived a held action");
+    }
     activate();
     assert_eq!(requests.take(), [Intent::EndGame]);
     ui.hide().unwrap();
@@ -996,6 +1004,46 @@ fn restart_keeps_the_resume_instruction_visible_on_a_compact_desktop() {
         keystroke(&ui, Key::Return);
         assert_eq!(requests.take(), [Intent::Back]);
     }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn canceling_end_keeps_resume_in_sight_with_end_game() {
+    let ui = compact();
+    ui.set_text_size(24.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        question: Question::EndUnkept,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |intent| log.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::Back]);
+    ui.set_progress(ProgressView {
+        focus: Intent::EndGame,
+        ..Default::default()
+    });
+    let check = || {
+        within_scroll(&ui, "SessionPanel", "End game");
+        within_scroll(&ui, "SessionPanel", "Resume");
+    };
+    ui.window().take_snapshot().unwrap();
+    check();
+    capture(&ui, "end-canceled");
+    draw(&ui);
+    check();
+    assert!(requests.borrow().is_empty());
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::EndGame]);
     ui.hide().unwrap();
 }
 

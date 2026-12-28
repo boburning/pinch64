@@ -406,6 +406,15 @@ export component SessionPanel inherits FocusScope {
                         : root.screen.save-blocked ? @tr("Retry save and end") : @tr("End game");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.end-game;
+                    // After Cancel the list grows into the space used by
+                    // the question. Show Resume too if the group fits.
+                    // Leave a row scrolled off the top where the user put it.
+                    changed viewport => {
+                        if (self.preferred && self.has-focus && self.y + scroll.content-y >= 0px
+                            && self.y + self.height <= scroll.visible-height) {
+                            scroll.content-y = 0px;
+                        }
+                    }
                     viewport: scroll.bounds;
                     // A quick refusal can rewrap the status above Retry
                     // without a focus change. Watch the row in the layout
