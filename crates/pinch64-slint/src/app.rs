@@ -116,6 +116,8 @@ pub struct Desktop {
     /// The gamepads open once Home has been drawn.
     gamepads_due: bool,
     picking: bool,
+    #[cfg(target_os = "linux")]
+    wayland_dialogs: Arc<std::sync::OnceLock<rfd::WaylandDisplay>>,
     closing: bool,
     ending: bool,
     message: SharedString,
@@ -356,6 +358,8 @@ impl Desktop {
             awaiting_window: launch.game.is_some(),
             gamepads_due: true,
             picking: false,
+            #[cfg(target_os = "linux")]
+            wayland_dialogs: folders::wayland_dialogs(),
             closing: false,
             ending: false,
             message: SharedString::default(),

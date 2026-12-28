@@ -452,6 +452,48 @@ pub(super) async fn ask(
     .await
 }
 
+/// Share only the display between visits. Holding a Winit window here
+/// would also keep a hidden Slint window on screen.
+#[cfg(target_os = "linux")]
+pub(super) fn wayland_dialogs() -> Arc<std::sync::OnceLock<rfd::WaylandDisplay>> {
+    use slint::winit_030::{
+        invoke_from_active_event_loop, winit::platform::wayland::ActiveEventLoopExtWayland,
+    };
+
+    let dialogs = Arc::new(std::sync::OnceLock::new());
+    let target = dialogs.clone();
+    // Headless backends need no Winit display. Ordinary parenting still
+    // works if no active event loop is available.
+    let _ = invoke_from_active_event_loop(move |event_loop| {
+        if event_loop.is_wayland() {
+            let _ = target.set(rfd::WaylandDisplay::new(event_loop.owned_display_handle()));
+        }
+    });
+    dialogs
+}
+
+pub(super) async fn dialog(
+    _state: &RcWeak<RefCell<Desktop>>,
+    ui: &AppWindow,
+) -> rfd::AsyncFileDialog {
+    #[cfg(target_os = "linux")]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+
+        let display = _state
+            .upgrade()
+            .and_then(|state| state.borrow().wayland_dialogs.get().cloned());
+        // winit_window() can wait for a hidden window to be shown again.
+        if let Some(display) = display
+            && ui.window().has_winit_window()
+            && let Ok(window) = ui.window().winit_window().await
+        {
+            return rfd::AsyncFileDialog::new().set_wayland_parent(&display, window);
+        }
+    }
+    rfd::AsyncFileDialog::new().set_parent(&ui.window().window_handle())
+}
+
 /// Ask for a folder, for a gamepad or in the system's window.
 pub(super) async fn pick_folder(
     state: &RcWeak<RefCell<Desktop>>,
@@ -463,8 +505,8 @@ pub(super) async fn pick_folder(
     if gamepad {
         return ask(state, ui, title, want).await;
     }
-    let folder = rfd::AsyncFileDialog::new()
-        .set_parent(&ui.window().window_handle())
+    let folder = dialog(state, ui)
+        .await
         .set_title(title.as_str())
         .pick_folder()
         .await?;

@@ -174,8 +174,10 @@ The two selected desktop graphs use Winit with FemtoVG/WGPU and software.
 Automatic initialization leaves the software startup override available.
 The Linux file chooser uses the desktop portal and requires a running
 session bus and a file chooser backend such as GTK. The `rfd` Wayland feature
-uses the compositor’s xdg-foreign-v2 exporter to associate a native parent;
-without the exporter, it requests an unparented portal dialog. X11 requires
+uses the compositor’s xdg-foreign-v2 exporter to associate a native parent.
+The desktop shares one registry on its owned Wayland display and renews
+the export for each picker. Without the exporter, it requests an unparented
+portal dialog. X11 requires
 `libxkbcommon-x11` at runtime. Fontconfig development files support the
 Linux build. Use the native chooser on Windows. The player reads and follows
 the portal's `org.freedesktop.appearance` contrast preference on Linux and
@@ -582,8 +584,10 @@ require zbus 5. They share 5.19.1, the first 5.x release with the fix for
 [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
 Track the move to zbus 6 in [#2200](https://github.com/boburning/pinch64/pull/2200).
 The desktop player also carries the [rfd 0.18.0 cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
-for the observed native Wayland export lifetime defect (#2261); the Windows
-backend is unchanged and only Linux enables Wayland. Cargo Deny does not apply
+for the native Wayland export lifetime defect (#2261) and registry reuse
+([#2275](https://github.com/boburning/pinch64/issues/2275)). Only Linux enables
+Wayland. The Windows backend is unchanged. Remove the patch on a compatible
+upstream #2261 fix and recheck #2275 separately. Cargo Deny does not apply
 registry advisories to a local path. After the online check,
 [CI](../tools/ci/local_patches.py) verifies the single resolved source, tree hash
 and the upstream entries in the same RustSec database, including the absence

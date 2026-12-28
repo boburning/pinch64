@@ -5,6 +5,10 @@ mod portal;
 
 mod window_identifier;
 use window_identifier::WindowIdentifier;
+#[cfg(feature = "wayland")]
+pub use window_identifier::WaylandDisplay;
+#[cfg(feature = "wayland")]
+pub(crate) use window_identifier::WaylandParent;
 
 use super::linux::zenity;
 use crate::backend::DialogFutureType;
@@ -14,7 +18,6 @@ use crate::{FileDialog, FileHandle, MessageButtons, MessageDialogResult};
 
 use log::{error, warn};
 use pollster::block_on;
-use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 fn async_thread<T, F>(f: F) -> DialogFutureType<Option<T>>
 where
@@ -31,17 +34,6 @@ where
 
         rx.await.ok()?
     })
-}
-
-fn to_window_identifier(
-    window: Option<RawWindowHandle>,
-    display: Option<RawDisplayHandle>,
-) -> Option<WindowIdentifier> {
-    window.map(|window| {
-        block_on(Box::pin(async move {
-            WindowIdentifier::from_raw_handle(&window, display.as_ref()).await
-        }))
-    })?
 }
 
 impl From<&Filter> for portal::FileFilter {
@@ -81,7 +73,7 @@ fn path_to_cstring(value: Option<&Path>) -> Option<portal::FilePath> {
 use crate::backend::FilePickerDialogImpl;
 impl FilePickerDialogImpl for FileDialog {
     fn pick_file(self) -> Option<PathBuf> {
-        let window_identifier = to_window_identifier(self.parent, self.parent_display);
+        let window_identifier = WindowIdentifier::from_dialog(&self);
         let res = portal::open_file(portal::OpenFileOptions {
             parent_window: window_identifier
                 .as_ref()
@@ -113,7 +105,7 @@ impl FilePickerDialogImpl for FileDialog {
     }
 
     fn pick_files(self) -> Option<Vec<PathBuf>> {
-        let window_identifier = to_window_identifier(self.parent, self.parent_display);
+        let window_identifier = WindowIdentifier::from_dialog(&self);
         let res = portal::open_file(portal::OpenFileOptions {
             parent_window: window_identifier
                 .as_ref()
@@ -164,7 +156,7 @@ impl AsyncFilePickerDialogImpl for FileDialog {
 use crate::backend::FolderPickerDialogImpl;
 impl FolderPickerDialogImpl for FileDialog {
     fn pick_folder(self) -> Option<PathBuf> {
-        let window_identifier = to_window_identifier(self.parent, self.parent_display);
+        let window_identifier = WindowIdentifier::from_dialog(&self);
         let res = portal::open_file(portal::OpenFileOptions {
             parent_window: window_identifier
                 .as_ref()
@@ -197,7 +189,7 @@ impl FolderPickerDialogImpl for FileDialog {
     }
 
     fn pick_folders(self) -> Option<Vec<PathBuf>> {
-        let window_identifier = to_window_identifier(self.parent, self.parent_display);
+        let window_identifier = WindowIdentifier::from_dialog(&self);
         let res = portal::open_file(portal::OpenFileOptions {
             parent_window: window_identifier
                 .as_ref()
@@ -249,7 +241,7 @@ impl AsyncFolderPickerDialogImpl for FileDialog {
 use crate::backend::FileSaveDialogImpl;
 impl FileSaveDialogImpl for FileDialog {
     fn save_file(self) -> Option<PathBuf> {
-        let window_identifier = to_window_identifier(self.parent, self.parent_display);
+        let window_identifier = WindowIdentifier::from_dialog(&self);
         let res = portal::save_file(portal::SaveFileOptions {
             parent_window: window_identifier
                 .as_ref()

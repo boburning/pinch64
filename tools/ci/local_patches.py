@@ -14,7 +14,7 @@ from package_inputs import Failure, PATCHED_SOURCES, RFD, metadata, source_tree_
 # A new or changed entry must be assessed before changing these hashes.
 PATCHES = {
     RFD: (
-        "13d57848c7e0e01e8de8c4319310d647be123e5d36b096514c80b1bb4a1ddaeb",
+        "cefb7a8227b0c1001d883797561b92de841bd846746c969ea8e08dc0d64e08c9",
         {},  # No rfd advisory directory in this revision of RustSec.
     ),
 }

@@ -141,6 +141,8 @@ mod oneshot;
 pub use file_dialog::FileDialog;
 
 pub use file_dialog::AsyncFileDialog;
+#[cfg(all(rfd_unixlike, feature = "xdg-portal", feature = "wayland"))]
+pub use backend::xdg_desktop_portal::WaylandDisplay;
 
 mod message_dialog;
 pub use message_dialog::{

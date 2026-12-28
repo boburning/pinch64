@@ -191,8 +191,8 @@ impl Files<'_> {
             return folders::ask(self.desktop, self.ui, title, Want::File(formats.to_vec())).await;
         }
         let all = self.ui.global::<PlayerMessages>().get_all_files();
-        let file = rfd::AsyncFileDialog::new()
-            .set_parent(&self.ui.window().window_handle())
+        let file = folders::dialog(self.desktop, self.ui)
+            .await
             .set_title(title.as_str())
             .add_filter(filter.as_str(), formats)
             .add_filter(all.as_str(), &["*"])
