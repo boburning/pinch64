@@ -60,7 +60,7 @@ pub struct RspBlockStats {
     pub segment_calls: u64,
     /// Block runs.
     pub runs: u64,
-    /// RSP clocks those runs covered.
+    /// RSP clocks those runs covered, or their words on the fast engine.
     pub clocks: u64,
     /// Words those runs executed, including direct jumps and discarded leads.
     pub block_words: u64,
@@ -189,6 +189,9 @@ enum Exit {
 
 /// A block's timing from one entry pipeline. Code is compiled the first
 /// time the block fits in a window.
+///
+/// The fast engine has no pipeline. There a word takes one clock, and
+/// every entry and exit has the empty pipeline.
 struct Timed {
     /// Leading entry words the code covers.
     covered: usize,
@@ -373,6 +376,9 @@ pub(crate) struct Blocks {
     entries: Vec<Vec<Entry>>,
     code: Vec<Vec<Code>>,
     count: usize,
+    /// Whether the entries' clocks are the pipeline's or, for the fast
+    /// engine, their words.
+    untimed: bool,
     // Live plans contribute their runs and word counts on inspection.
     // Keep all other counters and the work of retired plans here.
     totals: RspBlockStats,
@@ -395,6 +401,7 @@ impl Default for Blocks {
             entries: Vec::new(),
             code: Vec::new(),
             count: 0,
+            untimed: false,
             tracking: None,
             prepared: std::collections::HashMap::new(),
             prepared_counts: RspPrepared::default(),
@@ -992,7 +999,7 @@ fn issue(pipeline: &mut Pipeline, word: u32, pc: u16, next: Option<u32>, taken_s
     }
 }
 
-fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
+fn build(rsp: &Rsp, pipeline: &Pipeline, untimed: bool) -> Entry {
     let mut words = Vec::new();
     let mut pc = rsp.pc;
     let mut exit = Exit::Sequential;
@@ -1043,7 +1050,10 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
     let mut clocks = 0;
     let mut pairs = 0;
     let mut word_pc = rsp.pc;
-    for index in 0..body {
+    if untimed {
+        clocks = covered as u64;
+    }
+    for index in 0..if untimed { 0 } else { body } {
         let before = exit_pipeline;
         let next = words.get(index + 1).copied();
         let cost = issue(&mut exit_pipeline, words[index], word_pc, next, false);
@@ -1069,7 +1079,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             Exit::Register => ([None; 2], true),
         };
         let mut pipelines = [exit_pipeline; 2];
-        if has_slot {
+        if has_slot && !untimed {
             let [otherwise, taken] = &mut pipelines;
             let slot = words[body];
             let slot_clocks = issue(otherwise, slot, word_pc, None, unconditional);
@@ -1110,12 +1120,31 @@ impl Rsp {
     /// Run the block at the PC and any ready successors that fit in
     /// `available`. Returns their total clocks. The caller established
     /// that no delay slot is pending and the window is local.
+    #[inline]
     pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
+        self.enter_block::<false>(blocks, available)
+    }
+
+    /// [`Self::try_block`] for the fast engine, whose clocks are words.
+    #[inline]
+    pub(super) fn try_untimed_block(&mut self, blocks: &mut Blocks, words: u64) -> Option<u64> {
+        self.enter_block::<true>(blocks, words)
+    }
+
+    fn enter_block<const UNTIMED: bool>(
+        &mut self,
+        blocks: &mut Blocks,
+        available: u64,
+    ) -> Option<u64> {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
         debug_assert!(!self.pipeline.owes_second());
         debug_assert!(may_start(self.memory.instruction(self.pc)));
         if !blocks.totals.enabled || available < MIN_WORDS as u64 {
             return None;
+        }
+        if blocks.untimed != UNTIMED {
+            blocks.clear();
+            blocks.untimed = UNTIMED;
         }
         let mut index = usize::from(self.pc >> 2);
         let generation = self.memory.imem_generation();
@@ -1140,7 +1169,7 @@ impl Rsp {
             None => {
                 blocks.reserve();
                 blocks.totals.builds += 1;
-                blocks.entries[index].push(build(self, &self.pipeline));
+                blocks.entries[index].push(build(self, &self.pipeline, UNTIMED));
                 blocks.entries[index].len() - 1
             }
         };

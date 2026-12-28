@@ -6883,8 +6883,10 @@ notice.
 
 Instruction results are the exact ones, apart from the FPU Inexact flag: an
 instruction that the fast engine does not run takes the exact engine's own
-step. Its timing is as deterministic as the exact one. How much the host asks
-for at once, when it draws and where it takes a snapshot change nothing.
+step. The RSP shares the exact engine's block compiler, whose blocks the fast
+engine builds without a pipeline. Its timing is as deterministic as the exact
+one. How much the host asks for at once, when it draws and where it takes a
+snapshot change nothing.
 
 One known limit: the RSP's interrupt can reach a CPU that runs ordinary code
 one slice late, 33 microseconds. A program that stops the RDP or RSP without

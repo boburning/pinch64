@@ -17,6 +17,8 @@ struct Host {
     restore_every: Option<u64>,
     /// Most instructions per request.
     request: Option<u64>,
+    /// Run no compiled RSP blocks, with `native-rsp`.
+    interprets_rsp: bool,
 }
 
 impl Default for Host {
@@ -26,6 +28,7 @@ impl Default for Host {
             defer: false,
             restore_every: None,
             request: None,
+            interprets_rsp: false,
         }
     }
 }
@@ -42,6 +45,10 @@ impl Host {
         let mut machine = fast_machine(&(self.guest)());
         assert!(machine.set_rdp_output(RdpOutput::Host));
         machine.set_rdp_deferral(self.defer);
+        #[cfg(feature = "native-rsp")]
+        machine.set_native_rsp(!self.interprets_rsp);
+        #[cfg(not(feature = "native-rsp"))]
+        assert!(!self.interprets_rsp);
         machine
     }
 }
@@ -197,6 +204,32 @@ fn host_choices_do_not_change_guest_state() {
     }
 }
 
+/// The RSP code of several guests, compiled and interpreted.
+#[cfg(feature = "native-rsp")]
+#[test]
+fn compiled_rsp_blocks_do_not_change_guest_state() {
+    for (name, guest) in [
+        ("busy", busy_guest as fn() -> Vec<u32>),
+        ("list", list_guest),
+        ("polling", || polling_guest(immediate(LW, 0, 1, 0))),
+        ("signal", signal_guest),
+        ("DMA", dma_guest),
+    ] {
+        let digests = |interprets_rsp| {
+            let mut run = Run::new(Host {
+                guest,
+                interprets_rsp,
+                ..Host::default()
+            });
+            let digests = run.digests();
+            let blocks = run.machine.rsp_block_stats();
+            assert_eq!(blocks.runs == 0, interprets_rsp, "{name}: {blocks:?}");
+            digests
+        };
+        assert_eq!(digests(false), digests(true), "{name}");
+    }
+}
+
 #[test]
 fn events_keep_their_order_around_drawing_pauses() {
     for (name, guest) in [
@@ -257,6 +290,7 @@ fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
             defer,
             request,
             restore_every,
+            ..Host::default()
         });
         let digests = run.digests();
         let (interrupts, pauses) = (run.register(S4), run.pauses);
@@ -306,6 +340,33 @@ fn many_requests_do_not_change_what_the_rsp_reads() {
             });
         }
     });
+}
+
+/// Whole laps of the RSP's wait pass without running when they only load. The
+/// CPU finds the same counts at the same times when each lap stores instead,
+/// which makes every one run.
+#[test]
+fn passing_the_laps_of_an_rsp_wait_changes_nothing() {
+    let sums = |guest, request| {
+        let mut run = Run::new(Host {
+            guest,
+            request,
+            ..Host::default()
+        });
+        [5_000_000, 6_000_001, 7_000_002].map(|at| {
+            run.run_until(GuestTime::from_ticks(at));
+            (run.register(S0), run.register(S1))
+        })
+    };
+    let expected = sums(|| polling_guest(immediate(SW, 0, 0, 0)), None);
+    assert!(expected[2].1 > 1_000, "{expected:?}");
+    assert!(expected[2].0 > 100 * expected[2].1, "{expected:?}");
+    for request in [None, Some(97)] {
+        assert_eq!(
+            sums(|| polling_guest(immediate(LW, 0, 1, 0)), request),
+            expected
+        );
+    }
 }
 
 /// The RDP's work can be overdue when the RSP must wait for the host to draw.

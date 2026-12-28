@@ -14,6 +14,8 @@ mod blocks;
 #[cfg(test)]
 mod current_poll_tests;
 #[cfg(test)]
+mod idle_lap_tests;
+#[cfg(test)]
 mod issue_timing_tests;
 mod local_vector_runs;
 
@@ -568,6 +570,144 @@ impl Rsp {
     pub(crate) fn next_moves_dpc(&self) -> bool {
         let word = self.memory.instruction(self.pc);
         word >> 26 == 0x10 && word >> 11 & 0x18 == 8
+    }
+
+    /// Run up to `words` words with no pipeline model, and stop before one that
+    /// the CPU or a device could notice. Returns how many ran. `arrived` says
+    /// whether the word at the PC starts something, for a block to begin there.
+    /// It changes no result.
+    pub(crate) fn run_untimed(&mut self, words: u64, arrived: bool, blocks: &mut Blocks) -> u64 {
+        if self.halted || self.single_step {
+            return 0;
+        }
+        let mut done = 0;
+        // Begin blocks only there, or the ends of slices would fill the cache
+        // with parts of others.
+        #[cfg(feature = "native-rsp")]
+        let mut arrived = arrived || self.pc == 0;
+        #[cfg(not(feature = "native-rsp"))]
+        let _ = arrived;
+        while done < words {
+            let word = self.memory.instruction(self.pc);
+            #[cfg(feature = "native-rsp")]
+            if arrived
+                && self.resume_pc.is_none()
+                && !self.taken_slot
+                && blocks::may_start(word)
+                && let Some(ran) = self.try_untimed_block(blocks, words - done)
+            {
+                done += ran;
+                continue;
+            }
+            #[cfg(feature = "native-rsp")]
+            let ends = self.resume_pc.is_some() || word >> 26 == 0x10;
+            if !Self::local_word(word) || self.step(word, &mut NoLocalDpc).is_err() {
+                break;
+            }
+            #[cfg(feature = "native-rsp")]
+            {
+                arrived = ends;
+            }
+            done += 1;
+            blocks.record_outside(1, 0);
+        }
+        self.empty_pipeline();
+        done
+    }
+
+    /// The DPC_CURRENT read at the PC, as its address and word.
+    pub(crate) fn next_current_read(&self) -> Option<(u16, u32)> {
+        let word = self.memory.instruction(self.pc);
+        current_read(word).then_some((self.pc, word))
+    }
+
+    /// The half ticks to pass after the DPC_CURRENT `read` ran at half tick
+    /// `read_at` with words costing `cost`: the whole idle laps that end by
+    /// `target` and whose reads return the same value. `view` gives what
+    /// DPC_CURRENT reports and is asked only when the lap is idle.
+    pub(crate) fn idle_poll_laps<'a>(
+        &mut self,
+        read: (u16, u32),
+        read_at: u64,
+        target: u64,
+        cost: u64,
+        view: impl FnOnce() -> &'a crate::dp::CurrentView,
+    ) -> u64 {
+        let Some(words) = self.idle_lap(read) else {
+            return 0;
+        };
+        let view = view();
+        if !view.known() {
+            return 0;
+        }
+        let lap = words * cost;
+        let room = target.saturating_sub(read_at + cost);
+        // The read `k` laps later runs at half tick `read_at + k * lap`.
+        let last = view
+            .steady_through(read_at / 2)
+            .saturating_mul(2)
+            .saturating_add(1);
+        (last.saturating_sub(read_at) / lap).min(room / lap) * lap
+    }
+
+    /// More words than any wait seen takes, and few enough to try often.
+    pub(crate) const LONGEST_IDLE_LAP: u64 = 16;
+
+    /// The words in one lap after the DPC_CURRENT `read` that has just run,
+    /// when the words after it lead back to the read and leave everything
+    /// as it is now once the read returns the same value again. They may
+    /// change the register that the read sets, which the read sets again.
+    ///
+    /// This runs the words ahead with the ordinary step and then puts the
+    /// registers and the position back. It runs only words that can set
+    /// nothing but a scalar register or the position, so memory, vectors
+    /// and devices need no putting back, and the words see the same memory
+    /// on every lap. Nothing about their order or meaning is assumed.
+    fn idle_lap(&mut self, (pc, word): (u16, u32)) -> Option<u64> {
+        // The read is no branch, so no slot is pending after it.
+        let pending = self.taken_slot || self.resume_pc.is_some();
+        let follows = self.pc == (pc + 4) & Self::PC_MASK;
+        if self.halted || self.single_step || pending || !follows {
+            return None;
+        }
+        let (registers, position) = (self.registers, self.pc);
+        let read_register = ((word >> 16) & 31) as usize;
+        let mut words = 1;
+        let lap = loop {
+            if self.pc == pc && self.resume_pc.is_none() {
+                // The read sets its own register again.
+                let same = (0..32).all(|index| {
+                    index == read_register || self.registers[index] == registers[index]
+                });
+                break same.then_some(words);
+            }
+            let next = self.memory.instruction(self.pc);
+            if words == Self::LONGEST_IDLE_LAP
+                || !Self::sets_only_scalars(next)
+                || self.step(next, &mut NoLocalDpc).is_err()
+            {
+                break None;
+            }
+            words += 1;
+        };
+        self.registers = registers;
+        self.pc = position;
+        self.resume_pc = None;
+        self.taken_slot = false;
+        lap
+    }
+
+    /// Whether `word`, if [`Self::step`] runs it, can change only scalar
+    /// registers and the position: arithmetic, loads, jumps and branches.
+    /// BREAK, stores and every coprocessor word are not such words. The
+    /// step may still refuse one of these, which sets nothing else either.
+    fn sets_only_scalars(word: u32) -> bool {
+        match word >> 26 {
+            // The shifts, JR, JALR and ADD to SLTU.
+            0 => matches!(word & 63, 0 | 2..=4 | 6..=9 | 0x20..=0x27 | 0x2a | 0x2b),
+            1..=0x0f | 0x20 | 0x21 | 0x23..=0x25 | 0x27 => true,
+            _ => false,
+        }
     }
 
     /// Run the word at the PC with no pipeline model. An error leaves it to

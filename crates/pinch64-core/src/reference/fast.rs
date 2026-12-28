@@ -40,6 +40,11 @@
 //! * an RSP word costs [`RSP_WORD`] with no pipeline, and SP DMA copies at
 //!   once.
 //!
+//! The RSP runs the exact engine's compiled blocks (`native-rsp`), built
+//! without the pipeline, where it has them. While DPC_CURRENT holds, whole laps
+//! of an RSP loop that waits for it to change pass without running
+//! ([`Machine::run_fast_rsp`]). Both change host time only.
+//!
 //! All guest state stays in [`Machine`]. [`FastState`] holds what the fast
 //! engine adds, and is there exactly while it runs the guest. Either engine
 //! can take over from the other between two instructions.
@@ -519,20 +524,46 @@ impl Machine {
         Ok(true)
     }
 
+    /// Bring the RSP to the CPU's time.
+    ///
+    /// No shape of waiting loop is looked for. After a DPC_CURRENT read, the
+    /// words that follow run ahead for up to one lap. If they lead back to the
+    /// read and have set nothing but scalar registers, back to what these held,
+    /// each lap that reads the same value would leave everything as it is.
     fn run_fast_rsp(&mut self) -> Result<(), ExecutionExit> {
         let target = 2 * self.cpu.time.ticks();
+        // Whether the RSP's next word follows one that no block holds.
+        let mut arrived = false;
+        // The address of the last DPC_CURRENT read and the half tick up to
+        // which it and its passed repeats ran.
+        let mut last_read = (u16::MAX, 0);
+        let mut current = crate::dp::CurrentView::default();
         loop {
-            let Some(rsp) = self.rsp.as_ref().filter(|rsp| rsp.cpu_clock_active()) else {
+            if !self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+            {
                 self.fast_state().rsp_time = target;
                 return Ok(());
-            };
-            let moves_dpc = rsp.next_moves_dpc();
+            }
             let reached = self.fast_state().rsp_time;
-            if reached + RSP_WORD > target {
+            let words = target.saturating_sub(reached) / RSP_WORD;
+            if words == 0 {
                 return Ok(());
             }
+            let rsp = self.rsp.as_mut().expect("checked");
+            let ran = rsp.run_untimed(words, arrived, &mut self.rsp_blocks);
+            arrived = true;
+            if ran != 0 {
+                self.fast_state().rsp_time += ran * RSP_WORD;
+                continue;
+            }
+            let read = rsp.next_current_read();
             let now = crate::GuestTime::from_ticks(reached / 2);
-            if moves_dpc && let Some(dp) = self.dp.as_mut() {
+            if rsp.next_moves_dpc()
+                && let Some(dp) = self.dp.as_mut()
+            {
                 dp.advance(now);
             }
             let (rsp, mut dpc) = self.rsp_with_dpc_at(now).expect("checked");
@@ -547,6 +578,29 @@ impl Machine {
             if self.rdp_output_pending() {
                 return Ok(());
             }
+            let Some(read) = read else { continue };
+            // Graphics code reads CURRENT once for each output it writes and
+            // rarely waits, so look for a lap only when the read has come back
+            // as soon as a lap would.
+            let (address, ran) = std::mem::replace(&mut last_read, (read.0, reached));
+            let longest = crate::rsp::Rsp::LONGEST_IDLE_LAP * RSP_WORD;
+            if address != read.0 || reached - ran > longest {
+                continue;
+            }
+            // Only a DPC write changes what CURRENT will report, and a lap
+            // makes none, so the view taken now is what each read would see.
+            // Each would also have advanced the RDP to its tick. No later
+            // advance shows the difference: a lap reads no other device
+            // register, and the devices advance before the CPU goes on.
+            let (Some(rsp), Some(dp)) = (self.rsp.as_mut(), self.dp.as_ref()) else {
+                continue;
+            };
+            let passed = rsp.idle_poll_laps(read, reached, target, RSP_WORD, || {
+                dp.current_view(&mut current, u64::MAX);
+                &current
+            });
+            self.fast_state().rsp_time += passed;
+            last_read.1 += passed;
         }
     }
 
