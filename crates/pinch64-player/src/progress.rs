@@ -353,7 +353,7 @@ impl crate::Observation {
 }
 
 /// Outside the four shared slots. The displayed card number is the index plus one.
-const GAME_CARD_INDEX: usize = PORTS;
+pub(crate) const GAME_CARD_INDEX: usize = PORTS;
 
 impl SyncFailure {
     /// Whether cartridge or Controller Pak progress is unsaved, so ending or
