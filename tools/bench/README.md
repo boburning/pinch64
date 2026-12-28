@@ -1570,10 +1570,43 @@ retired by C, excluding reference steps and skipped poll laps.
   that replaces the next two instructions in IMEM. The CPU reads back the
   result of the outbound DMA from RDRAM.
 
-Both cartridge diagnostics stop at a host drawing request. They offer no
-renderer, save, restore or return to ordinary play. Compiled RSP execution,
-full timing and device ordering, drawing retries, replay, continuation and
-the public native trial remain open under
+### Check cartridge drawing and retry
+
+On the same host, run the
+[drawing guests](../../research/pinch64-hybrid/src/cartridge_tests/draw.rs).
+Their test host supplies the known effects of the submitted fills and
+texture load. The command needs no renderer or graphics device.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::draw::
+```
+
+Both [cartridge diagnostics](../../research/pinch64-hybrid/machine/src/cartridge.rs)
+keep the [core drawing contract](../../crates/pinch64-core/src/dp.rs).
+Select `RdpOutput::Host` on the machine at reset and choose deferral before
+handoff. By default, a transfer requiring a renderer still stops before
+it takes effect.
+
+1. At `RdpOutputPending`, borrow the submission with `pending_draw`. To
+   observe up-to-date memory at another stop, first call `publish_rdp_output`,
+   then check for a pending draw even if publication returned false.
+2. Process the whole capture in order, preserving submission boundaries.
+   Read the input bytes and hidden bits through the draw. An incomplete
+   capture is terminal. Never complete it from a partial list.
+3. Call `finish` with the data, hidden writes and any changed texture memory.
+   Dropping the borrow or returning invalid writes keeps the same draw
+   available. After success resume with the remaining instruction budget.
+   Host work advances no guest time.
+
+The guests check the link and resume PC of a blocked load in a call slot,
+an overwrite after a texture load, SP DMA waiting for a fill, and successive
+RSP and CPU submissions. Compare two deferred fills with immediate drawing
+on the ordinary fast engine, including the pipe counter and the guest's
+wait for the DP interrupt.
+
+The diagnostic supplies no renderer, save, restore or return to ordinary
+play. Full timing and device ordering, renderer integration, continuation,
+compiled RSP execution, replay and the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 
