@@ -490,6 +490,147 @@ fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
 }
 
 #[test]
+fn pause_shows_gamepads_with_the_reconnect_hint() {
+    testing_backend();
+    for (width, height, missing, text_size, name) in [
+        (1060., 690., false, 100, "pause-menu"),
+        (1280., 800., true, 150, "pause-reconnect"),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.on_desktop_text(|| 14.);
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            pad_missing: missing,
+            primary_missing: missing,
+            text_size,
+            text_size_editable: true,
+            volume: 100,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            focus: Intent::Resume,
+            ready: true,
+            ..Default::default()
+        });
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        draw(&ui);
+        capture(&ui, name);
+        within_scroll(&ui, "SessionPanel", "Resume");
+        within_scroll(&ui, "SessionPanel", "Gamepads…");
+        if missing {
+            let hint = ElementHandle::find_by_accessible_label(
+                &ui,
+                "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. You can also open Gamepads.",
+            )
+            .next()
+            .unwrap();
+            let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                .next()
+                .unwrap();
+            assert!(hint.size().height > 0.);
+            assert!(hint.absolute_position().y >= list.absolute_position().y);
+            assert!(
+                hint.absolute_position().y + hint.size().height
+                    <= button(&ui, "Resume").absolute_position().y
+            );
+        } else {
+            within_scroll(&ui, "SessionPanel", "Text size · 100%");
+            // The taller Windows heading used to clip this button.
+            within_scroll(&ui, "SessionPanel", "Speed and rewind…");
+            ui.window().set_size(LogicalSize::new(1280., 800.));
+            draw(&ui);
+            within_scroll(&ui, "SessionPanel", "Resume");
+            within_scroll(&ui, "SessionPanel", "Diagnostics…");
+        }
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::Resume]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn paused_panels_keep_the_same_dim_picture() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let bright = slint::Rgba8Pixel::new(248, 0, 0, 255);
+    let mut picture = slint::SharedPixelBuffer::new(4, 3);
+    picture.make_mut_slice().fill(bright);
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+    ui.show().unwrap();
+    // Well inside the picture, clear of any menu, badge or title.
+    let edge = || {
+        draw(&ui);
+        let image = ui.window().take_snapshot().unwrap();
+        image.as_slice()[image.as_slice().len() / 2 + 48]
+    };
+    let playing = Screen {
+        playing: true,
+        picture_size: crate::PictureSize::Stretch,
+        ..Default::default()
+    };
+    ui.set_screen(playing.clone());
+    assert_eq!(edge(), bright);
+    let paused = Screen {
+        paused: true,
+        playing: false,
+        can_resume: true,
+        ..playing.clone()
+    };
+    ui.set_screen(paused.clone());
+    let dim = edge();
+    assert!(dim.r > dim.b && dim.r < bright.r);
+    ui.set_gamepads(GamepadView {
+        showing: true,
+        ..Default::default()
+    });
+    assert_eq!(edge(), dim);
+    ui.set_room(crate::RoomPanelView {
+        playing: true,
+        menu: true,
+        paused: true,
+        ..Default::default()
+    });
+    assert_eq!(edge(), dim);
+    ui.set_gamepads(GamepadView::default());
+    assert_eq!(edge(), dim);
+    // This player can open the room menu without stopping the game.
+    ui.set_screen(playing.clone());
+    ui.set_room(crate::RoomPanelView {
+        paused: false,
+        ..ui.get_room()
+    });
+    assert_eq!(edge(), dim);
+    ui.set_room(crate::RoomPanelView::default());
+    ui.set_screen(Screen {
+        interrupted: true,
+        playing: false,
+        ..playing.clone()
+    });
+    ui.set_report(ReportView {
+        step: ReportStep::Preview,
+        ..Default::default()
+    });
+    assert_eq!(edge(), dim);
+    ui.set_report(ReportView::default());
+    // The short pause during a quick load has no menu.
+    ui.set_screen(Screen {
+        quick: true,
+        ..paused
+    });
+    assert_eq!(edge(), bright);
+    ui.set_screen(playing);
+    assert_eq!(edge(), bright);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn wheel_over_the_menu_cannot_end_a_hidden_session() {
     check_end(false);
 }
@@ -1704,7 +1845,7 @@ fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
     assert_eq!(requests.take(), [(KeyboardAction::Back, 0)]);
     view.capture = 0;
     view.status = KeyboardStatus::Canceled;
-    ui.set_keyboard(view);
+    ui.set_keyboard(view.clone());
     draw(&ui);
     for (width, height) in [(800., 600.), (420., 400.)] {
         ui.window().set_size(LogicalSize::new(width, height));
@@ -1731,6 +1872,180 @@ fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
     );
     draw(&ui);
     assert_eq!(requests.take(), [(KeyboardAction::Choose, 26)]);
+    // Rewind accepts the same physical keys as fast-forward but can't toggle.
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Next; 5],
+    );
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 31)]);
+    view.capture = 32;
+    view.status = KeyboardStatus::Ready;
+    ui.set_keyboard(view);
+    draw(&ui);
+    let prompt = button(&ui, "Cancel").accessible_description().unwrap();
+    assert!(prompt.contains("Tab") && prompt.contains("punctuation") && prompt.contains("Rewind"));
+    assert!(!prompt.contains("Shift"));
+    inside(&ui, "Cancel");
+    let title = ElementHandle::find_by_accessible_label(&ui, "Key for Rewind")
+        .next()
+        .unwrap();
+    let hint = ElementHandle::find_by_accessible_label(&ui, "Scroll · PgUp/PgDn, D-pad")
+        .next()
+        .unwrap();
+    let top = title.absolute_position().y;
+    assert!(top + title.size().height <= hint.absolute_position().y + 1.);
+    capture(&ui, "keyboard-compact-rewind");
+    let message = ElementHandle::find_by_accessible_label(&ui, &prompt)
+        .next()
+        .unwrap();
+    let start = message.absolute_position().y;
+    for command in [MenuCommand::ScrollDown, MenuCommand::ScrollUp] {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+        assert_eq!(title.absolute_position().y, top);
+        let y = message.absolute_position().y;
+        if command == MenuCommand::ScrollDown {
+            assert!(y < start);
+        } else {
+            assert!((y - start).abs() < 1.);
+        }
+        assert_eq!(ui.get_keyboard().capture, 32);
+        assert!(requests.borrow().is_empty());
+    }
+    app::menu::navigate(
+        &ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Activate],
+    );
+    assert_eq!(requests.take(), [(KeyboardAction::Back, 0)]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_key_conflict_stays_visible_with_its_mapping() {
+    use MenuCommand::{Activate, Next};
+
+    let ui = compact();
+    ui.set_text_size(24.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let mut keys = vec![slint::SharedString::from("X"); 32];
+    keys[19] = "Tab".into();
+    keys[20] = "F8".into();
+    keys[21] = "F2".into();
+    keys[31] = "`".into();
+    let mut view = KeyboardView {
+        showing: true,
+        readable: true,
+        key: "initial".into(),
+        keys: ModelRc::new(VecModel::from(keys)),
+        ..Default::default()
+    };
+    ui.set_keyboard(view.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    ui.show().unwrap();
+    draw(&ui);
+    let navigate = |commands| app::menu::navigate(&ui, Phase::Paused, Pending::None, commands);
+    navigate(vec![Next; 22]);
+    navigate(vec![Activate]);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 19)]);
+    view.capture = 20;
+    view.key = "capture".into();
+    ui.set_keyboard(view.clone());
+    draw(&ui);
+    inside(&ui, "Cancel");
+    view.capture = 0;
+    view.status = KeyboardStatus::Taken;
+    view.other_row = 22;
+    view.key = "result".into();
+    ui.set_keyboard(view.clone());
+    let mapping = "Fast-forward · Tab";
+    let reason = "Quick save uses F2. Change its key first.";
+    for (w, h, size, name) in [
+        (420., 400., 24., "keyboard-conflict-narrow"),
+        (1060., 690., 24., "keyboard-conflict-wide"),
+        (420., 400., 35., "keyboard-conflict-large"),
+    ] {
+        ui.set_text_size(size);
+        ui.window().set_size(LogicalSize::new(w, h));
+        draw(&ui);
+        within_scroll(&ui, "KeyboardPanel", mapping);
+        inside(&ui, "Reset all keys");
+        inside(&ui, "Done");
+        assert_eq!(
+            button(&ui, mapping).accessible_description().as_deref(),
+            Some(reason)
+        );
+        assert!(
+            button(&ui, "Reset all keys")
+                .accessible_description()
+                .unwrap_or_default()
+                .is_empty()
+        );
+        let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        capture(&ui, name);
+        let header = |label| {
+            let text = ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap();
+            let y = text.absolute_position().y;
+            let bottom = y + text.size().height;
+            assert!(
+                y > 0. && bottom > y && bottom < list.absolute_position().y,
+                "missing result {label} at {w}×{h}, {size}px"
+            );
+            (y, bottom)
+        };
+        if size > 30. {
+            header("F2 in use by Quick save");
+        } else {
+            let (_, end) = header("Keyboard · Controller 1");
+            let (start, _) = header(reason);
+            assert!(start > end, "result overlaps the heading at {w}×{h}");
+        }
+    }
+    assert!(
+        button(&ui, "Done")
+            .accessible_description()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    // Check neighboring actions where they are exposed to accessibility.
+    navigate(vec![Next]);
+    draw(&ui);
+    assert!(
+        button(&ui, "Slow motion · F8")
+            .accessible_description()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    navigate(vec![MenuCommand::Previous]);
+    draw(&ui);
+    // Scrolling the long explanation must not change the return target.
+    let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, true, 100_000.);
+    let detail = ElementHandle::find_by_accessible_label(&ui, reason)
+        .next()
+        .unwrap();
+    assert!(detail.absolute_position().y >= list.absolute_position().y - 1.);
+    assert!(detail.absolute_position().y < list.absolute_position().y + list.size().height);
+    navigate(vec![Activate]);
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "KeyboardPanel", mapping);
+    navigate(vec![Activate]);
+    assert_eq!(requests.take(), [(KeyboardAction::Choose, 19)]);
     ui.hide().unwrap();
 }
 
@@ -3306,6 +3621,11 @@ fn the_page_shows_the_picture_of_the_current_state() {
         ui.set_state_picture(image);
         ui.set_progress(ProgressView {
             has_state,
+            saved: if has_state {
+                "2026-12-22 17:05".into()
+            } else {
+                Default::default()
+            },
             question,
             key: "1".into(),
             ..page.clone()
@@ -3365,6 +3685,35 @@ fn the_page_shows_the_picture_of_the_current_state() {
                 );
             }
         }
+    }
+    // At 200% the first width with a preview can wrap both headings.
+    // One more pixel of window width mustn't cost a line of list space.
+    ui.set_text_size(24.);
+    for (question, title) in [
+        (Question::None, "Game progress"),
+        (Question::Replace, "Replace state?"),
+    ] {
+        ui.window().set_size(LogicalSize::new(471., 690.));
+        show(true, question, picture());
+        let label = "Picture of the state in slot 2";
+        assert!(named(label).is_none());
+        let before = list().1;
+        ui.window().set_size(LogicalSize::new(472., 690.));
+        draw(&ui);
+        let preview = named(label).unwrap();
+        let heading = named(title).unwrap();
+        let (top, height) = list();
+        if question == Question::Replace {
+            capture(&ui, "pause-replace");
+            inside(&ui, "Cancel");
+        }
+        assert!(
+            heading.absolute_position().x + heading.size().width <= preview.absolute_position().x
+        );
+        for item in [heading, preview] {
+            assert!(item.absolute_position().y + item.size().height <= top);
+        }
+        assert!(height >= before, "{title}: {height} < {before}");
     }
     // A narrow window has no picture, and all of the title's line.
     ui.set_text_size(0.);

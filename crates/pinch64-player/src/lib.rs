@@ -34,7 +34,7 @@ mod states;
 
 use std::path::Path;
 
-pub use audio::{AudioHealth, PullHealth, QueueHealth};
+pub use audio::{AudioHealth, PullHealth, QueueHealth, ShortPull};
 pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::cheats::{Cheat, CheatFile};
 pub use pinch64_host::{CapabilityFailure, DeviceProfile, WriteStateError, library};

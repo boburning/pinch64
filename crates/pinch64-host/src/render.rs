@@ -1982,26 +1982,33 @@ mod tests {
         // second pass reloads those actual bytes as its framebuffer colors.
         assert_eq!(bytes, [0xa0, 0x20]);
 
-        // Each further submission blends over the one before it, then draws
-        // the next. Every boundary counts, repeated ones once.
+        // Each further submission blends over the rectangle before it, then
+        // draws one below that, so every boundary between them shows.
         const NOP: [u32; 2] = [0, 0];
-        let draw = |color| {
-            let mut list = first.to_vec();
-            list[5] = [0x3a00_0000, color];
-            list
-        };
-        let blend_then_draw = |color| {
+        let rectangle = |row: u32| [0x3604_0020 + 0x20 * row, 0x0002_0000 + 0x20 * row];
+        let blend = |row: u32| {
             let mut list = vec![NOP];
             list.extend(second);
-            list.extend([[0x2700_0000, 0], first[4], [0x3a00_0000, color], RECTANGLE]);
+            list[second.len()] = rectangle(row);
             list
         };
-        let lists = [
-            draw(0xa020_00ff),
-            blend_then_draw(0x1080_00ff),
-            blend_then_draw(0x3060_00ff),
-            [&[NOP][..], &second].concat(),
+        let blend_then_draw = |row, color| {
+            let mut list = blend(row - 1);
+            list.extend([
+                [0x2700_0000, 0],
+                first[4],
+                [0x3a00_0000, color],
+                rectangle(row),
+            ]);
+            list
+        };
+        let mut lists = [
+            first.to_vec(),
+            blend_then_draw(1, 0x1080_00ff),
+            blend_then_draw(2, 0x3060_00ff),
+            blend(2),
         ];
+        lists[0][first.len() - 1] = rectangle(0);
         let read = |renderer: &mut Renderer| {
             let mut bytes = vec![0; 1024];
             let rdram = renderer.rdp.rdram().unwrap();
@@ -2033,7 +2040,12 @@ mod tests {
         }
         together.enqueue_capture(&all).unwrap();
         let apart = read(&mut apart);
-        assert_eq!(apart[INTERIOR_PAIR..][..2], [0x30, 0x60]);
+        for (row, pair) in [[0xa0, 0x20], [0x10, 0x80], [0x30, 0x60]]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(apart[(8 * row + 2) * 32 + 10..][..2], pair);
+        }
         assert!(read(&mut together) == apart);
     }
 

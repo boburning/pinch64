@@ -770,8 +770,11 @@ Home, to see and change all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,
 the player and editor use the function key your desktop sends, including
 when you bind one to a speed control. Choose a control and press an
-unmodified key. Using an assigned key swaps the two
-controls. Changes save immediately. **Reset all keys** restores the defaults.
+unmodified key. While waiting for a key, use Page Up and Page Down
+or Up and Down on the D-pad to read the prompt. Escape or Back cancels.
+Using an assigned key swaps the two controls. If a hotkey cannot take
+the old key, change that hotkey first. Changes save immediately.
+**Reset all keys** restores the defaults.
 **Left-hand keys** and **Right-hand keys** move every game control within
 reach of one hand: the stick on W A S D with Start on R, or on I J K L with
 Start on Enter, and A on Space in both. Change any key afterwards as usual.
@@ -1202,6 +1205,11 @@ Open **Game setup…** on Home for the next games opened in this window.
 including games passed on the command line. **Use built-in setup** selects
 Auto memory, connections and accessories and turns off pause on disconnect.
 Save those choices to make them permanent.
+
+Open a memory, connection or Pak choice to check the **Selected** line.
+A checkmark stays with the matching option as you move focus. If you
+chose a specific card or cartridge, its name or number appears above the
+options. Use **Back** to leave the choice unchanged.
 
 In Game setup, use Tab and Shift+Tab to move between actions. Up and Down
 scroll the instructions and move focus to Done or Back. While paused, use

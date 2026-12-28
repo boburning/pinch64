@@ -43,7 +43,9 @@ tool's:
   start. A relocation that the map lists at a word lets the field it
   rewrites differ, by the rule of `map_share.py`. A key function without
   words matches by address alone, and `by_address_only` counts the starts
-  that only such a function matches.
+  that only such a function matches. Those starts still count as present
+  for diagnostics, but any positive `by_address_only` makes the verdict
+  `unscored`, not a pass or a fail: the key has not shown their place.
 - Every start counts. Each function of the map is one reported start,
   whatever it came from. The gated share is of them all. The share for
   each `basis` that the map states, and the share without
@@ -52,7 +54,7 @@ tool's:
 - Recall. A key function is found when some reported start matches it.
 - Names. A library function with a name is compared with the name of
   each start that matches it. A name that `map_build.py` generates is
-  unknown. Any wrong name fails the check.
+  unknown. Any wrong name fails a scored check.
 - Modules. The owner accepted this rule on December 25, 2026, with a
   repeat counted once. A start that
   no function with an address matches is compared with the modules. It
@@ -81,7 +83,8 @@ key and does not verify one. Keys, maps and images of a private game are
 private. The output holds counts only, unless `--list` asks for guest
 addresses, and it never holds a name.
 
-Exit status: 0 pass, 1 fail, 2 usage or an input that cannot be checked.
+Exit status: 0 pass, 1 fail, 2 usage or an input that cannot be checked,
+3 unscored (diagnostic counts printed, address-only matches).
 """
 from fractions import Fraction
 import json
@@ -466,12 +469,16 @@ def check(map_bytes, image, key, threshold="5", listed=0):
     # A repeat is of a start that is counted, so some start is.
     counted = reported - repeated
     passes = Fraction(len(absent) * 100, counted) <= limit and not names["wrong"]
+    # A wordless key entry can count arbitrarily many sections at its
+    # address. Preserve the diagnostic counts, but neither qualify nor
+    # contradict a map on a result whose evidence relies on those matches.
+    verdict = "unscored" if address_only else ("pass" if passes else "fail")
     stated = any(kind is not None for *_, kind in starts)
     elsewhere = kinds["call_elsewhere"]
     fixed = sum(type(index) is int for index in found)
     result = {
         "format": FORMAT, "version": VERSION,
-        "verdict": "pass" if passes else "fail",
+        "verdict": verdict,
         "threshold_percent": threshold,
         # Gated: every start the map lists, whatever it came from, but a
         # repeat of a start in a module.
@@ -517,8 +524,7 @@ def check(map_bytes, image, key, threshold="5", listed=0):
 def main():
     parser = routes["PrivateParser"](description=__doc__, allow_abbrev=False)
     parser.add_argument("--threshold", default="5", metavar="PERCENT",
-                        help="pass when at most this share of the reported starts is "
-                             "absent from the key (default 5)")
+                        help="maximum absent share for a scored result (default 5)")
     parser.add_argument("--list", default="0", metavar="N",
                         help="also list the N lowest absent starts; the list names guest "
                              "addresses and is private")
@@ -543,7 +549,7 @@ def main():
     except (MemoryError, RecursionError):
         parser.exit(2, "input too large or too deep\n")
     print(json.dumps(result, indent=2))
-    return {"pass": 0, "fail": 1}[result["verdict"]]
+    return {"pass": 0, "fail": 1, "unscored": 3}[result["verdict"]]
 
 
 if __name__ == "__main__":

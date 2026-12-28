@@ -345,6 +345,10 @@ export component AppWindow inherits Window {
     // does the list of the cheats to host with.
     private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing && !root.configuring;
     callback room-action(RoomAction, string);
+    // A quick load can pause without showing a menu. A room has its own
+    // menu even when the other players are still playing.
+    private property <bool> session-menu: !root.room.playing && !root.screen.quick
+        && (root.screen.paused || root.screen.interrupted);
     // The menu of a room asks whether to restart the game.
     private property <bool> asking-restart;
     // Its page with the picture. While the game goes on, the progress is that
@@ -962,6 +966,10 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                // Keep the same shade when a panel replaces either menu.
+                if root.session-menu || root.room.menu : Rectangle {
+                    background: #100d159e;
+                }
                 if root.recovery.key != "" : RecoveryPanel {
                     width: min(stage.width - 32px, 620px);
                     height: min(stage.height - 24px, 560px);
@@ -1058,7 +1066,6 @@ export component AppWindow inherits Window {
                     action(kind, text) => { root.room-action(kind, text); }
                 }
                 if root.room.menu && !root.gamepads.showing : Rectangle {
-                    background: #100d159e;
                     // A click beside the menu stays out of the game.
                     TouchArea { }
                     if root.room-picture : RoomPicture {
@@ -1089,8 +1096,8 @@ export component AppWindow inherits Window {
                         action(kind, text) => { root.room-action(kind, text); }
                     }
                 }
-                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && !root.room.playing && !root.screen.quick && (root.screen.paused || root.screen.interrupted) : Rectangle {
-                    background: #100d159e;
+                if root.session-menu && !root.configuring && !root.keyboard.showing
+                    && !root.gamepads.showing && !root.reporting : Rectangle {
                     if root.progress.details != "" : SaveDetails {
                         width: min(stage.width - 32px, 600px);
                         height: min(stage.height - 24px, 540px);
@@ -1100,7 +1107,7 @@ export component AppWindow inherits Window {
                     }
                     if root.progress.details == "" : SessionPanel {
                         width: min(stage.width - 32px, 500px);
-                        height: min(stage.height - 24px, 440px) + self.picture-room;
+                        height: min(self.room, self.content-height);
                         screen: root.screen;
                         progress: root.progress;
                         state-picture: root.state-picture;

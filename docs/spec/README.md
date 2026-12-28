@@ -1,11 +1,13 @@
 # Behavior specification
 
-**Research snapshot, not a current specification.** These Gherkin files record
-what the guides said Pinch64 does for players, frontends and developers at one
-revision. They were written to derive and test an
-[idealized architecture](../audits/2026-12-24-architecture-proposal.md), and are
-kept as the dated baseline of that
-[assessment](../audits/2026-12-24-architecture-assessment.md).
+**Research material, not a current specification.** The original Gherkin catalogue
+recorded what the guides said Pinch64 does for players, frontends and developers
+at one revision. It was written to derive and test an
+[idealized architecture](../audits/2026-12-24-architecture-proposal.md), and is
+preserved through the immutable revision links below as the dated baseline of that
+[assessment](../audits/2026-12-24-architecture-assessment.md). The working files
+have received partial updates since then; they do not describe one fully
+revalidated revision.
 
 - **They may differ from the current behavior.** The guides linked from the
   [task index](../README.md) own the current contracts. If a scenario and its
@@ -26,8 +28,11 @@ kept as the dated baseline of that
 | [`1fed32ca`](https://github.com/boburning/pinch64/commit/1fed32ca78444367c3e30cc8bcdb4b302d107d27) | Later behavior: the save versions kept since #1959 |
 | [`59e4b081`](https://github.com/boburning/pinch64/commit/59e4b081fa5ddfeb5f2522fc3bab04f9c7b3c3a7) | Correction: an old invitation, a late Escape and the limits of save history |
 
-The files here are the last of these, with 359 scenarios. Apart from the save
-versions, they were not refreshed for changes to `main` after `640733e0`.
+These links identify the original research and its early corrections. Later
+feature changes also edited the working files; their history is in Git.
+Those partial edits are not a complete refresh against a single revision.
+Use the linked catalogue revision to reproduce the original assessment, and
+the owning guides for current behavior.
 
 ## Status of a scenario
 

@@ -796,7 +796,7 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
     assert_eq!(std::fs::read(kept).unwrap(), b"damaged");
     // The card that matches the controller, which Auto would not mount.
     press(&ui, "Pak 1 · Use profile");
-    press(&ui, "Controller Pak");
+    press(&ui, "Controller Pak (Card 1)");
     until(&|| ui.get_setup().status != Status::Saving);
     assert!(path.is_file());
     press(&ui, "Done");

@@ -552,6 +552,345 @@ fn setup_tap(ui: &AppWindow, key: slint::platform::Key) {
 }
 
 #[test]
+fn setup_marks_the_configured_choice_even_when_focus_moves() {
+    use SetupChoice as Choice;
+    use SetupPage as Page;
+    use slint::platform::Key;
+    use std::{cell::RefCell, rc::Rc};
+
+    let ui = compact_setup();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(14.);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    ui.on_setup_action(move |action, port, value, key| {
+        seen.borrow_mut().push((action, port, value, key));
+    });
+    let start = ui.get_setup();
+    let show = |page, game: bool, seat: SetupPort| {
+        ui.set_screen(Screen {
+            home: !game,
+            paused: game,
+            ..Default::default()
+        });
+        ui.set_setup(SetupView {
+            game,
+            ..start.clone()
+        });
+        draw(&ui, false);
+        let mut ports = vec![SetupPort::default(); 4];
+        ports[2] = seat;
+        ui.set_setup(SetupView {
+            page,
+            game,
+            memory: Choice::Standard,
+            port: if page == Page::Memory { 0 } else { 2 },
+            key: "open".into(),
+            ports: ModelRc::new(VecModel::from(ports)),
+            ..start.clone()
+        });
+        draw(&ui, false);
+        inside(&ui, "Back");
+    };
+    let selected = |expected: &[&str]| {
+        let marked = ElementHandle::find_by_element_type_name(&ui, "Setting")
+            .filter_map(|row| row.accessible_label())
+            .filter(|label| label.contains("Selected"))
+            .collect::<Vec<_>>();
+        assert_eq!(marked, expected);
+    };
+    let seat = SetupPort {
+        mode: Choice::Inherit,
+        pak: Choice::NoPak,
+        active_mode: Choice::Connected,
+        active_pak: Choice::Rumble,
+        next_mode: Choice::Auto,
+        next_pak: Choice::NoPak,
+        automatic: Choice::NoPak,
+        ..Default::default()
+    };
+    show(Page::Memory, false, seat.clone());
+    capture(&ui, "setup-memory");
+    selected(&["Standard (4 MB) · Selected"]);
+    setup_tap(&ui, Key::Return);
+    assert_eq!(calls.borrow_mut().pop().unwrap().0, SetupAction::Back);
+
+    show(Page::Connection, true, seat.clone());
+    selected(&["Use profile · Selected"]);
+    setup_tap(&ui, Key::Tab);
+    setup_tap(&ui, Key::Tab);
+    within_scroll(&ui, "SetupPanel", "Auto");
+    selected(&["Use profile · Selected"]);
+    capture(&ui, "setup-inherited");
+    assert!(calls.borrow().is_empty());
+    setup_tap(&ui, Key::Return);
+    assert_eq!(
+        &*calls.borrow(),
+        &[(SetupAction::Choose, 2, Choice::Auto, "open".into())]
+    );
+
+    show(Page::Accessory, true, seat.clone());
+    selected(&["No accessory · Selected"]);
+    button(&ui, "Use profile");
+    button(&ui, "Rumble Pak");
+
+    // Neither of these settings has its own choice button.
+    let card = SetupPort {
+        pak: Choice::Numbered,
+        number: 2,
+        override_pak: true,
+        ..seat.clone()
+    };
+    show(Page::Accessory, true, card);
+    selected(&[]);
+    capture(&ui, "setup-card");
+    let back = || button(&ui, "Back").accessible_description().unwrap();
+    let summary = back();
+    assert!(summary.starts_with("Selected for this game · Card 2"));
+    // Choosing the ordinary Controller Pak here would use a different card.
+    button(&ui, "Controller Pak (Card 3)");
+    assert!(summary.contains("Active setup · Connected · Rumble Pak"));
+    assert!(summary.contains("Next launch · Auto · No accessory"));
+    assert!(summary.contains("Window overrides the Pak"));
+    assert!(summary.contains("clear port overrides in Game setup on Home"));
+    for uncertain in [true, false] {
+        ui.set_setup(SetupView {
+            uncertain,
+            conflict: if uncertain { 0 } else { 2 },
+            first: 1,
+            second: 3,
+            ..ui.get_setup()
+        });
+        draw(&ui, false);
+        assert!(!back().contains("Next launch"));
+        assert!(back().contains(if uncertain {
+            "earlier settings"
+        } else {
+            "controllers 1 and 3"
+        }));
+    }
+
+    // The port-based setting still identifies its card after reopening.
+    show(
+        Page::Accessory,
+        true,
+        SetupPort {
+            pak: Choice::Controller,
+            ..seat.clone()
+        },
+    );
+    selected(&["Controller Pak (Card 3) · Selected"]);
+    assert!(back().starts_with("Selected for this game · Controller Pak (Card 3)"));
+
+    let mut transfer = SetupPort {
+        pak: Choice::Transfer,
+        ..seat
+    };
+    show(Page::Accessory, false, transfer.clone());
+    selected(&["Transfer Pak, no cartridge · Selected"]);
+    transfer.cartridge = "Example.gb".into();
+    show(Page::Accessory, false, transfer);
+    capture(&ui, "setup-cartridge");
+    selected(&[]);
+    button(&ui, "Transfer Pak, no cartridge");
+    assert!(back().contains("Example.gb"));
+    ui.set_setup(SetupView {
+        focus: SetupAction::GameBoy,
+        status: SetupStatus::PickerFailed,
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    assert!(back().contains("Couldn’t open the file chooser"));
+    assert!(back().contains("Example.gb"));
+    selected(&[]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn setup_announces_a_saved_choice_on_done_without_repeating_it_on_other_ports() {
+    let ui = compact_setup();
+    ui.set_text_size(14.);
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_setup(SetupView {
+        game: true,
+        status: SetupStatus::SavedGame,
+        port: 1,
+        focus: SetupAction::Connection,
+        key: "saved".into(),
+        ports: ModelRc::new(VecModel::from(vec![
+            SetupPort {
+                mode: SetupChoice::Inherit,
+                pak: SetupChoice::Inherit,
+                ..Default::default()
+            };
+            4
+        ])),
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    let note = |name| {
+        button(&ui, name)
+            .accessible_description()
+            .unwrap_or_default()
+    };
+    let port = "Controller 1 · Use profile";
+    let pak = "Pak 1 · Use profile";
+    let called = std::rc::Rc::new(std::cell::Cell::new(None));
+    let observed = called.clone();
+    ui.on_setup_action(move |action, _, _, _| observed.set(Some(action)));
+    inside(&ui, "Done");
+    setup_tap(&ui, slint::platform::Key::Return);
+    assert_eq!(called.get(), Some(SetupAction::Back));
+    assert!(note("Done").contains("Saved for the next launch"));
+    assert!(!note(port).contains("Saved"));
+    assert!(!note(pak).contains("Saved"));
+
+    // A conflict affects both ports. Keep the warning available on the rows.
+    ui.set_setup(SetupView {
+        key: "conflict".into(),
+        conflict: 2,
+        first: 1,
+        second: 2,
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    for target in ["Done", port, pak] {
+        assert!(note(target).contains("Card 2 is assigned twice"));
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn compact_setup_shows_the_chosen_pak_in_both_directions() {
+    use slint::platform::Key;
+    let ui = compact_setup();
+    let start = ui.get_setup();
+    for mode in ["long", "rtl"] {
+        pseudolocale(&ui, mode).unwrap();
+        ui.set_setup(start.clone());
+        draw(&ui, true);
+        ui.set_setup(SetupView {
+            page: SetupPage::Accessory,
+            key: "pak".into(),
+            ports: ModelRc::new(VecModel::from(vec![
+                SetupPort {
+                    pak: SetupChoice::Transfer,
+                    ..Default::default()
+                };
+                4
+            ])),
+            ..start.clone()
+        });
+        draw(&ui, true);
+        capture(&ui, &format!("setup-{mode}-start"));
+        let back = if mode == "rtl" {
+            "\u{200f}⟦Båçk··⟧"
+        } else {
+            "⟦Båçk··⟧"
+        };
+        inside(&ui, back);
+        for _ in 0..2 {
+            tap_key(&ui, Key::Backtab);
+            draw(&ui, true);
+        }
+        capture(&ui, &format!("setup-{mode}-choice"));
+        let marked = ElementHandle::find_by_element_type_name(&ui, "Setting")
+            .filter_map(|button| button.accessible_label())
+            .find(|name| name.contains("Šéléçtéd"))
+            .unwrap();
+        assert!(marked.contains("çårtrîdgé"));
+        within_scroll(&ui, "SetupPanel", &marked);
+        for width in [960., 420.] {
+            ui.window().set_size(LogicalSize::new(width, 400.));
+            draw(&ui, true);
+            within_scroll(&ui, "SetupPanel", &marked);
+            inside(&ui, back);
+        }
+    }
+    ui.hide().unwrap();
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
+fn compact_setup_returns_to_the_visible_port_after_back() {
+    use slint::platform::Key;
+    use std::{cell::RefCell, rc::Rc};
+
+    let ui = compact_setup();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    ui.on_setup_action(move |action, port, _, key| seen.borrow_mut().push((action, port, key)));
+    ui.set_text_size(24.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let overview = SetupView {
+        game: true,
+        port: 3,
+        expanded: true,
+        storage: Storage::Sram,
+        bytes: 32768,
+        ports: ModelRc::new(VecModel::from(vec![
+            SetupPort {
+                active_mode: SetupChoice::Auto,
+                active_pak: SetupChoice::NoPak,
+                next_mode: SetupChoice::Auto,
+                next_pak: SetupChoice::NoPak,
+                automatic: SetupChoice::NoPak,
+                ..Default::default()
+            };
+            4
+        ])),
+        ..ui.get_setup()
+    };
+    for (page, focus, row) in [
+        (
+            SetupPage::Connection,
+            SetupAction::Connection,
+            "Controller 4 · Use profile",
+        ),
+        (
+            SetupPage::Accessory,
+            SetupAction::Accessory,
+            "Pak 4 · Use profile",
+        ),
+    ] {
+        ui.set_setup(SetupView {
+            page,
+            focus,
+            key: "open".into(),
+            ..overview.clone()
+        });
+        draw(&ui, false);
+        setup_tap(&ui, Key::Tab);
+        ui.set_setup(SetupView {
+            focus,
+            key: "back".into(),
+            ..overview.clone()
+        });
+        draw(&ui, false);
+        draw(&ui, false);
+        capture(
+            &ui,
+            if page == SetupPage::Connection {
+                "setup-return-port"
+            } else {
+                "setup-return-pak"
+            },
+        );
+        within_scroll(&ui, "SetupPanel", row);
+        setup_tap(&ui, Key::Return);
+        assert_eq!(calls.take(), [(focus, 3, "back".into())]);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn compact_setup_keeps_the_focused_action_in_view() {
     use slint::platform::Key;
     let ui = compact_setup();
@@ -841,6 +1180,22 @@ fn compact_keyboard_has_full_translated_actions_and_visible_focus() {
                 "keyboard-compact-long-focus"
             },
         );
+        // Keep a real speed binding and a long, remapped conflicting hotkey.
+        let mut keys = vec![slint::SharedString::from(" "); 32];
+        keys[19] = "Tab".into();
+        keys[26] = "F12".into();
+        view.keys = ModelRc::new(VecModel::from(keys));
+        ui.set_keyboard(view.clone());
+        let fast = label(&format!("{} · Tab", label("Fåšt-förwård····")));
+        app::menu::navigate(
+            &ui,
+            pinch64_player::Phase::Paused,
+            pinch64_player::Pending::None,
+            vec![pinch64_player::MenuCommand::Next; 21],
+        );
+        draw(&ui, true);
+        within_scroll(&ui, "KeyboardPanel", &fast);
+        button(&ui, &fast).invoke_accessible_default_action();
         view.capture = 20;
         ui.set_keyboard(view.clone());
         draw(&ui, true);
@@ -856,6 +1211,90 @@ fn compact_keyboard_has_full_translated_actions_and_visible_focus() {
                 "keyboard-compact-long-capture"
             },
         );
+        // Even on a short page, keep at least an em in common so both
+        // page boundaries cannot cut through the same word.
+        let prompt = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::feedback-text")
+            .next()
+            .unwrap();
+        let scroll = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        let bottom = scroll.absolute_position().y + scroll.size().height;
+        for page in 1..=32 {
+            let before = prompt.absolute_position().y;
+            if before + prompt.size().height <= bottom + 1. {
+                break;
+            }
+            app::menu::navigate(
+                &ui,
+                pinch64_player::Phase::Paused,
+                pinch64_player::Pending::None,
+                vec![pinch64_player::MenuCommand::ScrollDown],
+            );
+            draw(&ui, true);
+            let after = prompt.absolute_position().y;
+            assert!(before > after);
+            assert!(scroll.size().height - (before - after) >= ui.get_text_size());
+            assert_eq!(ui.get_keyboard().capture, 20);
+            capture(&ui, &format!("keyboard-paged-{mode}-{page}"));
+        }
+        assert!(prompt.absolute_position().y + prompt.size().height <= bottom + 1.);
+        view.capture = 0;
+        view.status = KeyboardStatus::Failed;
+        ui.set_keyboard(view.clone());
+        draw(&ui, true);
+        inside(&ui, &done);
+        inside(&ui, &reset);
+        within_scroll(&ui, "KeyboardPanel", &fast);
+        let title = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::short-title")
+            .next()
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+            .next()
+            .unwrap();
+        assert!(!title.accessible_label().unwrap().is_empty());
+        assert!(
+            title.absolute_position().y + title.size().height <= list.absolute_position().y + 1.
+        );
+        capture(
+            &ui,
+            if rtl {
+                "keyboard-result-rtl"
+            } else {
+                "keyboard-result-long"
+            },
+        );
+        view.status = KeyboardStatus::Taken;
+        view.other_row = 27;
+        ui.set_keyboard(view);
+        draw(&ui, true);
+        assert!(title.accessible_label().unwrap().contains("F12"));
+        capture(&ui, &format!("keyboard-conflict-{mode}"));
+        within_scroll(&ui, "KeyboardPanel", &fast);
+        app::menu::navigate(
+            &ui,
+            pinch64_player::Phase::Paused,
+            pinch64_player::Pending::None,
+            vec![pinch64_player::MenuCommand::Next; 7],
+        );
+        draw(&ui, true);
+        capture(
+            &ui,
+            if rtl {
+                "keyboard-hotkey-rtl"
+            } else {
+                "keyboard-hotkey-long"
+            },
+        );
+        let hotkey = i_slint_backend_testing::ElementQuery::from_root(&ui)
+            .match_descendants()
+            .find_all()
+            .into_iter()
+            .filter(|row| row.accessible_enabled() == Some(true))
+            .filter_map(|row| row.accessible_label())
+            .find(|text| text.contains("F12"))
+            .unwrap();
+        within_scroll(&ui, "KeyboardPanel", &hotkey);
         ui.hide().unwrap();
     }
     slint::select_bundled_translation("").unwrap();

@@ -871,6 +871,18 @@ on a new game.
   pulls. `low_after_pull` counts pulls leaving fewer frames than that
   pull requested, including full pulls. `short_pulls` counts pulls that
   could not be filled. `missing_frames` sums their deficits.
+- `first_short_pull` is null until the first measured shortage. Older
+  reports omit it. The first shortage stays in the report for this game
+  even after Pause, a refill or a device change. `pull` is its one-based
+  position among measured pulls. Subtract `supplied_frames` from
+  `requested_frames` for this pull's deficit before submission to SDL.
+  The callback also samples the worker's position once. For example,
+  `worker_request: 34` with `during_request: true` means the worker had
+  started its 34th paced request and had yet to publish its completion.
+  With `false`, it had finished 34 and had yet to start 35. Compare with
+  `max_work_request` and `max_late_request` when the same run is still
+  visible. A matching number alone cannot explain the shortage. The
+  sample can be newer than the report's separate worker observation.
 - `low_at_step_start` counts worker steps that sampled low reserve.
   Several steps can observe one low interval. A refill can also clear
   the signal before the next step.

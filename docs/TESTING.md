@@ -516,6 +516,13 @@ cycle timing. Keep retired work, modeled elapsed guest time and host elapsed
 time distinguishable in observations and performance claims. State their units
 and the timing model used; do not freeze a diagnostic one-retirement-per-tick
 assumption into a durable host or native-code contract as hardware truth.
+For real-time Linux claims under WSL, independently check clock agreement
+on the actual timed interval with the [opt-in WSL clock evidence method](../tools/bench/README.md#check-wsl-clock-evidence).
+A recorded WSL monotonic deficit against native Windows QPC invalidated
+earlier wall-time inferences ([#1264](https://github.com/boburning/pinch64/issues/1264#issuecomment-8143926236)).
+Do not assume raw always tracks physical time, apply a fixed multiplier,
+or use an aggregate agreement to qualify narrower response or pacing
+intervals. Native Windows QPC evidence remains separate.
 
 For the claimed workloads, use independently derived or hardware-backed cases
 for relevant Count/Compare, VI region/cadence, AI production and DMA/interrupt
@@ -5533,6 +5540,42 @@ Check that all three tests ran. Inspect the nine PNGs in `$shots` for hierarchy,
 wrapping, focus and held feedback. Match the host, fonts, viewport and theme
 when comparing renders. Use the assertions for regressions and inspect the
 affected journey in the native player for real input and presentation.
+
+For keyboard edits, use the same capture command with just
+`surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`
+and
+`surface_tests::pseudolocale_tests::compact_keyboard_has_full_translated_actions_and_visible_focus`.
+Check the result, the focused key and both footer actions together. On a
+fresh profile assign F2 to Fast-forward twice. Each attempt should identify
+Quick save and leave Tab in place. Listen as you tab through unrelated
+mappings. Verify a successful swap separately.
+
+For Game setup, run the capture command with just
+`surface_tests::pseudolocale_tests::setup_marks_the_configured_choice_even_when_focus_moves`,
+`surface_tests::pseudolocale_tests::setup_announces_a_saved_choice_on_done_without_repeating_it_on_other_ports`,
+`surface_tests::pseudolocale_tests::compact_setup_returns_to_the_visible_port_after_back`
+and
+`surface_tests::pseudolocale_tests::compact_setup_shows_the_chosen_pak_in_both_directions`.
+Compare the checkmark with the focus ring. In the player, choose 4 MB
+and reopen Console memory. A reader should announce the selection on
+Back without first reading Auto. Move to another option and cancel.
+While paused, compare Use profile with an explicit choice that gives
+the same result. Verify the active setup and the next launch separately.
+After a successful save, tab from Done through the other ports. Listen
+for one receipt on Done. Check a card conflict separately and keep its warning.
+With double text at 420 × 400, leave the fourth port by Escape or controller
+Back. Keep the invoking row fully in view and reopen it on the first press.
+
+For Pause, capture
+`surface_tests::visibility_tests::pause_shows_gamepads_with_the_reconnect_hint`
+and
+`surface_tests::visibility_tests::the_page_shows_the_picture_of_the_current_state`.
+Check the first page, the reconnect instruction with Gamepads and the
+question beside the preview. Try disconnecting and reconnecting a controller
+with Pause on disconnect set. Check that you still have to resume. In the
+native player, follow an exposed part of the picture through Pause, Game
+setup, Gamepads and Resume. Check a screenshot and state preview separately
+for the original colors.
 
 For Game progress, compare the slot date, result and focused action after
 saving and after Cancel. Scroll the warning to the end before dismissing it.

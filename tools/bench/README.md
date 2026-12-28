@@ -136,6 +136,8 @@ Guest ticks include stalls and idle advancement.
 A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
+For real-time claims measured under WSL, keep [clock agreement evidence](#check-wsl-clock-evidence)
+for the same timed interval; a guest clock reading alone is not wall time.
 
 For unattended comparisons, save the per-round wall times and set a host
 timeout for each cartridge invocation.
@@ -782,6 +784,86 @@ the twelfth time before comparing throughput.
 pinch64 cartridge run --fields 14 --until-memory 0x300004:0000000c0000000c \
   --format json rsp-flag.z64
 ```
+
+### Check WSL clock evidence
+
+[Observed on one WSL host](https://github.com/boburning/pinch64/issues/1264#issuecomment-8143926236),
+Linux monotonic advanced about 90% of native Windows performance-counter
+(QPC) elapsed time while Linux monotonic raw was near 100%. Earlier
+Linux timing claims without agreement were withdrawn. This does not make
+raw universally authoritative or establish a fixed correction multiplier.
+The opt-in `wsl_clock.py` brackets an existing timed command using both
+Linux clocks and native Windows QPC. It does not change host clock settings,
+player clocks, the command, or any CI/release requirement.
+
+On the actual WSL host, with the existing benchmark reservation and
+isolated workload, choose a tolerance percent **before** the interval
+from the precision needed for the claim. Use trusted Windows interop
+(`powershell.exe` on PATH), a new private evidence file outside the checkout,
+and keep the workload's own output and other measurement evidence:
+
+```sh
+: "${clock_tolerance_percent:?choose the claim-specific tolerance first}"
+python3 -I tools/bench/wsl_clock.py --tolerance-percent "$clock_tolerance_percent" \
+  --out "$comparison/clock.json" -- \
+  "$comparison/candidate/pinch64" cartridge run --fields 120 --format json \
+    "$comparison/compute.z64" > "$comparison/run.json"
+```
+
+Choose a command that encloses the actual interval being considered, not
+an unrelated clock probe. The wrapper invokes the command once, without a
+timeout, and preserves its stdout/stderr. Record its identity, revision,
+host, workload and actual interval separately. It does not log arguments,
+paths or workload output in the evidence. The report file cannot overwrite
+an old one; an interrupted/incomplete JSON is not evidence.
+
+Two native PowerShell reads use high-resolution Windows `Stopwatch` QPC
+ticks and frequency, immediately bracketed by Linux `CLOCK_MONOTONIC`
+and `CLOCK_MONOTONIC_RAW` marks. Each Linux monotonic reading also brackets
+the associated raw reading. For each Linux clock the elapsed between QPC
+sample instants lies between the final lower mark minus initial upper mark and
+the final upper mark minus initial lower mark, widened by two ns for
+integer endpoints. QPC tick difference is widened by two ticks at the
+unchanged frequency; divide ticks by Hz for seconds. For each Linux/QPC
+comparison the ratio lower bound divides the short Linux elapsed by the
+long QPC elapsed, and the upper bound the long by the short. The report
+also compares monotonic/raw over the common raw-to-raw interval enclosing
+the actual command, using the inner and outer monotonic marks. All bounds
+are retained in integer ns or ticks, and ratio percentages as exact
+fractions, not rounded values.
+
+`elapsed_bounds` arrays are `[lower, upper]` (inclusive). `ratios` entries
+contain `lower_percent`, `upper_percent` and a verdict. Against the chosen
+band `100 ± tolerance_percent`, each range must lie wholly within the band
+to agree; wholly outside is disagreement, while a range crossing a bound
+is uncertain. Overall status is:
+
+- `agree` (exit 0): all three ranges agree and the command exited zero.
+- `disagree` (exit 1): at least one range definitively disagrees.
+- `invalid` (exit 2): no usable measurement, e.g. malformed/unavailable
+  QPC, changed frequency, backward or nonpositive bounds, or command
+  failure. Available marks and the actual command `work.exit_status` are
+  kept where obtained; the wrapper's exit status is not the target's.
+- `uncertain` (exit 3): no definite disagreement, but at least one range
+  does not demonstrate agreement within the chosen tolerance.
+
+The QPC interval encloses the command and includes native probe and launch
+margins; it is not the command's exact QPC duration. Two ordinary
+PowerShell starts can make brackets too wide for short claims. Treat that
+as uncertainty, not a reason to pad or retry silently. Agreement is an
+aggregate check only: it can miss compensating rate changes, clock jumps
+or short stalls within the interval, cannot certify a narrower subwindow,
+and does not qualify guest pacing, gameplay or response latency. Even
+when raw agrees, do not apply a fixed multiplier or reinterpret the
+player's affected monotonic timings as physical wall time. Keep native
+Windows [player QPC measurements](#measure-a-continuous-installed-windows-interval) separate.
+If agreement is not shown, label Linux clock values as clock readings,
+not qualifying wall-time evidence.
+
+The public tests use authored arithmetic and a Linux stand-in for native
+QPC, not a real WSL clock check. The runner with the actual host reservation
+must exercise Windows interop and record the observed bounds for its
+own workload before relying on this method there.
 
 ### Compare CPU execution strategies
 
@@ -1586,7 +1668,8 @@ It serves the second half of gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md):
 on a keyed game at most 5% of the reported function starts are absent
 from the key, and no library function has a wrong name. Recall and
-unknown names are reported and not gated.
+unknown names are reported and not gated. A result relying on any
+address-only matches is unscored: no pass or fail is established.
 
 A key is one JSON object:
 
@@ -1661,14 +1744,19 @@ The other rules are this tool's:
   only so.
 - **Address only.** A key function without words matches every start at
   its address. `by_address_only` counts the starts that only such a
-  function matches. They are present.
+  function matches. They are present in the diagnostic counts, but
+  positive `by_address_only` makes the verdict `unscored` regardless of
+  the numerical share or library-name counts ([#2036](https://github.com/boburning/pinch64/issues/2036)).
+  A wordless entry that finds no start, or a start also matched by a
+  worded entry, does not by itself prevent scoring.
 - **Every start counts.** Each function of the map is one reported start,
   whatever it came from, and the gated share counts them all, but for
   the repeats of the module rule. `counted` is the reported starts less
   those repeats. It equals `reported` when the key lists no module.
   `absent_share` is the absent starts over the counted ones, as an exact
-  fraction and as a percentage rounded down. The verdict passes when it
-  is at most `--threshold` (default 5), compared exactly.
+  fraction and as a percentage rounded down. A scored verdict passes
+  when it is at most `--threshold` (default 5), compared exactly, and
+  there is no wrong library name.
 - **Kinds.** Where the map states a `basis` for its functions, as
   [the builder](#build-a-code-map-from-retire-records) does, `kinds`
   gives the same figures for each basis, `reported` and `counted`
@@ -1687,7 +1775,7 @@ The other rules are this tool's:
   writes, says nothing. The function is `wrong` when a start has another
   name, `right` when a start has its name and none has another, `unknown`
   when the starts have only builder names, and `not_reported` when no
-  start matches. Any `wrong` fails the verdict at every threshold.
+  start matches. Any `wrong` fails a scored verdict at every threshold.
 - **Modules.** Not accepted by the owner. A start that no entry of
   `functions` matches is compared with the modules:
   - The start *fits* a module function when the image holds each of the
@@ -1761,12 +1849,14 @@ is absent when it is present neither by `functions` nor in a placed
 module. `key` counts the entries of `functions` only, and its `recall`
 is `null` when there is none. `--list N` (off by
 default) adds `lowest_absent`: the N lowest absent starts as guest
-addresses. Exit status is 0 for pass, 1 for fail and 2 for usage or an
-input that cannot be checked.
+addresses. Exit status is 0 for pass, 1 for fail, 2 for usage or an
+input that cannot be checked, and 3 for `unscored` (a complete diagnostic
+JSON result with `by_address_only` greater than zero). Unlike a fail,
+`unscored` does not establish that the map fails A1.
 
 `modules` is `null` when the key lists no module. Version 1 of the
-output did not have it, and nothing else changed for such a key. No
-figure in it is gated:
+output did not have it; the module extension did not otherwise change
+results for such keys. No figure in it is gated:
 
 | Member | Count |
 | --- | --- |
@@ -1817,7 +1907,8 @@ Known limits:
 - **A function without words is present in every section** that the map
   lists at its address, with any `rom`. The rule of one count for each
   image offset covers modules only. `by_address_only` counts these
-  starts.
+  starts. Such matches can dilute the apparent absent share, so the
+  diagnostic result is not gate evidence and exits 3.
 - **A start in a module that the key lacks is absent**, as is a start
   in a module whose image differs from the key's build in one function.
 - **A module is read from one section's bytes.** Its functions are read
@@ -1873,6 +1964,38 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   and records what retires from there. A segment is kept when its record
   holds at least `--keep` pairs of PC and word that no kept record held.
   `--last N` starts only from the N latest snapshots.
+- **Deep starts (`run --start-state STATE`)** use a trusted headless
+  `cartridge run --state-out REQUEST=FILE` checkpoint from the same build,
+  cartridge and launch profile instead of running the initial segment from
+  boot ([#2233](https://github.com/boburning/pinch64/issues/2233)). Use the
+  same `--expansion-pak` setting and default render scale 1 (or `--no-render`
+  for a state written without a renderer). The explorer checks the state
+  envelope, covered SHA-256, absolute request and render choice; the engine
+  itself checks actual snapshot compatibility and restoration. Always load
+  only states produced by your trusted build. If it stands before request
+  R, `--start-fields N` executes N requests from R through R+N-1, captures
+  the first kept snapshot before R+N-1 and retires only from R. All script
+  fields are **absolute**: start-script lines must be within R..R+N-1;
+  without a script the controller is neutral. For example, for a state
+  before request 180, `--start-fields 60 --start-script SCRIPT` allows
+  script fields 180 through 239. Subsequent segments retain the script
+  from R, with absolute fields and boundaries. The deep-start manifest
+  is version 2 with `start_state` containing the whole checkpoint's SHA-256,
+  absolute `request` and `render_scale` (1 or null); boot manifests remain
+  version 1. Each version 2 kept node also records the exact whole saved
+  state SHA-256. The explorer checks each produced snapshot's envelope,
+  covered digest, render choice and expected request before committing an
+  attempt (even a rejected one), and checks kept snapshots again on resume.
+  `fields_run` counts only the start and trial requests actually
+  performed after R (including each overlapping boundary request); pairs
+  come only from those retire records, not from acquiring the checkpoint.
+  The local resume recipe also binds the exact checkpoint bytes. Repeat
+  `--start-state` on resume and keep that file unchanged, outside the
+  disposable exploration directory. Keep the original checkpoint and its
+  acquisition recipe private; for comparisons, record
+  acquisition effort/time, build, launch profile and route depth separately
+  from exploration wall time, preparation coverage and validation coverage.
+  A checksum identifies the checkpoint; it is not proof of guest progress.
 - **The generator knows no game.** A segment has one of four styles,
   drawn from the seed: `mash` (twice as likely as `walk` or `idle`) is
   short presses of START, A, both or B with pauses; `play` (three times
@@ -1892,8 +2015,8 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   10) are picked, and joins them to the cartridge in the order of their
   segments, as [`derived_image.py`](#derive-an-image-from-guest-memory)
   does. `--expansion-pak` dumps 8 MiB.
-- **Everything follows from the image, the build, the options and the
-  seed.** Unless explicitly resuming, the work directory must be new.
+- **Everything follows from the image, the build, the options, the seed
+  and the initial state (if supplied).** Unless explicitly resuming, the work directory must be new.
   `run` prints its manifest and writes it to `manifest.json`: the options,
   and for each kept segment
   its parent, style, fields, new pairs and the SHA-256 of its whole input
@@ -1910,12 +2033,15 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   `recipe.json` binds the cartridge bytes, executable, launch and search
   options, original start script bytes (if supplied), Python executable,
   version, implementation and random module, and the explorer tool sources.
-  It is not part of the version 1 scorer manifest. Keep the whole directory
-  private and unchanged, and use the same host runtime, libraries and
+  After changing the explorer, resume interrupted older runs using their
+  exact original tool sources (for example, the old checkout). Identical
+  completed boot manifests do not imply cross-tool-version journal resume.
+  The local journal is not part of the scorer manifest. Keep the whole
+  directory private and unchanged, and use the same host runtime, libraries and
   environment. The recipe does not establish that these are equivalent.
   Identity is checked when invoking the tool, not continuously: keep the
-  cartridge, start script and executable unchanged during the run. Do not
-  rebuild or replace the executable at the same path while it is running.
+  cartridge, start state, start script and executable unchanged during the
+  run. Do not rebuild or replace the executable at the same path while it is running.
   Both `run` and `image` resolve a bare executable name using the host's
   PATH search; use an explicit path, including `./pinch64` for a local
   executable, to select it instead.
@@ -1933,14 +2059,22 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   guest. Old work directories without a recipe and receipts cannot resume;
   their completed manifests remain usable by `image` and the scorer.
 - A kept segment's files are `nodes/NNNN/input.script` (the whole input
-  from boot), `retire.json`, `state`, `receipt.json` and, after `image`,
+  from boot or the initial deep state), `retire.json`, `state`, `receipt.json`
+  and, after `image`,
   `memory-400000.bin` (`memory-800000.bin` with `--expansion-pak`). A
-  record from a snapshot equals the one a run from boot writes with the
-  same script, `--fields` and `--retire-from`, and so does the memory.
+  record from a snapshot equals the one a run from boot (or the original
+  deep state, using `--state STATE`) writes with the same script, absolute
+  `--fields` (`node.end + 1`) and `--retire-from` (`node.start`), and so does
+  the memory. For deep runs `image` also checks every kept snapshot's
+  exact SHA-256, expected request and render choice before dumping; its layout
+  includes the original `start_state` identity and parts' `fields` remain
+  absolute request counts. `image` uses kept snapshots; it does not need
+  the original checkpoint until the scorer independently replays a recipe.
   `image` refuses a work directory whose launch options, scripts or
   retire records are not the manifest's, and makes every dump again
   from its snapshot, whatever an earlier call left. It cannot check a
-  snapshot: the scorer's own run from boot is the check of a dump.
+  snapshot's semantic contents: the scorer's own run from boot or the
+  exact original deep state is the independent check of a dump.
 - **A change to the draws changes every recipe.** `test_explore.py` pins
   the generator's output for three seeds. An edit that fails it needs a
   new `version`.

@@ -4968,6 +4968,7 @@ impl Active {
         self.session.set_pictures(picture);
         let paced = timed && !fast && !slow;
         if paced {
+            exchange.audio.begin_paced_request();
             self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
@@ -5150,6 +5151,7 @@ impl Active {
         let work = end.duration_since(start);
         output.pacing_health.step(decision, work);
         let request = output.pacing_health.requests;
+        exchange.audio.finish_paced_request(request);
         if let Some(pickup) = pickup {
             output
                 .keyboard_sampling

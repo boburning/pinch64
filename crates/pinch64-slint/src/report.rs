@@ -282,6 +282,13 @@ fn audio(session: &mut Value, view: &Observation, queue: QueueHealth) {
         "low_after_pull": pulls.low_after_pull,
         "short_pulls": pulls.short_pulls,
         "missing_frames": pulls.missing_frames,
+        "first_short_pull": pulls.first_short_pull.map(|short| json!({
+            "pull": short.pull,
+            "requested_frames": short.requested_frames,
+            "supplied_frames": short.supplied_frames,
+            "worker_request": short.worker_request,
+            "during_request": short.during_request,
+        })),
         "failed_writes": pulls.failed_writes,
         "failed_write_frames": pulls.failed_write_frames,
         "trimmed_frames": pulls.trimmed_frames,
