@@ -666,10 +666,11 @@ The owner decided on December 28, 2026, as recorded on
   software drawing, even CPU code that cost nothing would give at most 1.43 to 2.23 times across
   the five games, and one game could not reach the mark. A new mark is set after the base runtime's
   time split is measured on the target device.
-- **Target device.** Speed gates for this item are stated on a named device with a hardware GPU.
+- **Target device.** Speed gates for that speed item are stated on a named device with a hardware GPU.
   The first is the owner's Steam Deck. It has an x86-64 processor, so it says nothing about ARM
   hosts. The cloud machine stays in use for equal-result checks and for screening. For these gates
-  a run on the owner's device is now a gate, where the December 26 text made it a confirmation.
+  a run on the owner's device is now a gate, unlike the confirmation runs in the December 23
+  boundaries above.
   They add no release or beta gate: the PC stays D23's hardware reference, and Steam Deck support
   stays separately qualified.
 - **What is measured.** For runs predeclared from now on: a speed result reports headroom at full
