@@ -1004,7 +1004,12 @@ fn batches_in_the_vectors_keep_the_place_of_the_handover() {
                 });
                 assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
                 let batched = resident::RETIRED.get()[0] - before;
-                let result = (machine.engine(), machine.engine_since(), machine.cpu.pc);
+                let result = (
+                    machine.engine(),
+                    machine.engine_since(),
+                    machine.cpu.pc,
+                    report.retired,
+                );
                 ((result, machine.state_digest()), batched)
             };
             let name = format!("mapped {mapped}, ending {ending:08x?}");
@@ -1015,7 +1020,7 @@ fn batches_in_the_vectors_keep_the_place_of_the_handover() {
                 assert_eq!(batched, stepped, "{name} after {budget}");
                 if budget == TOTAL {
                     assert_eq!(batched.0.0, Engine::Fast, "{name}");
-                    // Mapped code never runs in the exact engine's batches.
+                    // With the page mapped, the first word already hands over.
                     assert_eq!(count > 100, !mapped, "{name}: {count}");
                 }
             }

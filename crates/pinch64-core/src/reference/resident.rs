@@ -44,7 +44,9 @@ impl Machine {
     }
 
     /// [`Self::run_resident`] while the fast engine waits: end before the
-    /// first word that [`Self::precedes_fast`] does not cover.
+    /// first word that [`Self::precedes_fast`] does not cover. A second copy
+    /// of the loop stays out of the exact engine's own.
+    #[inline(never)]
     pub(super) fn run_vectors(&mut self, request: &RunRequest, retired: u64) -> Option<Run> {
         self.run_cached::<true>(request, retired)
     }
