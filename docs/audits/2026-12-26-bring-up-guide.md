@@ -370,6 +370,23 @@ Record: both rates, span length, flips, frames and changes in place.
 
 Inputs: the image and `$EXACT`. Nothing of the scorer's.
 
+**Which method first.** A comparison on two games ([#2233](https://github.com/boburning/pinch64/issues/2233#issuecomment-8178620484))
+gives this order:
+
+1. **Scripted play.** Record a short scripted walk through the main actions, areas
+   and menus with `--retire-record`. It found the most functions for each field
+   of play in both games, clearly in one and narrowly in the other.
+2. **An exploration from deep in the game.** Save a state in a later area with
+   `cartridge run --state-out`, for example after loading a save of a finished
+   game, and give it to `explore.py run` as `--start-state`. After one exploration
+   from the opening, a deep one added 69 or more functions where a second from
+   the opening added 34 or fewer. The two methods find different functions.
+3. **One exploration from the opening**, as below. A second one with another seed
+   adds little to the map. It is still needed as the holdout.
+
+Two games and one deep place in each do not show how other games behave. A public
+save is a game input: keep it and the state out of Git, and name both in the recipe.
+
 First look at the menus with `--shots`. Random input passes simple menus. Write
 a start script when a menu needs particular presses, or when a long opening
 stands before play. Every line of a start script must lie before
@@ -454,8 +471,8 @@ screens. Then:
 - Record each with `--retire-record` as above and add it to the map build.
   Judge each by the functions it adds.
 - Also script walks through menus that random input did not pass.
-- A later start (a second exploration from deep in a scripted run) may add
-  nothing either. Check what scripted play adds instead.
+- A later start that is only further into a scripted run may add nothing either.
+  A start in another area can. Check what each adds.
 - Count every script, record and run in the recipe and in the cost.
 
 A generator that writes these scripts is part of the recipe. See the hand-over
