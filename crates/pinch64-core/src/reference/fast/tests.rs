@@ -934,6 +934,111 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
     }
 }
 
+/// Code in the exception vectors runs in batches while the fast engine waits.
+/// The engine must still take over where single steps would let it.
+#[test]
+fn batches_in_the_vectors_keep_the_place_of_the_handover() {
+    const VECTORS: u32 = 0x8000_0000;
+    const AFTER: u32 = VECTORS + 0x400;
+    const TOTAL: u64 = 300;
+    let jump = |target: u32| 2 << 26 | target >> 2 & 0x03ff_ffff;
+    // Copies words and sums them, across cache lines.
+    let copy = [
+        i(ADDIU, 8, 8, 1),
+        i(ADDIU, 8, 8, 1),
+        i(35, 1, 6, 0),
+        r(0x21, 7, 6, 7, 0),
+        i(43, 1, 7, 0x100),
+        i(ADDIU, 1, 1, 4),
+        i(ADDIU, 5, 5, 0xffff),
+        i(5, 5, 0, -6i32 as u32),
+        i(ADDIU, 8, 8, 1),
+    ];
+    let endings: [&[u32]; 4] = [
+        &[],
+        &[jump(CODE), i(ADDIU, 8, 8, 1)],
+        &[jump(AFTER), i(ADDIU, 8, 8, 1)],
+        // Its delay slot is the first word above the vectors.
+        &[jump(CODE)],
+    ];
+    let after = [
+        i(ADDIU, 8, 8, 1),
+        i(ADDIU, 9, 9, 1),
+        i(4, 0, 0, -2i32 as u32),
+        0,
+    ];
+    // A page that maps the vectors lets the engine take over inside them, but
+    // not at a delay slot. The time that its branch still owes runs the
+    // devices first, after which a batch could begin at the slot.
+    for (mapped, slot) in [(false, false), (false, true), (true, false), (true, true)] {
+        for ending in endings {
+            let words = [&copy, ending].concat();
+            let entry = AFTER - 4 * words.len() as u32;
+            let run = |batches: bool, budget: u64| {
+                let mut machine = at_a_word(0, 0);
+                machine.fast = None;
+                machine.set_engine(Engine::Fast);
+                // Cached, as IPL3 leaves it.
+                machine.cop0.as_mut().unwrap().config |= 1;
+                machine.cpu.pc = VirtualAddress(entry as i32 as u64);
+                if slot {
+                    machine.cpu.delay_slot = Some(DelaySlot {
+                        branch_pc: VirtualAddress(machine.cpu.pc.0 - 4),
+                        resume_pc: VirtualAddress(machine.cpu.pc.0 + 4),
+                    });
+                    machine.cpu_stall.as_mut().unwrap().pending = 1;
+                }
+                machine.cpu.gpr[1] = DATA as i32 as u64;
+                machine.cpu.gpr[5] = 20;
+                for at in (0..0x100).step_by(4) {
+                    write(&mut machine.ram, DATA + at, &[at + 1]);
+                }
+                write(&mut machine.ram, entry, &words);
+                write(&mut machine.ram, AFTER, &after);
+                write(&mut machine.ram, CODE, &after);
+                if mapped {
+                    let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+                    // Page 0, valid, dirty, global and cached.
+                    for (register, value) in
+                        [(0, 0), (10, 0xffff_ffff_8000_0000), (2, 0x1f), (3, 1)]
+                    {
+                        assert!(tlb.write_word(register, value));
+                    }
+                    assert!(tlb.execute(TlbOperation::WriteIndexed));
+                }
+                let before = resident::RETIRED.get()[0];
+                let report = machine.run(RunRequest {
+                    // Any stop keeps the exact engine to single steps.
+                    stop_at: (!batches).then_some(VirtualAddress(0x40)),
+                    instruction_budget: budget,
+                    event_at: None,
+                });
+                assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+                let batched = resident::RETIRED.get()[0] - before;
+                let result = (
+                    machine.engine(),
+                    machine.engine_since(),
+                    machine.cpu.pc,
+                    report.retired,
+                );
+                ((result, machine.state_digest()), batched)
+            };
+            let name = format!("mapped {mapped}, slot {slot}, ending {ending:08x?}");
+            for budget in (1..=TOTAL).rev().step_by(13) {
+                let (stepped, none) = run(false, budget);
+                assert_eq!(none, 0, "{name}");
+                let (batched, count) = run(true, budget);
+                assert_eq!(batched, stepped, "{name} after {budget}");
+                if budget == TOTAL {
+                    assert_eq!(batched.0.0, Engine::Fast, "{name}");
+                    // With the page mapped, the first or second word hands over.
+                    assert_eq!(count > 100, !mapped, "{name}: {count}");
+                }
+            }
+        }
+    }
+}
+
 const ADDIU: u32 = 9;
 
 /// Counts r5 down to zero, adding a constant to r6 on each pass.
