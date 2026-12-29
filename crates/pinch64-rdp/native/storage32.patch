@@ -1,6 +1,14 @@
 --- a/rdp_device.cpp
 +++ b/rdp_device.cpp
-@@ -125,13 +125,15 @@
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "rdp_device.hpp"
++#include <new>
+ #include "rdp_common.hpp"
+ #include <chrono>
+ 
+@@ -125,18 +126,22 @@
  	if (!rdram)
  		LOGE("Failed to allocate RDRAM.\n");
  
@@ -13,11 +21,18 @@
  	info.misc = 0;
  	hidden_rdram = device.create_buffer(info);
 +	if (!hidden_rdram)
-+		return;
++		throw std::bad_alloc();
  
  	info.size = 0x1000;
  	info.domain = (flags & COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT) != 0 ?
-@@ -270,7 +272,7 @@
+ 	              BufferDomain::CachedCoherentHostPreferCoherent : BufferDomain::Device;
+ 	tmem = device.create_buffer(info);
++	if (!tmem)
++		throw std::bad_alloc();
+ 
+ 	clear_hidden_rdram();
+ 	clear_tmem();
+@@ -270,7 +275,7 @@
  
  void CommandProcessor::clear_hidden_rdram()
  {
@@ -26,7 +41,7 @@
  }
  
  void CommandProcessor::clear_tmem()
-@@ -1085,7 +1087,7 @@
+@@ -1085,7 +1090,7 @@
  
  size_t CommandProcessor::get_hidden_rdram_size() const
  {
@@ -35,7 +50,7 @@
  }
  
  void *CommandProcessor::get_tmem()
-@@ -1150,7 +1152,9 @@
+@@ -1150,7 +1155,9 @@
  	// The timeline worker has published completed writes to host RDRAM.
  	// A device mirror may be unmappable or contain only a subset of pages.
  	dump_writer->flush_dram(is_host_coherent ? begin_read_rdram() : host_rdram, rdram_size);
@@ -48,7 +63,15 @@
  void CommandProcessor::prepare_scanout(Vulkan::Fence *upload)
 --- a/rdp_renderer.cpp
 +++ b/rdp_renderer.cpp
-@@ -302,101 +302,12 @@
+@@ -23,6 +23,7 @@
+ #define NOMINMAX
+ #include "rdp_renderer.hpp"
+ #include "rdp_device.hpp"
++#include <new>
+ #include "logging.hpp"
+ #include "bitops.hpp"
+ #include "luts.hpp"
+@@ -302,101 +303,12 @@
  	}
  #endif
  
@@ -156,7 +179,19 @@
  
  	return true;
  }
-@@ -527,10 +438,7 @@
+@@ -476,7 +388,10 @@
+ 		}
+ 		buffer.reset();
+ 	}
+-	return device->create_buffer(info);
++	buffer = device->create_buffer(info);
++	if (!buffer)
++		throw std::bad_alloc();
++	return buffer;
+ }
+ 
+ void Renderer::init_buffers(const RendererOptions &options)
+@@ -527,10 +442,7 @@
  		per_tile_shaded_depth = scratch_buffer(retained_scratch.per_tile_shaded_depth, info);
  		device->set_name(*per_tile_shaded_depth, "per-tile-shaded-depth");
  

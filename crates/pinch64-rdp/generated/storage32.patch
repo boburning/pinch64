@@ -1024,8 +1024,8 @@ compare/exchange and use atomic reads for mutable words.
  #ifndef TEXTURE_H_
  #define TEXTURE_H_
  
-+// One byte of a TMEM instance. Without 8-bit storage it is read out of the
-+// 16-bit alias of the same memory.
++// Read individual bytes and halfwords from packed 32-bit TMEM words.
++// The low lane has the lowest host address.
 +// The upload dispatch has finished. The instance snapshots are immutable.
 +#define tmem_u8(inst, i) load_u8_from_u32(tmem32.instances[inst].elems, i)
 +#define tmem16_load(inst, i) load_u16_from_u32(tmem32.instances[inst].elems, i)

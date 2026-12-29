@@ -75,14 +75,29 @@ def interface(bank):
     return re.sub(r"spirv_bank \+ \d+, \d+,", "module_range,", shape), records
 
 
-def check_storage32(disassembler, name, module):
+def subgroup_only(bank):
+    """An aliased module must be safe for the least demanding request."""
+    source = bank.read_text(encoding="utf-8")
+    fixed, subgroup = set(), set()
+    previous = 0
+    for request in REQUEST.finditer(source):
+        condition = f'resolver("{request[1]}", "SUBGROUP") == 1'
+        offsets = subgroup if condition in source[previous:request.start()] else fixed
+        offsets.add(int(request[2]))
+        previous = request.end()
+    return subgroup - fixed
+
+
+def check_storage32(disassembler, name, module, subgroup):
     report = subprocess.run(
         [disassembler, "--raw-id", "-"], input=module, capture_output=True, check=True
     ).stdout.decode()
-    allowed = {
-        "Shader", "ImageQuery", "SampledBuffer", "GroupNonUniform",
-        "GroupNonUniformVote", "GroupNonUniformBallot", "GroupNonUniformArithmetic",
-    }
+    allowed = {"Shader", "ImageQuery", "SampledBuffer"}
+    if subgroup:
+        allowed.update({
+            "GroupNonUniform", "GroupNonUniformVote",
+            "GroupNonUniformBallot", "GroupNonUniformArithmetic",
+        })
     unexpected = set(re.findall(r"OpCapability (\w+)", report)) - allowed
     widths = set(re.findall(r"OpType(?:Int|Float) (\d+)", report)) - {"32"}
     if unexpected or widths:
@@ -110,6 +125,7 @@ def main():
         modules = read_modules(args.bank)
         if args.storage32 and interface(DEFAULT_BANK) != interface(args.bank):
             raise ValueError("storage32 changed the default shader interface")
+        optional = subgroup_only(args.bank) if args.storage32 else set()
         failed = 0
         for name, offset, module in modules:
             result = subprocess.run(
@@ -120,7 +136,7 @@ def main():
                 check=False,
             )
             if args.storage32 and not result.returncode:
-                check_storage32(disassembler, name, module)
+                check_storage32(disassembler, name, module, offset in optional)
             if result.returncode:
                 failed += 1
                 detail = result.stdout.decode(errors="replace").strip()
