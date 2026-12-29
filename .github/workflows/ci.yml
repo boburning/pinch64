@@ -452,6 +452,8 @@ jobs:
           grep -Fxq 'test_refuse_incomplete_requests_and_inputs_without_naming_them (__main__.Fallback.test_refuse_incomplete_requests_and_inputs_without_naming_them) ... ok' "$RUNNER_TEMP/fallback.log"
           grep -Fxq 'test_stop_and_output_collisions_leave_no_new_record (__main__.Fallback.test_stop_and_output_collisions_leave_no_new_record) ... ok' "$RUNNER_TEMP/fallback.log"
           grep -Fxq 'test_store_replacement_and_idle_budget_are_distinct (__main__.Fallback.test_store_replacement_and_idle_budget_are_distinct) ... ok' "$RUNNER_TEMP/fallback.log"
+          python3 -I -B research/pinch64-hybrid/tools/check_map_fallback.py target/debug/pinch64 target/debug/pinch64-hybrid -v 2>&1 | tee "$RUNNER_TEMP/rebuild.log"
+          grep -Fxq 'test_observed_function_rebuilt_and_executed (__main__.Rebuild.test_observed_function_rebuilt_and_executed) ... ok' "$RUNNER_TEMP/rebuild.log"
           python3 -I -B research/pinch64-hybrid/tools/check_native_trial.py target/debug/pinch64-hybrid -v 2>&1 | tee "$RUNNER_TEMP/trial.log"
           grep -Fxq 'test_all_nine_on_production_ipl3 (__main__.PublicTrial.test_all_nine_on_production_ipl3) ... ok' "$RUNNER_TEMP/trial.log"
           grep -Fxq 'test_equal_reports_can_miss_both_coverage_checks (__main__.PublicTrial.test_equal_reports_can_miss_both_coverage_checks) ... ok' "$RUNNER_TEMP/trial.log"
