@@ -239,7 +239,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `launch-<digest>.bin` | Where one game starts when it opens: like every other, where it ended last or from its beginning. `change_game_start` goes to the next choice, or returns the game to the shared one if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `reopen.lock` | Held by the window that may open the last game by itself. It has a byte in it until that has worked (`ReopenMark`). |
 | `text.bin` | How large the player's own text is, in percent of its normal size. |
-| `appearance.bin` | The player's choice of System or AMOLED. |
+| `appearance.bin` | The player's choice of System or True black. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `delete_own_display` deletes it. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
@@ -300,7 +300,7 @@ saved accessory, and a game's port choices cannot select it.
   both. Version 1 had only the toggles and still loads. An older build can't
   read version 2, uses no toggles and leaves the file.
 - [Appearance](../pinch64-sdl/src/appearance.rs) uses `P64THM` version 1
-  and one byte for System (0, also the default) or AMOLED (1). System
+  and one byte for System (0, also the default) or True black (1). System
   contrast takes precedence without changing the file.
 - [Window settings](../pinch64-sdl/src/window.rs) use `P64WIN` version 1,
   nonzero little-endian 16-bit client width and height in logical pixels

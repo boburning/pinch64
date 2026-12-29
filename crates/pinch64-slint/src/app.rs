@@ -113,7 +113,7 @@ pub(crate) fn connect_appearance(ui: &AppWindow) {
 // The service keeps the previous preference when replacement failed.
 fn apply_appearance(ui: &AppWindow, player: &Player) {
     ui.global::<crate::Theme>()
-        .set_amoled(player.appearance() == pinch64_player::Appearance::Amoled);
+        .set_true_black(player.appearance() == pinch64_player::Appearance::TrueBlack);
 }
 
 pub struct Desktop {

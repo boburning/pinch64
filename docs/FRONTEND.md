@@ -36,8 +36,8 @@ selection, and text alongside semantic color. Keep the layout adaptive to
 available space, with touch and controller behavior based on actual input
 capabilities. The prototype supplies design evidence for later roadmap owners.
 
-System follows the desktop. The optional AMOLED appearance uses true black
-for large surfaces and the approved dark mark, text and action colors.
+**System** follows the desktop. **True black** uses black for large
+surfaces and keeps the approved dark mark, text and action colors.
 System contrast takes priority over both choices. Keep Fluent’s controls
 and the player theme together when changing appearance. Recheck the
 Diagnostics editor and live system changes when upgrading Slint.

@@ -16,14 +16,14 @@ const FILE: SettingsFile = SettingsFile {
 pub enum Appearance {
     #[default]
     System,
-    Amoled,
+    TrueBlack,
 }
 
 impl Appearance {
     pub fn next(self) -> Self {
         match self {
-            Self::System => Self::Amoled,
-            Self::Amoled => Self::System,
+            Self::System => Self::TrueBlack,
+            Self::TrueBlack => Self::System,
         }
     }
 
@@ -32,7 +32,7 @@ impl Appearance {
         FILE.load(profile, &mut payload)?;
         match payload {
             [0] => Ok(Self::System),
-            [1] => Ok(Self::Amoled),
+            [1] => Ok(Self::TrueBlack),
             _ => Err(FILE.invalid()),
         }
     }
@@ -42,7 +42,7 @@ impl Appearance {
     pub fn save(self, profile: &Path, previous: Self) -> Result<(), WriteStateError> {
         let byte = match self {
             Self::System => 0,
-            Self::Amoled => 1,
+            Self::TrueBlack => 1,
         };
         FILE.save(profile, &[byte], || Ok(Self::load(profile)? == previous))
     }
@@ -62,7 +62,7 @@ mod tests {
         assert_eq!(system, Appearance::System);
         assert!(!path.exists());
         let black = system.next();
-        assert_eq!(black, Appearance::Amoled);
+        assert_eq!(black, Appearance::TrueBlack);
         black.save(profile, system).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"P64THM\x01\x01");
         assert_eq!(Appearance::load(profile).unwrap(), black);

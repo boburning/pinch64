@@ -508,7 +508,7 @@ fn contrast_controls_keep_text_and_focus_visible() {
 }
 
 #[test]
-fn amoled_preserves_system_contrast_and_returns_to_the_live_desktop() {
+fn true_black_preserves_system_contrast_and_returns_to_the_live_desktop() {
     use i_slint_backend_selector::with_global_context;
     use slint::private_unstable_api::re_exports::ColorScheme::{Dark, Light, Unknown};
     let ui = software_window();
@@ -538,12 +538,12 @@ fn amoled_preserves_system_contrast_and_returns_to_the_live_desktop() {
     settle();
     let light = theme.get_background();
     assert!(light.red() > 220);
-    theme.set_amoled(true);
+    theme.set_true_black(true);
     settle();
     let primary = action_outline(&ui);
     assert_eq!(primary[0], [255, 145, 121]);
     check_margin(&ui, "Open game", black);
-    capture(&ui, "home-amoled");
+    capture(&ui, "home-true-black");
     for scheme in [Dark, Unknown, Light] {
         desktop(scheme);
         settle();
@@ -576,14 +576,14 @@ fn amoled_preserves_system_contrast_and_returns_to_the_live_desktop() {
     settle();
     tap(&ui, Key::Tab);
     tap(&ui, Key::Tab);
-    let focused = button_outline(&ui, "Appearance · AMOLED");
+    let focused = button_outline(&ui, "Appearance · True black");
     assert_eq!(focused[2], [255, 208, 106]);
-    capture(&ui, "settings-amoled");
-    readable(&ui, "Appearance · AMOLED");
+    capture(&ui, "settings-true-black");
+    readable(&ui, "Appearance · True black");
     theme.set_high_contrast(true);
     settle();
     assert_eq!(theme.get_background(), white);
-    find(&ui, "Appearance · AMOLED when high contrast is off");
+    find(&ui, "Appearance · True black when high contrast is off");
     let window = Color::from_rgb_u8(10, 18, 26);
     theme.set_system_colors(SystemColors {
         active: true,
@@ -596,14 +596,14 @@ fn amoled_preserves_system_contrast_and_returns_to_the_live_desktop() {
         highlighted_text: black,
     });
     assert_eq!(theme.get_surface(), window);
-    readable(&ui, "Appearance · AMOLED when high contrast is off");
+    readable(&ui, "Appearance · True black when high contrast is off");
     theme.set_high_contrast(false);
     settle();
     assert_eq!(theme.get_surface(), black);
-    assert_eq!(button_outline(&ui, "Appearance · AMOLED"), focused);
+    assert_eq!(button_outline(&ui, "Appearance · True black"), focused);
 
     desktop(Dark);
-    theme.set_amoled(false);
+    theme.set_true_black(false);
     settle();
     find(&ui, "Appearance · System");
     assert_eq!(theme.get_background(), Color::from_rgb_u8(28, 25, 32));

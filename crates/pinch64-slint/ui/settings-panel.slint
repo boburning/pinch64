@@ -122,7 +122,7 @@ export component SettingsPanel inherits FocusScope {
                 }
                 MenuButton {
                     caption: @tr("Appearance");
-                    private property <string> choice: Theme.amoled ? @tr("AMOLED") : @tr("System");
+                    private property <string> choice: Theme.true-black ? @tr("True black") : @tr("System");
                     value: !root.screen.appearance-readable ? @tr("System (setting unreadable)")
                         : Theme.high-contrast ? @tr("{} when high contrast is off", self.choice)
                         : self.choice;

@@ -171,10 +171,11 @@ Save in the game, wait for writes to finish and close normally. Reopen
 the same game with the same profile. An archive entry and its equivalent raw
 image share cartridge saves.
 
-For black menus and borders around the game, open **Settings…** on Home
-and switch **Appearance** from **System** to **AMOLED**. Switch back to
-**System** to follow your desktop. Pinch64 remembers this choice for
-your profile. High contrast takes priority. The game picture stays the same.
+On Home, open **Settings…** and switch **Appearance** from **System**
+to **True black** for black menus and borders around the game. You can
+use it on any display, including OLED screens. The game picture stays
+the same. Switch back to **System** to follow your desktop. Pinch64
+remembers your choice for this profile. High contrast takes priority.
 
 **Soften flashing** is off by default. On Home, choose **Settings…** and
 **Picture** before opening a game, or use the picture settings in the pause

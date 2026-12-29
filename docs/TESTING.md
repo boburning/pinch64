@@ -4812,10 +4812,12 @@ contrast theme where Window and Button Face have opposite colors. Hover
 the clear mark, click it, type again and try Escape.
 
 For appearance, capture
-`contrast_tests::amoled_preserves_system_contrast_and_returns_to_the_live_desktop`.
-Compare `home-amoled.png` and `settings-amoled.png` with System. With a light
-desktop, select AMOLED, check Diagnostics and restart. Toggle system contrast
-and return to System. Change the desktop appearance again with the player open.
+`contrast_tests::true_black_preserves_system_contrast_and_returns_to_the_live_desktop`.
+Compare `home-true-black.png` and `settings-true-black.png` with System.
+On a light desktop, select **True black**, check Diagnostics and restart.
+Turn system contrast on and off. Check the saved choice at 420 × 400 with
+double text, then return to **System**. Change the desktop appearance
+again with the player open.
 
 For keyboard edits, use the same capture command with just
 `surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`

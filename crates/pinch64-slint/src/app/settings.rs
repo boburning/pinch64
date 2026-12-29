@@ -96,7 +96,7 @@ fn the_settings_for_every_game_change_on_home() {
     let volume = app.borrow().player.volume();
     ui.invoke_request(Intent::Appearance);
     assert!(app.borrow().row_saving.is_none());
-    assert!(!ui.global::<crate::Theme>().get_amoled());
+    assert!(!ui.global::<crate::Theme>().get_true_black());
     ui.invoke_request(Intent::Volume);
     assert_eq!(app.borrow().player.volume(), volume);
 
@@ -122,7 +122,7 @@ fn the_settings_for_every_game_change_on_home() {
     // The desktop's own size until the player chooses another.
     assert_eq!(ui.get_text_size(), 0.);
     for (before, after) in [
-        ("Appearance · System", "Appearance · AMOLED"),
+        ("Appearance · System", "Appearance · True black"),
         (
             "In another window · Pause",
             "In another window · Keep playing",
@@ -219,15 +219,15 @@ fn the_settings_for_every_game_change_on_home() {
 
     // A different window restored System. A stale change must neither
     // replace its setting nor switch the theme in this window.
-    use pinch64_player::Appearance::{self, Amoled, System};
-    assert!(ui.global::<crate::Theme>().get_amoled());
-    System.save(&profile, Amoled).unwrap();
-    press(&ui, "Appearance · AMOLED");
+    use pinch64_player::Appearance::{self, System, TrueBlack};
+    assert!(ui.global::<crate::Theme>().get_true_black());
+    System.save(&profile, TrueBlack).unwrap();
+    press(&ui, "Appearance · True black");
     saved();
     assert_eq!(ui.get_screen().status, messages.get_speed_not_saved());
-    assert!(ui.global::<crate::Theme>().get_amoled());
+    assert!(ui.global::<crate::Theme>().get_true_black());
     assert_eq!(Appearance::load(&profile).unwrap(), System);
-    Amoled.save(&profile, System).unwrap();
+    TrueBlack.save(&profile, System).unwrap();
 
     press(&ui, "Back");
     assert!(!ui.get_settings().showing && ui.get_settings().return_focus);
@@ -239,7 +239,7 @@ fn the_settings_for_every_game_change_on_home() {
     let (ui, app) = connect(&profile, false, None);
     app.borrow_mut().observe(&ui, false);
     assert_eq!(ui.get_text_size(), 15.);
-    assert!(ui.global::<crate::Theme>().get_amoled());
+    assert!(ui.global::<crate::Theme>().get_true_black());
     {
         let player = &app.borrow().player;
         assert_eq!(player.volume(), volume);
@@ -271,7 +271,7 @@ fn an_unreadable_appearance_stays_on_system_and_keeps_the_original_file() {
     assert_eq!(row.accessible_enabled(), Some(false));
     ui.invoke_request(Intent::Appearance);
     assert!(app.borrow().row_saving.is_none());
-    assert!(!ui.global::<crate::Theme>().get_amoled());
+    assert!(!ui.global::<crate::Theme>().get_true_black());
     press(&ui, "Back");
     app.borrow_mut().closing = true;
     super::Desktop::finish(app).unwrap();
