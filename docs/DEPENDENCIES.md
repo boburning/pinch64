@@ -990,10 +990,10 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
 - **Android rasterizer compilation.** Use the same cold rasterizer patch
   on Pinch64-owned ARM64 Android storage32 devices matching the Adreno 640
   and proprietary driver build `83a0eede45` (version `0x801f6000`, Vulkan
-  1.1.128) in [the shim](../crates/pinch64-rdp/native/shim.cpp). The Android
-  player asks for pipeline preparation on this path. The generic rasterizer
-  can take longer than guest boot. On a miss, compiling it again on the
-  first draw delays End and suspension. The override above still applies.
+  1.1.128) in [the shim](../crates/pinch64-rdp/native/shim.cpp). Compiling
+  the generic rasterizer on the first draw delayed End and suspension.
+  Start it on demand. Preparing it at launch made even a quick End before
+  the first draw wait for the worker. The override above still applies.
   On a pin, bank or driver change recheck the profile, cold first pass,
   later draws and early shutdown against ordinary asynchronous compilation.
   Remove this selection when the driver or upstream avoids the stall.

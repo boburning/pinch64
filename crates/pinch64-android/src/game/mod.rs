@@ -54,11 +54,6 @@ impl Game {
             .map_err(|e| format!("Cannot start game: {e}."))?;
         let renderer = Renderer::on_device(RdpDevice::Own, plan.hardware.expansion_pak)
             .map_err(|e| format!("Cannot draw this game: {e}."))?;
-        // Give the generic rasterizer a head start on devices that
-        // can draw with specializations while it compiles.
-        if renderer.rdp().device().profile.rasterizer == "async_fallback" {
-            session.prepare_pipelines();
-        }
         if !session.attach_renderer(renderer) {
             return Err("Cannot attach graphics to this game.".into());
         }

@@ -243,8 +243,8 @@ RadeonDefaults radeon_defaults(const p64_rdp_device_info &info)
 #endif
 }
 
-// On this build the generic rasterizer can still be compiling when the
-// first draw arrives. Use the existing cold specialization path until ready.
+// On this build compiling the generic rasterizer can block the first draw
+// for two seconds. Use the existing cold specialization path until ready.
 constexpr bool adreno_fallback(bool android_arm64_storage32, const p64_rdp_device_info &info)
 {
 	return android_arm64_storage32 && info.vendor_id == 0x5143 && info.device_id == 0x06040001 &&
