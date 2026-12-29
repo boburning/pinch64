@@ -695,8 +695,9 @@ The owner decided on December 28, 2026, as recorded on
   nothing recognized. The design question that the owner agreed to look at, where a native build is
   made and with what compiler, has a
   [paper comparison](https://github.com/boburning/pinch64/issues/2338#issuecomment-8176784191). It
-  recommends one bounded test of Cranelift on the player's machine, after the Steam Deck check. That
-  is a recommendation and not a decision, and nothing is built for it.
+  recommends making the build on the player's own machine with Cranelift, after one bounded research
+  test, and starting neither before the Steam Deck check. That is a recommendation and not a
+  decision, and nothing is built for it.
 - **Catalogue cost**
   ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8166048833)).
   Bring-up cost for catalogue games is reported and is not a gate. The comparison of the last ten

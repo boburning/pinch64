@@ -7113,11 +7113,13 @@ on native builds follows these rules:
    ([#2230](https://github.com/boburning/pinch64/issues/2230)).
 3. The engines share one source of instruction behavior, or the same
    [instruction cases](../tools/bench/README.md#compare-cpu-instructions-across-engines)
-   check each of them.
+   check each of them against the exact machine
+   ([#2231](https://github.com/boburning/pinch64/issues/2231)).
 4. A code map may name library routines, each name marked observed, inferred or
    validated. A native build needs none of them. A name found by comparing bytes
    is inferred.
-5. Graphics tasks leave the CPU side at one boundary. Add no coupling across it.
+5. Keep one clean boundary where graphics tasks leave the CPU side. Add no coupling
+   across it.
 6. A game's kit records the identity of its graphics microcode.
 7. The generator and its helpers take on no new x86-only assumptions. Compile
    their output for ARM64 when they change.
@@ -7125,13 +7127,17 @@ on native builds follows these rules:
 
 A library name does not permit a replacement. In the
 [first measurement](https://github.com/boburning/pinch64/issues/2338#issuecomment-8176726035),
-names carried from one game to another were right for 79 of 82 and 64 of 64
-scored labels, but about half of the library routines in those maps got no name,
-and another game got almost none. The errors were of the kind that matters: two
-routines that differ only in an address that the comparison ignores, and a game's
-own changed version of a library routine. Before a service is replaced, resolve
-and compare the ignored addresses, check the routines it calls in the same way,
-and run the route comparison.
+names found by comparing bytes and carried between the two games with named
+answer keys were right for 79 of 82 and 64 of 64 scored labels. Over all functions
+of the first game's key, not only the mapped ones, that falls to about 91%. About
+half of the library routines in those maps got no name, and a third game got almost
+none. Some contradictions were only naming differences. Those that matter, over all
+the forms tried, were a routine taken for its twin, which differs only in an address
+that the comparison ignores, a game's own changed version of a library routine, and
+an unchanged wrapper around that version. From this, marking a name *validated*
+takes at least comparing the ignored addresses and checking the routines it calls in
+the same way. A replacement must still meet the
+[native specialization contract](#native-specialization-and-services).
 
 ## Graphics, restore and persistence
 
