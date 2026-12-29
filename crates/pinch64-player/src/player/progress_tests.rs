@@ -3415,6 +3415,19 @@ fn protection_is_for_the_state_that_the_window_shows() {
         assert_eq!(load_first(&mut active), own);
         assert!(other.protects(0));
     }
+    // Neither does an undo after that, now that the other window has two
+    // states there.
+    assert_eq!(other.protect(0, false), StateResult::Unprotected);
+    step(&mut active);
+    let third = Arc::new(active.point().unwrap());
+    other.write(0, third, None);
+    other.finish();
+    assert_eq!(
+        active.protect_state(0, true),
+        (StateResult::SlotTaken, false)
+    );
+    assert_eq!(active.undo_save(0), StateResult::SlotChanged);
+    assert_eq!(load_first(&mut active), own);
     // A slot that was empty when this window looked.
     assert_eq!(active.capture_state(1), StateResult::SlotProtected);
     let picture = active.state_files.pictures().get(1).unwrap();

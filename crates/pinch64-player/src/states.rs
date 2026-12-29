@@ -289,6 +289,25 @@ impl Kept {
         self.0[slot].lock().unwrap().protection
     }
 
+    /// Whether the state that is there now is protected. This tells nothing
+    /// else about it: [`StateFiles::undo_save`] still has to notice a state
+    /// that another window saved.
+    fn look_protection(&self, slot: usize, path: &Path, protected: &Protected) -> Protection {
+        let protection = match head(path) {
+            Ok(head) => protected.of(slot, head.as_deref().and_then(named)),
+            Err(error) => {
+                report_error!("look at a save state: {error}");
+                Protection::Unknown
+            }
+        };
+        let mut files = self.0[slot].lock().unwrap();
+        files.protection = protection;
+        if protection != Protection::Off {
+            files.undo = UndoSave::Nothing;
+        }
+        protection
+    }
+
     fn look(&self, slot: usize, path: &Path, replaced: &Path, protected: &Protected) {
         let head = head(path).unwrap_or_else(|error| {
             report_error!("look at a save state: {error}");
@@ -449,8 +468,7 @@ impl StateFiles {
     /// Whether the slot has a state that a save must not replace.
     pub(crate) fn protects(&self, slot: usize) -> bool {
         // Another window may have protected it since.
-        self.look(slot);
-        self.kept.protection(slot) != Protection::Off
+        self.look_protection(slot) != Protection::Off
     }
 
     /// Show the slot as its file is now, with its picture.
@@ -485,7 +503,11 @@ impl StateFiles {
                 Ok(states)
             },
         );
-        self.look(slot);
+        if let Ok(true) = changed {
+            self.look(slot);
+        } else {
+            self.look_protection(slot);
+        }
         match changed {
             Ok(true) if on => StateResult::Protected,
             Ok(true) => StateResult::Unprotected,
@@ -495,6 +517,11 @@ impl StateFiles {
                 StateResult::SlotFailed
             }
         }
+    }
+
+    fn look_protection(&self, slot: usize) -> Protection {
+        let path = &self.paths[slot];
+        self.kept.look_protection(slot, path, &self.protected)
     }
 
     fn look(&self, slot: usize) {
@@ -688,7 +715,7 @@ impl StateFiles {
                         Err(error) => {
                             report_error!("write save state: {error}");
                             // Another window may have protected the slot.
-                            kept.look(slot, path, replaced, &protected);
+                            kept.look_protection(slot, path, &protected);
                         }
                     }
                     let result = if written.is_err() { failure() } else { 0 };

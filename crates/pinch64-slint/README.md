@@ -1482,7 +1482,10 @@ state…** is off, a quick save says that the slot is protected, and undoing a
 save there isn't offered. This also holds in other windows and after a restart.
 To use the slot again, choose **Stop protecting this state**. Protection
 belongs to that state, not to the slot, and doesn't make it load where it
-otherwise couldn't. The choices are in a small text file beside the states. If
+otherwise couldn't. If another window changed the slot in the
+meantime, neither choice does anything while this window still has a state of
+its own there, which can be the only copy. Load it and save it in another slot,
+or open the game again to see the other state. The choices are in a small text file beside the states. If
 Pinch64 can't read that file, it protects every state of the game until you
 stop protecting one, and then the others stay protected. Pinch64 versions
 before this one don't know about protection.
