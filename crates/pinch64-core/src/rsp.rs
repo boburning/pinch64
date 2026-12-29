@@ -600,7 +600,7 @@ impl Rsp {
                 continue;
             }
             #[cfg(feature = "native-rsp")]
-            let ends = self.resume_pc.is_some() || word >> 26 == 0x10;
+            let ends = self.resume_pc.is_some();
             if !Self::local_word(word) || self.step(word, &mut NoLocalDpc).is_err() {
                 break;
             }

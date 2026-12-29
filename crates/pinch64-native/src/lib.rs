@@ -41,7 +41,8 @@ impl std::fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
-struct Allocation(Option<JITModule>);
+// Boxed, so that a host reaches the next compiled code through few cache lines.
+struct Allocation(Option<Box<JITModule>>);
 
 impl Drop for Allocation {
     fn drop(&mut self) {
@@ -81,7 +82,7 @@ fn host_module() -> Result<Allocation, String> {
         .finish(settings::Flags::new(flags))
         .map_err(|error| error.to_string())?;
     let builder = JITBuilder::with_isa(isa, default_libcall_names());
-    Ok(Allocation(Some(JITModule::new(builder))))
+    Ok(Allocation(Some(Box::new(JITModule::new(builder)))))
 }
 
 fn definition_error(error: ModuleError) -> CompileError {

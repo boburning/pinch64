@@ -125,7 +125,24 @@ fn word(random: &mut Random, index: u32) -> u32 {
             r_type(random.pick(&[6, 7, 31]), 0, rd, 0, function) | reserved
         }
         35 | 36 => VMUDH,
-        37 => MTC0_SEMAPHORE,
+        37 => {
+            // Moves that only the RSP can notice, rarely one that others can.
+            let (move_to, register) = random.pick(&[
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (0, 3),
+                (0, 5),
+                (0, 6),
+                (0, 7),
+                (0, 7),
+                (4, 0),
+                (4, 1),
+                (4, 7),
+                (4, 4),
+            ]);
+            0x4000_0000 | move_to << 21 | rt << 16 | register << 11
+        }
         38 => {
             if random.below(4) == 0 {
                 BREAK
@@ -348,8 +365,11 @@ fn compare_untimed(seed: u64, blocks: &mut Blocks) {
             expected += 1;
         }
         let arrived = random.below(2) == 0;
+        let total = |s: RspIssueStats| s.generated + s.helpers + s.jumps + s.outside;
+        let before = blocks.issue_stats().unwrap();
         let ran = candidate.run_untimed(words, arrived, blocks);
         assert_eq!(ran, expected, "seed {seed}, window {window}");
+        assert_eq!(total(blocks.issue_stats().unwrap()) - total(before), ran);
         assert_eq!(
             digest(&candidate),
             digest(&stepped),
@@ -407,11 +427,16 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(20_000);
-    let mut blocks = enabled();
+    let (mut blocks, mut untimed) = (enabled(), enabled());
     for seed in 0..seeds {
         compare_cold_and_hot(seed, &mut blocks);
+        compare_untimed(seed, &mut untimed);
+        for code in untimed.code.iter_mut().flatten() {
+            code.until_promotion = code.until_promotion.min(1);
+        }
+        compare_untimed(seed, &mut untimed);
     }
-    eprintln!("{:?}", blocks.stats());
+    eprintln!("{:?}\n{:?}", blocks.stats(), untimed.stats());
 }
 
 #[test]
@@ -453,8 +478,8 @@ fn status_in_a_branch_slot_samples_each_window_after_the_branch_decision() {
     assert_eq!((blocks.stats().compiled, blocks.stats().runs), (1, 2));
 
     // Replacing only the slot must invalidate the cached plan. A status
-    // write, a semaphore or DPC read and a malformed move all stay out.
-    for slot in [0x4081_2000, 0x4001_3800, 0x4001_4000, 0x4001_2001] {
+    // write, a DMA start, a DPC read and a malformed move all stay out.
+    for slot in [0x4081_2000, 0x4081_1000, 0x4001_4000, 0x4001_2001] {
         let mut different = start.clone();
         assert!(different.write_local_word(PhysicalAddress(0x0400_1008), slot));
         let before = digest(&different);
@@ -464,21 +489,145 @@ fn status_in_a_branch_slot_samples_each_window_after_the_branch_decision() {
 }
 
 #[test]
-fn local_sp_moves_do_not_build_refused_blocks() {
+fn moves_that_only_the_rsp_can_notice_run_inside_a_block() {
     let mut rsp = Rsp::default();
-    let status = 0x4001_2000; // mfc0 r1, SP_STATUS
-    for (index, word) in [status, MTC0_SEMAPHORE, BREAK].into_iter().enumerate() {
+    for (index, word) in [
+        0x4001_3800, // mfc0 r1, SP_SEMAPHORE
+        0x4002_3800, // mfc0 r2, SP_SEMAPHORE
+        MTC0_SEMAPHORE,
+        0x4083_0000, // mtc0 r3, SP_MEM_ADDR
+        0x4004_2800, // mfc0 r4, SP_DMA_FULL
+        0x4005_3000, // mfc0 r5, SP_DMA_BUSY
+        0x4006_2000, // mfc0 r6, SP_STATUS
+        BREAK,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
     }
     rsp.enable_cpu_clock();
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
-    rsp.semaphore = true;
+    rsp.registers[3] = 0x0123;
+    rsp.registers[4..6].fill(9);
+    rsp.signals = 0x81;
+    let mut raw = rsp.clone();
     let mut blocks = enabled();
-    let (_, exit) = rsp.run_local_clocks(GuestTime::from_ticks(0), 30, &mut blocks);
-    assert_eq!(exit, None);
-    assert_eq!(rsp.pc, 8);
+    let now = GuestTime::from_ticks(0);
+    let expected = raw.run_local_clocks(now, 60, &mut Blocks::interpreter());
+    assert_eq!(rsp.run_local_clocks(now, 60, &mut blocks), expected);
+    assert_eq!(digest(&rsp), digest(&raw));
+    assert_eq!(rsp.pc, 28);
     assert!(!rsp.semaphore);
-    assert_eq!(blocks.stats().builds, 0);
+    assert_eq!(rsp.registers[1..7], [0, 1, 0x0123, 0, 0, 0x81 << 7]);
+    assert_eq!((blocks.stats().runs, blocks.stats().block_words), (1, 7));
+
+    // The length starts the transfer from the address that the block set.
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0008), 7));
+    assert_eq!(rsp.dma.read(0), Some(0x0120));
+    // With a transfer under way the registers change by themselves.
+    rsp.pc = 0;
+    assert_eq!(rsp.try_untimed_block(&mut blocks, 60), None);
+}
+
+/// One block of the fast engine goes on past branches that are not taken and
+/// past fixed jumps, and stops at every place where its room can end.
+#[test]
+fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
+    let mut start = Rsp::default();
+    for (pc, word) in [
+        (0, 0x2442_0001),     // addiu r2, r2, 1
+        (4, 0x1420_003e),     // bne r1, r0, 0x100
+        (8, 0x2463_0001),     // addiu r3, r3, 1
+        (12, 0x4a01_18d0),    // vadd v3, v3, v1
+        (16, 0x0c00_0010),    // jal 0x40
+        (20, 0x2484_0001),    // addiu r4, r4, 1
+        (0x40, 0x1443_0004),  // bne r2, r3, 0x54
+        (0x44, 0x4a01_18d0),  // vadd v3, v3, v1
+        (0x48, 0x0800_0000),  // j 0
+        (0x4c, 0x24a5_0001),  // addiu r5, r5, 1
+        (0x100, 0x0800_0040), // j 0x100
+        (0x104, 0),
+    ] {
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
+    }
+    start.vector.write_scalar(1, 0, 3);
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    for hot in [false, true] {
+        let mut blocks = enabled();
+        if hot {
+            assert_eq!(start.clone().run_untimed(10, true, &mut blocks), 10);
+            for code in blocks.code.iter_mut().flatten() {
+                code.until_promotion = code.until_promotion.min(1);
+            }
+        }
+        // Not taken, taken at the first branch, and at the second.
+        for (first, second) in [(0, 0), (1, 0), (0, 1)] {
+            for words in 0..=20 {
+                let mut stepped = start.clone();
+                (stepped.registers[1], stepped.registers[2]) = (first, second);
+                let mut candidate = stepped.clone();
+                for _ in 0..words {
+                    stepped.step_untimed(&mut NoLocalDpc).unwrap();
+                }
+                assert_eq!(candidate.run_untimed(words, true, &mut blocks), words);
+                assert_eq!(
+                    digest(&candidate),
+                    digest(&stepped),
+                    "{first} {second}, {words} words"
+                );
+            }
+        }
+        // Once hot, the ten words around the loop are one run. Before that
+        // each of the four segments is.
+        let before = blocks.stats();
+        assert_eq!(start.clone().run_untimed(20, true, &mut blocks), 20);
+        let after = blocks.stats();
+        assert_eq!(after.runs - before.runs, if hot { 2 } else { 8 });
+        assert_eq!(after.block_words - before.block_words, 20);
+        let helpers = if hot && VECTOR_ARITHMETIC { 0 } else { 4 };
+        assert_eq!(after.interpreted - before.interpreted, helpers);
+    }
+}
+
+#[test]
+fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
+    let mut start = Rsp::default();
+    for index in 0..0x400 {
+        let word = match index {
+            2 => 0x1420_0080, // bne r1, r0, never taken
+            _ => i_type(9, 2, 2, 1),
+        };
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index), word));
+    }
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    let words = super::MAX_UNTIMED_WORDS as u64;
+    assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
+    for code in blocks.code.iter_mut().flatten() {
+        code.until_promotion = code.until_promotion.min(1);
+    }
+    let run = |start: &Rsp, blocks: &mut Blocks| {
+        let runs = blocks.stats().runs;
+        let mut rsp = start.clone();
+        assert_eq!(rsp.run_untimed(words, true, blocks), words);
+        (rsp.registers[2], blocks.stats().runs - runs)
+    };
+    run(&start, &mut blocks);
+    let whole = words as u32 - 1;
+    assert_eq!(
+        run(&start, &mut blocks),
+        (whole, 1),
+        "one trace holds them all"
+    );
+    for index in 3..words as u32 {
+        let mut changed = start.clone();
+        let address = PhysicalAddress(0x0400_1000 + 4 * index);
+        assert!(changed.write_local_word(address, i_type(9, 2, 2, 0x100)));
+        assert_eq!(run(&changed, &mut blocks).0, whole + 0xff, "word {index}");
+    }
 }
 
 #[test]
@@ -1556,15 +1705,15 @@ fn vector_targets_follow_blocks_only_in_the_same_local_window() {
     check(&rsp, &[17], 4, 15, 0);
     check(&rsp, &[18], 8, 18, 3);
 
-    // An interpreted SP move breaks the chain within the same window.
-    // The two vector words after it still fit, but start outside blocks.
-    // The move at the odd-word jump target issues alone at tick 6. The
-    // first sum follows at 8, and the second waits for v3 until 14.
+    // An SP move at the target continues the chain, and the two sums after
+    // it are in its block. The move at the odd-word jump target issues alone
+    // at tick 6. The first sum follows at 8, and the second waits for v3
+    // until 14, so a shorter window leaves the block out.
     let mut after_move = rsp.clone();
     assert!(after_move.write_local_word(PhysicalAddress(0x0400_1ffc), MTC0_SEMAPHORE));
     after_move.semaphore = true;
     check(&after_move, &[13], 4, 3, 0);
-    check(&after_move, &[14], 8, 6, 0);
+    check(&after_move, &[14], 8, 6, 3);
 
     // Only the last word after the wrap changes to VSUB v3, v3, v1.
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4a01_18d1));

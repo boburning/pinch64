@@ -209,6 +209,10 @@ pub enum Operation {
     WriteVector { input: u8, destination: VectorByte },
     /// Read a vector control register without consuming its flags.
     ReadControl { output: u8, source: Control },
+    /// End a segment. Leave the block here when the segment's last decision was
+    /// taken or when [`CompiledBlock::run`]'s limit is below `needs`. A jump
+    /// is no decision.
+    Boundary { needs: u32 },
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
@@ -285,14 +289,18 @@ extern "C" fn call_host<H: Host, const REFRESH: bool>(
     result
 }
 
-/// A block's recorded decision and target.
+/// How a block ended.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Outcome {
+    /// The boundaries passed.
+    pub segment: u32,
+    /// The last segment's decision.
     pub taken: bool,
+    /// The recorded jump target.
     pub target: u32,
 }
 
-type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8, u32) -> u64;
+type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8, u32, u32) -> u64;
 
 /// One straight-line block compiled as one function.
 pub struct CompiledBlock {
@@ -326,12 +334,14 @@ impl CompiledBlock {
     }
 
     /// Run the block with the SP_STATUS value valid throughout this call.
-    /// Only the caller determines when a new observation is due.
+    /// Only the caller determines when a new observation is due. The caller
+    /// also gives `limit` its unit, which is that of each boundary's `needs`.
     pub fn run<H: Host>(
         &self,
         registers: &mut [u32; REGISTERS],
         host: &mut H,
         status: u32,
+        limit: u32,
     ) -> Outcome {
         let entry = self.entry;
         let host: *mut H = host;
@@ -342,7 +352,7 @@ impl CompiledBlock {
         } else {
             call_host::<H, false>
         };
-        // SAFETY: Status is passed by value. The register file and host
+        // SAFETY: Status and the limit are passed by value. The register file and host
         // are disjoint and live throughout the call. Every DMEM address
         // is masked into the bank. A full row starts at a multiple of
         // 16 no greater than 4080, so all 16 bytes are in bounds.
@@ -359,9 +369,11 @@ impl CompiledBlock {
                 (&raw mut frame).cast(),
                 call as *const u8,
                 status,
+                limit,
             )
         };
         Outcome {
+            segment: (result as u32) >> 1,
             taken: result & 1 != 0,
             target: (result >> 32) as u32,
         }
@@ -389,6 +401,7 @@ fn lower(
                     | Operation::Decide { .. }
                     | Operation::ReadStatus { .. }
                     | Operation::Target { .. }
+                    | Operation::Boundary { .. }
                     | Operation::Call { .. }
             )
         });
@@ -444,6 +457,7 @@ fn lower(
                 op.validate()?;
                 continue;
             }
+            Operation::Boundary { .. } => continue,
             Operation::ReadVector { output, source } => {
                 source.validate()?;
                 output
@@ -467,9 +481,16 @@ fn lower(
     let target = module.target_config();
     let pointer_type = target.pointer_type();
     let mut signature = module.make_signature();
-    signature
-        .params
-        .extend([pointer_type, pointer_type, pointer_type, types::I32].map(AbiParam::new));
+    signature.params.extend(
+        [
+            pointer_type,
+            pointer_type,
+            pointer_type,
+            types::I32,
+            types::I32,
+        ]
+        .map(AbiParam::new),
+    );
     signature.returns.push(AbiParam::new(types::I64));
     let id = module
         .declare_anonymous_function(&signature)
@@ -479,7 +500,8 @@ fn lower(
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
     builder.switch_to_block(entry_block);
-    let [registers, frame, call, status]: [Value; 4] = builder
+    builder.seal_block(entry_block);
+    let [registers, frame, call, status, limit]: [Value; 5] = builder
         .block_params(entry_block)
         .try_into()
         .expect("signature");
@@ -521,10 +543,35 @@ fn lower(
         variables,
         dmem,
         pointer_type,
+        written: [false; REGISTERS],
     };
     let mut vectors = vectors::Vectors::default();
+    let mut segment = 0;
     for &operation in operations {
         match operation {
+            Operation::Boundary { needs } => {
+                vectors.flush(&mut emitter.builder);
+                let builder = &mut emitter.builder;
+                let [leave, stay] = [builder.create_block(), builder.create_block()];
+                let decision = builder.use_var(taken);
+                let short =
+                    builder
+                        .ins()
+                        .icmp_imm_u(IntCC::UnsignedLessThan, limit, i64::from(needs));
+                let short = builder.ins().uextend(types::I32, short);
+                let leaves = builder.ins().bor(decision, short);
+                builder.ins().brif(leaves, leave, &[], stay, &[]);
+                // Sealing each block at once saves parameters for every
+                // register, and most of the compile time with them.
+                builder.seal_block(leave);
+                builder.seal_block(stay);
+                builder.switch_to_block(leave);
+                emitter.leave(registers, segment, taken, jump);
+                emitter.builder.switch_to_block(stay);
+                let zero = emitter.builder.ins().iconst(types::I32, 0);
+                emitter.builder.def_var(taken, zero);
+                segment += 1;
+            }
             Operation::Decide {
                 condition,
                 left,
@@ -605,27 +652,8 @@ fn lower(
         }
     }
     vectors.flush(&mut emitter.builder);
-    let mut builder = emitter.builder;
-    for (index, variable) in variables.into_iter().enumerate() {
-        if writes[index] {
-            let value = builder.use_var(variable);
-            builder.ins().store(
-                MemFlagsData::trusted(),
-                value,
-                registers,
-                (index * 4) as i32,
-            );
-        }
-    }
-    let decision = builder.use_var(taken);
-    let decision = builder.ins().uextend(types::I64, decision);
-    let target_value = builder.use_var(jump);
-    let target_value = builder.ins().uextend(types::I64, target_value);
-    let target_value = builder.ins().ishl_imm_u(target_value, 32);
-    let result = builder.ins().bor(decision, target_value);
-    builder.ins().return_(&[result]);
-    builder.seal_all_blocks();
-    builder.finalize(target);
+    emitter.leave(registers, segment, taken, jump);
+    emitter.builder.finalize(target);
     Ok((id, refresh_banks))
 }
 
@@ -634,9 +662,34 @@ struct Emitter<'a> {
     variables: [Variable; REGISTERS],
     dmem: Variable,
     pointer_type: types::Type,
+    written: [bool; REGISTERS],
 }
 
 impl Emitter<'_> {
+    /// Store the registers written so far and return the [`Outcome`].
+    fn leave(&mut self, registers: Value, segment: u32, taken: Variable, jump: Variable) {
+        let builder = &mut self.builder;
+        for (index, variable) in self.variables.into_iter().enumerate() {
+            if self.written[index] {
+                let value = builder.use_var(variable);
+                builder.ins().store(
+                    MemFlagsData::trusted(),
+                    value,
+                    registers,
+                    (index * 4) as i32,
+                );
+            }
+        }
+        let decision = builder.use_var(taken);
+        let decision = builder.ins().uextend(types::I64, decision);
+        let target = builder.use_var(jump);
+        let target = builder.ins().uextend(types::I64, target);
+        let target = builder.ins().ishl_imm_u(target, 32);
+        let result = builder.ins().bor(decision, target);
+        let result = builder.ins().bor_imm_u(result, i64::from(segment) << 1);
+        builder.ins().return_(&[result]);
+    }
+
     fn register(&mut self, register: u8) -> Value {
         if register == 0 {
             self.builder.ins().iconst(types::I32, 0)
@@ -654,6 +707,7 @@ impl Emitter<'_> {
 
     fn write(&mut self, register: u8, value: Value) {
         if register != 0 {
+            self.written[usize::from(register)] = true;
             self.builder
                 .def_var(self.variables[usize::from(register)], value);
         }
@@ -731,6 +785,7 @@ impl Emitter<'_> {
                 self.store(address, value, width);
             }
             Operation::ReadStatus { .. }
+            | Operation::Boundary { .. }
             | Operation::Decide { .. }
             | Operation::Target { .. }
             | Operation::Call { .. }
@@ -802,6 +857,9 @@ impl Emitter<'_> {
             DMEM_BYTES as i64 - width.bytes(),
         );
         self.builder.ins().brif(fits, fast, &[], wrap, &[]);
+        self.builder.seal_block(fast);
+        self.builder.seal_block(wrap);
+        self.builder.set_cold_block(wrap);
         (fast, wrap, join)
     }
 
@@ -834,6 +892,7 @@ impl Emitter<'_> {
         self.builder.ins().jump(join, &[value.into()]);
 
         self.builder.switch_to_block(join);
+        self.builder.seal_block(join);
         result
     }
 
@@ -863,6 +922,7 @@ impl Emitter<'_> {
         self.builder.ins().jump(join, &[]);
 
         self.builder.switch_to_block(join);
+        self.builder.seal_block(join);
     }
 
     fn transfer(&mut self, frame: Value, op: Transfer, bytes: u8) {
@@ -1006,7 +1066,7 @@ mod tests {
                 bank.vectors[31] = right;
                 bank.vco = 0xff01;
                 bank.accumulator = [32, 16, 0].map(|shift| prior.map(|x| (x >> shift) as u16));
-                code.run(&mut [0; 32], &mut bank, 0);
+                code.run(&mut [0; 32], &mut bank, 0, u32::MAX);
                 assert_eq!(bank.vco, 0xff01);
                 for i in 0..8 {
                     let (a, b) = (left[i], right[i]);
@@ -1060,7 +1120,7 @@ mod tests {
                 bank.vectors[2] = right;
                 bank.vco = flags | (!flags << 8);
                 bank.accumulator = [[0x1234; 8], [0xabcd; 8], [0x5678; 8]];
-                code.run(&mut [0; 32], &mut bank, 0);
+                code.run(&mut [0; 32], &mut bank, 0, u32::MAX);
                 assert_eq!(bank.vco, 0);
                 assert_eq!(bank.accumulator[0], [0x1234; 8]);
                 assert_eq!(bank.accumulator[1], [0xabcd; 8]);
@@ -1117,7 +1177,7 @@ mod tests {
         bank.vectors[1] = [0, 1, 0xffff, 0x8000, 0x7fff, 0, 1, 0xffff];
         bank.vectors[2][7] = 1;
         bank.vectors[3] = [0x8000; 8];
-        code.run(&mut [0; 32], &mut bank, 0);
+        code.run(&mut [0; 32], &mut bank, 0, u32::MAX);
         assert_eq!(bank.vectors[6], [1, 0, 0, 0, 0, 1, 0, 0]);
         assert_eq!(bank.vectors[7], bank.vectors[6]);
         assert_eq!(bank.vectors[2], [1, 2, 0, 0x8001, 0x8000, 1, 2, 0]);
@@ -1171,7 +1231,7 @@ mod tests {
         ])
         .unwrap();
         let mut regs = [0; 32];
-        code.run(&mut regs, &mut host, 0);
+        code.run(&mut regs, &mut host, 0, u32::MAX);
         assert_eq!(&regs[1..=4], &[0xffff_afa0, 0x1234, 0x80, 1]);
     }
 
@@ -1233,7 +1293,7 @@ mod tests {
         ])
         .unwrap();
         let mut regs = [0; 32];
-        code.run(&mut regs, &mut host, 0);
+        code.run(&mut regs, &mut host, 0, u32::MAX);
         let [first, second] = &host.banks;
         assert_eq!(
             first.vectors[2],
@@ -1296,7 +1356,7 @@ mod tests {
             Operation::Vector(sub),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0);
+        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
         let [first, second] = &host.banks;
         assert_eq!(first.vco, 0);
         assert_eq!(first.vectors[1], [6, 5, 6, 5, 6, 5, 6, 5]);
@@ -1354,7 +1414,7 @@ mod tests {
             }),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0);
+        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
         let [first, second] = &host.banks;
         // All VLT operands tie. Only lanes 0, 3, 5 and 7 borrowed.
         assert_eq!(first.vcc, 0xa9);
@@ -1416,7 +1476,7 @@ mod tests {
             read(6, 10),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0);
+        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
         let [first, second] = &host.banks;
         assert_eq!(
             first.vectors[3],
@@ -1486,7 +1546,7 @@ mod tests {
             }),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0);
+        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
         assert_eq!(host.banks[0].vectors[1], [6; 8]);
         assert_eq!(host.banks[0].accumulator, [[0; 8], [6; 8], [0; 8]]);
         assert_eq!(host.banks[1].vectors[1], [0xfff3; 8]);
@@ -1516,7 +1576,7 @@ mod tests {
             .finish(settings::Flags::new(flags))
             .unwrap();
         let builder = JITBuilder::with_isa(isa, default_libcall_names());
-        let mut allocation = Allocation(Some(JITModule::new(builder)));
+        let mut allocation = Allocation(Some(Box::new(JITModule::new(builder))));
         let module = allocation.0.as_mut().unwrap();
         let product = VectorOp::Product {
             kind: ProductKind::M,
@@ -1610,7 +1670,7 @@ mod tests {
         let mut bank = Bank::new();
         let mut registers = [0; 32];
         for status in [0x4040, 0x80] {
-            block.run(&mut registers, &mut bank, status);
+            block.run(&mut registers, &mut bank, status, u32::MAX);
             assert_eq!(registers[0], 0);
             assert_eq!(registers[1], status);
             assert_eq!(registers[31], status + 1);
@@ -1631,9 +1691,12 @@ mod tests {
             CompiledBlock::compile(&[add(1, 7), add(2, 1)]).expect("RSP block must compile");
         let mut registers = [0; 32];
         let mut bank = Bank::new();
-        second.run(&mut registers, &mut bank, 0);
-        first.run(&mut registers, &mut bank, 0);
-        assert_eq!(second.run(&mut registers, &mut bank, 0), Outcome::default());
+        second.run(&mut registers, &mut bank, 0, u32::MAX);
+        first.run(&mut registers, &mut bank, 0, u32::MAX);
+        assert_eq!(
+            second.run(&mut registers, &mut bank, 0, u32::MAX),
+            Outcome::default()
+        );
         assert_eq!(registers[1..3], [19, 2]);
         assert!(CompiledBlock::compile(&[]).is_ok());
     }
@@ -1668,7 +1731,7 @@ mod tests {
         bank.dmem[4095] = 0xa1;
         bank.dmem[1] = 0xc3;
         bank.dmem[7] = 0x55;
-        block.run(&mut [0; 32], &mut bank, 0);
+        block.run(&mut [0; 32], &mut bank, 0, u32::MAX);
         // Base 1 starts the transfer at 4095. Load only bytes 13..15,
         // then store those three followed by bytes 0..4 from the old lanes.
         assert_eq!(
@@ -1725,7 +1788,7 @@ mod tests {
         let mut regs = [0; 32];
         regs[1] = 12; // The callback returns 13, giving address 0xffd.
         regs[2] = 11;
-        block.unwrap().run(&mut regs, &mut bank, 0);
+        block.unwrap().run(&mut regs, &mut bank, 0, u32::MAX);
         assert_eq!(bank.borrows, 2);
         assert_eq!(
             bank.vectors[31],
@@ -1783,7 +1846,7 @@ mod tests {
             0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c, 0x0d0e, 0x0f10,
         ];
         bank.vectors[2] = [0x1010; 8];
-        block.run(&mut [0; 32], &mut bank, 0);
+        block.run(&mut [0; 32], &mut bank, 0, u32::MAX);
         assert_eq!(bank.dmem[11..16], [0x1e, 0x1f, 0x20, 0x11, 0x12]);
         assert_eq!(
             bank.vectors[4],
@@ -1848,7 +1911,7 @@ mod tests {
         let mut regs = [0; 32];
         regs[1] = 0x1b;
         regs[2] = 0x1003;
-        block.unwrap().run(&mut regs, &mut host, 0);
+        block.unwrap().run(&mut regs, &mut host, 0, u32::MAX);
         assert_eq!(
             host.banks[0].vectors[31],
             [
@@ -1906,7 +1969,7 @@ mod tests {
         let mut regs = [0; 32];
         regs[1] = 0x7e12;
         regs[2] = 0xabcd_81a5;
-        block.unwrap().run(&mut regs, &mut host, 0);
+        block.unwrap().run(&mut regs, &mut host, 0, u32::MAX);
         assert_eq!(regs[3..=6], [0xffff_817e, 0x7e12, 0x4364, 0xffff_817e]);
         assert_eq!(host.banks[0].vectors[31][0], 0x7e12);
         assert_eq!(host.banks[0].vectors[31][7], 0x5581);
@@ -1936,7 +1999,7 @@ mod tests {
         ];
         let mut regs = [0; 32];
         regs[1] = 8;
-        block.unwrap().run(&mut regs, &mut bank, 0);
+        block.unwrap().run(&mut regs, &mut bank, 0, u32::MAX);
         assert_eq!(
             bank.vectors[31],
             [
@@ -2030,13 +2093,14 @@ mod tests {
         let mut bank = Bank::new();
         bank.dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
         bank.dmem[..2].copy_from_slice(&[0x03, 0x04]);
-        let outcome = block.run(&mut registers, &mut bank, 0);
+        let outcome = block.run(&mut registers, &mut bank, 0, u32::MAX);
         let dmem = &bank.dmem;
         assert_eq!(registers[2], 0x8102_0304);
         assert_eq!(registers[3], 0xffff_8102);
         assert_eq!(
             outcome,
             Outcome {
+                segment: 0,
                 taken: true,
                 target: 0x8102_0304
             }
@@ -2078,12 +2142,57 @@ mod tests {
         let mut registers = [0; 32];
         let mut bank = Bank::new();
         bank.dmem[0] = 5;
-        let outcome = block.run(&mut registers, &mut bank, 0);
+        let outcome = block.run(&mut registers, &mut bank, 0, u32::MAX);
         assert_eq!(bank.calls, [(7, 5), (9, 16)]);
         assert_eq!(bank.dmem[0], 9);
         assert_eq!(registers[1..4], [5, 16, 17]);
         assert_eq!(outcome.target, 17);
         assert_eq!(bank.borrows, 1);
+    }
+
+    #[test]
+    fn a_boundary_leaves_on_a_taken_branch_or_too_little_room() {
+        let add = |output| Operation::Alu {
+            output,
+            alu: Alu::Add,
+            left: Operand::Register(output),
+            right: Operand::Immediate(1),
+        };
+        let block = CompiledBlock::compile(&[
+            Operation::Decide {
+                condition: Condition::Equal,
+                left: 1,
+                right: 0,
+            },
+            add(2),
+            Operation::Boundary { needs: 5 },
+            add(3),
+            // A jump decides nothing.
+            Operation::Boundary { needs: 7 },
+            Operation::Target { register: 2 },
+            add(4),
+        ])
+        .unwrap();
+        for (first, limit, segment, taken, target, added) in [
+            (0, u32::MAX, 0, true, 0, [1, 0, 0]),
+            (1, 4, 0, false, 0, [1, 0, 0]),
+            (0, 4, 0, true, 0, [1, 0, 0]),
+            (1, 5, 1, false, 0, [1, 1, 0]),
+            (1, 6, 1, false, 0, [1, 1, 0]),
+            (1, 7, 2, false, 1, [1, 1, 1]),
+            (1, u32::MAX, 2, false, 1, [1, 1, 1]),
+        ] {
+            let mut registers = [0; 32];
+            registers[1] = first;
+            let outcome = block.run(&mut registers, &mut Bank::new(), 0, limit);
+            let expected = Outcome {
+                segment,
+                taken,
+                target,
+            };
+            assert_eq!(outcome, expected, "{first} {limit}");
+            assert_eq!(registers[2..5], added, "{first} {limit}");
+        }
     }
 
     #[test]
@@ -2129,7 +2238,7 @@ mod tests {
         let mut registers = [0; 32];
         registers[1] = 5;
         let mut bank = Bank::new();
-        let outcome = block.run(&mut registers, &mut bank, 0);
+        let outcome = block.run(&mut registers, &mut bank, 0, u32::MAX);
         assert_eq!(bank.calls, [(7, 15), (9, 16)]);
         assert_eq!(registers[1..4], [15, 16, 7]);
         assert_eq!(bank.dmem[..8], [9, 0, 0, 0, 0, 0, 0, 16]);
