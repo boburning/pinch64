@@ -798,3 +798,64 @@ fn bus_records_a_retired_submission_and_a_retried_external_fetch_once() {
         );
     }
 }
+
+#[test]
+fn bus_distinguishes_a_latched_watch_from_the_completed_retry() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::BusEvent;
+    let word = 0x8df0_0000; // LW s0, 0(t7) from DMEM
+    let pc = 0xffff_ffff_a400_0000;
+    let mut cpu = vec![0x3c08_a400];
+    rsp::write(&mut cpu, 8, 0, &[word]);
+    cpu.extend([
+        0x3c0a_0020,
+        0x354a_0002,
+        0x408a_9000, // WatchLo, reads of the color image
+        0x240b_0002,
+        0x408b_6000, // EXL
+    ]);
+    submit(&mut cpu);
+    cpu.extend([0x0100_0008, 0]);
+    let mut c = guest(&cpu, true);
+    assert_eq!(c.run(until(pc)).exit, ExecutionExit::ReachedPc);
+    let position = c.position();
+    let sink = bus::record(&mut c);
+    assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+    assert!(c.checkpoint_bus_log());
+    assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(c.position(), position);
+    draw_fill(&mut c, OLD, COLOR);
+    assert_eq!(c.run(budget(1)).retired, 1);
+    assert_eq!(c.observe_cpu().register(16), Some(COLOR.into()));
+    let (id, _, trace) = bus::finish(&mut c, sink);
+    assert_eq!((id.checkpoints, id.at), (2, at(position.retired + 1, 0)));
+    let fetch = BusEvent::Fetch {
+        pc,
+        physical: 0x0400_0000,
+        word,
+    };
+    assert_eq!(
+        trace,
+        [
+            (1, position, fetch.clone()),
+            (
+                1,
+                position,
+                BusEvent::WatchLatched {
+                    pc,
+                    address: 0xffff_ffff_8020_0000,
+                    store: false
+                }
+            ),
+            (
+                1,
+                position,
+                BusEvent::Write {
+                    offset: FB,
+                    bytes: COLOR.to_be_bytes().repeat(4)
+                }
+            ),
+            (1, position, fetch),
+        ]
+    );
+}

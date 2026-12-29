@@ -53,6 +53,19 @@ pub enum BusEvent {
     },
     /// A postponed watch delivered between instructions.
     Watch,
+    /// The step stopped after setting COP0's first pending watch at
+    /// EXL. Check the effective address and direction without completing
+    /// the memory transfer. A later retry can fetch a different word.
+    WatchLatched {
+        pc: u64,
+        address: u64,
+        store: bool,
+    },
+    /// The fetch or operand translation found multiple matches and
+    /// set Status.TS. Like a latched watch, neither counter advances.
+    TlbShutdown {
+        pc: u64,
+    },
 }
 
 impl crate::hidden_rdram::HiddenRdram {
@@ -140,9 +153,47 @@ impl Machine {
         }
     }
 
-    pub(crate) fn bus_step_finished(&mut self, before: Position) {
-        if let Some(log) = &mut self.bus_log {
-            log.finish_step(before, self.fast.as_ref().unwrap().position);
-        }
+    pub(crate) fn begin_bus_step(&mut self) -> Option<StepStart> {
+        self.bus_log.as_ref()?;
+        self.flush_bus_writes();
+        let cpu = self.cop0.as_ref().expect("cartridge");
+        Some(StepStart {
+            position: self.fast.as_ref().unwrap().position,
+            watched: cpu.watch_pending.is_some(),
+            shutdown: cpu.tlb_shut_down(),
+        })
     }
+
+    pub(crate) fn bus_step_finished(&mut self, start: Option<StepStart>) {
+        let Some(start) = start else { return };
+        let log = self.bus_log.as_mut().unwrap();
+        if self.fast.as_ref().unwrap().position == start.position {
+            // An access can stop after changing COP0 but before transferring
+            // any data. Preserve the first transition even if the host ends
+            // the segment here. A second pause cannot latch it again.
+            let cpu = self.cop0.as_ref().unwrap();
+            let pc = self.cpu.pc.0;
+            let effect = if !start.shutdown && cpu.tlb_shut_down() {
+                Some(BusEvent::TlbShutdown { pc })
+            } else if !start.watched
+                && let Some(watch) = cpu.watch_pending
+            {
+                Some(BusEvent::WatchLatched {
+                    pc,
+                    address: watch.address.0,
+                    store: watch.store,
+                })
+            } else {
+                None
+            };
+            log.stop_step(effect);
+        }
+        log.commit_step(start.position);
+    }
+}
+
+pub(crate) struct StepStart {
+    position: Position,
+    watched: bool,
+    shutdown: bool,
 }

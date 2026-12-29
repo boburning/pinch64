@@ -33,8 +33,7 @@ pub struct Position {
 // watch delivered by this step faults. One postponed under EXL and later
 // sampled between steps does not. A drawing retry may never reach execute.
 pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
-    m.flush_bus_writes();
-    let before = m.fast_state().position;
+    let before = m.begin_bus_step();
     let result = m.step::<false, false>(None);
     if m.fast_map
         .as_ref()

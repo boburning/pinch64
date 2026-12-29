@@ -1577,9 +1577,15 @@ Each [event](../../research/pinch64-hybrid/machine/src/bus.rs) carries
 the position before the CPU operation. Check device commands against
 their original operands. Distinguish these from device replies and
 writes to installed memory. Adjacent or overlapping writes between CPU
-observations can combine. A deferred or refused step leaves no provisional
-fetch behind. A synchronous fault advances the fault count. Interrupts
-and postponed watches arrive between steps.
+observations can combine. A synchronous fault advances the fault count.
+Interrupts and postponed watch delivery arrive between steps.
+
+An access can stop after latching a watch under EXL or setting Status.TS
+on multiple TLB matches. Neither counter advances. Check the first effect
+and any external instruction fetch that produced it. An uncompleted store
+must stay out of the log. A repeated pause adds no second latch. A later
+retry can fetch again. A refusal with no architectural effect contributes
+no provisional inputs.
 
 Request `checkpoint_bus_log()` at a boundary such as a VI field.
 It records CPU state, SHA-256 digests of changed 4 KiB pages and the

@@ -148,18 +148,26 @@ impl Recorder {
         self.staged.push(event);
     }
 
-    pub(super) fn finish_step(&mut self, before: Position, after: Position) {
-        if after == before {
-            // Waiting, deferred publication or refusal. A retry must
-            // not consume a second fetch or other provisional input.
+    pub(super) fn stop_step(&mut self, effect: Option<BusEvent>) {
+        // A watch or shutdown can depend on a word fetched from outside
+        // RAM. Only that fetch can have committed before the stop.
+        if let Some(effect) = effect {
+            self.staged.retain(|e| matches!(e, BusEvent::Fetch { .. }));
+            self.staged.push(effect);
+        } else {
             self.staged.clear();
-        } else if !self.staged.is_empty() {
-            let mut events = std::mem::take(&mut self.staged);
-            for event in events.drain(..) {
-                self.event(before, event);
-            }
-            self.staged = events;
         }
+    }
+
+    pub(super) fn commit_step(&mut self, at: Position) {
+        if self.staged.is_empty() {
+            return;
+        }
+        let mut events = std::mem::take(&mut self.staged);
+        for event in events.drain(..) {
+            self.event(at, event);
+        }
+        self.staged = events;
     }
 
     pub(super) fn event(&mut self, at: Position, event: BusEvent) {

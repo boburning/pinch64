@@ -542,3 +542,140 @@ fn cartridge_and_pif_transfers_precede_the_next_processor_read() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn a_refused_transfer_can_latch_a_watch_before_restore() {
+    use pinch64_hybrid_machine::{Access, ExecutionExit, VirtualAddress};
+    let pc = 0xffff_ffff_a400_0000;
+    let address = 0xffff_ffff_a490_0000;
+    for store in [false, true] {
+        let mut cpu = vec![0x3c08_a400];
+        let word = if store { 0xadf0_0000 } else { 0x8df0_0000 };
+        super::rsp::write(&mut cpu, 8, 0, &[word]);
+        cpu.extend([
+            0x3c0f_a490, // no device at 0x04900000
+            0x3c0a_0490,
+            0x354a_0000 | if store { 1 } else { 2 },
+            0x408a_9000, // WatchLo
+            0x240b_0002,
+            0x408b_6000, // Status.EXL
+            0x0100_0008,
+            0,
+        ]);
+        let mut c = payload(&cpu);
+        assert_eq!(c.run(super::until(pc)).exit, ExecutionExit::ReachedPc);
+        let position = c.position();
+        let saved = c.snapshot_bytes().unwrap();
+        let sink = record(&mut c);
+        for segment in 1..=2 {
+            if segment == 2 {
+                c.restore(&saved).unwrap();
+            }
+            let before = c.replay_checkpoint().unwrap();
+            for _ in 0..2 {
+                let r = c.run(budget(1));
+                assert_eq!(
+                    r.exit,
+                    ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(address),
+                        access: if store { Access::Store } else { Access::Load }
+                    }
+                );
+                assert_eq!(r.retired, 0);
+                assert_eq!(c.position(), position);
+                let diff = before.compare(&c.replay_checkpoint().unwrap()).unwrap_err();
+                assert_eq!(diff.registers.len(), 2);
+                assert_eq!(diff.registers[0].name, "watch address");
+                assert_eq!(diff.registers[0].observed, Some(address));
+                assert_eq!(diff.registers[1].name, "watch store");
+                assert_eq!(diff.registers[1].observed, Some(u64::from(store)));
+            }
+        }
+        let (id, _, trace) = finish(&mut c, sink);
+        assert_eq!((id.starts, id.checkpoints, id.at), (2, 2, position));
+        let mut expected = Vec::new();
+        for segment in 1..=2 {
+            expected.push((
+                segment,
+                position,
+                BusEvent::Fetch {
+                    pc,
+                    physical: 0x0400_0000,
+                    word,
+                },
+            ));
+            expected.push((
+                segment,
+                position,
+                BusEvent::WatchLatched { pc, address, store },
+            ));
+        }
+        // Never publish a provisional device store or a second attempt.
+        assert_eq!(trace, expected);
+    }
+}
+
+#[test]
+fn the_first_tlb_shutdown_keeps_only_completed_fetches() {
+    use pinch64_hybrid_machine::{ExecutionExit, VirtualAddress};
+    enum Source {
+        Ram,
+        Dmem,
+        FailedFetch,
+    }
+    for source in [Source::Ram, Source::Dmem, Source::FailedFetch] {
+        // Install two entries for the same ASID and VPN.
+        let mut cpu = super::mapping_program()[..14].to_vec();
+        cpu.extend([0x2409_0001, 0x4089_0000, 0x4200_0002]);
+        let word = 0x8c90_0000; // LW s0, 0(a0)
+        let pc = match source {
+            Source::Ram => {
+                let pc = CODE + 4 * cpu.len() as u64;
+                cpu.push(word);
+                pc
+            }
+            Source::Dmem => {
+                cpu.push(0x3c08_a400);
+                super::rsp::write(&mut cpu, 8, 0, &[word]);
+                cpu.extend([0x0100_0008, 0]);
+                0xffff_ffff_a400_0000
+            }
+            Source::FailedFetch => {
+                cpu.extend([0x0080_0008, 0]); // JR a0 and slot
+                0x0020_0000
+            }
+        };
+        let mut c = payload(&cpu);
+        assert_eq!(c.run(super::until(pc)).exit, ExecutionExit::ReachedPc);
+        let before = c.replay_checkpoint().unwrap();
+        let position = c.position();
+        let sink = record(&mut c);
+        for _ in 0..2 {
+            let r = c.run(budget(1));
+            assert_eq!(r.exit, ExecutionExit::TlbShutdown);
+            assert_eq!(r.retired, 0);
+            assert_eq!(c.position(), position);
+            assert_eq!(c.observe_cpu().pc, VirtualAddress(pc));
+        }
+        let diff = before.compare(&c.replay_checkpoint().unwrap()).unwrap_err();
+        assert_eq!(diff.registers.len(), 1);
+        let status = &diff.registers[0];
+        assert_eq!(status.name, "Status");
+        assert_eq!(status.observed, Some(status.expected.unwrap() | 0x20_0000));
+        let (_, _, trace) = finish(&mut c, sink);
+        let mut expected = Vec::new();
+        if matches!(source, Source::Dmem) {
+            expected.push((
+                1,
+                position,
+                BusEvent::Fetch {
+                    pc,
+                    physical: 0x0400_0000,
+                    word,
+                },
+            ));
+        }
+        expected.push((1, position, BusEvent::TlbShutdown { pc }));
+        assert_eq!(trace, expected);
+    }
+}
