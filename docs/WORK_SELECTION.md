@@ -144,7 +144,7 @@ exploratory methods without another approval when the change can be undone, and
 records changes that affect how a result is read. Anything that lands in `main`
 still follows [Specify the change](DEVELOPMENT.md#specify-the-change) and
 independent review. Return to the owner to change the question, scope, budget or
-an explicit boundary, for a step that cannot be undone, and for adoption.
+an explicit boundary, or for a step that cannot be undone.
 
 Keep three kinds of work apart, and say which one a result comes from:
 
@@ -152,7 +152,7 @@ Keep three kinds of work apart, and say which one a result comes from:
 | --- | --- | --- |
 | Exploration | Find causes, options and the next useful test | Freedom to change course. Its figures guide choices and support no consequential claim. |
 | Verification | Support a claim that a decision rests on | Comparison, inputs and measures fixed before the run, a frozen candidate, matched conditions, [independent expectations](TESTING.md#evidence-and-independent-expectations) and independent review. |
-| Production adoption | Change what `main`'s runtime or a player uses | Its own decision and qualification. A research result, however good, does not grant it. |
+| Production adoption | Change what `main`'s runtime or a player uses | Qualification and the authority that already applies: the owner where a decision such as D33 or D34 reserves it, otherwise ordinary independent review. A research result alone does not grant it. |
 
 Preserve earlier results and the rules they were run under. When rules change,
 add the change and its reason beside them, and don't reinterpret a finished run
@@ -168,10 +168,13 @@ before revisiting a stopped approach.
 A missed target or a used-up budget is a checkpoint. Report what was learned,
 the remaining discrepancy and its cause where known, the measured benefit, the
 likely cost of resolving what is open, and whether further investment is
-worthwhile. A stop rule set by an approval or decision still binds until whoever
-set it changes it. Otherwise, after a missed target, work may continue within
-the remaining budget when the evidence supports it. A used-up budget ends
-spending until the owner decides; it does not show that the approach fails.
+worthwhile. A stop rule in a decision or an approval, or declared on the owning
+issue before the work, still binds. It changes only through the authority or
+procedure that governs it, never by the working agent after a miss. Where no
+such rule applies, work may continue after a missed target within the remaining
+budget when the evidence supports it. A used-up budget ends spending until its
+governing procedure or the owner allows more; it does not show that the approach
+fails.
 
 Use selection counters and existing issue/PR evidence for a bounded evaluation:
 selection time/reads, agreement on identical inputs, reprioritization adoption,

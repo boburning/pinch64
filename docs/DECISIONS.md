@@ -757,7 +757,7 @@ it transfer to other games?
 
 The boundaries are:
 
-- **Budget.** 24 agent session hours in total from the approval, Steam Deck runs included.
+- **Budget.** The approved total of 24 agent session hours, first check and Steam Deck runs included.
 - **Isolation.** The work is off by default, outside the player and not part of `main`'s runtime. It
   uses a separately named, experimental timing profile. No production runtime, default, timing or
   publication changes.
@@ -781,7 +781,8 @@ stop](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823) 
 evidence-based checkpoint. Later that day the owner [asked for this statement by question and
 boundaries](https://github.com/boburning/pinch64/issues/2394#issuecomment-8200225693). It replaces
 the earlier condition that the experiment stops when the architecture proves unpromising with the
-recommendation below, and leaves the provisional rules of the profile to the issue.
+recommendation below, and leaves the provisional rules of the profile to the issue. The stop rules
+of the original proposal are targets and checkpoints now. The budget and the boundaries above bind.
 
 Within the boundaries the [research rules](WORK_SELECTION.md#research-and-effectiveness) apply. The
 issue holds the experiment record: the profile's current rules, comparison requirements, targets,
