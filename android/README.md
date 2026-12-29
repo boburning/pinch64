@@ -217,13 +217,14 @@ running session there. Ordinary Open never replaces a shortcut.
 Choose **File shortcut → Open** after a cold start. The app checks the
 persisted permission and rejects changed content before sending any
 bytes to the game worker. The shared loader still identifies the
-normalized game and selects its progress. If a document moved, access
-expired or the file changed, use **Open game** to choose a file again.
-Moving a file back may leave the grant revoked. Forget the old entry
-before remembering the new selection.
+normalized game and selects its progress.
+
 **File shortcut → Forget** releases the shortcut's persisted permission
 and removes the entry. Android can keep temporary picker access until
-the activity finishes. Game saves stay on the device.
+the activity finishes. Game saves stay on the device. Moving a file
+back may leave the grant revoked. To replace a shortcut after a move,
+lost access or changed content, first Forget the old entry. Then use
+**Open game** to select the file again.
 
 The app records the shortcut before taking the grant and releases the
 grant before clearing the record. An interruption can leave an entry
