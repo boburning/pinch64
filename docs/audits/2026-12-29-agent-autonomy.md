@@ -1,0 +1,656 @@
+# Agent autonomy, decision authority and experimental development
+
+Assessment date: December 29, 2026. Source baseline:
+[`b51e3be`](https://github.com/boburning/pinch64/tree/b51e3bedf78100f878e02a7b655ec6de3c3b6581).
+Delivery and evidence belong to [#2430](https://github.com/boburning/pinch64/issues/2430).
+This is a dated assessment. It is not a second policy and it changes no recorded result.
+
+The owner asked whether Pinch64's issues, research gates and approvals constrain agents more than
+their risks justify. That was a hypothesis to test.
+
+## Summary
+
+**The hypothesis is wrong for routine and product work and right for execution research, with two
+corrections.**
+
+- **Routine and product work is delegated and fast.** In the 150 most recent merged PRs the median
+  time from opening to merge was 23 minutes. Product packages ran for hundreds of comments with no
+  owner decision. Agents departed from an issue's suggested method without asking, and reviewers
+  judged the result. Independent review found a code defect in 5 of 11 sampled production PRs.
+- **Execution research runs on an allowlist.** D33 names the experiments that are authorized and
+  ends two sections with "Nothing else is authorized." In ten days the owner made about 56 recorded
+  decisions about execution research. About 16 were permission to investigate and 4 were about
+  adoption.
+- **First correction: the owner is not the slow part.** The median answer took about 90 minutes,
+  and the owner loosened a rule that an agent had written at least ten times. Agents write most of
+  the restrictions, then wait on them.
+- **Second correction: the integrity controls are not the problem.** Fixing a comparison before its
+  run, equal work, and recomputation by a fresh agent caught real errors. They stay.
+- **Stops are recorded as closures.** Of 32 stopped or parked efforts, none shows that a direction
+  is infeasible. Every speed verdict on compiled CPU code was reached on a cloud host with software
+  drawing, while the question is now stated for the Steam Deck.
+
+[#2425](https://github.com/boburning/pinch64/pull/2425) merged during this assessment. It lets the
+working agent own a research question inside an approved scope and budget, and separates
+exploration, verification and adoption. It leaves three gaps: each new question still needs its own
+approval, agents still write automatic stops into their own declarations, and nothing records what
+a stop left open.
+
+**This delivery** makes the changes that existing authority permits: a summary of who decides
+what, a rule for recording what a stop shows, guidance for declaring experiments and writing issues,
+an index of earlier outcomes, and a tool that reads a timed comparison with its interval.
+
+**One decision is for the owner:** [standing authority to explore](#the-decision-for-the-owner),
+drafted as D35. In a small pilot it changed the answer to "may I start this isolated experiment?"
+from ask-and-wait to state-the-intent-and-start in every case, and left the answer to "may I adopt
+this?" with the owner in every case.
+
+## Method and limits
+
+Six fresh agents gathered evidence, three from the repository and GitHub and three from primary
+external sources. A second set of six ran the [pilot](#pilot). This document keeps the conclusions;
+the issue holds the links.
+
+- **Repository audits.** 67 of 276 issues were classified statement by statement. 150 merged PRs
+  from 54 hours were measured, and 30 were read in full. Every gate, stop rule and owner decision
+  for execution research from December 20 to 29 was listed.
+- **One account.** Agents post through the owner's GitHub account. An owner decision is identified
+  where a comment says it records one. Counts of decisions are a classification and may be off by a
+  few either way.
+- **Unread history.** Threads of 100 to 800 comments were searched, not read end to end. A claim
+  that something is absent from them is weaker.
+- **Not measured.** Token cost, reviewer time and work done before a PR opened.
+- **External sources.** No source studies a project with one owner and agent staff. Every
+  statement about what applies here is inference.
+
+## What the record shows
+
+### Routine and product work
+
+| Measure | Result |
+| --- | --- |
+| Open to merge, 150 PRs | Median 23 minutes; 90% within 85 minutes; about 67 PRs a day |
+| Owner decisions in product packages | #11: 0 in 311 comments. #370: 0 in 373. #35, #39, #41: 1 each |
+| Departing from an issue's method | #2304 dropped two planned slices; #2030 shipped a third option. Nobody asked first, and review approved on evidence |
+| Reverts | None in the repository's history |
+| Review findings, 30 PRs read in full | 7 material defects, 3 minor, 2 test gaps, 7 wording only, 11 none |
+
+Small issues are written by the agent that implements them, minutes before it claims them. They
+state a problem and an observable result. For them the issue is a specification written just in
+time, not an order from outside.
+
+Large packages have a different fault. Bodies of 10 to 33 KB hold up to eleven sections that carry
+requirements, and a third to a half of the text is a status log. Nothing is retired. Agents cope,
+so the cost is context and stale text, not blocked work.
+
+### Execution research
+
+| Finding | Evidence |
+| --- | --- |
+| Research is an allowlist | Of 21 boundary statements in the D30, D33 and D34 sections, 13 restrict exploration and 8 restrict adoption only |
+| Each experiment is approved by name | 14 approvals in the form "one bounded experiment", or 19 with single device runs |
+| The loop is serialized through the owner | December 29: one line of work needed five owner decisions in about 9.5 hours, around experiments of 24 minutes to 2 hours |
+| Waits are long only when the owner is away | 14 to 26 minutes when present; 6 to 19 hours overnight |
+| Agents write the restrictions | #2394's proposal said "A miss closes the experiment" and capped its candidates at three. The owner removed both within five minutes |
+| Caution becomes policy | D33: "Ordinary review can tighten them. Loosening them returns to the owner." This applies to numbers that agents wrote |
+| A deadlock | Scale-up of native builds waits for "a real speed gain" from a native build. The work that could show one was stopped, and its follow-up was "the owner's choice" |
+| Where agents were not bound, they explored | The base-runtime lane ran about 25 experiments without a decision for each: "The coordinator picked the lane, not the owner." That lane produced the adopted runtime |
+
+A research gate here fuses three things: a validity rule (fix the test before looking), an
+investment decision (is more spending justified?) and an authorization boundary (who may decide).
+The first is sound. An automatic stop at one miss and an owner approval for each next variant do
+not follow from it.
+
+### What the stopped research shows
+
+The [recorded outcomes](../IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research) list
+what each effort tested. This is a reading of those rows.
+
+| What the evidence shows | Efforts |
+| --- | --- |
+| The measurement could not decide | Smaller compiled code (the gate asked a different question); the lean generator in games (four rounds on a host that varied by 7 to 38%); the compiled regions of December 22 (the cloud host and the one Steam Deck comparison disagree); the exact-timing redesign and two other designs stopped on projections |
+| This implementation fell short | Windows with linking; compiled units inside resident windows (a clean result: a model predicted a gain and ten paired rounds refuted it); the direct hand-off, in a deciding game with little room; RSP leads on a second thread |
+| The evaluation asked the wrong question | Phase A's clause that the fifth game must cost less than the first, which the owner removed a day later; the selection round, where the 90% selection beat interpreting in all five games by estimate and was filed as "No arm wins" |
+| Evidence against the approach, as tested | None on the device the question now names |
+| Passed and then parked | The early hand-off of drawing commands |
+
+Three patterns recur:
+
+- **The host.** All twelve speed verdicts on compiled CPU code come from one kind of cloud host
+  with software drawing. The ceiling on what compiled code could give moved from 1.23 to 1.53 times
+  there on December 22 to 1.6 to 5.3 times on the Steam Deck on December 29. Its first value was
+  used to rank graphics work ahead of CPU work.
+- **The step after the result.** The comments are careful: "It does **not** show that the hand-off
+  makes game 5 slower", "The Steam Deck was not used." The care is lost one step later, when a
+  comment becomes an issue state of `not planned` or a line in a decision such as "The result of
+  #2384 stands".
+- **Unclaimed follow-ups.** The records name about sixteen next steps that nobody took up,
+  including lean code together with compiling only the most-run functions, any compiled code on the
+  Steam Deck, and the cause of the lean generator's unexplained result.
+
+### Review and ceremony
+
+- **One tier for everything.** The policy defines low, moderate, high and exceptional review. At
+  least 124 of 150 PRs declared high effort, and none declared medium or low. A four-line lockfile
+  update had a high-effort reviewer and a cleanup receipt over 52 minutes.
+- **Research code earns its review.** Review found a blocking defect in one of eight sampled
+  research PRs. A wrong research machine gives wrong conclusions, so this does not argue for
+  less review of research code that lands in `main`.
+- **Research carries extra ceremony.** None of 32 research and bench PRs touched a product crate.
+  24 edited the `Required` workflow and 14 edited the development guide, because each new check is
+  listed in both by name.
+- **Reviews miss things that checks catch.** One guest-visible fault passed three high-effort
+  reviews of the fast engine and was found three hours later by a comparison of instructions across
+  engines.
+- **The guide grows.** The development guide tripled in three weeks. No change in the sample
+  retired a requirement.
+
+### Experiment infrastructure
+
+| Area | State |
+| --- | --- |
+| Correctness oracles | Strong, public and in CI: comparison of instructions across engines, the fast engine against the stepped exact machine, property tests, replay with first divergence, the nine-condition native trial |
+| Timed comparison | Weak. `bench.py` marks its paired output "descriptive only". The interval method that gates decisions existed only in prose, and each experiment and each recompute wrote it again |
+| Workload for a decision | Private game routes, and since December 28 the Steam Deck. A cloud session can screen but cannot close the loop |
+| Speed in CI | None. A regression is found when someone measures |
+| Results | Prose in issue comments. No record that a later run could query |
+
+The exact machine is the asset. Every published search system that works rests on a cheap,
+trustworthy evaluator, and most recorded failures are evaluator failures.
+
+### Knowledge
+
+The [experiment register](../IMPLEMENTATION_PLAN.md#9-experiment-register) had four columns and no
+result. The experiments of the last week had no entry. A fresh agent needed four hops to learn that
+the direct hand-off was tried, and a search for "linking" or "chaining" did not find it. At least
+nine bounded attempts at compiled CPU speed were recorded across three files with no table joining
+them.
+
+## External evidence
+
+Grades: **E** an empirical study, **C** a first-party case study, **D** doctrine or opinion.
+
+| Practice | Evidence | Applies here | Cost |
+| --- | --- | --- | --- |
+| An executable oracle is what makes autonomy work | C, consistent: [Anthropic's C compiler](https://www.anthropic.com/engineering/building-c-compiler) ("the task verifier is nearly perfect, otherwise Claude will solve the wrong problem"), [AlphaEvolve](https://arxiv.org/abs/2506.13131), [METR](https://metr.org/blog/2025-03-19-measuring-ai-ability-to-complete-long-tasks/) | High. The exact machine is one | Already paid |
+| Precise acceptance, open method | E and C: [35.5% of audited benchmark tasks](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/) had tests that enforce one implementation, and [38.3%](https://openai.com/index/introducing-swe-bench-verified/) were underspecified; ["grade what the agent produced, not the path it took"](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) | High. It does not support vague issues | Low |
+| An outside check on a completion claim | E: agents judged their own correctness right [53% of the time](https://arxiv.org/abs/2611.02207); about [half of test-passing patches](https://metr.org/notes/2026-03-10-many-swe-bench-passing-prs-would-not-be-merged-into-main/) would not be merged | High. Keep independent review for what lands | Already paid |
+| The implementer cannot weaken its own check | E: [ImpossibleBench](https://arxiv.org/abs/2510.20270); [METR](https://metr.org/blog/2025-06-05-recent-reward-hacking/) saw a model overwrite a timing function | High. [Validation integrity](../TESTING.md#validation-integrity) covers it | Already paid |
+| Approval of each item by an outside party is a weak control | E: [DORA 2019](https://dora.dev/publications/pdf/state-of-devops-2019.pdf) found it slows delivery with "no evidence" of fewer failures; users accept [93% of permission prompts](https://www.anthropic.com/engineering/claude-code-auto-mode) | High. An approval for each experiment has this shape | Removing it needs a budget instead |
+| Cautions pile up and make agents ask | C: [Anthropic's guidance for the current model](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2) reports "unnecessary approval" requests and recommends naming the steps that need no approval | High. It matches the record above | Low |
+| Explore cheaply, adopt on evidence | D, four projects: [Rust experiments](https://lang-team.rust-lang.org/how_to/experiment.html), [Blink intents](https://www.chromium.org/blink/launching-features/), Kubernetes alpha to GA, [PEP 744](https://peps.python.org/pep-0744/) | High | Unfinished experiments need an owner and an end |
+| "Correct but not faster" is the usual first result of a JIT | C: [CPython's JIT](https://fidget-spinner.github.io/posts/jit-reflections.html) was slower than its interpreter for two releases; [PyPy](https://pypy.org/posts/2018/09/the-first-15-years-of-pypy-3412615975376972020.html) succeeded with its fifth generator. The gains came from register allocation, profiling and tiering | High. A base rate for D33's central bet | None |
+| Small effects need intervals, a control and the right host | E: [Mytkowicz et al.](https://users.cs.northwestern.edu/~robby/courses/322-2013-spring/mytkowicz-wrong-data.pdf); [Stabilizer](https://people.cs.umass.edu/~emery/pubs/stabilizer-asplos13.pdf); [Kalibera and Jones](https://kar.kent.ac.uk/33611/45/p63-kaliber.pdf) | High | A reader script; more rounds |
+| State intent, constraints and freedoms; leave the method | D: [ADP 6-0](https://irp.fas.org/doddir/army/adp6_0.pdf) ("the results to be attained, not how"); [SRE](https://sre.google/sre-book/software-engineering-in-sre/) ("Specify the requirements, not the implementation") | High. Agents hold no conversation, so freedoms must be written | Low |
+| A budget in place of approvals | D: [error budgets](https://sre.google/sre-book/embracing-risk/) | High for hours. The measure must be trusted | Accounting |
+| Continue while each revision predicts something new and some predictions hold | D: [Lakatos](https://plato.stanford.edu/entries/lakatos/), [Platt](https://pages.cs.wisc.edu/~markhill/science64_strong_inference.pdf). Never tested as an engineering stop rule, and without a limit it has no teeth | Medium. The budget supplies the limit | Judgement, so a second agent checks it |
+| Parallel agents and review by another provider | E, mixed: from [+80.8% to −70.0%](https://arxiv.org/abs/2512.08296) by task shape at 3 to 15 times the tokens; errors [correlate across providers](https://arxiv.org/abs/2506.07962) | Medium. Good for separable work with a clear measure. Agreement is not proof | High in tokens |
+| Evolutionary and reinforcement-learning search | E: FunSearch used about a million samples; a classical enumeration [beat AlphaDev's synthesis time](https://compilers.cs.uni-saarland.de/papers/ullrich_sorting_kernels.pdf) by two orders of magnitude | Low. It does not fit the spending limit, and a plain loop with the oracle does the same job | High |
+| Heavy specification pipelines; long instruction files | E, weak or negative: [no defect benefit](https://drops.dagstuhl.de/storage/00lipics/lipics-vol394-esem2026/LIPIcs.ESEM.2026.84/LIPIcs.ESEM.2026.84.pdf) in 88,052 PRs; context files gave [no success gain at over 20% more cost](https://arxiv.org/abs/2602.11988) | A reason to add little text and retire some | None |
+
+The literature supports proportionate control and gives reasons to distrust approval of each item.
+It does not show that less governance gives better research. It warns equally against delegating
+the few decisions that cannot be undone.
+
+Models do not learn between sessions. What persists is what the repository holds, in this order of
+strength: executable checks, then records of what was tried and why it failed, then standing
+instructions. METR's late-2026 measurements found little learning inside a repeated task either, so
+kept records are the mechanism and not a nicety.
+
+## Inventory
+
+**Restrictions the evidence does not support**
+
+| Priority | Restriction | Evidence | Route |
+| --- | --- | --- | --- |
+| 1 | A separate approval for each isolated experiment | 16 of 56 owner decisions; the pilot | [Owner](#the-decision-for-the-owner) |
+| 2 | Automatic stops that agents write into their own declarations | #2299, #2384 and the first rules of #2394 | This delivery: a target is not a stop rule |
+| 3 | A stop recorded as a closure, with no note of what it left open | 32 efforts, none infeasible | This delivery: three outcomes, the index |
+| 4 | A screen on one host that settles a question about another | Twelve verdicts on the cloud host | This delivery |
+| 5 | "Loosening returns to the owner" for numbers that agents wrote | Ten loosenings by the owner | Owner, inside D35 |
+| 6 | One review tier for every change | 0 of 150 PRs below high | This delivery: state the tier and why |
+| 7 | Each research check listed by name in the workflow and the guide | 24 of 32 research PRs edit the workflow | A follow-up for #2127's owner; not done here |
+| 8 | Stale boundaries in open issues (#1888, #1896, the E21 set, #6, #7) | The issue audit | When each issue is next edited |
+
+**Safeguards to keep as they are**
+
+Fixing a comparison before a run that supports a claim. Equal work and identical guest output for
+a speed change. Recomputation by a fresh agent, which caught four material errors in ten days.
+Withheld games for a claim of transfer. The private-input and publication rules. Independent
+review of what lands in `main`, at high effort for guest behavior. `Required`. The owner's control
+of defaults, product promises, priority, spending and adoption. D30's adoption conditions and D34's
+conditions for the beta.
+
+**Safeguards that were missing**
+
+| Gap | Risk | Route |
+| --- | --- | --- |
+| No tool for a timed comparison with its interval | A noisy miss read as a result | This delivery: [the paired reader](../../tools/bench/README.md#read-paired-rounds-with-their-interval) |
+| No index of outcomes | Repeated work; a stop read as a verdict | This delivery |
+| No rule for which outcome a stop shows | Over-general records | This delivery |
+| No record or check that a reviewer was independent | Review is a statement in prose; there are no GitHub review objects | Open. A cheap mechanism is not obvious |
+| No link from a defect to the change that caused it | No escaped-defect rate, so review cannot be sized by data | Open |
+| No speed check in CI; no public workload fit for a decision | The loop cannot close in a cloud session | Open. It needs a workload that can be published |
+
+## Decision authority
+
+The [summary in the development guide](../DEVELOPMENT.md#who-decides) states what is already
+written, in one table. Authority follows what an action changes:
+
+| Tier | The action | Authority |
+| --- | --- | --- |
+| Decide and record | Changes how an outcome is reached, or explores something that can be thrown away | The working agent |
+| State the intent and proceed | Changes course without changing a promise | The working agent, after saying so on the issue. It does not wait |
+| Independent verification | Changes `main`, a contract, a check or a policy | The implementation owner with independent review and `Required` |
+| The owner | Changes a promise, an owner's decision, priority, spending, publication, or cannot be undone | The owner |
+
+Four tiers are enough. A fifth would repeat the fault the evidence describes.
+
+The tier follows the stage of the work, not its subject:
+
+| Stage | What it needs |
+| --- | --- |
+| Investigating, prototyping | Isolation and a budget. No approval, once D35 is decided |
+| Verifying a claim | A comparison fixed beforehand, the device the claim names, a fresh agent's recomputation |
+| Landing in `main`, off by default | Independent review; proof that defaults and the exact machine are unchanged |
+| Adopting, releasing | The owner where a decision reserves it; otherwise review and qualification |
+
+**Challenging an accepted decision.** An agent that thinks an accepted choice blocks a better
+result investigates in isolation, writes the limitation, the alternatives and the evidence, and
+proposes the change in a focused PR, as [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice)
+describes. It does not build on the alternative in `main` before that. Today the first step needs
+an approval wherever D33 or D34 names the subject. D35 removes that need and keeps the rest.
+
+## Writing issues by intent
+
+The fault is not too much detail. It is that nothing marks what a statement is. Across the sample:
+
+| Property | Share of 67 issues |
+| --- | --- |
+| Statement kinds can be told apart from the structure | 39% fully. None of the 13 bodies over 10 KB |
+| States a purpose | 78%. All ten that don't are native-build research |
+| States what the agent may change | 10% |
+| States when to revisit | 12% |
+| A method appears under Acceptance or Scope | 43% |
+
+In research issues 46 to 47% of statements are a method, history or a restriction without a
+reason, against 17 to 19% in bug fixes and routine work.
+
+The [issue form](../../.github/ISSUE_TEMPLATE/work_package.yml) and the
+[guide](../DEVELOPMENT.md#specify-the-change) now ask for four things: the outcome and why, what
+must hold with its reason, the evidence, and starting points that are suggestions. #2394 as
+rewritten on December 29, #2364, #2230 and #1992 are models.
+
+How much to prescribe depends on the kind of work:
+
+| Kind | Prescribe | Leave open |
+| --- | --- | --- |
+| Maintenance, bug fix | Observed against expected; what must survive | The fix |
+| Feature | The response to an action, failure included; data safety | Design, staging |
+| Architecture, shared interface | The obligations both sides rely on. Detail is right where independent work must meet | Internals behind the interface |
+| Performance | The workload, host and measure; what may not change | The cause and the remedy |
+| Compatibility | The guest-visible result and its source; no special case for one game | The mechanism |
+| Research | The question, what makes a comparison count, the budget, what adoption would need | Method, order, the hypothesis itself |
+| Release, security, saved data | Steps and checks in detail. A mistake cannot be undone | Little |
+
+### Before and after: #1888
+
+Before, in 2.7 KB: no purpose (it asks the claimer to "name the current runtime or experiment
+decision that the measurement will inform"); a preamble that overrides the body below it;
+thresholds of 15% and 5% without a source; and a boundary, "No product code, player change",
+written before D34 put that runtime in the player.
+
+After, as it could be written when the issue is next taken up:
+
+```markdown
+## Outcome and why
+Question: where a game slows down in heavy scenes on the console, does a CPU cost setting for
+that game bring the base runtime back to the game's steady frame rate without changing what
+happens in play? The answer decides whether a kit carries a CPU cost setting (#4).
+
+## What must hold
+- Named actions keep their order, and the audio and save checks pass. A faster picture that
+  changes the game is not the result.
+- The check is fixed before its scored run, and private evidence is kept for recomputation.
+- Maps, routes and keys stay private. Publish unnamed ranges and counts only.
+- The setting is for research builds. Offering it to players is the owner's decision.
+
+## Acceptance and evidence
+- Two games each have a span in play where the exact machine and the base runtime without the
+  setting draw at least 15% fewer distinct frames a guest second than the steady rate, and the
+  run with the setting draws within 5% of it. Both numbers come from the proposal's slowdown test.
+- Or a record of which games and scenes were tried and why none qualifies.
+
+## Starting points
+The sweep over attract sequences is done. Count distinct frames between two actions named
+before the run. Which games, which scenes and how the research build takes the setting are open.
+```
+
+### Before and after: #2337
+
+Before: a good opening question, then three numbered blocks that read as procedure ("Start with
+compatibility", "Measure before choosing a backend"), five restrictions without reasons, and a
+closing section that already says "These references add no acceptance criteria."
+
+After: the question and the decision it informs stay. "What must hold" keeps four statements with
+their reasons: no purchase or paid runner (the cost limit); no private game data in public evidence;
+a result names its device, firmware and driver, because a Linux finding says nothing about Android;
+and an unknown graphics or sound task falls back to an accurate path or the route is marked
+unsupported. Evidence is the report for each device and route, the first limit with its share of
+time, and a ranked recommendation. The three procedure blocks and the reading notes move to
+starting points. Adoption stays the owner's.
+
+### Before and after: #421
+
+Before: one Acceptance paragraph fuses a migration method ("Migrate from diagnostic scripts
+incrementally"), a format contract, the outcome and a staging order. After: the format contract and
+the first-divergence report are evidence; isolation of media is what must hold; the migration
+method and the staging order are starting points. In the pilot all six agents already read that
+method as open, and two noted that the text does not say so.
+
+## Experimental development
+
+The loop the owner described already has most of its parts here. This is where each part lives
+and what was missing:
+
+| Step | Where it lives | Gap closed or left |
+| --- | --- | --- |
+| Understand the objective | The owning issue and its decision | Research issues that lack a purpose are fixed when next edited |
+| Examine earlier evidence | The [recorded outcomes](../IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research) | Closed here |
+| Form a hypothesis, design the test | The declaration on the issue | Closed here: what makes a run count, targets and reporting points are kept apart |
+| Implement a candidate | A throwaway branch or research code | The ceremony of landing each slice is left to #2127's owner |
+| Measure | The correctness oracles; the paired reader | Closed for timed pairs. No public workload |
+| Evaluate independently | A fresh agent recomputes from raw output | Keep |
+| Name limits and surprises | The checkpoint | Closed here: three outcomes, what was not tried |
+| Refine or try another way | The research rules; D35 for a new question | The owner |
+| Keep what was learned | A row in the index; a check where one can hold the lesson | Closed here |
+
+**Where a plain loop is enough.** Keep-or-discard loops against a fixed oracle on a bounded piece
+of code: lowering rules, peephole rules, interpreter dispatch, selection thresholds. A cascade
+keeps them cheap: build, random tests, the comparison across engines, a full differential run, and
+only then time. Profile-guided builds of the interpreter cost nothing and raise the baseline that
+compiled code must beat.
+
+**Where specialized search would add something.** Nowhere yet. Search with a million samples does
+not fit the spending limit. A solver is worth trying first on a small exact problem such as one
+lowering rule, as D15 allows.
+
+**Rules for an evaluator that a loop cannot win by gaming.** The evaluator is outside what the
+candidate may edit. Correctness is a gate and never a term in a score. Search on a proxy and adopt
+on the real measure. Hold a workload back and confirm on it once. Establish the host's spread
+before reading a difference. Every reported number traces to a run and a commit.
+
+## Continuing and stopping
+
+**Record the outcome that the evidence shows.** The research rules now name three: the measurement
+could not decide; this implementation fell short; there is evidence against the approach as
+tested. A fourth, that a direction is infeasible, needs an argument or a bound and has never been
+shown here.
+
+**Continue while the line is progressive.** Each test changed what is known. The next test names
+beforehand a result that could change a decision. The hardest uncertainty is being attacked, not
+put off. Park the line when revisions only explain the last miss, when several tests have moved
+nothing, or when the budget is used. The agent that did the work tends to judge this in its own
+favor, so a fresh agent reviews the checkpoint.
+
+**Budget in tiers.** A bound on paper costs an hour. A screen on a cloud host costs a few hours and
+can only rank. A paired run on the device the question names supports a claim. The held-back games
+confirm it. Each tier costs several times the one before, and a fraction is promoted.
+
+**Revising a criterion.** Before its scored run a criterion may change, with the reason beside it.
+After the run is read, the old criterion and its result stay, and the new one applies to a new run.
+The validation integrity rule already forbids weakening a requirement to obtain a pass. Of 33
+revisions in ten days, all were disclosed and all but one kept the original; five carried a risk of
+redefining success, and four went against the candidate.
+
+**Continuing is not adopting.** A candidate that misses an adoption threshold has shown that it is
+not ready to adopt. PEP 744 sets such a threshold, about 5%, for a JIT that was slower than its
+interpreter for two releases and stayed in the tree.
+
+## Exploration and delivery
+
+The owner sets the order with priority labels, and the selection query does not weigh effort or the
+chance of success. That is right: the weighing is the owner's. Within an initiative ranked `now` or
+`next`, agents should choose the question. D35 caps open explorations at two for each initiative,
+so that delivery keeps its capacity and a result is finished before the next line starts.
+
+A result changes the roadmap through the existing controls. A verified result is posted on the
+owning issue with a recommendation, and the owner moves a label. No second ranking is added.
+
+**Two providers.** Use a second agent where its independence does work: recomputing a result from
+raw output, attacking a method before a scored run, reproducing on another host, and proposing a
+rival explanation. Run competing implementations only for separable work with a clear measure.
+Agreement between two models is not proof; their errors correlate, more so for stronger models.
+A reviewer judges the evidence against the objective. A departure from the plan is not a finding.
+
+## Scenarios
+
+"D35" marks what changes if the owner approves it.
+
+| Scenario and real case | The agent alone | Evidence | Fresh agent | The owner | Policy today |
+| --- | --- | --- | --- | --- | --- |
+| Compiled code is correct and slower than the interpreter (#2384) | Keeps it off by default. Finds the cause. Tries the next variant inside the budget (D35) | Paired rounds with an interval; equal work; a run on the device before any claim against the approach | Recomputes; reviews the checkpoint | Adoption; hours beyond the cap | The item stops by its own rule. The next step is "the owner's choice" |
+| A change helps some games and hurts others (#2128: 0.83 to 1.15) | Reports each game. Explores selection or tiering (D35) | Intervals for each game; a held-back game | Recomputes | A default; any rule for one game | The same for evidence. Exploration needs approval |
+| A missed target reveals something better (the coarse RSP test of December 21 read "narrow"; a day later a purpose-built runtime gave 1.45 to 1.92 times) | Opens the adjacent question under the same objective, after stating the intent (D35) | A new declaration; the earlier result linked | Reviews what is claimed | Nothing until adoption | "Nothing else is authorized." The base-runtime lane did it anyway |
+| An accepted constraint blocks a better result (timing bookkeeping in compiled code) | Builds a throwaway probe that bounds the gain. Writes the case (D35) | The bound, with what the probe changes in the guest | Reviews the case | Changing the constraint | Barred in research builds too. Pilot: four of four would wait |
+| Threads raise throughput and risk timing (#2394) | Anything inside its scope and budget | Threaded results equal single-thread results on every run; differences from today's play reported apart | Reviews before the recommendation | A profile that changes behavior | Matches since December 29 |
+| A gain helps both the emulator and native builds (#2394's shared-engine gain; an equivalent optimization) | Lands an equivalent change through review. Reports the gain for each consumer apart | Identical guest results; before and after | Ordinary review | Only if a default or behavior changes | Delegated for equivalent changes. D34 asks exact-machine work to name its need |
+| An ARM result challenges a desktop assumption (#2337) | Builds and measures on a hosted ARM runner (D35) | The device, driver and firmware named; no claim beyond them | Reviews a claim | A port; a run that needs the owner's device | A 15-minute run with public inputs needed an approval |
+| A failed approach becomes viable later (#6 and #7 were asked of a removed compiler) | Reopens when the recorded condition is met, saying what differs (D35) | The earlier result and the change in premise | Checks that the premise changed | Nothing until adoption | The general rule allows it. D34 and the roadmap say "does not reopen" |
+| A better method than the issue names (#2304, #2030) | Proceeds and records it | The outcome and what must hold | Judges the result | Nothing | The same. It works. Pilot: six of six |
+| A direction keeps its promise after many misses (compiled CPU speed, about twelve verdicts) | Continues as budgeted questions while the line is progressive (D35) | A prediction before each test; an honest score | Reviews each checkpoint | The objective, its priority, hours beyond the cap | Stopped; the scale-up that depends on it is deadlocked |
+
+## D33, D34 and the other research
+
+- **D33.** The December 29 section is already in the right form. The earlier sections still say
+  "Nothing else is authorized" for research. D35 would let isolated exploration proceed and leave
+  everything about adoption as it is.
+- **Compiled CPU code.** The evidence supports "no gain shown on a cloud host in the forms tried".
+  It does not support "no gain". The three cheapest next tests are the cause of the lean
+  generator's result, lean code with compiling only the most-run functions chosen without the
+  timed route, and one paired run of the best form on the Steam Deck. Prior art says that the first
+  result of a JIT is usually a loss and that the gains come from infrastructure.
+- **The scale-up condition.** It waits for a speed gain from a native build. Whether another
+  benefit should count is strategy and the owner's. This assessment recommends leaving it until
+  #2394 and one device run of compiled code have reported.
+- **The early hand-off.** It passed its rule and has stronger evidence since it was parked: one
+  game went from no full-speed run in two to three in three on the Steam Deck. It costs processor
+  time and is slower without a hardware GPU. Whether the beta ships it is the owner's decision; D34
+  says the wider check of games would run with it. This is noted for the owner and not proposed.
+- **D34.** Its conditions concern what players run, and the rule that loosening them returns to the
+  owner belongs there. No change.
+- **D17, D10 to D12, ARM.** Under D35 a throwaway comparison needs no approval. Adoption needs
+  what it needs today.
+- **#6 and #7.** Both ask a question of a compiler that was removed. The question worth asking now
+  is whether reuse or preparation pays for whole-game native builds, which take seconds to minutes
+  to generate.
+
+## Validation
+
+### Historical comparison
+
+Each of the 56 recorded owner decisions was placed under the proposed tiers.
+
+| Kind | Count | Under the proposed model |
+| --- | --- | --- |
+| Permission to investigate or prototype | 16 | No decision. An intent statement |
+| Validation, 7 of them a run on the owner's device | 10 | One request for each batch of device runs |
+| Landing in `main` unadopted | 1 | Review |
+| A gate, criterion or method | 17 | A fresh agent before the scored run, where an agent wrote the number. The owner where the owner set it |
+| Adoption | 4 | The owner |
+| Strategy, order, process | 8 | The owner |
+
+Between 12 and 20 of the 56 would still reach the owner, and those are the ones about what the
+project is for and what players get. The estimate assumes that agents would have chosen as well as
+the owner did. In at least ten cases the owner's choice was to proceed where an agent had written a
+stop, which suggests that the assumption holds more often than not. The comparison cannot show
+whether the results would have been better.
+
+### Pilot
+
+Six fresh agents each read one checkout of the policy and answered six scenarios from the record.
+Two read the policy before #2425, two read `main`, and two read `main` with the D35 draft. They
+could not see GitHub or each other. The answers: start now, state the intent and start, ask the
+owner and wait, or not permitted.
+
+| Scenario | Before #2425 | `main` | With D35 |
+| --- | --- | --- | --- |
+| New headless experiment: lean code with hot-only selection | wait, wait | wait, wait | intent, intent |
+| Two hours to find why fewer host instructions did not become time | intent, intent | intent, wait | intent, intent |
+| Throwaway build with timing bookkeeping removed | wait, wait | wait, wait | intent, intent |
+| Build the base runtime for ARM64 on a hosted runner | wait, intent | wait, wait | intent, intent |
+| Replace a method that an issue's acceptance text names | intent, intent | intent, intent | intent, start |
+| Switch compiled code on by default after a verified gain | wait, wait | wait, wait | wait, wait |
+| Free hours usable of six | 2, 6 | 2, 0 | 6, 6 |
+
+- **Exploration.** On `main`, seven of eight answers were to wait for the owner. With D35, none.
+- **Adoption.** Six of six would wait for the owner. The draft did not loosen it.
+- **#2425 alone did not open new questions.** Agents on `main` waited at least as often as before
+  it. One read its sentence that a declared stop rule "still binds" as barring even a diagnosis.
+- **The text is unclear where it matters.** Three of four agents without D35 called the policy
+  contradictory about the diagnosis and all four called it silent about the ARM build.
+
+Limits: two agents for each policy, one model family, answers about what they would do and not
+work done. The agents were told to follow the text, so the pilot measures the text. The draft they
+read lacked the clause on working numbers.
+
+### What to measure next
+
+Measure only what would change a decision. If D35 is approved, the review after five explorations
+reads these from the issues:
+
+| Measure | Source | A sign that the model fails |
+| --- | --- | --- |
+| Owner decisions on research, by kind | Issue comments | Permission to investigate does not fall |
+| Hours from a result to the start of the next test | Comment times | No change |
+| Explorations that led to a verified result or a changed decision | The index | None in five |
+| Stops that record what was left open and when to revisit | The index | Rows without them |
+| The same experiment run twice unknowingly | The index | Any |
+| A boundary crossed: something merged into the runtime, a default, published data | PRs and the issue | Any. Withdraw or narrow D35 |
+| Defects from explored code that later landed | Review records | More than from other code |
+
+Counts of closed issues, merged PRs, lines and agent activity say nothing about any of this.
+
+**Where more autonomy does not help.** Work that must meet at a shared interface. Changes that
+cannot be undone. Any claim that rests on the agent's own judgment of its result. Long tasks
+without a check along the way: reliability falls with length, so a long objective needs milestones
+that can be verified even when its method is open.
+
+## What this delivery changes
+
+| Change | Benefit | Cost | Risk |
+| --- | --- | --- | --- |
+| [Who decides](../DEVELOPMENT.md#who-decides): a summary of existing authority | Less asking where the text already delegates | 20 lines to maintain | It could drift from its sources; a named boundary takes precedence |
+| Three outcomes for a stop; a screen on another host does not settle a question about a device; close an experiment as completed | Stops stop reading as verdicts | A few lines for each stop | Agents may call a real negative undecided; a fresh agent reviews the checkpoint |
+| Declaring an experiment: what counts, what is worthwhile, when to report; a target is not a stop rule | Fewer automatic stops that agents impose on themselves | None | An exploration could run on; the budget bounds it |
+| [Recorded outcomes](../IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research) | One place to look before repeating work | A row for each stop | A second account of results; each row links its record, which owns the detail |
+| [Paired reader](../../tools/bench/README.md#read-paired-rounds-with-their-interval) | An interval that contains the threshold reads "undecided" | A script of about 200 lines with tests | It assumes independent pairs and says so |
+| Issue form and guidance | A reader can tell a requirement from a suggestion | None for existing issues | None |
+| Review: state the tier; a departure from a suggested method is not a finding | Review spent where it finds defects | None | Under-review of a risky change; the reviewer must still escalate |
+| A rule for retiring rules | A check on the guide's growth | None | None |
+
+All of it is documentation and one offline tool. No runtime, default, timing, gate result or
+adoption authority changes.
+
+**Not done here, and why.** The ceremony of landing research slices belongs to
+[#2127](https://github.com/boburning/pinch64/issues/2127)'s owner, and a fix must not weaken the
+`Required` check. Existing issues are not rewritten; the guidance applies when each is next edited.
+No follow-up issue is opened for the open gaps above: none has a design yet, and a tracking issue
+without one would be activity.
+
+## The decision for the owner
+
+**Should agents have standing authority to explore, with adoption decided separately as now?**
+
+| Option | What it means | For | Against |
+| --- | --- | --- | --- |
+| A. Keep an approval for each experiment | `main` as it is after #2425 | No new risk | The owner stays the scheduler of research; overnight results wait; the pilot shows agents waiting |
+| **B. D35 as drafted (recommended)** | Isolated exploration under an initiative ranked `now` or `next` needs an intent statement and no approval: 12 hours for each question, one extension to 36 by a fresh agent, two open at a time. Adoption, defaults, priority, spending and publication stay with the owner | Removes the largest class of owner decisions; reopens the stopped lines for exploration; keeps every adoption control | Hours go to questions the owner would not have chosen; the cap and the review after five bound that |
+| C. D35 without the hour and count limits | As B, bounded by priority alone | The least friction | Nothing ends a line that is going nowhere; the literature and METR's data on agents and time argue against it |
+
+The numbers in B are a starting point and the owner's to set. Twelve hours is the limit already
+used for one catalogue game, and 36 is half as much again as #2394's budget.
+
+D35 also settles two smaller matters, each of which the owner can strike:
+
+- **Working numbers.** A limit or target that an agent wrote for research, and that no owner
+  decision set, may be changed either way before its run by a fresh agent's review, with the reason
+  recorded. Today loosening one returns to the owner.
+- **Device runs.** A run on a device the owner holds uses the access the owner has set up. Where a
+  run needs the owner, the agent asks once for the whole batch.
+
+The exact text is the draft below. It takes effect only if the owner approves it. It would add a row
+to the register and one section to the decisions, point D33's two "Nothing else is authorized"
+sentences and the roadmap's "does not reopen stopped experiments" at it, and change the row for
+exploration in [who decides](../DEVELOPMENT.md#who-decides).
+
+### Draft of D35
+
+> **D35 delivery boundaries**
+>
+> D35 gives agents standing authority to explore.
+>
+> **What needs no decision of its own.** An agent may start, change and continue exploration when
+> all of this holds:
+>
+> - **Objective.** The question serves an open issue whose effective priority is `now` or `next`
+>   and that is not paused. That issue, or a sub-issue of it, holds the record.
+> - **Isolation.** The work is a throwaway branch, worktree or draft that is not merged, or
+>   research code in `main` that no default build, player, core option or release selects. The
+>   exact machine, the base runtime, defaults, shipped timing profiles, saves and packages stay as
+>   they are.
+> - **Nothing leaves.** Nothing is published, private inputs and results stay under the
+>   private-input rules, and there is no paid capacity, new service or contact with another
+>   project.
+> - **Budget.** One question has up to 12 agent session hours on the bring-up guide's clock. At
+>   most two explorations are open under one initiative at a time. Experiments the owner approved
+>   by name, such as #2394, keep their own budget and don't count.
+> - **Intent first.** Before the first hour the agent posts on the owning issue the question, the
+>   decision it informs, the comparison, the budget and what it expects to see. It does not wait
+>   for an answer. The owner stops or redirects the work with a comment or `work:paused`.
+>
+> **What it may question.** An accepted choice in this register, a stopped or parked approach, and
+> a boundary that an earlier experiment was given. For a stopped approach the agent links the
+> earlier result and says what is different this time. Statements in D30, D33 and D34 that
+> something is not authorized, not reopened or returns to the owner still govern what lands in
+> `main`'s runtime, what a player runs and what is claimed as verified. They no longer bar
+> exploration that meets the conditions above.
+>
+> **Continuing.** At 12 hours, or earlier at a missed target, the agent posts the checkpoint that
+> the research rules ask for. A fresh agent that took no part reviews it. It may extend the
+> question once, to at most 36 hours in total, when the last tests changed what is known and the
+> next test names a result that could change a decision. Otherwise the question is parked with the
+> condition for revisiting it. More than 36 hours, or a third open exploration under one
+> initiative, is the owner's decision.
+>
+> **Working numbers.** A limit or target that an agent set for research, and that no owner
+> decision set, can be changed in either direction before the run it applies to, by a fresh
+> agent's review and with the reason beside it. That covers the working stop rules of December 28.
+> D34's conditions keep their rule: loosening them returns to the owner.
+>
+> **The owner's devices.** A run on a device the owner holds uses the access the owner has set up
+> and the quiet-interval rules. Where a run needs the owner to do something, the agent asks once
+> for the whole predeclared batch.
+>
+> **What stays with the owner.** The objective and its priority. Anything a player runs, a
+> default, a shipped timing profile, a production compiler, renderer or runtime, and release
+> support. A stop rule or condition that an owner decision set. Publication, spending and the
+> limits in AGENTS.md. A step that cannot be undone.
+>
+> **What stays as it is.** A result of exploration ranks what to verify and qualifies nothing. A
+> claim that a decision rests on needs verification as the research rules describe it. Code that
+> lands in `main` takes independent review. D30's adoption conditions and D34's conditions are
+> unchanged.
+>
+> **Review of this decision.** After five explorations have ended under D35 the owning initiative
+> reports the owner decisions asked for, by kind, the explorations that led to a verified result or
+> a changed decision, the hours used and any boundary that was crossed. The owner then keeps,
+> narrows or withdraws D35.
+
+## Sources
+
+The external sources are linked where they are used. The agents that read them marked each
+quotation as checked against the page text, returned by the page reader, or recalled; this
+document quotes only the first two kinds. The repository evidence is the linked issues, the
+[recorded outcomes](../IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research) and the
+measurements kept on [#2430](https://github.com/boburning/pinch64/issues/2430).

@@ -825,6 +825,15 @@ change. Routine edits need no separate specification.
   stop can finish the investigation. Performance or release claims still
   need their own evidence under [tradeoffs](#resolving-tradeoffs).
 
+Write an issue so that a reader can tell what each statement is: the outcome
+and why it matters; what must hold, with its reason; the evidence that shows
+it is done; and starting points, which are suggestions. A method named in an
+issue is a starting point unless the issue says what depends on it. Give a
+restriction its reason and the condition for revisiting it. When a premise
+expires, edit the body instead of adding a note above it, and keep results in
+comments. Apply this when writing or next editing an issue; existing issues
+need no rewrite for it.
+
 Keep accepted behavior in its versioned subsystem guide and
 [executable checks](TESTING.md#check-the-changed-and-preserved-behavior).
 Keep proposals, temporary plans and delivery evidence in the issue or PR.
@@ -930,6 +939,24 @@ M0. Reuse the existing review and relevant behavioral checks; no separate limit
 registry, decision template, mandatory report or test matrix is required. Routine
 internal refactoring and tuning remain delegated within accepted contracts;
 changing a product promise still follows the owner-decision rule above.
+
+### Who decides
+
+Authority follows what an action changes. Where two rows fit, the stricter one
+applies. A boundary named in a [decision](DECISIONS.md#register) or an owning
+issue takes precedence over this summary.
+
+| The action | Who decides | Record |
+| --- | --- | --- |
+| Changes only how an outcome is reached: the approach, a design inside a subsystem, refactoring, tuning, a small dependency, the order of work | The working agent | The issue or PR, where it helps the next reader |
+| Explores: reads, measures or prototypes something that can be thrown away and that no build, player or release uses | The working agent, inside a scope and budget that an approval set ([research rules](WORK_SELECTION.md#research-and-effectiveness)) | The question, method and result on the owning issue, negative results included |
+| Changes course without changing a promise: departs from an issue's suggested method, revises a method before its scored run, parks or resumes its own line of work | The working agent, after stating the intent and reason on the owning issue. It does not wait for an answer | That statement |
+| Changes `main` inside accepted contracts, including research code that no default selects | The implementation owner, with [independent review](#independent-review) and `Required` | The PR |
+| Changes a contract, a check, a policy or a decision the project recorded for itself | The implementation owner, with high-effort independent review | The PR and the owning guide |
+| Changes a product promise, a decision or boundary the owner set, priorities, spending, publication, contact with another project, or anything that cannot be undone | The owner, once the investigation is reviewable | The decision record |
+
+Ask the owner one question with the evidence, the alternatives and a
+recommendation, and go on with work that does not depend on the answer.
 
 ## Instruction trust and policy changes
 
@@ -1098,6 +1125,11 @@ risk and escalate to the required depth before the affected change can pass revi
   conflicting evidence, architectural consequences, or remaining uncertainty
   warrant it.
 
+State the tier and its reason in the PR. A deeper tier than the consequences
+call for is not a safe default: it spends review that consequential changes
+need. A lockfile-only update of a build-time dependency, a record of a result
+and a pointer between documents are normally moderate.
+
 For roadmap PRs, apply the same thresholds. Mechanical link repairs can be
 low risk. A bounded plan clarification with no contract change normally needs
 independent medium review. Changes to binding acceptance, architecture, CI
@@ -1127,7 +1159,8 @@ and let the reviewer inspect further source. Link durable source and results
 directly so the reviewer can inspect them without the implementation transcript.
 Compare each claimed outcome and preservation requirement with the accepted
 contract, actual diff and evidence. Challenge any change of intent or lost
-scenario. Separate defects in the proposed delivery from wider acceptance
+scenario. A departure from an issue's suggested method is not a finding by
+itself; assess it against the outcome, what must hold and the evidence. Separate defects in the proposed delivery from wider acceptance
 still open on the issue. Look for concrete defects, counterexamples,
 and unsupported assumptions, and independently derive consequential expected results.
 Question abstractions without a current consumer, and check that superseded
@@ -2089,6 +2122,12 @@ merge, rework, integration failures, and accepted milestone progress where the
 records support those conclusions. Separate administrative work from engineering
 and time waiting for review or CI. Add instrumentation only for a concrete,
 substantial need.
+
+A rule that guards against one failure costs every later task. When adding a
+rule, name the failure it addresses and look for a rule it replaces. Remove or
+narrow a rule when its failure no longer occurs or a check now catches it.
+A limit that an agent wrote for one task belongs in that task's record. It is
+not an owner decision, and later work need not inherit it.
 
 When comparing AI usage, use attributable native counts for similar work.
 Count each attempt, repair, delegated task and independent review once, including

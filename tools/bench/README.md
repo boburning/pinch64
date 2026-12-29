@@ -776,6 +776,47 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+### Read paired rounds with their interval
+
+A timed comparison supports a claim or a stop only with its interval. Put
+the per-round measurements of both sides, in one unit, in a JSON file:
+
+```json
+{"rounds": [{"baseline": 5.51, "candidate": 5.84}, {"baseline": 5.90, "candidate": 5.60}]}
+```
+
+```sh
+python3 -I -B tools/bench/paired_ratio.py rounds.json --threshold 1.02 \
+  --control same-build.json --resolve 1.03
+```
+
+The ratio is baseline over candidate, so above 1 means the candidate is
+cheaper. The reader gives the geometric mean of the per-round ratios with a
+two-sided 95% t interval, the method of the
+[base runtime gate](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime).
+It needs three to 10,000 rounds. Rounds are taken as independent pairs; the
+reader cannot check their order, their host or that both sides did equal work.
+
+`--threshold` reads the interval against a ratio declared before the run:
+
+- `reached`: the whole interval is at or above it.
+- `not_reached`: the whole interval is below it.
+- `undecided`: the interval contains it. These rounds cannot tell a miss from
+  a pass. Report that, and take more rounds or a quieter host before either is
+  claimed. `estimate_needed_to_reach` shows how large the estimate would have
+  to be for this spread and round count to reach the threshold.
+
+`--control` reads a second file in which both sides ran the same build. If
+its interval does not contain 1, the host or the order of runs biases the
+comparison, and the result needs another design. `--resolve 1.03` reports
+how many rounds this spread needs for an interval no wider than a factor of
+1.03 each way. State that number before choosing the round count.
+
+Exit 0 means the rounds were read and says nothing about the threshold.
+Exit 2 means they could not be used. The reading is for the host and
+workload that were measured. A screen on another host can rank what to run
+on the device a question names; it does not answer that question.
+
 ### Classify where fetched code came from
 
 `cartridge run --code-record FILE` lists the instruction-cache lines a run

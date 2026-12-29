@@ -170,6 +170,23 @@ investigation. Link earlier findings and name new evidence or changed
 constraints before revisiting a stopped approach. When parking work, keep useful
 partial results and the condition for revisiting it in the issue.
 
+When work stops or is parked, say which of these the evidence shows, and no
+more:
+
+- **The measurement could not decide.** The interval contains the target, the
+  host or workload doesn't suit the question, or a control failed.
+- **This implementation fell short**, on the workload and host tested.
+- **There is evidence against the approach** under the conditions tested.
+
+Only the last argues against a direction, and only for those conditions. A
+screen on another host or workload can rank what to verify. It does not answer
+a question that names a device. Record what was not tried and a condition for
+revisiting that an agent can check. Close a finished experiment as completed,
+with its result; `not planned` is for scope the project chose not to pursue.
+The [recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
+list earlier stops and what they left open. Add a row when execution research
+stops or parks.
+
 A missed target or a used-up budget is a checkpoint. Report what was learned,
 the remaining discrepancy and its cause where known, the measured benefit, the
 likely cost of resolving what is open, and whether further investment is
@@ -180,6 +197,15 @@ such rule applies, work may continue after a missed target within the remaining
 budget when the evidence supports it. A used-up budget ends spending until its
 governing procedure or the owner allows more; it does not show that the approach
 fails.
+
+When declaring an experiment, keep three things apart. What makes a run count:
+the comparison, inputs and measures, fixed before a run that supports a claim.
+What would be worthwhile: targets, each with where its number comes from. When
+to report: the budget and checkpoints. A target is not a stop rule. Declare an
+automatic stop only where going on would cost something that can't be
+recovered, and say what. For a timed comparison, use the
+[paired reader](../tools/bench/README.md#read-paired-rounds-with-their-interval)
+and state beforehand the smallest difference the planned rounds can show.
 
 Use selection counters and existing issue/PR evidence for a bounded evaluation:
 selection time/reads, agreement on identical inputs, reprioritization adoption,
