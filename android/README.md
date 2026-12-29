@@ -160,23 +160,58 @@ comments are discarded. The AAPT2 entries cover Linux, Windows, and macOS.
 
   `NativeLibraryTest` then runs the fixture through the native methods: it checks the README pictures, a restored state's continuation and rejections, including the null handle. Without the property those tests are reported as skipped. This exercises the JNI symbols, marshalling and handle release on Linux. It is not an Android run.
 
-## What has run on Android
+## Optional USB smoke check
 
-Only a launch and one tap on Open, on an x86_64 emulator (an Automated Test
-Device image, API 37, 4 KB pages, headless, SwiftShader graphics) under software
-emulation (QEMU TCG, no hardware acceleration). The x86_64 library loaded, the
-diagnostic screen appeared, and Open on that image, which has no document picker,
-reported that in the status line. The run, its builds and its limits are recorded
-on [M1-04](https://github.com/boburning/pinch64/issues/24).
+Use one trusted Linux account and distribution as the device executor for
+all agents and worktrees. Use a dedicated, unlocked ARM64 test phone with
+English Android DocumentsUI. Keep it awake, leave the controls neutral and
+avoid interacting with it during the check. Authorize the local Linux SDK
+ADB server and put the exact USB serial alone in the private file
+`~/.config/pinch64/android-serial` (mode 600). Use Python 3.10+ with Pillow
+and LittleCMS support. From a trusted clean checkout with the SDK configured
+and the build dependencies cached, run
 
-## What has not run
+```sh
+python3 android/test_device_smoke.py
+python3 android/device_smoke.py "$(git rev-parse HEAD)"
+```
 
-- No program has run on Android. An emulator image with a document picker did
-  not stay stable under software emulation: its system server kept restarting
-  and shared storage did not stay mounted. Program loading, frames, input,
-  state storage, surface handling and lifecycle on Android remain unverified.
-- Nothing has run on ARM64 or on a physical device.
-- Behaviour on 16 KB pages is unverified too: the libraries' 16 KB `LOAD`
-  alignment is a link property, not a run.
-- [Android Studio/AVD execution](../docs/TESTING.md#optional-android-development-on-the-pc) is optional.
-- Physical-device qualification belongs to [M4-05](https://github.com/boburning/pinch64/issues/12).
+For a separate local ADB server add `--port` with its port number. For a
+requested revision pass that full commit ID instead of resolving HEAD.
+Never run unreviewed remote code on the device executor.
+
+The helper takes a nonblocking lease on
+`~/.local/state/pinch64/android-device.lock`, builds offline, replaces the
+debug installation, checks the installed APK digest and stages a unique copy
+of the public program in Downloads. It opens that file through the picker,
+checks the running app's native loader log and samples the four quadrant
+centers in the 4:3 image. It stops the app and removes its temporary copy
+before releasing the lease. It leaves the APK installed and preserves app
+data. Use the same lease for manual work. No automatic reconnect or hardware
+CI check is required.
+
+The printed directory name is under `~/.local/state/pinch64/`. Keep the
+result JSON, loader excerpt and screenshot private. Report only reviewed,
+non-identifying observations. Exit 0 requires an ARM64 load and black, red,
+green and blue in reading order within four sRGB levels per channel
+(allowing display profile rounding). Exit 1 indicates a different ABI or
+picture. Exit 2 means unavailable, including a busy lease, timeout, missing
+loader evidence or incompatible picker. Check the device after an interrupted
+transfer or cleanup error before running again.
+
+## Android evidence and limits
+
+- On a physical ARM64 phone running Android 17 (API 37, 4 KB pages), the
+  debug build at `d217580841d0637070fd8c32c2042ad0b56b6d90` loaded the
+  ARM64 library and displayed the expected neutral M1 picture through
+  the document picker. Rotation and background return retained the picture.
+  Save, Reset and Load showed their results only after backgrounding in this
+  run. See [M4-05](https://github.com/boburning/pinch64/issues/12).
+- On an x86_64 emulator (Automated Test Device, API 37, 4 KB pages,
+  SwiftShader, QEMU TCG), the library loaded and Open reported the missing
+  picker. See [M1-04](https://github.com/boburning/pinch64/issues/24).
+- A neutral image cannot verify controlled input, deterministic state
+  continuation, audible playback, Vulkan, other execution backends, speed
+  or full-game compatibility. A 16 KB library alignment check still needs
+  separate runtime evidence on a 16 KB device. Physical qualification
+  remains open under M4-05.
