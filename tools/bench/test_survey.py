@@ -44,14 +44,14 @@ def report(rom, pictures=lambda index: index, audible=lambda index: True, no_fie
         picture = pictures(index)
         missing = index in no_field
         row = {
-            "index": index + 1, "outcome": "no_field" if missing else "field", "ticks": 1,
+            "index": index + 1, "outcome": "no_field" if missing else "field", "ticks": index + 1,
             "scanout": None if missing or picture is None else {
-                "width": 640, "height": 240,
+                "capture_stage": "renderer_scanout", "width": 640, "height": 240,
                 "rgb_sha256": hashlib.sha256(str(picture).encode()).hexdigest()},
             "audio": {"frames": 735, "incomplete": False,
                       "pcm_sha256": "a" * 64 if audible(index) else SILENT},
             "rdp_draws": {"targets": [{"physical": "0x00100000", "width": 320, "bytes_per_pixel": 2,
-                                       "triangles": draws(index), "texture_rectangles": 0,
+                                       "triangles": int(draws(index)), "texture_rectangles": 0,
                                        "fill_rectangles": 0}],
                           "unassigned": 0, "omitted": 0, "publications": 0},
         }
@@ -61,11 +61,20 @@ def report(rom, pictures=lambda index: index, audible=lambda index: True, no_fie
         rows.append(row)
     stop = None
     if halt is not None:
-        rows.append({"index": halt + 1, "outcome": "halted", "ticks": 1, "scanout": None,
+        rows.append({"index": halt + 1, "outcome": "halted", "ticks": halt + 1, "scanout": None,
                      "audio": None, "rdp_draws": {"targets": [], "unassigned": 0, "omitted": 0,
                                                   "publications": 0}})
-        stop = {"kind": "unimplemented", "detail": "private detail", "pc": "0x80001234", "ticks": 9}
+        stop = {"kind": "unsupported_instruction", "detail": "private detail",
+                "pc": "0x0000000080001234", "ticks": halt + 1}
+    frames = 735 * (fields if halt is None else halt)
+    exact = {"name": "exact", "version": 1, "costs": {}}
+    sound = any(r["audio"] and r["audio"]["pcm_sha256"] != SILENT for r in rows)
     return {"format": "pinch64-cartridge-run", "version": 2, "renderer": renderer, "halt": stop,
+            "expansion_pak": False, "requested_fields": fields, "timing_contract": "exact",
+            "timing": {"schema": 1, "requested": exact,
+                       "effective": [{"event": "boot", "request": 0, "ticks": 0, "profile": dict(exact)}]},
+            "audio": {"frames": frames, "incomplete": False,
+                      "pcm_sha256": "c" * 64 if sound else hashlib.sha256(bytes(4 * frames)).hexdigest()},
             "cartridge_sha256": survey["identity"](rom)["sha256"], "save": save, "fields": rows}
 
 
@@ -223,7 +232,7 @@ class Classify(unittest.TestCase):
         self.assertIn(f"RDP draws in 0 of the last {TAIL} requests and {TAIL} distinct pictures", detail)
         self.assertIn(f"{FIELDS} of {FIELDS} requests had non-zero audio, {FIELDS // 2} of them", detail)
         cases = (
-            (dict(halt=40), "Halted at request 41: unimplemented at PC 0x80001234."),
+            (dict(halt=40), "Halted at request 41: unsupported_instruction at PC 0x0000000080001234."),
             (dict(pictures=lambda index: None), "No picture"),
             (dict(pictures=lambda index: None, draws=lambda index: 1), "No picture"),
             # A still interlaced picture alternates between two scanouts.
@@ -311,13 +320,13 @@ class Survey(unittest.TestCase):
         self.assertEqual(command[6], "--fields")
         self.assertEqual(command[8:11], ["--rdp-draws", "--vi-memory", "4"])
         fields = int(command[7])
-        script = Path(command[command.index("--input") + 1]).read_text()
+        script = Path(command[command.index("--input") + 1]).read_bytes()
         rom = Path(command[-1])
         pak = "--controller-pak" in command
         if pak:
             card = Path(command[command.index("--controller-pak") + 1]).read_bytes()
             self.assertEqual(card, survey["formatted_pak"]())
-        self.assertEqual(script, survey["ROUTES"][pak][1](fields))
+        self.assertEqual(script, survey["ROUTES"][pak][1](fields).encode("ascii"))
         still = dict(pictures=lambda index: 0, fields=fields)
         if rom == self.menu:
             result = report(rom, save={"kind": "sram", "bytes": 32768},
@@ -326,8 +335,11 @@ class Survey(unittest.TestCase):
             result = report(rom, **({"halt": 7} if pak else still))
         else:
             result = report(rom, save={"kind": "eeprom", "bytes": 512}, fields=fields)
+        result["input"] = {"source": "script", "script_sha256": hashlib.sha256(script).hexdigest()}
+        result["expansion_pak"] = "--expansion-pak" in command
         result = self.change(command, result) or result
-        return subprocess.CompletedProcess(command, int(result.get("halt") is not None),
+        failed = result.get("halt") is not None or result.get("format") == "pinch64-cartridge-startup"
+        return subprocess.CompletedProcess(command, int(failed),
                                            json.dumps(result).encode(), b"private stderr")
 
     def run_survey(self, *roms, options=(), status=0, out="records.json"):
@@ -533,7 +545,7 @@ class Survey(unittest.TestCase):
                 with self.subTest(pak=pak, reason=reason):
                     def mixed(command, result):
                         if ("--controller-pak" in command) != pak:
-                            return report(self.easy, halt=7)
+                            return dict(report(self.easy, halt=7), input=result["input"])
                         if reason == "timed out":
                             raise subprocess.TimeoutExpired(command, 10)
                         result["fields"].pop()
@@ -557,10 +569,164 @@ class Survey(unittest.TestCase):
                     self.assertEqual(retry, clean)
                     self.assertEqual(retry[0]["observations"][0]["outcome"], "passed")
 
+    def assert_retryable(self, name):
+        self.cache = self.root / name
+        (record,), _, _ = self.run_survey(self.easy, out=name + ".json")
+        seen, = record["observations"]
+        self.assertEqual((seen["outcome"], seen["level"], record["save_board"]),
+                         ("harness error", None, None))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_missing_pcm_cannot_turn_silence_into_boots(self):
+        def silent(command, result):
+            return dict(report(self.easy, audible=lambda _: False), input=result["input"])
+
+        self.change = silent
+        (record,), _, _ = self.run_survey(self.easy)
+        self.assertEqual(record["observations"][0]["outcome"], "failed")
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(list(self.cache.iterdir())), 1)
+
+        def damaged(command, result):
+            value = silent(command, result)
+            value["fields"][-1]["audio"]["pcm_sha256"] = None
+            return value
+
+        self.change = damaged
+        self.assert_retryable("damaged")
+        inventory = self.root / "inventory.json"
+        empty = b'{"version":1,"revisions":[]}'
+        inventory.write_bytes(empty)
+        self.assertIn("left out 1 unsettled", self.merge(inventory, self.root / "damaged.json"))
+        self.assertEqual(inventory.read_bytes(), empty)
+
+    def test_require_the_requested_run_and_bounded_evidence(self):
+        for index, (path, value) in enumerate((
+            (("version",), 3), (("version",), 2.0), (("requested_fields",), FIELDS - 1),
+            (("expansion_pak",), True), (("expansion_pak",), 0),
+            (("input", "source"), "default"), (("input", "script_sha256"), "a" * 64),
+            (("timing_contract",), "mixed"), (("timing", "schema"), True),
+            (("timing", "requested", "costs"), {"other": 1}),
+            (("timing", "effective", 0, "profile", "name"), "other"),
+            (("timing", "effective", 0, "request"), 1), (("timing", "effective"), []),
+            (("fields", -1, "index"), 1), (("fields", 0, "index"), True),
+            (("fields", -1, "ticks"), -1), (("fields", 0, "outcome"), "halted"),
+            (("fields", 1, "outcome"), "unknown"), (("fields", 0, "vi_memory", "length"), 3),
+            (("fields", 0, "vi_memory", "registers", 0), "1"),
+            (("fields", -1, "scanout", "rgb_sha256"), "z" * 64),
+            (("fields", -1, "rdp_draws", "omitted"), -1),
+            (("fields", -1, "rdp_draws", "targets", 0, "triangles"), True),
+            (("fields", -1, "audio", "frames"), 65535),
+            (("fields", -1, "audio", "frames"), True),
+            (("fields", -1, "audio", "pcm_sha256"), "a" * 63),
+            (("fields", 0, "audio", "incomplete"), True),
+            (("audio", "frames"), 0), (("audio", "incomplete"), True),
+            (("audio", "pcm_sha256"), None),
+            (("audio", "pcm_sha256"), hashlib.sha256(bytes(4 * FIELDS * 735)).hexdigest()),
+        )):
+            def replace(command, result):
+                for key in path[:-1]:
+                    result = result[key]
+                result[path[-1]] = value
+
+            with self.subTest(path=path, value=value):
+                self.change = replace
+                self.assert_retryable(f"bad-run-{index}")
+
+    def test_only_recognized_guest_stops_can_fail_a_route(self):
+        for index, changes in enumerate(({"kind": "render"}, {"kind": "other"},
+                                         {"kind": "stalled_unknown_delivered"},
+                                         {"pc": "private"}, {"ticks": 7}, {"ticks": 8.0})):
+            def stop(command, result):
+                value = dict(report(self.easy, halt=7), input=result["input"])
+                value["halt"].update(changes)
+                return value
+
+            self.change = stop
+            with self.subTest(changes=changes):
+                self.assert_retryable(f"bad-halt-{index}")
+
+    def test_valid_second_route_can_pass_after_a_host_error(self):
+        def retry(command, result):
+            if "--controller-pak" not in command:
+                value = dict(report(self.easy, halt=0), input=result["input"])
+                value["halt"]["kind"] = "render"
+                return value
+            result["future"] = 1
+            result["timing"]["effective"][0]["profile"]["extra"] = True
+            result["fields"][0]["future"] = "private"
+
+        self.change = retry
+        (record,), _, _ = self.run_survey(self.easy)
+        seen, = record["observations"]
+        self.assertEqual((seen["outcome"], seen["level"]), ("passed", "Boots"))
+        self.assertIn("harness error", seen["result"])
+        self.assertEqual(len(self.calls), 2)
+        self.run_survey(self.easy, out="resume.json")
+        self.assertFalse(self.calls)
+
+    def test_guest_halt_before_the_first_field(self):
+        def stopped(command, result):
+            value = dict(report(self.easy, halt=0), input=result["input"])
+            value["halt"]["kind"] = "stalled_tlb_fault_delivered"
+            return value
+
+        child = self.child
+        self.change = stopped
+
+        def with_errors(*args, **kwargs):
+            result = child(*args, **kwargs)
+            result.stderr = b"--vi-memory: no VI field started\n" + extra
+            return result
+
+        self.child = with_errors
+        extra = b"--other: private error\n"
+        self.assert_retryable("other-failure")
+        extra = b""
+        (record,), _, _ = self.run_survey(self.easy)
+        seen, = record["observations"]
+        self.assertEqual(seen["outcome"], "failed")
+        self.assertIn("stalled_tlb_fault_delivered", seen["result"])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_old_reader_cannot_supply_a_checkpoint(self):
+        reader = Path(survey["__file__"])
+        original = Path.read_bytes
+
+        def old_read(path):
+            return b"earlier reader" if path == reader else original(path)
+
+        with patch.object(Path, "read_bytes", old_read):
+            self.run_survey(self.easy)
+        self.assertEqual(len(list(self.cache.iterdir())), 1)
+        self.run_survey(self.easy, out="new.json")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(list(self.cache.iterdir())), 2)
+
+    def test_invalid_boot_refusals_remain_retryable(self):
+        refusal = {"format": "pinch64-cartridge-startup", "version": 1, "outcome": "error",
+                   "stage": "boot", "requests_attempted": 0}
+        for index, changes in enumerate(({"version": True}, {"version": 2}, {"outcome": "unsupported"},
+                                         {"requests_attempted": False}, {"requests_attempted": 1})):
+            self.change = lambda command, result: dict(refusal, **changes)
+            with self.subTest(changes=changes):
+                self.assert_retryable(f"bad-boot-{index}")
+        child = self.child
+
+        def successful(*args, **kwargs):
+            result = child(*args, **kwargs)
+            result.returncode = 0
+            return result
+
+        self.child = successful
+        self.change = lambda command, result: refusal
+        self.assert_retryable("zero-exit")
+
     def test_second_route_cannot_hide_a_wrong_cartridge(self):
         def mismatch(command, result):
             if "--controller-pak" not in command:
-                return report(self.easy, halt=7)
+                return dict(report(self.easy, halt=7), input=result["input"])
 
         self.change = mismatch
         records, _, error = self.run_survey(self.menu, status=1)
@@ -612,6 +778,7 @@ class Survey(unittest.TestCase):
                 result = child(*args, **kwargs)
                 report = json.loads(result.stdout)
                 report["fields"][3]["vi_memory"].update(physical="0x00FFFFFE", sha256=None)
+                report["fields"][3]["vi_memory"]["registers"][1] = "0x00FFFFFE"
                 return subprocess.CompletedProcess(result.args, status, json.dumps(report).encode(),
                                                    "".join(f"{line}\n" for line in stderr).encode())
             return run

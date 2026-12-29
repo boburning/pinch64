@@ -4348,7 +4348,7 @@ requests, or the scanout must show three different pictures on fields
 without VI gamma dither. That dither adds fresh noise to every field, so
 its scanout digests differ even on a frozen picture. A still interlaced
 picture alternates between two scanouts. The second half must also
-have non-zero audio. A halt, no picture, or a run of requests without a
+have non-zero audio. A guest halt, no picture, or a run of requests without a
 field after input begins fails the route. That run is a thirtieth of the
 requests, at most 120.
 
@@ -4369,6 +4369,19 @@ route is reusable. A failure is reusable only if both routes failed
 conclusively. Without a pass, any timeout or unusable report leaves the
 image pending for retry. Use a fresh cache directory to repeat settled runs.
 `--out` must be a new file.
+
+The survey checks a version 1 boot refusal or a version 2 run against
+the exit status. A run must match the image, input script, renderer,
+memory size, exact timing and requested field sequence. Renderer failures,
+unknown stops, missing digests and incomplete audio leave the route
+unsettled. A capture that lost samples cannot establish sound or silence
+for this survey. The VI probe exception below still applies.
+
+Checkpoints include the survey script's fingerprint. Editing the reader
+therefore starts a new set of checks. An older exported summary alone
+cannot establish that its inputs passed these checks. Before publishing
+an affected observation, verify the matching original reports and exit
+statuses independently or rerun the image. Keep old records intact.
 
 Optionally add `--matches` to `run` to collect the same checked identities
 as `identify` in the local report's `catalog_matches` list. This includes
