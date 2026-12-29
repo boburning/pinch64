@@ -11,8 +11,13 @@
 //! tempo, and joins each sequence where its start best matches the end of
 //! the previous one by cross-correlation, with a short crossfade.
 //!
-//! It acts only on the host's copy of output-rate PCM, never on guest PCM
+//! [`Splicer`] makes one such join in 1x play, where the sound would run out
+//! because the host fell behind, or pile up because it catches up.
+//!
+//! Both act only on the host's copy of output-rate PCM, never on guest PCM
 //! or guest time.
+
+use std::collections::VecDeque;
 
 /// Sequence, seek window and overlap lengths, in milliseconds, as
 /// SoundTouch chooses them at tempo 2 and above.
@@ -77,8 +82,7 @@ impl TimeStretch {
         } else {
             1.0
         };
-        self.input
-            .extend(input.iter().map(|&[l, r]| [f32::from(l), f32::from(r)]));
+        self.input.extend(input.iter().copied().map(real));
         // Each sequence emits `hop` frames: the crossfaded overlap, then its
         // body. Its own trailing overlap waits for the next sequence.
         let hop = self.sequence - self.overlap;
@@ -88,16 +92,7 @@ impl TimeStretch {
             if self.tail.is_empty() {
                 output.extend(segment[..self.overlap].iter().map(|&frame| pcm(frame)));
             } else {
-                let fade = self.overlap as f32;
-                output.extend(self.tail.iter().zip(segment).enumerate().map(
-                    |(i, (&old, &new))| {
-                        let w = (i as f32 + 0.5) / fade;
-                        pcm([
-                            old[0] * (1.0 - w) + new[0] * w,
-                            old[1] * (1.0 - w) + new[1] * w,
-                        ])
-                    },
-                ));
+                crossfade(&self.tail, segment, output);
             }
             output.extend(segment[self.overlap..hop].iter().map(|&frame| pcm(frame)));
             self.tail.clear();
@@ -110,39 +105,145 @@ impl TimeStretch {
     }
 
     /// The offset in `0..seek` from `position` whose start best continues
-    /// the last sequence, by normalized cross-correlation over both
-    /// channels, so antiphase stereo still aligns. Zero before the first
-    /// sequence.
+    /// the last sequence. Zero before the first sequence.
     fn best_offset(&self, position: usize) -> usize {
         if self.tail.is_empty() {
             return 0;
         }
-        // Accumulate adjacent offsets together so the compiler can
-        // vectorize without changing the order of either sum.
-        const LANES: usize = 4;
-        let mut best = (0, f32::NEG_INFINITY);
-        for offset in (0..self.seek).step_by(LANES) {
-            let mut dot = [0.0; LANES];
-            let mut energy = [0.0; LANES];
-            // A full sequence follows the seek range, so even the last
-            // partial group has room for the overlap and three more frames.
-            let windows = self.input[position + offset..].array_windows::<LANES>();
-            for (&[left, right], window) in self.tail.iter().zip(windows) {
-                for lane in 0..LANES {
-                    let [l, r] = window[lane];
-                    dot[lane] = dot[lane] + l * left + r * right;
-                    energy[lane] = energy[lane] + l * l + r * r;
-                }
-            }
-            for lane in 0..LANES.min(self.seek - offset) {
-                let score = dot[lane] / energy[lane].max(1.0).sqrt();
-                if score > best.1 {
-                    best = (offset + lane, score);
-                }
+        best_match(&self.tail, &self.input[position..], self.seek)
+    }
+}
+
+/// How far a pair of sounds may be apart that [`Splicer`] joins, in
+/// milliseconds: a period of 50 to 200 Hz, or several of a higher tone.
+const SPLICE_MS: std::ops::RangeInclusive<u32> = 5..=20;
+
+/// Makes stereo output-rate PCM longer or shorter by one join, at the same
+/// pitch and without holding any of it back.
+#[derive(Clone, Debug)]
+pub struct Splicer {
+    shortest: usize,
+    longest: usize,
+    overlap: usize,
+    /// The end of what played before the next piece.
+    before: Vec<[i16; 2]>,
+}
+
+impl Splicer {
+    /// A splicer for PCM at `rate` frames per second, at least 1 kHz.
+    pub fn new(rate: u32) -> Self {
+        assert!(rate >= 1_000, "a splicer needs at least 1 kHz");
+        let frames = |ms: u32| (u64::from(rate) * u64::from(ms) / 1000) as usize;
+        Self {
+            shortest: frames(*SPLICE_MS.start()),
+            longest: frames(*SPLICE_MS.end()),
+            overlap: frames(OVERLAP_MS),
+            before: Vec::new(),
+        }
+    }
+
+    /// Remember `piece`, as it plays, for [`Self::lengthen`].
+    pub fn played(&mut self, piece: &[[i16; 2]]) {
+        let new = &piece[piece.len().saturating_sub(self.longest)..];
+        let old = (self.before.len() + new.len()).saturating_sub(self.longest);
+        self.before.drain(..old);
+        self.before.extend_from_slice(new);
+    }
+
+    /// Play 5 to 20 ms before the end of `piece` again, some of which can have
+    /// played before it. The piece still ends as it did. Returns the frames
+    /// that it grew by, or 0 if there is too little sound to repeat.
+    pub fn lengthen(&self, piece: &mut Vec<[i16; 2]>) -> usize {
+        let Some(join) = piece.len().checked_sub(self.overlap) else {
+            return 0;
+        };
+        let join_in_all = self.before.len() + join;
+        let first = join_in_all.saturating_sub(self.longest);
+        let Some(seek) = (join_in_all - first).checked_sub(self.shortest) else {
+            return 0;
+        };
+        let played = self.before.iter().chain(&*piece);
+        let all: Vec<_> = played.copied().map(real).collect();
+        let end = &all[join_in_all..];
+        let again = first + best_match(end, &all[first..], seek + 1);
+        piece.truncate(join);
+        crossfade(end, &all[again..], piece);
+        piece.extend(all[again + self.overlap..].iter().copied().map(pcm));
+        join_in_all - again
+    }
+
+    /// Leave out at most `count` frames at the start of `queue`, and up to
+    /// 20 ms less, so that it goes on from its first frame as well as it can.
+    /// Returns how many, or 0 if the count is less than 20 ms or the queue too
+    /// short.
+    pub fn leave_out(&self, queue: &mut VecDeque<[i16; 2]>, count: usize) -> usize {
+        let needed = count + self.overlap + LANES;
+        let Some(least) = count.checked_sub(self.longest) else {
+            return 0;
+        };
+        if queue.len() < needed {
+            return 0;
+        }
+        let start: Vec<_> = queue.range(..needed).copied().map(real).collect();
+        let old = &start[..self.overlap];
+        let least = least.max(self.shortest);
+        let left_out = least + best_match(old, &start[least..], count - least + 1);
+        let mut join = Vec::with_capacity(self.overlap);
+        crossfade(old, &start[left_out..], &mut join);
+        queue.drain(..left_out);
+        for (frame, joined) in queue.iter_mut().zip(join) {
+            *frame = joined;
+        }
+        left_out
+    }
+}
+
+/// How many offsets [`best_match`] compares at once.
+const LANES: usize = 4;
+
+/// The offset in `0..seek` where `input` is most like `sound`, by normalized
+/// cross-correlation over both channels, so antiphase stereo still aligns.
+/// The input goes on for at least the length of `sound` and three more frames
+/// after the last offset.
+fn best_match(sound: &[[f32; 2]], input: &[[f32; 2]], seek: usize) -> usize {
+    // Accumulate adjacent offsets together so the compiler can
+    // vectorize without changing the order of either sum.
+    let mut best = (0, f32::NEG_INFINITY);
+    for offset in (0..seek).step_by(LANES) {
+        let mut dot = [0.0; LANES];
+        let mut energy = [0.0; LANES];
+        let windows = input[offset..].array_windows::<LANES>();
+        for (&[left, right], window) in sound.iter().zip(windows) {
+            for lane in 0..LANES {
+                let [l, r] = window[lane];
+                dot[lane] = dot[lane] + l * left + r * right;
+                energy[lane] = energy[lane] + l * l + r * r;
             }
         }
-        best.0
+        for lane in 0..LANES.min(seek - offset) {
+            let score = dot[lane] / energy[lane].max(1.0).sqrt();
+            if score > best.1 {
+                best = (offset + lane, score);
+            }
+        }
     }
+    best.0
+}
+
+/// Go from `old` to as much of `new`, evenly.
+fn crossfade(old: &[[f32; 2]], new: &[[f32; 2]], output: &mut Vec<[i16; 2]>) {
+    let fade = old.len() as f32;
+    output.extend(old.iter().zip(new).enumerate().map(|(i, (old, new))| {
+        let w = (i as f32 + 0.5) / fade;
+        pcm([
+            old[0] * (1.0 - w) + new[0] * w,
+            old[1] * (1.0 - w) + new[1] * w,
+        ])
+    }));
+}
+
+fn real([left, right]: [i16; 2]) -> [f32; 2] {
+    [f32::from(left), f32::from(right)]
 }
 
 fn pcm([left, right]: [f32; 2]) -> [i16; 2] {
@@ -348,5 +449,70 @@ mod tests {
         assert_eq!(stretch(&input, f64::NAN, 800), stretch(&input, 1.0, 800));
         assert_eq!(stretch(&input, -2.0, 800), stretch(&input, 0.5, 800));
         assert_eq!(stretch(&input, 1e300, 800), stretch(&input, 8.0, 800));
+    }
+
+    /// The largest step between two frames, on the left.
+    fn steepest(sound: &[[i16; 2]]) -> i32 {
+        sound
+            .windows(2)
+            .map(|pair| (i32::from(pair[1][0]) - i32::from(pair[0][0])).abs())
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_splice_joins_in_phase_and_keeps_the_ends() {
+        let splicer = Splicer::new(RATE);
+        for hertz in [60.0, 97.0, 440.0, 3_000.0] {
+            let sound = sine(hertz, 9_600);
+            let allowed = steepest(&sound) * 21 / 20 + 2;
+            for length in [384, 800, 1_600] {
+                let mut splicer = splicer.clone();
+                let (before, piece) = sound[..4_000 + length].split_at(4_000);
+                // More than a piece, in parts, is more than it remembers.
+                before.chunks(700).for_each(|part| splicer.played(part));
+                let mut longer = piece.to_vec();
+                let added = splicer.lengthen(&mut longer);
+                assert!((240..=960).contains(&added), "{hertz} Hz: {added}");
+                assert_eq!(longer.len(), length + added);
+                assert_eq!(longer.last(), piece.last());
+                let whole = [before, &longer].concat();
+                assert!(steepest(&whole) <= allowed, "{hertz} Hz, {length} longer");
+            }
+            for count in [960, 1_700, 5_000] {
+                let mut queue: VecDeque<_> = sound.iter().copied().collect();
+                let left_out = splicer.leave_out(&mut queue, count);
+                assert!(
+                    (count - 960..=count).contains(&left_out) && left_out >= 240,
+                    "{left_out}"
+                );
+                assert_eq!(queue.len() + left_out, sound.len());
+                let queue = Vec::from(queue);
+                assert_eq!(queue[384..], sound[left_out + 384..]);
+                assert!((i32::from(queue[0][0]) - i32::from(sound[0][0])).abs() < 40);
+                assert!(steepest(&queue) <= allowed, "{hertz} Hz, {count} left out");
+            }
+        }
+    }
+
+    #[test]
+    fn a_splice_needs_enough_sound() {
+        let mut splicer = Splicer::new(RATE);
+        let mut short = sine(440.0, 383);
+        assert_eq!(splicer.lengthen(&mut short), 0);
+        // With nothing before it, a piece repeats only itself.
+        for (length, grows) in [(623, false), (624, true), (800, true)] {
+            let mut piece = sine(440.0, length);
+            assert_eq!(splicer.lengthen(&mut piece) != 0, grows, "{length}");
+        }
+        splicer.played(&sine(440.0, 5_000));
+        assert_eq!(splicer.before.len(), 960);
+        for (length, count, shrinks) in
+            [(5_000, 959, false), (1_347, 960, false), (1_348, 960, true)]
+        {
+            let mut queue = VecDeque::from(sine(440.0, length));
+            let left_out = splicer.leave_out(&mut queue, count);
+            assert_eq!(left_out != 0, shrinks, "{count} of {length}");
+        }
     }
 }

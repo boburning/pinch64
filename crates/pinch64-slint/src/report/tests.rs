@@ -299,6 +299,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         dry_restarts: 4,
         startup_silence_frames: 2400,
         recovery_silence_frames: 733,
+        repeated_frames: 811,
         dropped_frames: 27,
         peak_frames: 3600,
         unavailable_batches: 7,
@@ -347,6 +348,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         session["audio_producer"],
         json!({
             "batches":79, "dry_restarts":4, "startup_silence_frames":2400, "recovery_silence_frames":733,
+            "repeated_frames":811,
             "dropped_frames":27, "peak_queued_frames":3600, "unavailable_batches":7,
         })
     );

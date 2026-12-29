@@ -1354,7 +1354,7 @@ impl Run {
             self.mixer.clear(&exchange.audio);
         } else {
             if std::mem::take(&mut self.repaying) {
-                exchange.audio.cap_backlog();
+                self.mixer.cap_backlog(&exchange.audio);
             }
             self.mixer.deliver(&exchange.audio, &batches);
         }

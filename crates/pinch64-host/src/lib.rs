@@ -78,7 +78,7 @@ pub use storage::{
     create_owned_state, output_aliases, previous_save_name, replace_owned_state, same_path_name,
     settle_owned_states, swap_owned_states, write_owned_state, write_state,
 };
-pub use stretch::TimeStretch;
+pub use stretch::{Splicer, TimeStretch};
 pub use voice::voice_word_name;
 
 use pinch64_core::{

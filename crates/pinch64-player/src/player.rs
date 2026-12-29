@@ -5129,7 +5129,7 @@ impl Active {
             StepAudio::Play => {
                 if std::mem::take(&mut self.repaying) {
                     // Trim before this step's field so only real backlog goes.
-                    exchange.audio.cap_backlog();
+                    self.mixer.cap_backlog(&exchange.audio);
                 }
                 self.mixer.deliver(&exchange.audio, &batches);
             }
