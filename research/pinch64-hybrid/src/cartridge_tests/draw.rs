@@ -707,3 +707,155 @@ fn a_host_flush_keeps_both_passes_and_the_guest_drawing_cost() {
         "{small:?} {large:?}"
     );
 }
+
+#[test]
+fn bus_records_a_retired_submission_and_a_retried_external_fetch_once() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::{BusEvent, SoftwareException};
+    // Execute LW s0, 0(t7) from DMEM, then SYSCALL. The load cannot
+    // retire before drawing. The syscall commits a fetch, but no word.
+    let mut cpu = vec![0x3c08_a400];
+    rsp::write(&mut cpu, 8, 0, &[0x8df0_0000, 0x0000_000c]);
+    submit(&mut cpu);
+    let end = cpu.len() as u64;
+    cpu.extend([0x0100_0008, 0]); // JR t0 and slot
+    let pc = 0xffff_ffff_a400_0000;
+    for defer in [false, true] {
+        let mut c = guest(&cpu, defer);
+        let sink = bus::record(&mut c);
+        let paused = if defer { end + 2 } else { end };
+        assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
+        assert_eq!(c.position(), at(paused, 0));
+        assert!(c.checkpoint_bus_log());
+        let rejected = pending(&mut c).finish(RdpCompletion {
+            writes: &[RdpWrite {
+                address: FB + 24,
+                bytes: &[0xff; 4],
+            }],
+            hidden: &[RdpHiddenWrite {
+                address: FB,
+                values: &[4],
+            }],
+            tmem: None,
+        });
+        assert_eq!(
+            rejected,
+            Err(RdpCompletionError::InvalidHidden { address: FB })
+        );
+        assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+        draw_fill(&mut c, OLD, COLOR);
+        assert_eq!(
+            c.run(budget(1000)).exit,
+            ExecutionExit::SoftwareExceptionDelivered {
+                exception: SoftwareException::Syscall
+            }
+        );
+        assert_eq!(c.observe_cpu().register(16), Some(u64::from(COLOR)));
+        let (id, _, trace) = bus::finish(&mut c, sink);
+        assert_eq!(id.at, at(end + 3, 1));
+        // Two DMEM stores, DPC_START, DPC_END, pixel write, two fetches.
+        assert_eq!(trace.len(), 7);
+        assert_eq!(
+            trace[3..],
+            [
+                (
+                    1,
+                    at(end - 1, 0),
+                    BusEvent::Store {
+                        pc: CODE + 4 * (end - 1),
+                        physical: 0x0410_0004,
+                        width: 4,
+                        bytes: 0x10_0038u32.to_be_bytes().to_vec(),
+                    }
+                ),
+                (
+                    1,
+                    at(paused, 0),
+                    BusEvent::Write {
+                        offset: FB,
+                        bytes: COLOR.to_be_bytes().repeat(4)
+                    }
+                ),
+                (
+                    1,
+                    at(end + 2, 0),
+                    BusEvent::Fetch {
+                        pc,
+                        physical: 0x0400_0000,
+                        word: 0x8df0_0000
+                    }
+                ),
+                (
+                    1,
+                    at(end + 3, 0),
+                    BusEvent::Fetch {
+                        pc: pc + 4,
+                        physical: 0x0400_0004,
+                        word: 0x0000_000c
+                    }
+                ),
+            ]
+        );
+    }
+}
+
+#[test]
+fn bus_distinguishes_a_latched_watch_from_the_completed_retry() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::BusEvent;
+    let word = 0x8df0_0000; // LW s0, 0(t7) from DMEM
+    let pc = 0xffff_ffff_a400_0000;
+    let mut cpu = vec![0x3c08_a400];
+    rsp::write(&mut cpu, 8, 0, &[word]);
+    cpu.extend([
+        0x3c0a_0020,
+        0x354a_0002,
+        0x408a_9000, // WatchLo, reads of the color image
+        0x240b_0002,
+        0x408b_6000, // EXL
+    ]);
+    submit(&mut cpu);
+    cpu.extend([0x0100_0008, 0]);
+    let mut c = guest(&cpu, true);
+    assert_eq!(c.run(until(pc)).exit, ExecutionExit::ReachedPc);
+    let position = c.position();
+    let sink = bus::record(&mut c);
+    assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+    assert!(c.checkpoint_bus_log());
+    assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(c.position(), position);
+    draw_fill(&mut c, OLD, COLOR);
+    assert_eq!(c.run(budget(1)).retired, 1);
+    assert_eq!(c.observe_cpu().register(16), Some(COLOR.into()));
+    let (id, _, trace) = bus::finish(&mut c, sink);
+    assert_eq!((id.checkpoints, id.at), (2, at(position.retired + 1, 0)));
+    let fetch = BusEvent::Fetch {
+        pc,
+        physical: 0x0400_0000,
+        word,
+    };
+    assert_eq!(
+        trace,
+        [
+            (1, position, fetch.clone()),
+            (
+                1,
+                position,
+                BusEvent::WatchLatched {
+                    pc,
+                    address: 0xffff_ffff_8020_0000,
+                    store: false
+                }
+            ),
+            (
+                1,
+                position,
+                BusEvent::Write {
+                    offset: FB,
+                    bytes: COLOR.to_be_bytes().repeat(4)
+                }
+            ),
+            (1, position, fetch),
+        ]
+    );
+}

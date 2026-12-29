@@ -1554,7 +1554,52 @@ For whole-machine continuation use a [snapshot](#check-cartridge-continuation).
 Matching checkpoints alone cannot detect a write undone between them
 or establish the identity and completeness of a recording.
 
-Wider timing and device coverage, renderer integration, recording, replay
+### Record research cartridge CPU inputs
+
+Run the [device guests](../../research/pinch64-hybrid/src/cartridge_tests/bus.rs),
+[identity and I/O controls](../../research/pinch64-hybrid/src/cartridge_tests/bus/identity.rs)
+and [start and checkpoint readback](../../research/pinch64-hybrid/machine/src/bus/stream/tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::bus:: cartridge_tests::events::bus_ cartridge_tests::draw::bus_ cartridge_tests::position::only_an_immediate_watch
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib -- bus::stream::tests::
+```
+
+Call `CartridgeCpu::start_bus_log` with a private writer. The first
+segment starts at takeover or immediately on an active CPU. It contains
+CPU state and all installed RDRAM. **Treat the entire stream as private
+guest data.** Keep it, the identity and any traces outside Git. Use
+trusted inputs from the same build. Recording covers the Fast v1
+profile after takeover. Use `Engine::Fast.timing_profile()` for its costs.
+The stream omits the exact boot interval.
+
+Each [event](../../research/pinch64-hybrid/machine/src/bus.rs) carries
+the position before the CPU operation. Check device commands against
+their original operands. Distinguish these from device replies and
+writes to installed memory. Adjacent or overlapping writes between CPU
+observations can combine. A synchronous fault advances the fault count.
+Interrupts and postponed watch delivery arrive between steps.
+
+An access can stop after latching a watch under EXL or setting Status.TS
+on multiple TLB matches. Neither counter advances. Check the first effect
+and any external instruction fetch that produced it. An uncompleted store
+must stay out of the log. A repeated pause adds no second latch. A later
+retry can fetch again. A refusal with no architectural effect contributes
+no provisional inputs.
+
+Request `checkpoint_bus_log()` at a boundary such as a VI field.
+It records CPU state, SHA-256 digests of changed 4 KiB pages and the
+preceding interval digest. Successful reset and restore end the active
+segment. An active restore starts another immediately. A return to exact
+boot waits for takeover. Snapshots carry no writer or stream history.
+
+Call `finish_bus_log()` to close any active segment and flush. A failed
+writer or a recording without takeover yields no identity. Keep the
+returned `BusIdentity` independently. Its `verify` method checks the
+build, frame sequence, interval digests, final position, counts, whole
+stream digest and EOF. Its event callback is provisional until verification
+succeeds. This establishes recording integrity. Device-free execution,
+replay comparisons, wider timing and device coverage, renderer integration
 and the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).

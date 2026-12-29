@@ -396,3 +396,72 @@ fn a_busy_cpu_samples_sp_at_the_next_video_line_or_slice_limit() {
     assert!(busy_cpu(1024) < 3072);
     assert_eq!(busy_cpu(2048), 3072);
 }
+
+#[test]
+fn bus_inputs_precede_cop0_effects_and_the_timer_vector() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::BusEvent;
+    let mut cpu = TIMER.to_vec();
+    cpu.extend([0x2610_0001, 0x2410_dead, STOP]);
+    let mut c = payload(&cpu);
+    let sink = bus::record(&mut c);
+    advance(&mut c, 4);
+    let t = c.observe_cpu().time.ticks();
+    assert_eq!(c.run(budget(100)), interrupt(3));
+    delivered(&c, CODE + 28, IP7);
+    assert_eq!(c.observe_cpu().time.ticks(), t + 4);
+    let (id, _, trace) = bus::finish(&mut c, sink);
+    assert_eq!(id.at, at(7, 0));
+    assert_eq!(trace.len(), 4);
+    for ((segment, pos, event), (n, source)) in trace[..3].iter().zip([(1, 0x8001), (4, 0), (5, 1)])
+    {
+        assert_eq!((*segment, *pos), (1, at(n, 0)));
+        let BusEvent::Cop0 {
+            pc,
+            time,
+            lines,
+            value,
+            ..
+        } = event
+        else {
+            panic!("{event:?}")
+        };
+        assert_eq!((*pc, *lines, *value), (CODE + 4 * n, 0, Some(source)));
+        if n != 1 {
+            assert_eq!(*time, t + (n - 4));
+        }
+    }
+    assert_eq!(trace[3], (1, at(7, 0), BusEvent::Interrupt { lines: IP7 }));
+}
+
+#[test]
+fn bus_orders_the_sp_interrupt_before_the_semaphore_read() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::BusEvent;
+    let (cpu, launch) = sp_guest(false);
+    let mut c = sp_cartridge(&cpu);
+    advance(&mut c, launch + 6);
+    let read = launch + 6;
+    let sink = bus::record(&mut c);
+    assert_eq!(c.run(budget(1)), interrupt(0));
+    check_sp(&mut c, &cpu, read, (2, 0));
+    let (_, _, trace) = bus::finish(&mut c, sink);
+    assert_eq!(
+        trace[0],
+        (1, at(read, 0), BusEvent::Interrupt { lines: IP2 })
+    );
+    for i in 0..2 {
+        assert_eq!(
+            trace[1 + i],
+            (
+                1,
+                at(read + i as u64, 0),
+                BusEvent::Load {
+                    pc: HANDLER + 4 * i as u64,
+                    physical: 0x0404_001c,
+                    bytes: (i as u32).to_be_bytes().to_vec(),
+                }
+            )
+        );
+    }
+}

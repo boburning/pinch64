@@ -182,6 +182,7 @@ fn only_an_immediate_watch_faults_the_store() {
             0x4080_6000, // clear EXL
             STOP,
         ]);
+        let sink = super::bus::record(&mut c);
         assert_eq!(
             c.run(budget(20)).exit,
             ExecutionExit::WatchpointDelivered {
@@ -197,5 +198,18 @@ fn only_an_immediate_watch_faults_the_store() {
         assert_eq!(c.observe_word(PhysicalAddress(0x20000)), Some(value));
         assert_eq!(c.exception_registers().epc.0, CODE + 4 * position.retired);
         assert_eq!(c.position(), position);
+        let (id, _, trace) = super::bus::finish(&mut c, sink);
+        assert_eq!(id.at, position);
+        let watches: Vec<_> = trace
+            .iter()
+            .filter_map(|(_, pos, event)| {
+                matches!(event, pinch64_hybrid_machine::BusEvent::Watch).then_some(*pos)
+            })
+            .collect();
+        if exl == 0 {
+            assert!(watches.is_empty());
+        } else {
+            assert_eq!(watches, [at(10, 0)]);
+        }
     }
 }
