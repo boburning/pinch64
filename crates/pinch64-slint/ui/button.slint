@@ -181,15 +181,17 @@ export component ButtonFace inherits Rectangle {
         : hovered ? Theme.hover : Theme.raised;
     border-color: !enabled ? Theme.divider : contrast-hover ? ink : filled ? self.background
         : focused ? Theme.control-focus : hovered ? Theme.control-text : Theme.control-line;
+    // Add three pixels of emphasis to either face. For a filled action
+    // leave a gap of its own color around the paired ink, even on hover.
     border-width: filled ? 1px : understated ? 0px
-        : (focused ? 3px : 1px) + (contrast-hover ? 1px : 0px);
+        : (focused ? 4px : 1px) + (contrast-hover ? 1px : 0px);
     if focused && filled : Rectangle {
         x: 2px;
         y: 2px;
         width: parent.width - 4px;
         height: parent.height - 4px;
         border-radius: Theme.high-contrast ? 0px : 2px;
-        border-width: 2px;
+        border-width: 3px;
         border-color: root.ink;
     }
 }

@@ -157,7 +157,7 @@ fn secondary_actions_show_hover_focus_and_held_input() {
         assert!(requests.borrow().is_empty());
         tap(&ui, Key::Tab);
         let focused = outline();
-        assert_eq!(focused[1], focus);
+        assert_eq!(focused, [focus, focus, focus, focus, fill, fill]);
         if dark {
             capture(&ui, "home-focus");
         }
@@ -205,7 +205,7 @@ fn secondary_actions_show_hover_focus_and_held_input() {
         highlight: paper,
         highlighted_text: ink,
     });
-    for (key, border) in [(Key::Tab, 1), (Key::Backtab, 3)] {
+    for (key, border) in [(Key::Tab, 1), (Key::Backtab, 4)] {
         for (label, extra) in [("Open game", 0), (name, border)] {
             let mut expected = button_outline(&ui, label);
             assert_eq!(expected[extra], [255; 3]);
@@ -242,18 +242,18 @@ fn contrast_controls_keep_text_and_focus_visible() {
             (false, [158, 39, 41], [255, 255, 255]),
         ] {
             theme.set_dark(dark);
-            assert_eq!(action_outline(&ui), [fill, fill, ink, ink, fill, fill]);
+            assert_eq!(action_outline(&ui), [fill, fill, ink, ink, ink, fill]);
             let origin = find(&ui, "Open game").absolute_position();
             let position = slint::LogicalPosition::new(origin.x + 20., origin.y + 12.);
             ui.window()
                 .dispatch_event(WindowEvent::PointerMoved { position });
             let hover = action_outline(&ui);
             assert!(hover[0][1] > fill[1], "the primary hover should brighten");
-            assert_eq!(hover[2], ink);
+            assert_eq!(hover[2..5], [ink; 3]);
             let button = slint::platform::PointerEventButton::Left;
             ui.window()
                 .dispatch_event(WindowEvent::PointerPressed { position, button });
-            assert_eq!(action_outline(&ui), [fill, fill, ink, ink, fill, fill]);
+            assert_eq!(action_outline(&ui), [fill, fill, ink, ink, ink, fill]);
             ui.window()
                 .dispatch_event(WindowEvent::PointerReleased { position, button });
             ui.window().dispatch_event(WindowEvent::PointerExited);
@@ -269,7 +269,7 @@ fn contrast_controls_keep_text_and_focus_visible() {
         (false, [0, 0, 122], [255, 255, 255]),
     ] {
         theme.set_dark(dark);
-        assert_eq!(action_outline(&ui), [fill, fill, ink, ink, fill, fill]);
+        assert_eq!(action_outline(&ui), [fill, fill, ink, ink, ink, fill]);
         tap(&ui, Key::Tab);
         assert_eq!(action_outline(&ui), [fill; 6]);
         tap(&ui, Key::Backtab);
