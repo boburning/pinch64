@@ -944,6 +944,8 @@ fn batches_in_the_vectors_keep_the_place_of_the_handover() {
     let jump = |target: u32| 2 << 26 | target >> 2 & 0x03ff_ffff;
     // Copies words and sums them, across cache lines.
     let copy = [
+        i(ADDIU, 8, 8, 1),
+        i(ADDIU, 8, 8, 1),
         i(35, 1, 6, 0),
         r(0x21, 7, 6, 7, 0),
         i(43, 1, 7, 0x100),
@@ -965,8 +967,10 @@ fn batches_in_the_vectors_keep_the_place_of_the_handover() {
         i(4, 0, 0, -2i32 as u32),
         0,
     ];
-    // A page that maps the vectors lets the engine take over inside them.
-    for mapped in [false, true] {
+    // A page that maps the vectors lets the engine take over inside them, but
+    // not at a delay slot. The time that its branch still owes runs the
+    // devices first, after which a batch could begin at the slot.
+    for (mapped, slot) in [(false, false), (false, true), (true, false), (true, true)] {
         for ending in endings {
             let words = [&copy, ending].concat();
             let entry = AFTER - 4 * words.len() as u32;
@@ -977,6 +981,13 @@ fn batches_in_the_vectors_keep_the_place_of_the_handover() {
                 // Cached, as IPL3 leaves it.
                 machine.cop0.as_mut().unwrap().config |= 1;
                 machine.cpu.pc = VirtualAddress(entry as i32 as u64);
+                if slot {
+                    machine.cpu.delay_slot = Some(DelaySlot {
+                        branch_pc: VirtualAddress(machine.cpu.pc.0 - 4),
+                        resume_pc: VirtualAddress(machine.cpu.pc.0 + 4),
+                    });
+                    machine.cpu_stall.as_mut().unwrap().pending = 1;
+                }
                 machine.cpu.gpr[1] = DATA as i32 as u64;
                 machine.cpu.gpr[5] = 20;
                 for at in (0..0x100).step_by(4) {
@@ -1012,7 +1023,7 @@ fn batches_in_the_vectors_keep_the_place_of_the_handover() {
                 );
                 ((result, machine.state_digest()), batched)
             };
-            let name = format!("mapped {mapped}, ending {ending:08x?}");
+            let name = format!("mapped {mapped}, slot {slot}, ending {ending:08x?}");
             for budget in (1..=TOTAL).rev().step_by(13) {
                 let (stepped, none) = run(false, budget);
                 assert_eq!(none, 0, "{name}");
@@ -1020,7 +1031,7 @@ fn batches_in_the_vectors_keep_the_place_of_the_handover() {
                 assert_eq!(batched, stepped, "{name} after {budget}");
                 if budget == TOTAL {
                     assert_eq!(batched.0.0, Engine::Fast, "{name}");
-                    // With the page mapped, the first word already hands over.
+                    // With the page mapped, the first or second word hands over.
                     assert_eq!(count > 100, !mapped, "{name}: {count}");
                 }
             }
