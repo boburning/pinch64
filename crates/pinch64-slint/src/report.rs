@@ -319,30 +319,12 @@ fn worker(session: &mut Value, view: &Observation) {
         Some(EngineChoice::Forced(_)) => "developer",
         Some(EngineChoice::Default(_)) => "default",
     });
-    session["cpu_engine"] = json!(if view.native_cpu.is_some() {
-        "native"
-    } else {
-        "reference"
-    });
+    session["cpu_engine"] = json!("reference");
     session["rsp_engine"] = json!(match view.native_rsp {
         Some(true) => "native",
         Some(false) => "reference",
         None => "unavailable",
     });
-    if let Some(cpu) = view.native_cpu {
-        session["native_cpu"] = json!({
-            "native_retired": cpu.retired,
-            "reference_retired": cpu.reference_retired,
-            "entries": cpu.entries,
-            "zero_retirement_entries": cpu.zero_retirement_entries,
-            "compiled_regions": cpu.compiled_regions,
-            "compiled_bytes": cpu.compiled_bytes,
-            "compilation_ns": cpu.compilation_ns,
-            "reused_blocks": cpu.reused_blocks,
-            "reused_retired": cpu.reused_retired,
-        });
-    }
-
     if let Some(digest) = view.input_digest {
         session["input_sha256"] = json!(hex(&digest));
     }

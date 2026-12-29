@@ -13,65 +13,24 @@ pub(crate) struct InstructionLine {
     data: [u8; LINE_BYTES],
 }
 
-/// Host identity shared only by exact copies of one instruction cache image.
-#[cfg(feature = "native-cpu")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InstructionView(std::num::NonZeroU64);
-
-#[cfg(feature = "native-cpu")]
-impl InstructionView {
-    fn fresh() -> Option<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        // Exhaustion just leaves word checks enabled. Never reuse an ID.
-        let id = NEXT
-            .try_update(Relaxed, Relaxed, |n| n.checked_add(1))
-            .ok()?;
-        std::num::NonZeroU64::new(id).map(Self)
-    }
-}
-
 /// VR4300 instruction cache with virtual indices and physical tags.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InstructionCache {
     #[serde(with = "crate::snapshot::array")]
     lines: [InstructionLine; LINE_COUNT],
-    #[cfg(feature = "native-cpu")]
-    #[serde(skip)]
-    view: Option<InstructionView>,
 }
 
 impl Default for InstructionCache {
     fn default() -> Self {
         Self {
             lines: [InstructionLine::default(); LINE_COUNT],
-            #[cfg(feature = "native-cpu")]
-            view: None,
         }
     }
 }
 
 impl InstructionCache {
-    /// Assign an identity only when a native site can reuse the word checks.
-    #[cfg(feature = "native-cpu")]
-    pub(crate) fn view(&mut self) -> Option<InstructionView> {
-        if self.view.is_none() {
-            self.view = InstructionView::fresh();
-        }
-        self.view
-    }
-
-    #[cfg(feature = "native-cpu")]
-    pub(crate) fn matches_view(&self, checked: Option<InstructionView>) -> bool {
-        checked.is_some() && self.view == checked
-    }
-
     // All mutations, including rollback and tag-only changes, pass here.
     fn line_mut(&mut self, address: VirtualAddress) -> &mut InstructionLine {
-        #[cfg(feature = "native-cpu")]
-        {
-            self.view = None;
-        }
         &mut self.lines[Self::index(address)]
     }
 
@@ -185,41 +144,4 @@ impl InstructionCache {
             hash.update([0; LINE_COUNT * (1 + size_of::<u32>() + LINE_BYTES)]);
         }
     }
-}
-
-#[cfg(all(test, feature = "native-cpu"))]
-#[test]
-fn instruction_views_name_complete_images_and_stay_out_of_snapshots() {
-    let mut cache = InstructionCache::default();
-    let pc = VirtualAddress(0xffff_ffff_8000_0420);
-    let physical = PhysicalAddress(0x420);
-    let previous = cache.fill(pc, physical, [1; LINE_BYTES]);
-    let bytes = postcard::to_allocvec(&cache).unwrap();
-    assert!(!cache.matches_view(None));
-    let first = cache.view().unwrap();
-    assert_eq!(cache.view(), Some(first));
-    assert_eq!(postcard::to_allocvec(&cache).unwrap(), bytes);
-    let mut restored: InstructionCache = postcard::from_bytes(&bytes).unwrap();
-    assert!(!restored.matches_view(Some(first)));
-    assert_ne!(restored.view().unwrap(), first);
-
-    // Equal copies can share a view. A single change to each copy
-    // must give different identities even at the same local write count.
-    let mut other = cache.clone();
-    assert!(other.matches_view(Some(first)));
-    cache.fill(pc, physical, [2; LINE_BYTES]);
-    other.fill(pc, physical, [3; LINE_BYTES]);
-    assert!(!cache.matches_view(Some(first)));
-    assert_ne!(cache.view().unwrap(), other.view().unwrap());
-    let filled = cache.view();
-    cache.hit_invalidate(pc, physical);
-    assert!(!cache.matches_view(filled));
-    let invalid = cache.view();
-    cache.write_indexed_tag(pc, 0, true);
-    assert!(!cache.matches_view(invalid));
-    assert_eq!(cache.read(pc, physical), Some(0x0202_0202));
-    let retagged = cache.view();
-    cache.restore_line(pc, previous);
-    assert!(!cache.matches_view(retagged));
-    assert_eq!(cache.read(pc, physical), None);
 }

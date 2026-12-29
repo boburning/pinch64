@@ -61,36 +61,13 @@ The file advertises cartridges, [64DD disks and playlists](#64dd). The core
 also accepts diagnostic `.bin` files when loaded explicitly. Cartridge save
 memory is supported independently of save states.
 
-### Try native CPU execution
+### CPU, RSP and states
 
-Cartridges use the reference CPU by default. To try the native CPU, build
-in a separate target directory and use an isolated frontend profile with
-copies of your saves.
-
-```sh
-CARGO_BUILD_BUILD_DIR="$PWD/target/libretro-native" \
-    cargo build --release --locked -p pinch64-libretro --features rdp,native-cpu \
-    --target-dir target/libretro-native
-```
-
-Install the core from `target/libretro-native/release` using the names
-above. This selects the native CPU for cartridges at build time. It needs
-a host that permits executable memory. Direct-load programs still use the
-reference CPU. Video and RSP selection are independent. On x86-64 every
-build runs local RSP work as compiled blocks by default; set
+The CPU always runs on the reference interpreter. On x86-64 every build
+runs local RSP work as compiled blocks by default; set
 `PINCH64_NATIVE_RSP=0` before starting the frontend to keep the RSP on the
 interpreter when troubleshooting.
 
-With frontend info logging enabled, look for `native CPU selected` at load
-and `first native CPU progress` after generated code actually retires
-instructions. The latter reports the generated and reference counts up
-to that point on the current timeline, once per load. Reference fallback
-is expected. Compilation can introduce pauses.
-
-Reset and successful state loads can reuse guarded CPU blocks within the
-same loaded game. Only blocks that retired instructions on the previous
-timeline can survive. Unloading the game drops the cache. A rejected
-state leaves it intact.
 States contain no generated code. They load in this version and in some
 [other versions](#states-from-another-version). Keep the original core
 and its states together. Ordinary save files keep their [layout](#save-file-layout).

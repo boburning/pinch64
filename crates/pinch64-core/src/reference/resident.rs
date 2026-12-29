@@ -13,13 +13,13 @@ use crate::GuestTime;
 #[cfg(test)]
 mod tests;
 
-// On this thread, instructions retired here in runs that start at a
-// TLB-mapped PC, and loads and stores served here at mapped addresses.
-// Generated tests use them to show that mapped cases reach this path.
+// On this thread, instructions retired here in runs that start in KSEG0 and
+// at a TLB-mapped PC, and loads and stores served here at mapped addresses.
+// Generated tests use them to show that their cases reach this path.
 // Data line fills served here, for tests that need this path to fill.
 #[cfg(test)]
 thread_local! {
-    pub(super) static MAPPED_RETIRED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static RETIRED: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
     pub(super) static MAPPED_DATA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static DATA_FILLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -37,24 +37,9 @@ pub(super) struct Run {
 }
 
 impl Machine {
-    /// Model a dispatcher that needs every eligible native entry.
-    #[cfg(test)]
-    pub(super) fn run_resident<const NATIVE: bool>(
-        &mut self,
-        request: &RunRequest,
-        retired: u64,
-    ) -> Option<Run> {
-        self.run_resident_until::<NATIVE>(request, retired, |_| false)
-    }
-
     /// Called after checking the request, outstanding debt and interrupts.
     /// Leave the first scheduled observation to ordinary stepping.
-    pub(super) fn run_resident_until<const NATIVE: bool>(
-        &mut self,
-        request: &RunRequest,
-        retired: u64,
-        mut block_missed: impl FnMut(VirtualAddress) -> bool,
-    ) -> Option<Run> {
+    pub(super) fn run_resident(&mut self, request: &RunRequest, retired: u64) -> Option<Run> {
         if request.stop_at.is_some()
             || self.devices.is_some()
             || self.mi_repeat_active()
@@ -294,36 +279,15 @@ impl Machine {
                     }
                     count += 1;
                     elapsed += 1;
-                    // Give native loops first choice of a backedge. Reference
-                    // execution returns for idle and store-loop probes instead.
+                    // Return for the idle and store-loop probes.
                     if let Some(slot) = slot
-                        && (NATIVE && slot.resume_pc.0 < slot.branch_pc.0
-                            || !NATIVE
-                                && (self.idle_hint
-                                    || self.store_loop_path(slot, word).is_some()))
+                        && (self.idle_hint || self.store_loop_path(slot, word).is_some())
                     {
                         completed_slot = Ok(Some(slot));
                         break;
                     }
                     let stall = self.cpu_stall.as_mut().expect("timed CPU");
                     let wait = u64::from(stall.pending);
-                    // Dispatch probes a block after a slot or a longer wait.
-                    // Record a miss here only if nothing else has priority and
-                    // there is room to re-enter after the complete wait. A lone
-                    // stall tick after a slot still goes through advance_tick.
-                    if NATIVE
-                        && (slot.is_some() || wait >= 2)
-                        && (self.idle_hint
-                            || self.cpu.delay_slot.is_some()
-                            || stall.count_writeback.is_some()
-                            || count == budget
-                            || wait == 1
-                            || room - elapsed < wait + 2
-                            || !block_missed(self.cpu.pc))
-                    {
-                        completed_slot = Ok(slot);
-                        break;
-                    }
                     // If a cut can split a wait, leave the entire debt pending.
                     if count == budget || wait >= room - elapsed {
                         break;
@@ -366,9 +330,11 @@ impl Machine {
         self.stall_ticks_skipped += elapsed - count;
         debug_assert!(!self.any_device_due(self.cpu.time));
         #[cfg(test)]
-        if !start.is_kseg0() {
-            MAPPED_RETIRED.with(|retired| retired.set(retired.get() + count));
-        }
+        RETIRED.with(|retired| {
+            let mut counts = retired.get();
+            counts[usize::from(!start.is_kseg0())] += count;
+            retired.set(counts);
+        });
         Some(Run {
             retired: count,
             completed_slot,

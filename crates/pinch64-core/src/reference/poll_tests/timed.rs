@@ -242,29 +242,19 @@ fn timed_poll_resumes_inside_a_status_wait_before_expiry() {
     assert_eq!(expected.exit, ExecutionExit::EventDue { at });
     assert_eq!(expected.retired, 11 * WORDS + 2);
     assert_eq!(stepped.cpu_stall.unwrap().pending, 11);
-    for native in [false, true] {
-        let mut m = copy(&initial);
-        let outcome = if native {
-            #[cfg(not(feature = "native-cpu"))]
-            continue;
-            #[cfg(feature = "native-cpu")]
-            m.run_native(req, &mut Default::default())
-        } else {
-            m.run(req)
-        };
-        assert_eq!(outcome, expected);
-        assert!(m.idle_ticks_skipped() >= WORDS);
-        check_stamp(&m, 11);
-        assert_eq!(m.state_digest(), stepped.state_digest());
-        let mut resumed = copy(&m);
-        let mut control = copy(&stepped);
-        let rest = budget(2 * WORDS - 2 + 10);
-        assert_eq!(resumed.run(rest), control.run_integer_ir(rest).run);
-        assert_eq!(resumed.cpu.pc, VirtualAddress(LOOP_PC.0 + 14 * 4));
-        assert_eq!(resumed.cpu.gpr[9], 0);
-        check_stamp(&resumed, 13);
-        assert_eq!(resumed.state_digest(), control.state_digest());
-    }
+    let mut m = copy(&initial);
+    assert_eq!(m.run(req), expected);
+    assert!(m.idle_ticks_skipped() >= WORDS);
+    check_stamp(&m, 11);
+    assert_eq!(m.state_digest(), stepped.state_digest());
+    let mut resumed = copy(&m);
+    let mut control = copy(&stepped);
+    let rest = budget(2 * WORDS - 2 + 10);
+    assert_eq!(resumed.run(rest), control.run_integer_ir(rest).run);
+    assert_eq!(resumed.cpu.pc, VirtualAddress(LOOP_PC.0 + 14 * 4));
+    assert_eq!(resumed.cpu.gpr[9], 0);
+    check_stamp(&resumed, 13);
+    assert_eq!(resumed.state_digest(), control.state_digest());
 }
 
 #[test]

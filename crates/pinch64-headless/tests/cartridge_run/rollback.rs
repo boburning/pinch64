@@ -273,7 +273,7 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
     // back.
     check_layouts(
         "rollback-rdp-input",
-        &input_rectangle_image(false),
+        &input_rectangle_image(),
         12,
         &["--render"],
         &[LAYOUTS[0], LAYOUTS[2]],
@@ -285,11 +285,9 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
 /// colour, taken from port 1's and port 2's high button bytes. Each row is
 /// filled in the colour the previous list left in the RDP, and the rows
 /// cycle through 64 lines of a framebuffer nobody clears, so a restore that
-/// keeps the predicted renderer state shows in later pictures. With
-/// `hot_loop`, port 2's byte is instead added to the colour 1024 times in
-/// a loop, so generated code computes the RDP's input.
+/// keeps the predicted renderer state shows in later pictures.
 #[cfg(feature = "rdp")]
-pub(super) fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
+pub(super) fn input_rectangle_image() -> Vec<u8> {
     const DRAW: u32 = RDP_LIST + 128;
     const COUNTER: u32 = DRAW + 64;
     let mut code = poll_four_ports();
@@ -301,29 +299,14 @@ pub(super) fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
         0x918e_0000 | (REPLY + 3),  // t6 = port 1's high button byte
         0x918f_0000 | (REPLY + 10), // t7 = port 2's high button byte
         0x000e_7200,                // t6 <<= 8
-    ]);
-    if hot_loop {
-        // Port 2's byte reaches the colour only through the loop.
-        code.extend([
-            0x01c0_5021, // t2 = t6
-            0x2409_0400, // t1 = 1024
-            0x014f_5021, // loop: t2 += t7
-            0x2529_ffff, //       t1 -= 1
-            0x1520_fffd, //       bne t1, zero, loop
-            0,
-            0x314e_ffff, // t6 = t2 & 0xffff
-        ]);
-    } else {
-        code.push(0x01cf_7025); // t6 |= t7
-    }
-    code.extend([
-        0x35ce_0001, // t6 |= 1, alpha
-        0x000e_7c00, // t7 = t6 << 16
-        0x01cf_7025, // t6 |= t7, both pixels
-        0x3c08_a410, // t0 = DPC
-        0x8d09_0008, // wait: t1 = DPC_CURRENT
-        0x8d0a_0004, //       t2 = DPC_END
-        0x152a_fffd, //       bne t1, t2, wait
+        0x01cf_7025,                // t6 |= t7
+        0x35ce_0001,                // t6 |= 1, alpha
+        0x000e_7c00,                // t7 = t6 << 16
+        0x01cf_7025,                // t6 |= t7, both pixels
+        0x3c08_a410,                // t0 = DPC
+        0x8d09_0008,                // wait: t1 = DPC_CURRENT
+        0x8d0a_0004,                //       t2 = DPC_END
+        0x152a_fffd,                //       bne t1, t2, wait
         0,
         0x8d8d_0000 | COUNTER, // t5 = the list count
         0x25ad_0001,           // t5 += 1
@@ -1005,23 +988,13 @@ fn an_interrupted_session_resumes_from_its_confirmed_state() {
     );
     assert!(output.status.success(), "{plain}");
     let plain_traces = traces(&plain);
-    // The native engine runs again to the recovery point on its own.
-    let engines: &[&[&str]] = if cfg!(feature = "native-cpu") {
-        &[&[], &[], &["--engine", "native"]]
-    } else {
-        &[&[], &[]]
-    };
-    for (run, (checkpoints, engine)) in ["1", "4", "4"].into_iter().zip(engines).enumerate() {
+    for (run, checkpoints) in ["1", "4"].into_iter().enumerate() {
         let common = [
-            &[
-                "--input",
-                input.to_str().unwrap(),
-                "--checkpoint-every",
-                checkpoints,
-            ],
-            *engine,
-        ]
-        .concat();
+            "--input",
+            input.to_str().unwrap(),
+            "--checkpoint-every",
+            checkpoints,
+        ];
         let recovery = scratch.0.join(format!("{run}.recovery"));
         let early_save = scratch.0.join(format!("{run}-early.sav"));
         // The connection drops after 16 requests: the late ports' last
@@ -1395,80 +1368,6 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("expected a `timeline` line"));
 }
 
-/// Poll continuously and, after each poll, add port 2's high button byte
-/// to a sum in a loop that runs 1024 times plus port 1's high button byte,
-/// so generated code runs input-dependent work; then store the sum to
-/// RDRAM and the framebuffer.
-#[cfg(feature = "native-cpu")]
-fn input_loop_image() -> Vec<u8> {
-    let mut code = poll_four_ports();
-    code.extend(video());
-    let top = code.len();
-    code.extend(poll_four_ports());
-    code.extend([
-        0x3c0c_a000,                // t4 = uncached RDRAM
-        0x918e_0000 | (REPLY + 3),  // t6 = port 1's high button byte
-        0x918f_0000 | (REPLY + 10), // t7 = port 2's high button byte
-        0x25c9_0400,                // t1 = t6 + 1024
-        0x014f_5021,                // loop: t2 += t7
-        0x2529_ffff,                //       t1 -= 1
-        0x1520_fffd,                //       bne t1, zero, loop
-        0,
-        0xad8a_0000 | DIGEST, // store the sum
-        0x314e_0ffc,          // t6 = sum & 0xffc
-        0x3c0f_a010,          // t7 = uncached FB
-        0x01ee_7821,          // t7 += t6
-        0xadea_0000,          // sw t2, 0(t7)
-    ]);
-    let back = top as i32 - code.len() as i32 - 1;
-    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
-    image(&code, &poll_frame())
-}
-
-#[cfg(feature = "native-cpu")]
-#[test]
-fn a_native_cpu_rollback_session_reports_the_reference_runs_trace() {
-    let scratch = Scratch::new("rollback-native");
-    let rom = scratch.file("loop.z64", &input_loop_image());
-    let input = scratch.file("history.script", history_script(16).as_bytes());
-    let common = ["--fields", "16", "--input", input.to_str().unwrap()];
-    // The independent expectation: the reference engine without rollback.
-    let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
-    assert!(output.status.success(), "{plain}");
-    for late in [LAYOUTS[2], LAYOUTS[3]] {
-        let (output, report) =
-            rollback_json(&rom, &[&common[..], late, &["--engine", "native"]].concat());
-        assert!(output.status.success(), "{late:?}: {report}");
-        assert_eq!(report["engine"], "native");
-        assert_eq!(traces(&report), traces(&plain), "{late:?}");
-        assert_eq!(report["published"]["audio"], plain["audio"], "{late:?}");
-        let native = &report["native_cpu"];
-        assert_eq!(
-            native["restarts"], report["rollback"]["rollbacks"],
-            "{report}"
-        );
-        assert!(native["restarts"].as_u64().unwrap() > 0, "{report}");
-        assert!(native["reused_retired"].is_u64(), "{report}");
-        // Generated code also runs the replays: a delay session of the
-        // same layout runs each request once and never restores.
-        let (output, delayed) = rollback_json(
-            &rom,
-            &[&common[..], late, &["--engine", "native", "--delay"]].concat(),
-        );
-        assert!(output.status.success(), "{delayed}");
-        let once = delayed["native_cpu"]["retired"].as_u64().unwrap();
-        assert!(once > 0, "{delayed}");
-        assert!(
-            native["retired"].as_u64().unwrap() > once * 3 / 2,
-            "{report}\n{delayed}"
-        );
-    }
-    let (output, report) = rollback_json(&rom, &[&common[..], LAYOUTS[2]].concat());
-    assert!(output.status.success(), "{report}");
-    assert_eq!(report["engine"], "reference");
-    assert_eq!(report["native_cpu"], Value::Null);
-}
-
 /// A rendered session's recovery point carries the RDP state its lists
 /// leave: each list fills its row in the colour the previous one left, so
 /// the resumed session's pictures continue the plain run's only if the
@@ -1477,7 +1376,7 @@ fn a_native_cpu_rollback_session_reports_the_reference_runs_trace() {
 #[test]
 fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
     let scratch = Scratch::new("rollback-resume-rendered");
-    let rom = scratch.file("rectangle.z64", &input_rectangle_image(false));
+    let rom = scratch.file("rectangle.z64", &input_rectangle_image());
     let input = scratch.file("history.script", history_script(24).as_bytes());
     let input = input.to_str().unwrap();
     let (output, plain) = run_json(
@@ -1595,54 +1494,6 @@ fn an_interrupted_rendered_session_resumes_from_its_confirmed_state() {
     assert_eq!(output.status.code(), Some(1), "{report}");
     assert_eq!(report["stage"], "resume");
     assert!(String::from_utf8_lossy(&output.stderr).contains("another rendering setting"));
-}
-
-/// Generated code computes the RDP's input, so a restore must take back
-/// both the renderer's predicted state and the native engine's timeline.
-#[cfg(all(feature = "native-cpu", feature = "rdp"))]
-#[test]
-fn a_rendered_native_cpu_rollback_session_reports_the_reference_runs_pictures() {
-    let scratch = Scratch::new("rollback-native-rendered");
-    let rom = scratch.file("rectangle.z64", &input_rectangle_image(true));
-    let input = scratch.file("history.script", history_script(12).as_bytes());
-    let common = [
-        "--fields",
-        "12",
-        "--render",
-        "--input",
-        input.to_str().unwrap(),
-    ];
-    // The independent expectation: the reference engine without rollback.
-    let (output, plain) = run_json(&rom, &[&common[..], &["--replay-trace"]].concat());
-    assert!(output.status.success(), "{plain}");
-    let expected = traces(&plain);
-    for late in [LAYOUTS[0], LAYOUTS[2]] {
-        let native = [&common[..], late, &["--engine", "native"]].concat();
-        // Without replayed fields' pictures, the rest of the trace matches.
-        let (output, report) = rollback_json(&rom, &native);
-        assert!(output.status.success(), "{late:?}: {report}");
-        assert_eq!(
-            traces(&report),
-            without_replayed_pictures(&report, &expected),
-            "{late:?}"
-        );
-        let (output, report) = rollback_json(&rom, &[&native[..], &["--replay-pictures"]].concat());
-        assert!(output.status.success(), "{late:?}: {report}");
-        assert_eq!(report["complete"], true, "{late:?}");
-        assert_eq!(report["engine"], "native");
-        assert_eq!(traces(&report), expected, "{late:?}");
-        assert_eq!(report["published"]["audio"], plain["audio"], "{late:?}");
-        let native = &report["native_cpu"];
-        assert!(
-            report["rollback"]["rollbacks"].as_u64().unwrap() > 0,
-            "{report}"
-        );
-        assert_eq!(
-            native["restarts"], report["rollback"]["rollbacks"],
-            "{report}"
-        );
-        assert!(native["retired"].as_u64().unwrap() > 0, "{report}");
-    }
 }
 
 #[test]

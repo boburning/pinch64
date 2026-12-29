@@ -121,7 +121,7 @@ The expectations come from the disassembly of the
 and [overlay](../crates/pinch64-headless/tests/fixtures/libdragon-overlay/README.md)
 fixtures, MIPS IV Instruction Set rev. 3.2 Appendix A, and NEC VR4300 User's
 Manual U10504EJ7V0UM00 chapter 6. Data watchpoints are COP0 WatchLo/WatchHi
-guest behavior; host data breakpoints, the native engine and a remote
+guest behavior; host data breakpoints and a remote
 debugger protocol are not qualified here.
 
 ## GDB remote
@@ -144,7 +144,7 @@ What the stub supports:
 - **Memory.** Reads cover KSEG0 and KSEG1 RAM only. Any other address returns an error, and no read makes a guest access.
 - **Execution.** Single steps, continue, software breakpoints (`Z0`) and Ctrl-C. Breakpoints are kept by the stub, never written into guest memory. With more than one breakpoint, continue runs one instruction per request.
 - **Stops.** A delivered guest exception other than an interrupt stops the client before the guest's handler runs: SIGSEGV for TLB, address and watch faults, SIGILL for reserved instructions and unusable coprocessors, SIGFPE for integer overflow and floating-point exceptions, SIGTRAP for break, trap and syscall. Any other stop that `cartridge boot` would report, such as an unsupported instruction, gives SIGABRT. Continue lets the guest take its interrupts, and a single step that delivers one stops on the vector with SIGTRAP.
-- **Refused.** Register and memory writes, watchpoints, threads and the integer IR and native engines.
+- **Refused.** Register and memory writes, watchpoints, threads and the integer IR engine.
 
 `homebrew_gdb` in `tests/cartridge_run` drives the crash fixture through the protocol. GDB 15.1 (`gdb-multiarch`) was checked by hand with the same session: break at `store_result`, `bt` naming `main`, `stepi` into SIGSEGV with cause `0xc` and badvaddr 0, `x/2i`, Ctrl-C and detach.
 

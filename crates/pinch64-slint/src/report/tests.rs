@@ -2,8 +2,8 @@
 
 use super::*;
 use pinch64_player::{
-    AudioHealth, Frame, FrameUpdate, NativeActivity, PacingHealth, Player, PullHealth, SaveBoard,
-    ShortPull, WorkerRun, WriteStatus,
+    AudioHealth, Frame, FrameUpdate, PacingHealth, Player, PullHealth, SaveBoard, ShortPull,
+    WorkerRun, WriteStatus,
 };
 use std::fs;
 
@@ -79,7 +79,6 @@ fn home_reports_a_refused_requirement_without_claiming_an_active_device() {
 fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     let mut view = home();
     view.phase = Phase::Paused;
-    view.native_cpu = None;
     view.native_rsp = Some(true);
     let profile = pinch64_player::DeviceProfile {
         render_scale: 2,
@@ -202,7 +201,6 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
         "frame",
         "cheat_codes",
         "input_sha256",
-        "native_cpu",
         "save_board",
         "eeprom_activity",
         "save_failures",
@@ -218,17 +216,6 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
     let mut view = home();
     view.phase = Phase::Playing;
     view.native_rsp = Some(false);
-    view.native_cpu = Some(NativeActivity {
-        retired: 65,
-        reference_retired: 11,
-        entries: 3,
-        zero_retirement_entries: 1,
-        compiled_regions: 2,
-        compiled_bytes: 1024,
-        compilation_ns: 815,
-        reused_blocks: 1,
-        reused_retired: 27,
-    });
     view.input_digest = Some([0x0d; 32]);
     // The report says what runs the game, and why.
     use pinch64_player::{Engine, EngineChoice::*, EngineUse};
@@ -320,17 +307,9 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
 
     let report = capture(&view);
     let session = &report["session"];
-    assert_eq!(session["cpu_engine"], "native");
+    assert_eq!(session["cpu_engine"], "reference");
     assert_eq!(session["rsp_engine"], "reference");
     assert_eq!(session["input_sha256"], "0d".repeat(32));
-    assert_eq!(
-        session["native_cpu"],
-        json!({
-            "native_retired":65, "reference_retired":11, "entries":3, "zero_retirement_entries":1,
-            "compiled_regions":2, "compiled_bytes":1024, "compilation_ns":815, "reused_blocks":1,
-            "reused_retired":27,
-        })
-    );
     assert_eq!(
         session["worker_pacing"],
         json!({

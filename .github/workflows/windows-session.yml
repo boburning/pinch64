@@ -45,10 +45,10 @@ jobs:
         run: rustc -vV
       - name: Record CMake for the bundled SDL build
         run: cmake --version
-      - name: Exercise generated CPU and RSP execution and host storage
+      - name: Exercise generated RSP execution and host storage
         run: |
           cargo test --locked -p pinch64-core -p pinch64-host `
-            --features 'pinch64-core/native-cpu,pinch64-host/native-cpu,pinch64-core/native-rsp,pinch64-host/native-rsp' `
+            --features 'pinch64-core/native-rsp,pinch64-host/native-rsp' `
             --lib -- --format pretty --color never |
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -64,17 +64,17 @@ jobs:
           cargo test --locked -p pinch64-libretro
           --lib frontend::
       - name: Replay cartridge inputs and export saves
-        run: cargo test --locked -p pinch64-headless --features native-cpu --test cartridge_run
+        run: cargo test --locked -p pinch64-headless --test cartridge_run
       - name: Exercise SDL control, cartridge replay and save recovery
         env:
           SDL_RENDER_DRIVER: software
         run: >-
-          cargo test --locked -p pinch64-desktop --features native-cpu
+          cargo test --locked -p pinch64-desktop
           --test cartridge --test control
       - name: Exercise overlapping SDL save writers
         run: |
           $case = 'cartridge::tests::overlapping_save_writers_preserve_the_first_publication'
-          cargo test --locked -p pinch64-desktop --features native-cpu --bin pinch64-desktop -- --exact $case --format pretty --color never |
+          cargo test --locked -p pinch64-desktop --bin pinch64-desktop -- --exact $case --format pretty --color never |
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
@@ -83,7 +83,7 @@ jobs:
           SDL_RENDER_DRIVER: software
         run: |
           $case = 'a_contested_save_rechecks_the_winning_bytes_before_retrying'
-          cargo test --locked -p pinch64-desktop --features native-cpu --test control -- --ignored --exact $case --format pretty --color never |
+          cargo test --locked -p pinch64-desktop --test control -- --ignored --exact $case --format pretty --color never |
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }

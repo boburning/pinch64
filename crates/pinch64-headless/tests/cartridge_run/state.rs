@@ -501,18 +501,6 @@ fn a_state_file_is_a_new_file_at_a_request_the_run_reaches() {
         "input",
         "--roundtrip-after: request 2 is before request 3, where --state starts this run",
     );
-    #[cfg(feature = "native-cpu")]
-    refused(
-        &rom,
-        &[
-            &common[..],
-            &resume,
-            &["--engine", "native", "--cpu-interval", "demand:2"],
-        ]
-        .concat(),
-        "input",
-        "--cpu-interval: request 2 is before request 3, where --state starts this run",
-    );
     // A boundary at the state's own request is the first thing the run does.
     let (output, json) = run_json(
         &rom,
@@ -871,42 +859,6 @@ fn a_state_keeps_the_save_and_needs_the_same_launch_choices() {
         &state,
         "the state was saved with other console hardware: use the --expansion-pak",
     );
-
-    // The engine is no part of a state: either goes on from the other's.
-    // A counting loop is code the native engine still runs after a restore.
-    #[cfg(feature = "native-cpu")]
-    {
-        let mut code = video();
-        code.extend([
-            0x2409_ffff, // t1 = -1
-            0x2529_ffff, // loop: addiu t1, t1, -1
-            0x1520_fffe, // bne t1, zero, loop
-            0x254a_0001, // addiu t2, t2, 1
-        ]);
-        let rom = scratch.file("loop.z64", &image(&code, &[]));
-        let counted = ["--fields", "6", "--replay-trace"];
-        let native = [
-            &counted[..],
-            &["--engine", "native", "--require-native-retirement"],
-        ]
-        .concat();
-        let (output, plain) = run_json(&rom, &counted);
-        assert!(output.status.success(), "{plain}");
-        let state = write_state(&scratch, &rom, &counted, 3, "reference.state", &plain);
-        let resume = ["--state", state.to_str().unwrap()];
-        let (output, resumed) = run_json(&rom, &[&native[..], &resume].concat());
-        assert!(output.status.success(), "{resumed}");
-        assert!(resumed["execution"]["native_retired"].as_u64().unwrap() > 0);
-        assert_eq!(fields(&resumed), &fields(&plain)[3..]);
-        assert_eq!(resumed["state_digest"], plain["state_digest"]);
-
-        let state = scratch.0.join("native.state");
-        let planned = format!("3={}", state.display());
-        let (output, writing) = run_json(&rom, &[&native[..], &["--state-out", &planned]].concat());
-        assert!(output.status.success(), "{writing}");
-        assert_eq!(fields(&writing), fields(&plain));
-        assert_continues(&rom, &counted, &state, 3, &plain);
-    }
 }
 
 #[test]
@@ -1013,7 +965,7 @@ mod rendered {
     #[test]
     fn rendered_pictures_continue_after_a_state_file() {
         let scratch = Scratch::new("state-rendered");
-        let rom = scratch.file("colours.z64", &input_rectangle_image(false));
+        let rom = scratch.file("colours.z64", &input_rectangle_image());
         let input = scratch.file("colours.script", colour_script(10).as_bytes());
         let common = [
             "--fields",
@@ -1117,7 +1069,7 @@ mod rendered {
     #[test]
     fn shots_are_the_pictures_of_the_selected_requests() {
         let scratch = Scratch::new("shots");
-        let rom = scratch.file("colours.z64", &input_rectangle_image(false));
+        let rom = scratch.file("colours.z64", &input_rectangle_image());
         let input = scratch.file("colours.script", colour_script(10).as_bytes());
         let common = [
             "--fields",
@@ -1451,7 +1403,7 @@ mod rendered {
         );
 
         // This one paints rows in the colour its input chose.
-        let moving = scratch.file("colours.z64", &input_rectangle_image(false));
+        let moving = scratch.file("colours.z64", &input_rectangle_image());
         let input = scratch.file("colours.script", colour_script(10).as_bytes());
         let dir = scratch.0.join("moving");
         std::fs::create_dir(&dir).unwrap();

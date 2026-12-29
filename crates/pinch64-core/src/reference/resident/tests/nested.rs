@@ -86,18 +86,10 @@ fn faults_in_a_displaced_slot_save_the_inner_jump() {
         assert_eq!(guest.run(budget(2)).retired, 2);
         assert_eq!(guest.cpu.pc.0 & !1, t);
         let mut control = copy(&guest);
-        #[cfg(feature = "native-cpu")]
-        let mut native = copy(&guest);
         let report = guest.run(budget(1));
         assert_eq!(report.retired, 0, "{outer:08x} {word:08x}");
         assert_eq!(control.run_integer_ir(budget(1)).run, report);
         assert_eq!(guest.state_digest(), control.state_digest());
-        #[cfg(feature = "native-cpu")]
-        {
-            let mut engine = crate::NativeCpu::default();
-            assert_eq!(native.run_native(budget(1), &mut engine), report);
-            assert_eq!(guest.state_digest(), native.state_digest());
-        }
         let cop0 = guest.cop0.as_ref().unwrap();
         assert_eq!(cop0.epc, VirtualAddress(ENTRY.0 + 4), "{word:08x}");
         assert_eq!(cop0.cause >> 31, 1, "{word:08x}");
@@ -108,7 +100,6 @@ fn faults_in_a_displaced_slot_save_the_inner_jump() {
     }
 }
 
-#[cfg(feature = "native-cpu")]
 #[test]
 fn transfers_in_a_slot_agree_in_every_engine() {
     // Each pass of a loop runs one pair, words 7 and 8, on cached code.
@@ -164,39 +155,29 @@ fn transfers_in_a_slot_agree_in_every_engine() {
             stop_at: Some(VirtualAddress(at(20))),
             ..budget(instructions)
         };
-        // Short runs cut and restored at every boundary or at every fifth,
-        // and a run long enough to compile the pass.
-        for (passes, part) in [(3, 1), (3, 5), (6000, 200_000)] {
+        // Runs cut and restored at every boundary or at every fifth, and one
+        // whole run.
+        for part in [1, 5, 1000] {
             let label = format!("{outer:08x} {inner:08x} {part}");
-            let mut control = start(passes);
-            let expected = control.run_integer_ir(end(200_000)).run;
+            let mut control = start(3);
+            let expected = control.run_integer_ir(end(1000)).run;
             assert_eq!(expected.exit, ExecutionExit::ReachedPc, "{label}");
             assert_eq!(control.cpu.gpr[3], marks, "{label}");
             assert_eq!(control.cpu.gpr[31], link, "{label}");
-            assert_eq!(control.cpu.gpr[12], 5 * passes, "{label}");
-            for native in [false, true] {
-                let mut engine = crate::NativeCpu::default();
-                let mut guest = start(passes);
-                let mut retired = 0;
-                loop {
-                    let report = if native {
-                        guest.run_native(end(part), &mut engine)
-                    } else {
-                        guest.run(end(part))
-                    };
-                    retired += report.retired;
-                    if report.exit == ExecutionExit::ReachedPc {
-                        break;
-                    }
-                    assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{label}");
-                    guest = copy(&guest);
+            assert_eq!(control.cpu.gpr[12], 15, "{label}");
+            let mut guest = start(3);
+            let mut retired = 0;
+            loop {
+                let report = guest.run(end(part));
+                retired += report.retired;
+                if report.exit == ExecutionExit::ReachedPc {
+                    break;
                 }
-                assert_eq!(retired, expected.retired, "{label} {native}");
-                assert_eq!(guest.state_digest(), control.state_digest(), "{label}");
-                if native && passes == 6000 {
-                    assert_ne!(engine.stats().retired, 0, "{label}: nothing compiled");
-                }
+                assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{label}");
+                guest = copy(&guest);
             }
+            assert_eq!(retired, expected.retired, "{label}");
+            assert_eq!(guest.state_digest(), control.state_digest(), "{label}");
         }
     }
 }

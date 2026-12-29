@@ -90,7 +90,7 @@ exceptions = [
     # builds. Permissive data license.
     { crate = "webpki-root-certs@1.0.12", allow = ["CDLA-Permissive-2.0"] },
     { crate = "rustc_apfloat", allow = ["Apache-2.0 WITH LLVM-exception"] },
-    # Compiled CPU diagnostic and its release-family dependencies.
+    # The RSP block compiler and its release-family dependencies.
     { crate = "cranelift-assembler-x64", allow = ["Apache-2.0 WITH LLVM-exception"] },
     { crate = "cranelift-assembler-x64-meta", allow = ["Apache-2.0 WITH LLVM-exception"] },
     { crate = "cranelift-bforest", allow = ["Apache-2.0 WITH LLVM-exception"] },

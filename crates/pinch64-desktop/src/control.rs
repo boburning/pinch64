@@ -332,8 +332,6 @@ pub struct View<'a> {
     pub keyboard_controller: bool,
     pub session: &'a CartridgeSession,
     pub pending_write: bool,
-    #[cfg(feature = "native-cpu")]
-    pub native: Option<&'a pinch64_core::NativeCpu>,
     /// The next field to run.
     pub field: u64,
     pub timeline: u64,
@@ -360,14 +358,6 @@ impl View<'_> {
         } else {
             "reference"
         }
-    }
-
-    fn engine(&self) -> &'static str {
-        #[cfg(feature = "native-cpu")]
-        if self.native.is_some() {
-            return "native";
-        }
-        "reference"
     }
 }
 
@@ -916,7 +906,7 @@ impl Control {
                 reply["controller_polls"] = json!(true);
                 reply["quit_completion"] = json!(true);
                 reply["timing_contract"] = json!("exact");
-                reply["engine"] = json!(view.engine());
+                reply["engine"] = json!("reference");
                 reply["rsp_engine"] = json!(view.rsp_engine());
                 reply["renderer"] = renderer_status(view.session);
                 reply["keyboard_controller"] = json!(view.keyboard_controller);
@@ -1391,7 +1381,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "timeline": view.timeline,
         "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
         "timing_contract": "exact",
-        "engine": view.engine(),
+        "engine": "reference",
         "rsp_engine": view.rsp_engine(),
         "renderer": renderer_status(view.session),
         "focus": view.focus,
@@ -1414,38 +1404,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "eeprom_activity": eeprom_json(view.session.machine().eeprom_activity()),
         "files": (view.files)(),
     });
-    #[cfg(feature = "native-cpu")]
-    if let Some(engine) = view.native {
-        let mut observation = observation;
-        observation["execution"] = native_execution(engine);
-        return observation;
-    }
     observation
-}
-
-#[cfg(feature = "native-cpu")]
-pub(crate) fn native_execution(engine: &pinch64_core::NativeCpu) -> Value {
-    let stats = engine.stats();
-    json!({
-        "engine": "native",
-        "entries": stats.entries,
-        "zero_retirement_entries": stats.zero_retirement_entries,
-        "native_retired": stats.retired,
-        "reference_retired": stats.reference_retired,
-        "compiled_regions": stats.compiled_regions,
-        "compilation_ns": stats.compilation_ns as u64,
-        "side_exits": stats.side_exits,
-        // Keep the original top-level counter for existing control clients.
-        "compile_failure": stats.compile_failure,
-        "changed_code": stats.changed_code,
-        "fallback": {
-            "unsupported_region": stats.unsupported_region,
-            "instruction_view": stats.instruction_view,
-            "data_guard": stats.data_guard,
-            "observation_boundary": stats.observation_boundary,
-            "compile_failure": stats.compile_failure,
-        },
-    })
 }
 
 impl Client {

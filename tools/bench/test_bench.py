@@ -29,40 +29,6 @@ def report():
     }
 
 
-def native_report():
-    result = report()
-    # Authored accounting example: two productive entries retire 75 of
-    # 100 CPU instructions. The same guest can use different execution tiers.
-    result["execution"] = {
-        "engine": "native", "entries": 2, "zero_retirement_entries": 0,
-        "iterations": 10, "side_exits": 1,
-        "native_retired": 75, "reference_retired": 25,
-        "byte_reads": 0, "byte_writes": 0, "word_reads": 3,
-        "halfword_reads": 0, "halfword_writes": 0, "word_writes": 3,
-        "doubleword_reads": 0, "doubleword_writes": 0, "compiled_regions": 1, "compiled_bytes": 64,
-        "compilation_ns": 12000, "changed_code": 0,
-        "fallback": {
-            "unsupported_region": 5, "instruction_view": 1, "data_guard": 0,
-            "observation_boundary": 1, "compile_failure": 0,
-        },
-    }
-    return result
-
-
-def interval_report(policy="stop"):
-    result = native_report()
-    # First entry retires 35 words before the boundary and the second
-    # retires 40 after. Ten ordinary words follow the boundary.
-    result["execution"]["interval"] = {
-        "policy": policy, "after_request": 1, "status": "measured",
-        "elapsed_ns": 25000, "entries": 1, "zero_retirement_entries": 0,
-        "native_retired": 40, "reference_retired": 10,
-        "compilation_attempts": 0, "compiled_regions": 0,
-        "compiled_bytes": 0, "compilation_ns": 0,
-    }
-    return result
-
-
 def rsp_report(enabled=True):
     result = report()
     # Two generated words, one helper, an exit-only jump and a BREAK.
@@ -175,229 +141,11 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertEqual(self.run_comparison(baseline, candidate),
                          "candidate: eeprom_activity differs between builds")
 
-    def test_native_measurement_drift_is_retained_outside_guest_comparison(self):
-        baseline, candidate = native_report(), native_report()
-        candidate["execution"].update(
-            native_retired=90, reference_retired=10, compilation_ns=17000,
-        )
-        candidate["execution"]["fallback"]["unsupported_region"] = 10
-        result = self.run_comparison(baseline, candidate,
-                                     ("--engine", "native", "--engine", "native"))
-        samples = [build["execution_samples"][0] for build in result["builds"]]
-        self.assertEqual(samples[0]["stats"], baseline["execution"])
-        self.assertEqual(samples[1]["stats"], candidate["execution"])
-        self.assertEqual([sample["cpu_total_retired"] for sample in samples], [100, 100])
-        self.assertEqual(samples[0]["cpu_native_retirement_fraction"], 0.75)
-        self.assertEqual(samples[1]["cpu_native_retirement_fraction"], 0.9)
-        self.assertIsNone(samples[0]["rsp_native_retirement_fraction"])
-        self.assertEqual(result["builds"][0]["requested_engine"], "native")
-
-    def test_native_data_fills_are_per_executable_work_counters(self):
-        options = ("--engine", "native", "--engine", "native")
-        old = native_report()
-        first = native_report()
-        first["execution"]["data_fills"] = 0
-        second = native_report()
-        second["execution"]["data_fills"] = 1
-        for a, b, same in ((old, first, False), (second, old, False), (first, second, True)):
-            builds = self.run_comparison(a, b, options, same_binary=same)["builds"]
-            for build, report_in in zip(builds, (a, b)):
-                self.assertEqual(build["execution_samples"][0]["stats"], report_in["execution"])
-        for a, b in ((first, old), (old, second)):
-            self.assertIn("data_fills availability changed",
-                          self.run_comparison(a, b, options, same_binary=True))
-        for bad in (-1, False, 0.0, 2**64, None):
-            with self.subTest(bad=bad):
-                other = native_report()
-                other["execution"]["data_fills"] = bad
-                self.assertIn("unsigned 64-bit integer execution.data_fills",
-                              self.run_comparison(old, other, options))
-        second["execution"]["other_counter"] = 0
-        self.assertIn("unsupported execution", self.run_comparison(old, second, options))
-        del second["execution"]["other_counter"], second["execution"]["word_reads"]
-        self.assertIn("unsupported execution", self.run_comparison(old, second, options))
-
-    def test_native_data_fills_cannot_disappear_between_rounds(self):
-        first = native_report()
-        first["execution"]["data_fills"] = 0
-        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
-                     for value in (first, native_report())]
-        with (patch.object(bench, "executable_sha256", return_value="same-hash"),
-              patch.object(bench.subprocess, "run", side_effect=completed) as run,
-              redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as error):
-            bench.main(["--runs", "2", "--fields", "2", "--engine", "native", "probe.z64", "same"])
-        self.assertEqual(run.call_count, 2)
-        self.assertEqual(output.getvalue(), "")
-        self.assertIn("data_fills availability changed", error.exception.code)
-
-    def test_native_data_fills_need_memory_transfers(self):
-        names = ("byte_reads", "halfword_reads", "word_reads", "doubleword_reads",
-                 "byte_writes", "halfword_writes", "word_writes", "doubleword_writes")
-        for name in names:
-            with self.subTest(name=name):
-                for count in (1, 2):
-                    sample = native_report()
-                    stats = sample["execution"]
-                    stats.update(dict.fromkeys(names, 0))
-                    stats[name] = 1
-                    stats["data_fills"] = count
-                    if count == 1:
-                        self.assertEqual(bench.execution_evidence(sample, "native", None)["stats"], stats)
-                    else:
-                        with self.assertRaisesRegex(ValueError, "fills exceed memory transfers"):
-                            bench.execution_evidence(sample, "native", None)
-
-    def test_data_fills_belong_to_the_whole_run(self):
-        options = ("--engine", "reference", "--engine", "native",
-                   "--cpu-interval", "none", "--cpu-interval", "stop:1")
-        candidate = interval_report()
-        stats = candidate["execution"]
-        stats["data_fills"] = 1
-        builds = self.run_comparison(report(), candidate, options)["builds"]
-        self.assertEqual(builds[1]["execution_samples"][0]["stats"], stats)
-        stats["interval"]["data_fills"] = 0
-        self.assertIn("unsupported execution.interval",
-                      self.run_comparison(report(), candidate, options))
-
-    def test_native_data_fills_do_not_mask_guest_or_retirement_changes(self):
-        options = ("--engine", "native", "--engine", "native")
-        first = native_report()
-        second = native_report()
-        first["execution"]["data_fills"] = 0
-        second["execution"]["data_fills"] = 6
-        second["fields"][1]["audio"]["sha256"] = "3333"
-        self.assertIn("/fields/1/audio/sha256", self.run_comparison(first, second, options))
-        second["fields"] = first["fields"]
-        second["execution"]["reference_retired"] += 1
-        self.assertIn("total CPU retirements differ", self.run_comparison(first, second, options))
-
-    def test_whole_run_cpu_retirements_fit_the_guest_clock(self):
-        options = ("--engine", "reference", "--engine", "native")
-        candidate = native_report()
-        candidate["execution"].update(native_retired=175, reference_retired=25)
-        self.assertEqual(self.run_comparison(report(), candidate, options)["guest_ticks"], 200)
-        candidate["execution"]["reference_retired"] += 1
-        self.assertIn("retirements exceed", self.run_comparison(report(), candidate, options))
-
-    def test_total_cpu_retirements_must_match_across_native_builds(self):
-        candidate = native_report()
-        candidate["execution"].update(native_retired=250, reference_retired=50)
-        self.assertEqual(self.run_comparison(
-            native_report(), candidate, ("--engine", "native", "--engine", "native"),
-        ), "candidate: total CPU retirements differ between native samples: baseline 100; current 300")
-
-        # A zero total is an observation, not an unavailable baseline.
-        empty = native_report()
-        empty["execution"].update(zero_retirement_entries=2, native_retired=0, reference_retired=0)
-        self.assertEqual(self.run_comparison(
-            empty, native_report(), ("--engine", "native", "--engine", "native"),
-        ), "candidate: total CPU retirements differ between native samples: baseline 0; current 100")
-
-    def test_cpu_interval_compares_matching_work_without_crediting_preparation(self):
-        demand = interval_report("demand")
-        demand["execution"].update(compiled_regions=2, compiled_bytes=130, compilation_ns=17000,
-                                   native_retired=80, reference_retired=20)
-        demand["execution"]["interval"].update(
-            compilation_attempts=2, compiled_regions=1, compiled_bytes=66, compilation_ns=5000,
-            native_retired=45, reference_retired=5,
-        )
-        options = ("--arg=--engine=native", "--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
-        result = self.run_comparison(demand, interval_report(), options)
-        first, second = [b["execution_samples"][0] for b in result["builds"]]
-        self.assertEqual(first["cpu_interval_total_retired"], 50)
-        self.assertEqual(first["cpu_interval_native_retirement_fraction"], 0.9)
-        self.assertEqual(second["cpu_interval_native_retirement_fraction"], 0.8)
-        self.assertEqual(second["stats"]["interval"]["compilation_attempts"], 0)
-        changed = interval_report()
-        changed["execution"]["interval"]["reference_retired"] -= 1
-        self.assertIn("interval retirement totals differ",
-                      self.run_comparison(demand, changed, options))
-        changed = interval_report()
-        changed["fields"][1]["audio"]["sha256"] = "changed"
-        self.assertIn("/fields/1/audio", self.run_comparison(demand, changed, options))
-
-    def test_cpu_interval_rejects_inconsistent_evidence_even_with_matching_totals(self):
-        options = ("--engine", "reference", "--engine", "native",
-                   "--cpu-interval", "none", "--cpu-interval", "stop:1")
-        for changes in ({"status": "not_reached"}, {"after_request": True},
-                        {"after_request": 2}, {"policy": "demand"}, {"unknown": 0},
-                        {"native_retired": 75}, {"reference_retired": 26},
-                        {"entries": 0}, {"entries": 2}, {"elapsed_ns": -1},
-                        {"zero_retirement_entries": 1}, {"compiled_bytes": 1},
-                        {"compiled_regions": 1}, {"compilation_attempts": 1},
-                        {"compilation_ns": 1}, {"compilation_attempts": False}):
-            with self.subTest(changes=changes):
-                candidate = interval_report()
-                candidate["execution"]["interval"].update(changes)
-                self.assertIsInstance(self.run_comparison(report(), candidate, options), str)
-        for tick in (49, 151):
-            candidate = interval_report()
-            candidate["fields"][0]["ticks"] = tick
-            self.assertIn("interval clocks", self.run_comparison(report(), candidate, options))
-        self.assertIn("unsupported execution", self.run_comparison(report(), native_report(), options))
-        self.assertIn("unsupported execution", self.run_comparison(report(), interval_report(), options[:4]))
-
-    def test_cold_cpu_interval_must_cover_every_counter_and_has_no_prepared_code(self):
-        options = ("--engine", "reference", "--engine", "native",
-                   "--cpu-interval", "none", "--cpu-interval", "stop:0")
-        candidate = interval_report()
-        stats = candidate["execution"]
-        span = stats["interval"]
-        span["after_request"] = 0
-        self.assertIn("whole-run", self.run_comparison(report(), candidate, options))
-        stats.update(compiled_regions=0, compiled_bytes=0, compilation_ns=0)
-        span.update({k: stats[k] for k in bench.INTERVAL_DELTAS})
-        self.assertIn("compilation evidence", self.run_comparison(report(), candidate, options))
-        for sample in (stats, span):
-            sample.update(entries=0, native_retired=0, reference_retired=0)
-        for key in bench.NATIVE_COUNTERS:
-            stats[key] = 0
-        for key in bench.NATIVE_REFUSALS:
-            stats["fallback"][key] = 0
-        result = self.run_comparison(report(), candidate, options)
-        sample = result["builds"][1]["execution_samples"][0]
-        self.assertIsNone(sample["cpu_interval_native_retirement_fraction"])
-        stats["data_fills"] = 0
-        for counters, key in [(stats, "iterations"), (stats, "word_reads"), (stats, "data_fills"),
-                              (stats["fallback"], "compile_failure")]:
-            counters[key] = 1
-            self.assertIn("cold compilation", self.run_comparison(report(), candidate, options))
-            counters[key] = 0
-
-    def test_native_requirement_checks_the_selected_interval_even_on_successful_exit(self):
-        options = ("--arg=--engine=native", "--arg=--require-native-retirement")
-        candidate = interval_report()
-        stats = candidate["execution"]
-        stats.update(entries=1, native_retired=35, reference_retired=65)
-        stats["interval"].update(entries=0, native_retired=0, reference_retired=50)
-        interval = ("--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
-        self.assertIn("--require-native-retirement", self.run_comparison(
-            interval_report("demand"), candidate, options + interval,
-        ))
-        del stats["interval"]
-        stats.update(entries=0, native_retired=0, reference_retired=100)
-        self.assertIn("--require-native-retirement", self.run_comparison(
-            native_report(), candidate, options,
-        ))
-
-    def test_cpu_interval_rejects_impossible_elapsed_time_and_compiler_calls(self):
-        options = ("--arg=--engine=native", "--cpu-interval", "none", "--cpu-interval", "demand:1")
-        for key, value, message in (("elapsed_ns", 2**64 - 1, "process sample"),
-                                    ("compilation_attempts", 301, "compilation evidence")):
-            candidate = interval_report("demand")
-            candidate["execution"]["interval"][key] = value
-            self.assertIn(message, self.run_comparison(native_report(), candidate, options))
-
-    def test_rsp_issue_totals_are_independent_of_host_work_and_cpu_engine(self):
+    def test_rsp_issue_totals_are_independent_of_host_work(self):
         ordinary, compiled = rsp_report(False), rsp_report()
-        ordinary["execution"] = native_report()["execution"]
-        result = self.run_comparison(ordinary, compiled, (
-            "--engine", "native", "--engine", "reference",
-            "--rsp-blocks", "off", "--rsp-blocks", "on",
-        ))
+        result = self.run_comparison(ordinary, compiled,
+                                     ("--rsp-blocks", "off", "--rsp-blocks", "on"))
         left, right = [b["execution_samples"][0] for b in result["builds"]]
-        self.assertEqual(left["cpu_native_retirement_fraction"], 0.75)
-        self.assertIsNone(right["cpu_native_retirement_fraction"])
         self.assertEqual(left["rsp_native_retirement_fraction"], 0.0)
         self.assertEqual(right["rsp_native_retirement_fraction"], 2 / 5)
         self.assertEqual(right["rsp_total_issued"], 5)
@@ -707,112 +455,10 @@ class BenchmarkDiagnostics(unittest.TestCase):
                 rsp_report(), candidate, ("--arg=--rsp-block-stats",),
             ))
 
-    def test_missing_reference_evidence_and_zero_native_work_are_explicit(self):
-        for ordinary, fraction in ((100, 0.0), (0, None)):
-            with self.subTest(ordinary=ordinary):
-                candidate = native_report()
-                candidate["execution"].update(
-                    zero_retirement_entries=2, native_retired=0,
-                    reference_retired=ordinary, iterations=0, side_exits=0,
-                )
-                result = self.run_comparison(report(), candidate,
-                                             ("--engine", "reference", "--engine", "native"))
-                reference, native = [b["execution_samples"][0] for b in result["builds"]]
-                self.assertIsNone(reference["stats"])
-                self.assertIsNone(reference["cpu_total_retired"])
-                self.assertIsNone(reference["cpu_native_retirement_fraction"])
-                self.assertEqual(native["cpu_total_retired"], ordinary)
-                self.assertEqual(native["cpu_native_retirement_fraction"], fraction)
-                self.assertEqual(native["stats"]["zero_retirement_entries"], 2)
-                self.assertIsNone(native["rsp_native_retirement_fraction"])
-
-    def test_native_measurements_do_not_hide_guest_or_optional_observations(self):
-        for key in ("state_digest", "memory", "save", "new_guest_field"):
-            with self.subTest(key=key):
-                baseline, candidate = native_report(), native_report()
-                baseline[key], candidate[key] = {"value": 1}, {"value": 2}
-                candidate["execution"]["compilation_ns"] += 1
-                result = self.run_comparison(baseline, candidate,
-                                             ("--engine", "native", "--engine", "native"))
-                self.assertIn(f'"/{key}/value"', result)
-        baseline, candidate = native_report(), native_report()
-        baseline["eeprom_activity"], candidate["eeprom_activity"] = {"busy": 1}, {"busy": 2}
-        self.assertEqual(self.run_comparison(
-            baseline, candidate, ("--engine", "native", "--engine", "native"),
-        ), "candidate: eeprom_activity differs between builds")
-
-    def test_unknown_or_incomplete_execution_schemas_are_not_ignored(self):
-        malformed = []
-        for key in ("entries", "zero_retirement_entries", "fallback"):
-            stats = native_report()["execution"]
-            del stats[key]
-            malformed.append(stats)
-        for key, value in (("new_semantic_field", 1), ("engine", "future"), ("fallback", [])):
-            stats = native_report()["execution"]
-            stats[key] = value
-            malformed.append(stats)
-        stats = native_report()["execution"]
-        stats["fallback"]["unknown"] = 0
-        malformed.append(stats)
-        for stats in [None, [], "native", *malformed]:
-            with self.subTest(stats=stats):
-                candidate = native_report()
-                candidate["execution"] = stats
-                self.assertIn("unsupported execution", self.run_comparison(
-                    native_report(), candidate, ("--engine", "native", "--engine", "native"),
-                ))
-
-    def test_counter_types_ranges_and_productive_entries_are_checked(self):
-        for key, value in (("native_retired", -1), ("entries", True),
-                           ("compilation_ns", 1.5), ("compiled_bytes", 2**64)):
-            with self.subTest(key=key, value=value):
-                candidate = native_report()
-                candidate["execution"][key] = value
-                self.assertIn("expected an unsigned 64-bit integer", self.run_comparison(
-                    native_report(), candidate, ("--engine", "native", "--engine", "native"),
-                ))
-        candidate = native_report()
-        candidate["execution"]["fallback"]["data_guard"] = False
-        self.assertIn("execution.fallback.data_guard", self.run_comparison(
-            native_report(), candidate, ("--engine", "native", "--engine", "native"),
-        ))
-        for changes in ({"zero_retirement_entries": 3}, {"entries": 0},
-                        {"native_retired": 0}, {"native_retired": 1}):
-            with self.subTest(changes=changes):
-                candidate = native_report()
-                candidate["execution"].update(changes)
-                self.assertIn("inconsistent native entry", self.run_comparison(
-                    native_report(), candidate, ("--engine", "native", "--engine", "native"),
-                ))
-
-    def test_selected_engine_must_match_reported_evidence(self):
-        self.assertIn("native engine requested but execution evidence is missing",
-                      self.run_comparison(native_report(), report(),
-                                          ("--engine", "native", "--engine", "native")))
-        self.assertIn("reference engine requested but native execution evidence was reported",
-                      self.run_comparison(report(), native_report()))
-
-    def test_shared_legacy_engine_arguments_remain_supported(self):
-        for options in (("--arg=--engine", "--arg=native"), ("--arg=--engine=native",)):
-            with self.subTest(options=options):
-                result = self.run_comparison(native_report(), native_report(), options)
-                self.assertEqual([b["requested_engine"] for b in result["builds"]],
-                                 ["native", "native"])
-
-    def test_conflicting_or_incomplete_engine_selection_fails_before_launch(self):
-        for options in (("--engine", "native"),
-                        ("--arg=--require-native-retirement",),
-                        ("--cpu-interval", "none"),
-                        ("--cpu-interval", "none", "--cpu-interval", "stop:0"),
-                        ("--arg=--cpu-interval=demand:0",),
-                        ("--arg=--engine=native", "--cpu-interval", "stop:+1", "--cpu-interval", "none"),
-                        ("--arg=--engine=native", "--cpu-interval", "demand:120", "--cpu-interval", "none"),
-                        ("--rsp-blocks", "on"),
+    def test_conflicting_or_incomplete_rsp_selection_fails_before_launch(self):
+        for options in (("--rsp-blocks", "on"),
                         ("--rsp-blocks", "on", "--rsp-blocks", "off",
-                         "--arg=--require-rsp-segment"),
-                        ("--engine", "native", "--engine", "reference", "--arg=--engine=native"),
-                        ("--arg=--engine",), ("--arg=--engine=unknown",),
-                        ("--arg=--engine=native", "--arg=--engine=reference")):
+                         "--arg=--require-rsp-segment")):
             with self.subTest(options=options):
                 arguments = ["bench.py", *options, "probe.z64", "base", "candidate"]
                 with (patch.object(sys, "argv", arguments),
@@ -823,16 +469,13 @@ class BenchmarkDiagnostics(unittest.TestCase):
                 run.assert_not_called()
 
     def test_per_round_execution_and_wall_samples_follow_rotated_builds(self):
-        values = [native_report() for _ in range(4)]
-        for value, enabled in zip(values, (False, True, True, False)):
-            value.update(rsp_report(enabled))
-        for value, compilation in zip(values, (100, 200, 300, 400)):
-            value["execution"]["compilation_ns"] = compilation
+        values = [rsp_report(enabled) for enabled in (False, True, True, False)]
+        # Discarded host work may differ between rounds.
+        values[2]["rsp_blocks"]["flushes"] = 3
         completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
                      for value in values]
         stdout = io.StringIO()
         arguments = ["bench.py", "--runs", "2", "--fields", "2", "--format", "json",
-                     "--engine", "native", "--engine", "native",
                      "--rsp-blocks", "off", "--rsp-blocks", "on", "probe.z64", "base", "next"]
         with (patch.object(sys, "argv", arguments),
               patch.object(bench, "executable_sha256", side_effect=lambda path: path.name),
@@ -844,47 +487,13 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertEqual([Path(call.args[0][0]).name for call in run.call_args_list],
                          ["base", "next", "next", "base"])
         self.assertEqual([b["wall_seconds"] for b in result["builds"]], [[1, 4], [2, 3]])
-        self.assertEqual([[s["stats"]["compilation_ns"] for s in b["execution_samples"]]
-                          for b in result["builds"]], [[100, 400], [200, 300]])
+        self.assertEqual([[s["rsp_blocks"]["flushes"] for s in b["execution_samples"]]
+                          for b in result["builds"]], [[0, 0], [0, 3]])
         self.assertEqual([call.kwargs["env"]["PINCH64_NATIVE_RSP"] for call in run.call_args_list],
                          ["0", "1", "1", "0"])
         self.assertTrue(all(call.args[0].count("--rsp-block-stats") == 1
                             for call in run.call_args_list))
         self.assertEqual([b["requested_rsp_blocks"] for b in result["builds"]], ["off", "on"])
-
-    def test_total_cpu_retirement_drift_in_a_later_round_fails_without_summary(self):
-        first, second = native_report(), native_report()
-        second["execution"].update(native_retired=76, reference_retired=25)
-        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
-                     for value in (first, second)]
-        stdout = io.StringIO()
-        arguments = ["bench.py", "--runs", "2", "--fields", "2", "--format", "json",
-                     "--engine", "native", "probe.z64", "same"]
-        with (patch.object(sys, "argv", arguments),
-              patch.object(bench, "executable_sha256", return_value="same-hash"),
-              patch.object(bench.subprocess, "run", side_effect=completed) as run,
-              redirect_stdout(stdout), self.assertRaises(SystemExit) as error):
-            bench.main()
-        self.assertEqual(run.call_count, 2)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(error.exception.code,
-                         "same: total CPU retirements differ between native samples: baseline 100; current 101")
-
-    def test_same_executable_can_run_reference_and_native(self):
-        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
-                     for value in (report(), native_report())]
-        arguments = ["bench.py", "--runs", "1", "--fields", "2", "--format", "json",
-                     "--engine", "reference", "--engine", "native", "probe.z64", "same", "same"]
-        with (patch.object(sys, "argv", arguments),
-              patch.object(bench, "executable_sha256", return_value="same-hash"),
-              patch.object(bench.subprocess, "run", side_effect=completed) as run,
-              redirect_stdout(io.StringIO())):
-            bench.main()
-        ordinary, native = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(ordinary[0], native[0])
-        self.assertNotIn("--engine", ordinary)
-        index = native.index("--engine")
-        self.assertEqual(native[index + 1], "native")
 
     def test_pointer_tokens_and_stable_object_order(self):
         difference = bench.first_difference(
@@ -940,11 +549,11 @@ class PairedBenchmarkSummaries(unittest.TestCase):
         result, calls = self.run_timed(elapsed, options=("--baseline", "1"))
         self.assertEqual(set(legacy), {"format", "version", "requested_fields", "completed_requests",
                                       "completed_vi_fields", "guest_ticks", "halted", "builds"})
-        self.assertEqual(result["version"], 1)
+        self.assertEqual(result["version"], 2)
         self.assertEqual({key: value for key, value in result.items() if key != "paired_comparisons"},
                          legacy)
         self.assertEqual(set(legacy["builds"][0]), {
-            "path", "executable_sha256", "requested_engine", "requested_rsp_blocks",
+            "path", "executable_sha256", "requested_rsp_blocks",
             "wall_seconds", "execution_samples", "best_wall_seconds", "vi_fields_per_second",
             "guest_ticks_per_second", "guest_clock_ratio",
         })
@@ -982,14 +591,12 @@ class PairedBenchmarkSummaries(unittest.TestCase):
         self.assertEqual(changes["relative_change"]["median"], 0)
 
     def test_second_baseline_pairs_rotated_positions_even_for_one_path_and_different_modes(self):
-        a, b, c = rsp_report(False), native_report(), rsp_report()
-        b.update(rsp_report(False))
+        a, b, c = rsp_report(False), rsp_report(False), rsp_report()
         checked = []
         result, calls = self.run_timed(
             (4, 8, 12, 10, 5, 15, 18, 9, 6), builds=("same", "same", "same"),
             reports=(a, b, c, b, c, a, c, a, b), options=(
-                "--baseline", "2", "--engine", "reference", "--engine", "native",
-                "--engine", "reference", "--rsp-blocks", "off", "--rsp-blocks", "off",
+                "--baseline", "2", "--rsp-blocks", "off", "--rsp-blocks", "off",
                 "--rsp-blocks", "on",
             ), check_report=lambda guest, evidence: checked.append((guest, evidence)),
         )
@@ -1009,8 +616,6 @@ class PairedBenchmarkSummaries(unittest.TestCase):
                          {"samples": [-0.5, 0.5, 0.5], "median": 0.5, "min": -0.5, "max": 0.5})
         self.assertEqual(third["process_wall"]["relative_change"],
                          {"samples": [0.5, -0.5, 2], "median": 0.5, "min": -0.5, "max": 2})
-        for build, expected in zip(result["builds"], (None, b["execution"], None)):
-            self.assertEqual([entry["stats"] for entry in build["execution_samples"]], [expected] * 3)
 
     def test_single_sample_is_explicitly_descriptive_in_text_and_json(self):
         options = ("--baseline", "1")
@@ -1027,40 +632,8 @@ class PairedBenchmarkSummaries(unittest.TestCase):
         self.assertIn("candidate minus baseline; negative is less time", text)
         self.assertIn("median relative change -25.00%", text)
 
-    def test_matching_cpu_interval_has_separate_changes_and_retains_raw_evidence(self):
-        options = ("--baseline", "1", "--arg=--engine=native",
-                   "--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
-        reports = [interval_report(policy) for policy in ("demand", "stop", "stop", "demand")]
-        for value, nanoseconds in zip(reports, (20_000_000, 30_000_000, 20_000_000, 40_000_000)):
-            value["execution"]["interval"]["elapsed_ns"] = nanoseconds
-        result, _ = self.run_timed((8, 6, 5, 4), options=options, reports=reports,
-                                   builds=("same", "same"))
-        pair = result["paired_comparisons"][0]
-        self.assertEqual(pair["sample_count"], 2)
-        self.assertEqual(pair["process_wall"]["change_seconds"],
-                         {"samples": [-2, 1], "median": -0.5, "min": -2, "max": 1})
-        span = pair["cpu_interval"]
-        self.assertEqual((span["after_request"], span["baseline_policy"], span["candidate_policy"]),
-                         (1, "demand", "stop"))
-        self.assertAlmostEqual(span["change_seconds"]["median"], -0.005)
-        self.assertAlmostEqual(span["change_seconds"]["min"], -0.02)
-        self.assertAlmostEqual(span["change_seconds"]["max"], 0.01)
-        for actual, expected in zip(span["relative_change"]["samples"], (0.5, -0.5)):
-            self.assertAlmostEqual(actual, expected)
-        self.assertAlmostEqual(span["relative_change"]["median"], 0)
-        self.assertEqual([[entry["stats"]["interval"]["elapsed_ns"] for entry in build["execution_samples"]]
-                          for build in result["builds"]], [[20_000_000, 40_000_000], [30_000_000, 20_000_000]])
-        text, _ = self.run_timed((8, 6, 5, 4), options=options, reports=reports, output_format="text")
-        self.assertIn("CPU interval after request 1 (demand to stop)", text)
-        self.assertIn("process wall: median change -0.5 s", text)
-        self.assertIn("median change -0.005 s", text)
-
-    def test_invalid_baseline_and_incomparable_intervals_fail_before_launch(self):
+    def test_invalid_baseline_fails_before_launch(self):
         bad_options = [("--baseline", value) for value in ("0", "-1", "3", "1.5", "base")]
-        bad_options.extend(("--baseline", "1", "--arg=--engine=native",
-                            "--cpu-interval", before, "--cpu-interval", after)
-                           for before, after in (("none", "stop:1"), ("demand:1", "none"),
-                                                 ("demand:0", "stop:1")))
         for options, builds in [*((options, ("base", "candidate")) for options in bad_options),
                                 (("--baseline", "1"), ("base",))]:
             with (self.subTest(options=options, builds=builds),
@@ -1074,27 +647,6 @@ class PairedBenchmarkSummaries(unittest.TestCase):
             self.assertEqual(output.getvalue(), "")
             fingerprint.assert_not_called()
             run.assert_not_called()
-
-    def test_missing_or_inconsistent_cpu_interval_evidence_has_no_paired_summary(self):
-        options = ("--baseline", "1", "--arg=--engine=native",
-                   "--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
-        bad = [report(), native_report()]
-        for change in ({"policy": "demand"}, {"after_request": 0}, {"status": "not_reached"},
-                       {"reference_retired": 9}, {"elapsed_ns": 3_000_000_000}):
-            candidate = interval_report()
-            candidate["execution"]["interval"].update(change)
-            bad.append(candidate)
-        for candidate in bad:
-            with self.subTest(candidate=candidate), self.assertRaises(SystemExit):
-                self.run_timed((1, 1), options=options, reports=(interval_report("demand"), candidate))
-        # Zero is representable in the old raw evidence but cannot support elapsed ratios.
-        for index in (0, 1):
-            reports = [interval_report("demand"), interval_report()]
-            reports[index]["execution"]["interval"]["elapsed_ns"] = 0
-            with self.subTest(zero_index=index), self.assertRaisesRegex(SystemExit, "finite positive"):
-                self.run_timed((1, 1), options=options, reports=reports)
-            result, _ = self.run_timed((1, 1), options=options[2:], reports=reports)
-            self.assertNotIn("paired_comparisons", result)
 
     def test_invalid_process_times_and_invalid_pairs_fail_without_summary(self):
         for value in (0, -1, float("nan"), float("inf"), -float("inf")):

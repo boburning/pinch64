@@ -33,7 +33,7 @@ fn register_loop_stays_resident_across_both_taken_slots() {
                 ..budget(if event { 20 } else { n })
             };
             let mut guest = ready_for_resident_run(&start);
-            let run = guest.run_resident::<false>(&request, 0).unwrap();
+            let run = guest.run_resident(&request, 0).unwrap();
             assert_eq!(run.retired, n);
             assert_eq!(run.completed_slot, Ok(None));
             assert_eq!(guest.cpu.time.ticks(), n);
@@ -43,10 +43,6 @@ fn register_loop_stays_resident_across_both_taken_slots() {
         }
     }
     assert_eq!(oracle.cpu.pc, VirtualAddress(ENTRY.0 + 20));
-
-    let run = start.run_resident::<true>(&budget(15), 0).unwrap();
-    assert_eq!(run.retired, 5);
-    assert_eq!(run.completed_slot.unwrap().unwrap().resume_pc, ENTRY);
 }
 
 #[test]
@@ -63,7 +59,7 @@ fn load_slot_interlock_precedes_the_next_lap() {
     for (retired, ticks, pending, value) in [(3, 3, 1, 7), (4, 5, 0, 30)] {
         let mut guest = ready_for_resident_run(&start);
         let mut oracle = copy(&start);
-        let run = guest.run_resident::<false>(&budget(retired), 0).unwrap();
+        let run = guest.run_resident(&budget(retired), 0).unwrap();
         assert_eq!(run.retired, retired);
         assert_eq!(run.completed_slot, Ok(None));
         assert_eq!(guest.cpu.time.ticks(), ticks);
@@ -89,7 +85,7 @@ fn idle_and_all_four_store_shapes_still_return_the_taken_edge() {
         let branch = 0x1000_0000 | (0xffff - body as u32);
         words.extend([last, branch, slot]);
         let mut guest = warm(&words);
-        let run = guest.run_resident::<false>(&budget(20), 0).unwrap();
+        let run = guest.run_resident(&budget(20), 0).unwrap();
         let edge = run.completed_slot.unwrap().unwrap();
         assert_eq!(run.retired, words.len() as u64);
         assert_eq!(edge.branch_pc, VirtualAddress(ENTRY.0 + 4 * body as u64));
@@ -131,7 +127,7 @@ fn equality_branches_preserve_the_slot_or_its_annul_clock_at_a_cut() {
         ] {
             let mut oracle = copy(&start);
             let mut guest = ready_for_resident_run(&start);
-            let run = guest.run_resident::<false>(&request, 0).unwrap();
+            let run = guest.run_resident(&request, 0).unwrap();
             assert_eq!(run.retired, 2);
             assert_eq!(guest.cpu.time.ticks(), 2);
             assert_eq!(guest.cpu.gpr[12], 1);
@@ -176,10 +172,7 @@ fn equality_branch_sees_the_completed_count_writeback() {
         0,
     ]);
     let mut oracle = copy(&guest);
-    assert_eq!(
-        guest.run_resident::<false>(&budget(5), 0).unwrap().retired,
-        5
-    );
+    assert_eq!(guest.run_resident(&budget(5), 0).unwrap().retired, 5);
     assert_eq!(guest.cpu.pc.0, ENTRY.0 + 24);
     assert_eq!(&guest.cpu.gpr[9..=11], &[1, 0, 3]);
     assert_eq!(oracle.run_integer_ir(budget(5)).run.retired, 5);
@@ -215,7 +208,7 @@ fn same_line_equality_slots_retire_only_at_their_own_clock() {
         ] {
             let mut guest = ready_for_resident_run(&start);
             let mut oracle = copy(&start);
-            let run = guest.run_resident::<false>(&cut, 0).unwrap();
+            let run = guest.run_resident(&cut, 0).unwrap();
             let annul = word >> 26 == 0x15;
             let n = if cut.event_at.is_some() && annul {
                 2
@@ -249,7 +242,7 @@ fn a_branch_at_the_end_of_a_page_fetches_its_cold_slot() {
     guest.fetch_instruction(guest.cpu.pc).unwrap();
 
     let mut oracle = copy(&guest);
-    let run = guest.run_resident::<false>(&budget(2), 0).unwrap();
+    let run = guest.run_resident(&budget(2), 0).unwrap();
     assert_eq!(run.retired, 2);
     assert_eq!(guest.cpu.gpr[9], 7);
     assert_eq!(guest.cpu.pc, VirtualAddress(DATA.0 + 8));

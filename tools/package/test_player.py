@@ -62,7 +62,6 @@ class Recipe(TemporaryFiles):
         self.assertEqual(features["pinch64-core"], ["native-rsp"])
         for invalid in [
             TREE.replace("native-rsp", "default"),
-            TREE.replace("archive-content", "archive-content,native-cpu"),
             TREE.replace("renderer-software", "renderer-skia"),
             TREE.replace("link-static", "default"),
             TREE + "slint v1.19.1|live-preview\n",
@@ -612,7 +611,7 @@ class ProfileGuided(TemporaryFiles):
                 player.drop_generated_targets(path)
 
     def test_training_refuses_a_graph_that_changes_player_features(self):
-        changed = TREE.replace("native-rsp (*)", "native-rsp,native-cpu") + \
+        changed = TREE.replace("native-rsp (*)", "native-rsp,rdp-output-window") + \
             "pinch64-headless v0.1.0 (/src/crates/pinch64-headless)|rdp\n"
         with patch.object(player, "run", side_effect=self.fake_run(combined=changed)), \
                 patch.object(subprocess, "run") as command:

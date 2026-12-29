@@ -210,7 +210,7 @@ def launch(args, report, directory, desktop, cartridge, save):
     for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         env[name] = str(directory)
     command = [desktop, "--cartridge", "--control", endpoint, "--scale", "1",
-               "--startup-json", "--no-pacing", "--engine", "reference"]
+               "--startup-json", "--no-pacing"]
     if save is not None:
         command.extend(["--save", save])
     command.append(cartridge)

@@ -67,14 +67,6 @@ class ColdReturn(unittest.TestCase):
             "fields": [{"index": 1, "outcome": "field", "ticks": 100, "polls": [poll, None, None, None],
                         "scanout": {"rgb_sha256": "a" * 64} if render else None}],
         }
-        if "--native" in self.argv:
-            self.assertEqual(command[command.index("--engine") + 1], "native")
-            self.assertIn("--require-native-retirement", command)
-            stats = fixtures["native_report"]()["execution"]
-            fills = self.fills[self.calls - 1]
-            if fills is not None:
-                stats["data_fills"] = fills
-            report["execution"] = stats
         if self.calls == 2:
             self.alter(report)
         return subprocess.CompletedProcess(command, 0, json.dumps(report).encode())
@@ -98,23 +90,6 @@ class ColdReturn(unittest.TestCase):
     def test_fresh_process_with_only_committed_progress(self):
         self.run_case()
         self.assertEqual(self.calls, 2)
-
-    def test_native_fills_can_vary_but_the_schema_must_match_on_reopen(self):
-        self.argv.append("--native")
-        for fills, reason in (
-            ((None, None), None),
-            ((0, 2), None),
-            ((2, 0), None),
-            ((None, 0), "resume: .*data_fills availability changed"),
-            ((2, None), "resume: .*data_fills availability changed"),
-            ((False, 0), "earn: .*unsigned 64-bit integer execution.data_fills"),
-            ((1, 7), "resume: .*fills exceed memory transfers"),
-        ):
-            with self.subTest(fills=fills):
-                self.calls = 0
-                self.fills = fills
-                self.run_case(reason)
-                self.assertEqual(self.calls, 1 if reason and reason.startswith("earn:") else 2)
 
     def test_wrong_earned_progress_stops_before_reopen(self):
         self.argv[self.argv.index(sha(EARNED))] = "f" * 64

@@ -65,12 +65,6 @@ Feature: Reproduce, inspect and automate guest behavior
       Then the recorded cheats and input are used
       And adding "--cheats" is refused, because the movie has its own
 
-    @headless @implemented @edge
-    Scenario: Native code was required and none ran
-      Given a build with the native CPU
-      When I run with "--engine native --require-native-retirement" and no generated instruction retires
-      Then the run fails instead of passing on the reference CPU
-
     @headless @implemented
     Scenario: Apply several patches in order
       When I run "pinch64 cartridge run --patch a.bps --patch b.bps" on an image

@@ -112,7 +112,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | --- | --- | --- |
 | Reference interpretation | Correctness diagnosis, cold/uncovered instructions, restricted hosts, fallback | Permanent capability; continue independent conformance and ordinary performance work. |
 | Cached or optimized IR interpretation | Reduce decode/dispatch without executable memory | Compare only against a measured decode/dispatch cost. Reuse semantic facts and honor fetch visibility; retain existing negative experiments. |
-| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Retain the qualified ordinary-machine path and exact exits. Its CPU speed campaign is [parked](#native-cpu-speed-parked); broader coverage alone did not pay for entry. A changed runtime was evaluated separately in E20. |
+| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Retain the qualified ordinary-machine path and exact exits. Its compiled CPU path was [measured and removed](#native-cpu-speed-measured-and-removed); broader coverage alone did not pay for entry. A changed runtime was evaluated separately in E20. |
 | Static/AOT recompilation | Prepare justified executable candidates before demand | M3-09 produces ordinary-machine guarded translations; E20 allowed an established translator under a declared runtime contract. Count preparation and manual facts, and qualify unprepared targets. Source recovery is not a player prerequisite. |
 | Hybrid static/dynamic execution | Combine static candidates, runtime discovery and fallback | Historical E20 composition. Share knowledge and suitable product services; qualify native/interpreted transitions within the selected runtime without requiring the existing machine's live layout. |
 | Persistent compiled-code reuse | Avoid repeated compilation across launches | E12 experiment after relevant lifetime qualification; adopt only with worthwhile cold/warm or frame-tail benefit and bounded storage/trust costs. |
@@ -189,7 +189,7 @@ justified by the desire for AOT alone.
 ### RSP block compilation
 
 [#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
-compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
+compilation with Cranelift (`pinch64-native`,
 module `rsp`). The `native-rsp` feature is on by default in the desktop,
 libretro and standalone player builds. Headless enables it only through
 its own feature, even when a workspace build unifies it into the host, so reference
@@ -340,9 +340,8 @@ Use the [gameplay priorities](IMPLEMENTATION_PLAN.md#gameplay-efficiency)
 to select an expensive transition. Keep the existing machine, timing rules
 and ordinary continuation in every trial.
 
-**CPU and RSP scheduling.** Both the [resident CPU path](../crates/pinch64-core/src/reference/resident.rs)
-and [native entry](../crates/pinch64-core/src/reference/native.rs) can
-refuse work during SP DMA or when the RSP is active without a lead. Measure
+**CPU and RSP scheduling.** The [resident CPU path](../crates/pinch64-core/src/reference/resident.rs)
+can refuse work during SP DMA or when the RSP is active without a lead. Measure
 time spent stepping after each refusal, useful window lengths and replay
 after an early observation. Separate projected idle work from instructions
 actually stepped. If the cost is material, test independent cached arithmetic
@@ -351,16 +350,6 @@ each DMA beat before a due RSP fetch, including a write that changes the
 next instruction. Stop on an uncertain dependency. Compare intermediate
 interrupts, interlocks, publication, faults and restored retries with
 stepped execution and independently timed cases.
-
-**CPU regions.** Use recurring exits to select a hot path across blocks.
-Compare direct links or a larger trace with the same compiler and guards.
-Test whether keeping registers live across an edge and guarding common
-memory accesses saves more than validation and state reconstruction cost.
-A changed instruction view, unknown target, exception or deadline must
-return the exact completed prefix. Include first-use compilation, code
-size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
-[D33](DECISIONS.md#d33-delivery-boundaries) freezes the native CPU path.
-The [campaign results](#native-cpu-speed-parked) remain on record.
 
 **RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
 If returning to the host between them is expensive, test compiling a hot
@@ -376,330 +365,12 @@ available for every unsupported case.
 
 At the audited revision, the shared `Machine`, executable semantic IR, guest
 cache model and explicit unfinished operations provide strong foundations.
-[The native owner](../crates/pinch64-core/src/reference/native.rs) discovers
-bounded loops after observed backedges, validates live instruction words and
-uses conservative event/data guards. It is an opt-in accelerator, not a general
-whole-program compiler. [The backend](../crates/pinch64-native/src/lib.rs) already
-keeps values in SSA and materializes results at exits. A rewrite justified by
-an assumed per-instruction full-state spill would address the wrong problem.
-
-The [hot block experiment](../crates/pinch64-core/src/reference/native/block.rs)
-extends this approach beyond loop shapes. It counts recurring entry PCs after
-completed branch slots and longer stalls, behind the existing accelerators.
-The stall check can identify an entry even when a request or a restore
-resumes partway through the wait. All outstanding clocks are still due.
-
-In kernel mode, blocks start in cached KSEG0 or in a TLB-mapped 32-bit
-segment: the user segment, or KSSEG and KSEG3 without KSEG3's last page,
-so that no successor PC passes the top of the address space. Discovery
-reads no word outside the entry's segment, except a delay slot, which can
-occupy that last page. Their loads and stores use cached KSEG0, which
-each access checks against Config K0 because entry checks K0 only for
-KSEG0 code, or a valid cached TLB mapping for the current ASID, with
-Dirty set for a store. A miss fills its line under the preconditions of a
-resident fill: an identity RDRAM map, a dirty victim in RAM, and no
-deferred RDP output that stepping would publish before the fill. It uses the
-stepping path's line service and timing (`LineTiming`) at the issue tick of
-its word. That tick follows from the block's schedule, the pass and the
-step's exit position, which generated code passes to each transfer, plus the
-fills and COP1 waits earlier in the run. In an alternate span the position
-selects that path's own retired words and clocks. A timed fill must issue before the next device service
-(`device_deadlines.next`). Runs end before any service other than a VI scanout
-read, and apply those reads to the RDRAM row history only at their end, while
-stepping applies them when they fall due. A fill whose word retires last stays
-owed to the next issue, as after stepping. Each fill must fit the run's
-unreserved clocks at its longest service (`MAX_DATA_LINE_STALL`); a repeating
-block reserves room per pass for the fill clocks of its previous run. Two cases look past the
-block's words in stepping, so the block refuses them: an LW miss whose
-successor could be an SW (the Accu64 IRB1 refill), and an SW whose dirty
-KSEG0 victim may share the successor's instruction line. Faults and uncached
-accesses go to stepping. A TLB write or an ASID change can give a
-mapped PC other words, or none, without changing the I-cache. So only a
-complete KSEG0 block may skip its word checks while the I-cache view is
-unchanged. A mapped block reads every word it will run again through the
-live translation and the resident I-cache line at each entry.
-
-Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
-a block miss can use the same entry history without returning to dispatch.
-Record the miss here only if the whole wait and another resident entry
-fit before the next observation. Leave idle probes, backward edges,
-active slots and one-clock slot waits to dispatch. A paused block spends
-one pause count. An unpaused block or a visit that would trigger discovery
-returns to dispatch with its visit count intact. The next instruction
-still needs a live fetch.
-
-Discovery lowers a resident prefix through the shared decoder, including
-integer operations, selected COP1 operations and memory accesses whose
-addresses depend on earlier loads. A long path can use the backend's full
-32-word block capacity. Both spans, including branch slots, share that
-budget. An earlier cut can leave the rest of a hot sequence to ordinary
-execution until the next eligible entry.
-
-Integer transfers include aligned LD
-and SD on cached KSEG0 hits. LWL and LWR can each retire independently.
-The handler checks the original byte address and merges only the selected
-lanes into the live register. Loading the word sign bit sign-extends the
-result. A partial LWR preserves the upper bits. Each successful instruction
-counts as one word read. A load returns all 64 bits independently of
-the handler's success flag. The synchronous handler checks the live cache
-and protection state on every transfer. A refusal leaves that instruction
-to ordinary execution.
-Generated register values are visible up to the completed prefix. Its timing
-record distinguishes elapsed waits from an interlock still owed on exit.
-
-MTC0 Status can retire here when the effective write preserves all bits
-except IE and leaves no interrupt ready. Sample the RCP line at entry
-even if IE starts clear. The timer, device and RSP bounds and the
-exclusion of MMIO keep interrupt sources stable throughout the block.
-Recheck the live source before each write. A successful write updates
-Status and the full COP0 write latch. Later reads see that Status.
-Charge the cartridge wait before the next issue or leave it pending
-at an exit. A refused write stays at its own PC, including in a slot.
-
-Discovery and compiled code are local to the native engine. Each site
-tracks one PC. An alias during warmup cancels one visit, so a frequent PC
-can survive occasional collisions. A different PC must earn its own visits.
-Every reuse checks the current instruction view and observation boundaries.
-
-After checking the complete block against the live instruction cache,
-the engine can reuse that check for any prefix at the same PC in cached
-kernel KSEG0. A shorter check covers only that call. A loop plan,
-including a declined plan, can reuse a check for a direct KSEG0 caller
-with no separate leaf. Mapped code still needs live translations. A
-separate leaf still needs its own instruction and stop checks.
-
-The [instruction cache](../crates/pinch64-core/src/icache.rs) assigns
-a host identity on demand. Exact copies can share it. A fill, rollback,
-invalidation or tag write discards it before touching the line. Fresh
-and deserialized caches start without an identity. Identities never
-wrap or enter guest hashes or snapshot bytes. An absent or different
-identity requires the ordinary word checks. No identity can waive live
-mode, timing, register or data guards.
-
-The block cache charges a slot for each compilation attempt while retries
-are possible. Failed plans keep their charges. An instruction mismatch
-discards the block immediately but defers returning the slot. Otherwise
-changing a single hot word could keep triggering compilation at the
-warmup rate even after filling the cache.
-
-Misses denied by capacity or by a resident at the same table index
-share one counter. Every 65,536 denials can return at most one slot.
-At capacity, return a discarded block's charge first. If none remain,
-inspect at most one lap for a cold resident. With spare capacity, scan
-only for residents that have blocked a competing PC since their last
-inspection. This covers alternating collisions that always end a counter
-cycle at the same index.
-A block that retired work since its last inspection gets another turn.
-Checking a competing resident when returning a discarded charge counts
-as an inspection. All these misses still fall back to stepping. No other
-block holds a link to released code, and compilation counters include
-code that has since left the cache.
-
-On reset or a successful state load in the same cartridge session, the
-experimental native CPU paths in the standalone player and libretro keep
-only resident blocks that retired work on the previous timeline.
-Each keeps its PC and owned code and costs one slot. It must retire work
-again to earn a second chance or survive another restart. Warmup counts,
-failed attempts, loop plans and execution counters start over. The ordinary
-entry and transfer checks still apply, including validation of the current
-instruction words. Restored instruction-cache contents can differ from
-backing RAM even at the same PC. A rejected state leaves the engine alone.
-The cache holds no borrowed guest memory. It stays out of snapshots and
-off disk. Opening a new session starts with an empty engine.
-
-If Cranelift fails to allocate code for a CPU loop or block
-or returns a finalization error, the engine retains the reason and
-stops new CPU compilation for its lifetime. It
-never obtains an entry for that code. There is no retry to charge against
-the block budget. Validation and lowering errors remain local to the plan.
-Previously published code still needs the usual guards. A transient
-allocation or finalization failure can reduce coverage until the host creates
-a new engine. A restart preserves the failure. The SDL desktop adapter
-creates a new engine on reset or state load.
-This handles returned errors only. The provider can still panic on some
-instruction-cache synchronization failures.
-
-The [headless CPU interval](TESTING.md#measure-a-native-cpu-interval) can
-stop compilation on one engine. This decision lasts through restart.
-Existing regions and blocks use their normal entry checks. Misses neither
-compile nor compete for block slots. Changes to visible instructions still
-invalidate stale entries. A cold engine without generated code can go directly
-to ordinary execution. This experiment isolates continued use of local
-CPU code, including the cost of fallback when the workload changes.
-It imports no artifact and leaves the RSP policy independent.
-
-Blocks can also retire MULT, MULTU, MFHI and MFLO. The loop and block
-emitters share word-product arithmetic. Block calls borrow the live HI and
-LO registers separately from the GPRs. A multiply writes both halves even
-when the next transfer refuses or a branch leaves the block. An internal
-multiply adds four wait clocks before the next issue. A prefix ending at
-the multiply, including a completed branch slot, leaves those clocks due
-in the machine. Other HI/LO operations still end discovery.
-
-[COP1 effects](../crates/pinch64-core/src/reference/native/block/floating.rs)
-include LWC1, SWC1, LDC1, SDC1, the word, doubleword and control register moves,
-binary ADD, SUB, MUL and DIV, the decoded unary moves, sign operations,
-square roots and conversions, and single and double comparisons.
-A dependent comparison waits for its FPR input and updates the condition
-without producing an FPR. With FR clear, odd doubleword transfers use
-the even register of the pair. A double comparison with either operand
-odd still stops before the operation.
-Entry checks usability and takes the current register mode.
-Generated code sequences the operations, calculates addresses,
-routes GPR inputs and results and chooses exits. Transfers between registers
-use no data cache. Arithmetic calls the core's software implementation with
-the live FCSR. A trap leaves the destination unchanged and restores the
-previous FCSR before ordinary delivery. This includes a faulting CTC1,
-whose exception attribution can depend on a subsequent move. The core reserves the
-longest allowed waits, charges the actual operand-dependent clocks and
-preserves a final result's remaining wait and register dependency.
-
-A block can end with an integer branch and its slot. The backend samples
-a dynamic condition before the slot can change either input. It can also
-use a constant condition from the shared decoder. The original instruction
-still determines the wait for a preceding load in both cases. The
-machine owns branch polarity and successor addresses. If a data guard refuses
-the slot, the machine publishes the pending delay slot and resumes there,
-including exception attribution to the branch. On return to dispatch, a
-completed slot offers its successor to the same idle, loop and block paths
-as an ordinary slot. A deadline or stop can leave the branch and slot to
-ordinary execution.
-
-A terminal non-link branch-likely tests that same predicate before
-executing the slot. When untaken, it exits after the decision and
-resumes at PC+8. The slot has no effects and does not retire. Its one
-discard clock remains due even at a stop on the successor. A taken
-branch still owes its slot if a transfer refuses. Neither path repeats
-inside generated code.
-
-A terminal BC1F, BC1T or either likely form takes its predicate from
-the live FCSR through the synchronous handler. Sample it after earlier
-comparisons and before the slot, even if the slot changes the condition.
-The same slot, retry and annulment rules apply. These branches do not
-repeat or extend the block.
-
-A direct JAL can also end the block. Generated code writes PC+8 to register
-31 before the slot, which can read or replace that link. The core uses the
-same target calculation as the interpreter, with high bits from the slot PC.
-A refused slot retains the link and the pending call target. A prefix ending
-before the call leaves the link untouched.
-
-On the main path, discovery continues at a direct callee in the same
-segment, cached KSEG0, the mapped user segment or mapped KSSEG and
-KSEG3. A call in an alternate span still ends it. Every piece needs live instruction checks. The
-callee can precede or overlap the caller. Count the first visit to a stop
-PC, and complete the call even if the first callee access refuses. Unlike
-a guard, a followed call always offers cuts after its slot and, unless it
-is the first word, before the call. A later JR through register 31
-continues in the caller after the innermost followed call. Generated code
-first compares the live register 31 with that link. On a mismatch the
-block exits after the return's slot and resumes at the live link, as a
-terminal return would.
-
-An observed loop can combine straight-line register work, JAL, a
-read-only leaf returning through JR 31, and the closing ordinary branch.
-Include all three slots. The caller and leaf together fit in 32 words,
-with at most 20 in the leaf. Only the JAL can write register 31. A path
-without loads or divides uses the register loop runner. Each load base
-must survive the whole loop, including the work before the call. Count
-that work on early exits and use the actual call PC for the link and
-target. This local proof requires neither symbols nor a host call stack.
-
-A JR through register 31 with no followed call to return to ends the block.
-It uses the live value produced by the
-prefix. Only admit a slot proved to preserve register 31, so the value
-at exit is also the target sampled before the slot. A refused slot owes
-that same target. No call pairing or target alignment is assumed.
-A block ending this way needs at least four words, including the return
-and slot. This admits short leaves such as a cached COP1 store and
-reload. Other blocks still need six words. Other register jumps and
-conditional links remain outside this path.
-
-A forward integer branch with a common slot can extend the block along
-one successor. A successor is warm when its exact PC has a block or is at
-least halfway through warmup. Looking it up counts no visit. After reaching
-the threshold without a block, that PC awaits retry. Other edges can also
-reach it, so the retry counter cannot rank the two paths.
-
-Prefer a reachable warm fallthrough. Follow a taken target if the decoder
-proves the branch taken or only the target is warm and the outcome is
-unknown. A prefix shorter than six words can usually continue along a
-reachable cold fallthrough. When only the target awaits retry and the
-fallthrough is cold, check for a short tail that could not earn a block
-by itself. Follow it if the two parts together meet the six-word floor.
-The tail must consist of an ordinary non-link integer branch back to the
-entry, a register write in its slot and optional register writes before
-it. Those writes must be free of overflow checks and memory access.
-
-Once the prefix has six words including the pair, only join a taken target
-that starts with an ordinary non-link integer branch back to the block
-entry. An unavailable or unsupported first successor word leaves the
-branch terminal.
-
-A block can join up to six nonsequential edges in all, counting followed
-branches, calls and returns, within one of those segments. Check each
-resident piece separately up to the selected prefix. Skipped words neither retire nor limit a pass. A stop
-among those words still applies on an exit to the skipped path. Price a slot
-interlock against its actual successor.
-
-Generated code tests the saved predicate after the slot and returns on
-the other outcome. Each exit records the sequential PC offset of its
-last retirement. Apply the corresponding branch decision there, including
-when the first target instruction refuses. The slot is then complete
-and any exception belongs to the target. Earlier decisions cannot override
-a later branch, even after several passes around a loop.
-
-A block whose main path does not repeat can also compile up to four
-alternate spans. Each starts on the other side of a main-path decision
-whose other successor stays in the same segment. It is discovered like the
-main path for at most 16 words, without joins, inner decisions or repeats,
-and can end in one terminal branch. A run enters an alternate only with no
-stop address, with budget and clocks for the longest path, and with COP1
-usable if any span uses it. Otherwise the decision exits as before. Exits
-are numbered by position across all spans and record the words their own
-path retired. A COP1 result in the decision's slot still interlocks with
-the alternate's first word. Entry checks each alternate's words at its own
-address.
-
-A block without COP1 operations or a Count read can hold a function
-unit instead. Its main path holds up to 64 words, follows unconditional
-jumps in its segment, and continues past other direct branches, with the
-taken side as an alternate. Likely branches become annulling guards: the
-slot runs only on the side that leaves the main path, and the other side
-owes the discarded slot's clock. Up to 16 alternates may hold their own
-decisions. An alternate that reaches a planned word, or a backward
-branch to one, rejoins it. Generated code then adds the rejoining route's
-retirements and clocks to runtime adjustments. Each rejoin checks them
-against a slack: the instructions left beyond the longest exit position
-and half the clocks left after its reservation. Without slack it exits at
-the end of its span. A guard may end the main path when its side
-continues in an alternate. If discovery finds a rejoin in a block with
-COP1 operations or a Count read, it plans that block again without
-rejoins, because their timing keys on static exit positions.
-
-When extending a prefix that could already compile, keep exits immediately
-before the decision and immediately after its slot. The core can select a
-shorter prefix to respect a stop, budget or deadline. Every word in the
-selected prefix must still pass the live instruction checks before entry.
-Price the possible COP1 waits through that prefix. A joined decision can
-still leave an integer prefix available when COP1 is disabled, provided
-the selected prefix contains no COP1 operations, including transfers.
-Only a complete block may repeat.
-
-A direct branch back to the start of a block can stay in generated code
-with a non-COP1 slot. Reserve the first pass and then bound further
-passes by retirements and elapsed clocks, including the interlock from
-the slot to the first instruction. A Count read at the head samples the
-new issue clock each time. Its pass length must be fixed. COP1 slots
-still return to dispatch.
-
-Every pass uses the same guarded instructions and stop checks. Each
-transfer still checks live data. Charge the wait between passes only
-if the next pass retires its first instruction. If that instruction
-refuses, the completed slot remains the last producer. Recheck its
-successor at the current PC, leaving any interlock due. A final fallthrough
-can have a different wait from the loop head. A full pass counter returns
-control to dispatch.
+A compiled CPU path compiled bounded loops and hot blocks on top of that
+machine until December 28, 2026. On December 15 it ran three retail games about
+8 to 11% faster than the interpreter
+([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7731641400)).
+After the interpreter improved it used 1.09 to 1.15 times the interpreter's
+CPU time instead, and it was [removed](#native-cpu-speed-measured-and-removed). Commit `499d59dd` still contains it.
 
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing
@@ -964,14 +635,13 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 Keep reference CPU execution, distinct CPU/RSP semantics and the ordinary
 machine's correctness and lifetime guarantees. Continue measured RSP, audio
 and graphics work that both engines share ([D34](DECISIONS.md#d34-delivery-boundaries)).
-The CPU block/unit speed campaign remains [parked](#native-cpu-speed-parked); optional caching and scheduling need a useful
+The compiled CPU path is [removed](#native-cpu-speed-measured-and-removed). Optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
 From December 23 the current native work is the **per-game factory test** and
 the base runtime's gate, which passed on December 28 ([D34](DECISIONS.md#d34-delivery-boundaries)), under [D33](DECISIONS.md#d33-delivery-boundaries) and
 the [plan's status](IMPLEMENTATION_PLAN.md#december-23-status). No further
-recognizers or compiled CPU units are added to the ordinary machine under #10,
-and the native CPU path stays frozen with its coverage. The next two
+recognizers or compiled CPU units are added to the ordinary machine under #10. The next two
 paragraphs record the checkpoints it replaced. The limits in the third
 paragraph still apply.
 
@@ -1055,7 +725,13 @@ about 1.13 times as fast in headless runs, and wall time about 1.07 times. The
 allow cheaper RSP code. Wider compiled coverage under the present contract does
 not reopen the question.
 
-### Native CPU speed (parked)
+### Native CPU speed (measured and removed)
+
+The owner decided on December 28, 2026 to remove the compiled CPU path, without
+waiting for the native builds proposal's code generator comparison.
+[D33](DECISIONS.md#d33-delivery-boundaries) gives the reasons. Commit
+[`499d59dd`](https://github.com/boburning/pinch64/tree/499d59dd764be6f14f6d3f9b3826501f5c0f5213)
+contains its last version. This section keeps what it measured.
 
 These historical rules governed the measured block, trace,
 prepared-unit and resident-unit campaigns, including their tested relaxed
@@ -1071,10 +747,8 @@ A bounded native execution experiment
 rejected its window and linking design and its prepared-unit design as
 routes to the speed target
 (native at or below 0.85 × reference emulation-thread CPU, about 15% lower),
-and native CPU speed work is parked as the
-[deferral rule above](#decisions-unresolved-questions-and-next-result) describes.
-The reference CPU stays the default. The native CPU path, its correctness
-tooling and its regression coverage remain.
+and native CPU speed work was parked from then until the removal.
+The reference CPU stayed the default.
 
 - **Baseline.** On frozen `0f6ec6a0`, native ran 1.09 times reference
   emulation-thread CPU cold and 1.10 warm on Ocarina of Time, and 1.09 cold
@@ -1155,7 +829,7 @@ was reviewed independently (supported with changes, all applied), then
 [corrected and extended](https://github.com/boburning/pinch64/issues/3#issuecomment-7885056604),
 and [re-measured solo](https://github.com/boburning/pinch64/issues/3#issuecomment-7885697430).
 A [larger solo sample](https://github.com/boburning/pinch64/issues/3#issuecomment-7887939385) then superseded the
-exact native and R2 ratios. The reference CPU stays the default and native CPU speed stays
+exact native and R2 ratios. The reference CPU stayed the default and native CPU speed stayed
 parked.
 
 - **Experiment.** A research-only runtime ("contract R") runs relaxed
@@ -1283,7 +957,7 @@ parked.
   about a quarter. Even with CPU time near zero, the CPU-side ceiling is
   roughly 2–2.5 times faster. That figure is arithmetic, not a measurement.
 
-**Historical reopening criteria.** [D33](DECISIONS.md#d33-delivery-boundaries) freezes the native CPU path and retains its tooling and tests.
+**Historical reopening criteria.** The path is gone, so these no longer apply.
 The earlier rule allowed reopening under either measured contract when a prototype's compiled path costs at most
 5 ns per guest instruction including entry, on Ocarina of Time warm play,
 with Cranelift at `opt_level=speed`, the project's setting. The earlier
@@ -1355,5 +1029,5 @@ retail play. In this design, the per-entry lookup and check cost more than
 the resident work they replaced, because units were short. Native CPU speed
 was parked under the earlier 5 ns rule. That campaign required evidence of
 a large removable share of emulation-thread time before another exact-model
-attempt. [D33](DECISIONS.md#d33-delivery-boundaries) now freezes the path.
+attempt. The path was removed instead.
 E20's separate runtime results do not revise these measurements.

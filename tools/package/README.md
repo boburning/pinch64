@@ -77,8 +77,8 @@ sudo apt-get install build-essential cmake pkg-config libfontconfig-dev fonts-de
 ```
 
 The production player runs games on the fast engine and rooms on the exact
-one, both with native RSP. In `MANIFEST.json`, `"cpu": "reference"` means a build
-without the optional `native-cpu` compiler. Its Slint
+one, both with native RSP. In `MANIFEST.json`, `"cpu": "reference"` says that
+the CPU is interpreted. Its Slint
 interface uses Winit with FemtoVG and WGPU by default. Software UI startup
 is available separately. The guest still uses the Vulkan renderer.
 [PLAYER.md](PLAYER.md) explains profile selection and how to start an

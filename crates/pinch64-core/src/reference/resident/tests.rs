@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::CartridgeImage;
 
 mod arithmetic;
 mod backedges;
-mod blocks;
+mod chip_move;
+mod code_patch;
 mod count_refill;
+mod deferral;
+mod generated;
 mod merge;
 mod nested;
+mod overlay;
 mod unmask;
 
+const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
 const DATA: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
 const WORD: PhysicalAddress = PhysicalAddress(0x2000);
@@ -36,6 +42,33 @@ fn warm(words: &[u32]) -> Machine {
     m.cpu_stall = Some(Default::default());
     m.advance_tick(m.cpu.time, false);
     m
+}
+
+/// Boot `payload` through the authored cartridge's IPL3 and stop at `pc`.
+/// The payload starts at 0x80000400.
+fn boot_payload_at(payload: &[u32], pc: VirtualAddress) -> Machine {
+    let mut rom = include_bytes!("../../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+    // IPL3's copy length affects the first blank VI deadline seen by each
+    // loop. Give the short fixtures the same 320-byte transfer. Tests
+    // that require a specific number of passes may still need to run
+    // through a nearby line first as device timing changes.
+    let bytes = size_of_val(payload).max(320);
+    rom[0x10..0x14].copy_from_slice(&(bytes as u32).to_be_bytes());
+    let end = rom.len() + bytes;
+    rom.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
+    rom.resize(end, 0);
+    let mut machine = Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap())
+        .expect("authentic libdragon compatibility IPL3");
+    assert_eq!(
+        machine
+            .run(RunRequest {
+                stop_at: Some(pc),
+                ..budget(2_000_000)
+            })
+            .exit,
+        ExecutionExit::ReachedPc
+    );
+    machine
 }
 
 fn copy(m: &Machine) -> Machine {
@@ -88,7 +121,7 @@ fn dependent_register_writes_stop_at_each_budget_and_event_cut() {
                 event_at: at_event.then(|| GuestTime::from_ticks(n + 1)),
                 ..budget(if at_event { 20 } else { n + 3 })
             };
-            let run = guest.run_resident::<false>(&request, 3).unwrap();
+            let run = guest.run_resident(&request, 3).unwrap();
             assert_eq!(run.retired, n);
             assert_eq!(run.completed_slot, Ok(None));
             assert_eq!(guest.cpu.time.ticks(), n);
@@ -114,12 +147,10 @@ fn count_consumer_and_branch_slot_end_their_own_instructions() {
         0x256b_0002, // addiu t3, t3, 2
     ]);
     let mut control = copy(&guest);
-    let run = guest.run_resident::<true>(&budget(8), 0).unwrap();
+    let run = guest.run_resident(&budget(6), 0).unwrap();
     assert_eq!(run.retired, 6);
-    let slot = run.completed_slot.unwrap().unwrap();
-    assert_eq!(slot.branch_pc.0, ENTRY.0 + 16);
-    assert_eq!(slot.resume_pc.0, ENTRY.0 + 28);
-    assert_eq!(guest.cpu.pc, slot.resume_pc);
+    assert_eq!(run.completed_slot, Ok(None));
+    assert_eq!(guest.cpu.pc.0, ENTRY.0 + 28);
     assert_eq!(guest.cpu.time.ticks(), 7);
     assert_eq!(&guest.cpu.gpr[9..=11], &[1, 0, 6]);
     assert_eq!(control.run_integer_ir(budget(6)).run.retired, 6);
@@ -170,7 +201,7 @@ fn dirty_bytes_and_interlocks_survive_a_cut_after_a_reload() {
     ]);
     guest.cpu.gpr[9] = 0x80ee_fedc_89ab_cdef;
     let mut control = copy(&guest);
-    let run = guest.run_resident::<false>(&budget(12), 0).unwrap();
+    let run = guest.run_resident(&budget(12), 0).unwrap();
     assert_eq!(run.retired, 12);
     assert_eq!(run.completed_slot, Ok(None));
     // Each store has a cached data successor. Only retirements advance
@@ -246,7 +277,7 @@ fn transfer_wait_at_a_cut_uses_the_live_successor_and_survives_restore() {
                     m.cpu.gpr[9] = 0x8000_0081;
                 }
                 let mut ordinary = copy(&m);
-                let run = m.run_resident::<false>(&budget(issues), 0).unwrap();
+                let run = m.run_resident(&budget(issues), 0).unwrap();
                 assert_eq!(run.retired, issues);
                 assert_eq!(m.cpu.time.ticks(), issues);
                 assert_eq!(m.cpu.pc.0, ENTRY.0 + successor as u64 * 4);
@@ -276,7 +307,7 @@ fn a_store_before_a_watched_load_leaves_the_fault_to_the_next_issue() {
     guest.cpu.gpr[9] = 0x81;
     guest.cop0.as_mut().unwrap().watch_lo = WORD.0 | 2; // reads only
     let mut control = copy(&guest);
-    let run = guest.run_resident::<false>(&budget(2), 0).unwrap();
+    let run = guest.run_resident(&budget(2), 0).unwrap();
     assert_eq!(run.retired, 1);
     assert_eq!(guest.cpu.time.ticks(), 1);
     assert_eq!(guest.cpu_stall.unwrap().pending, 0);
@@ -308,7 +339,7 @@ fn overflow_in_a_slot_is_delivered_once_after_the_prefix() {
     ]);
     guest.cpu.gpr[9] = 0x7fff_ffff;
     let mut control = copy(&guest);
-    let run = guest.run_resident::<false>(&budget(5), 0).unwrap();
+    let run = guest.run_resident(&budget(5), 0).unwrap();
     assert_eq!(run.retired, 2);
     assert_eq!(
         run.completed_slot,
@@ -378,7 +409,7 @@ fn a_cop1_dependency_precedes_a_faulting_control_write() {
     guest.cop1.write_doubleword(4, true, 3.0f64.to_bits());
     guest.cpu.gpr[9] = 0x4200; // overflow cause and enable
     let mut control = copy(&guest);
-    let run = guest.run_resident::<false>(&budget(5), 0).unwrap();
+    let run = guest.run_resident(&budget(5), 0).unwrap();
     assert_eq!(run.retired, 3);
     assert_eq!(
         run.completed_slot,
@@ -410,7 +441,7 @@ fn posted_stores_leave_the_fifth_wait_and_the_cached_alias_intact() {
         vec![0; guest.ram.len() / 2].into_boxed_slice(),
     ));
     let mut control = copy(&guest);
-    let run = guest.run_resident::<true>(&budget(6), 0).unwrap();
+    let run = guest.run_resident(&budget(5), 0).unwrap();
     assert_eq!(run.retired, 5);
     assert_eq!(guest.cpu.time.ticks(), 5);
     // Four services of 33, 33, 33 and 36 half clocks. At tick four
@@ -472,9 +503,9 @@ fn sw_slot_fetches_the_old_target_before_a_posted_store_or_dirty_writeback() {
         }
         assert_eq!(guest.cached_kernel_instruction(target), None);
         let mut control = copy(&guest);
-        let run = guest.run_resident::<true>(&budget(3), 0).unwrap();
+        let run = guest.run_resident(&budget(2), 0).unwrap();
         assert_eq!(run.retired, 2);
-        assert_eq!(run.completed_slot.unwrap().unwrap().resume_pc, target);
+        assert_eq!(run.completed_slot, Ok(None));
         assert_eq!(guest.cpu.pc, target);
         assert_eq!(guest.cpu_stall.unwrap().pending, wait);
         assert_eq!(guest.observe_word(victim), Some(0x340a_2223));
@@ -504,7 +535,7 @@ fn cold_loads_service_each_row_at_its_issue_clock() {
     guest.ram[0x2010..0x2014].copy_from_slice(&0x8000_0001u32.to_be_bytes());
     guest.ram[0x2020..0x2024].copy_from_slice(&3u32.to_be_bytes());
     let mut control = copy(&guest);
-    let run = guest.run_resident::<false>(&budget(3), 0).unwrap();
+    let run = guest.run_resident(&budget(3), 0).unwrap();
     // The first fill waits 41. At clock 42, the next costs 22 RCP
     // clocks (33 CPU clocks), followed by the one-clock load interlock.
     assert_eq!(run.retired, 3);
@@ -543,7 +574,7 @@ fn timer_in_a_dirty_fill_waits_for_the_next_issue() {
         };
         // Use the established deadlines directly. A new run request
         // would issue the first instruction by ordinary stepping.
-        let run = guest.run_resident::<false>(&cut, 0).unwrap();
+        let run = guest.run_resident(&cut, 0).unwrap();
         assert_eq!(run.retired, 1);
         assert_eq!(guest.cpu.time.ticks(), 1);
         assert_eq!(guest.cpu_stall.unwrap().pending, 45);
@@ -586,7 +617,7 @@ fn cold_cop1_load_and_store_use_the_selected_register_lane() {
         guest.cop0.as_mut().unwrap().status = status;
         guest.ram[0x2010..0x2018].copy_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
         let mut control = copy(&guest);
-        let run = guest.run_resident::<false>(&budget(3), 0).unwrap();
+        let run = guest.run_resident(&budget(3), 0).unwrap();
         assert_eq!(run.retired, 3);
         assert_eq!(guest.cpu.time.ticks(), 3 + 41 + 45 + 1);
         assert_eq!(guest.cpu.gpr[9], expected);
@@ -603,7 +634,7 @@ fn unsupported_dirty_victim_refuses_a_fill_before_effects() {
     cache.hit_mut(DATA, WORD).unwrap().write(WORD, &[0x55]);
     cache.write_indexed_tag(DATA, 0x1_0000, true); // outside RDRAM
     let mut control = copy(&guest);
-    assert!(guest.run_resident::<true>(&budget(1), 0).is_none());
+    assert!(guest.run_resident(&budget(1), 0).is_none());
     assert_eq!(guest.state_digest(), control.state_digest());
     let report = guest.run(budget(1));
     assert_eq!(report.retired, 0);
@@ -625,7 +656,7 @@ fn inactive_chip_bus_refuses_a_cold_store() {
     guest.ri.as_mut().unwrap().enable_chip_routing();
     assert!(!guest.rdram_map().is_identity(guest.ram.len()));
     let before = guest.state_digest();
-    assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+    assert!(guest.run_resident(&budget(1), 0).is_none());
     assert_eq!(guest.state_digest(), before);
 }
 
@@ -644,12 +675,12 @@ fn refusal_leaves_the_first_unavailable_access_untouched() {
         guest.cpu.gpr[8] = address;
         guest.cop0.as_mut().unwrap().watch_lo = watch;
         let mut control = copy(&guest);
-        let run = guest.run_resident::<false>(&budget(2), 0).unwrap();
+        let run = guest.run_resident(&budget(2), 0).unwrap();
         assert_eq!(run.retired, 1);
         assert_eq!(run.completed_slot, Ok(None));
         assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
         assert_eq!(guest.state_digest(), control.state_digest());
-        assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+        assert!(guest.run_resident(&budget(1), 0).is_none());
         assert_eq!(guest.state_digest(), control.state_digest());
         assert_eq!(guest.run(budget(1)), control.run_integer_ir(budget(1)).run);
         assert_eq!(guest.state_digest(), control.state_digest());
@@ -680,13 +711,13 @@ fn an_annul_at_the_end_of_a_local_lead_precedes_break() {
     guest.step::<false, false>(None).unwrap();
     assert!(guest.advance_rsp_clock().unwrap());
     assert_eq!(guest.rsp_lead.through(), 7);
-    let run = guest.run_resident::<false>(&budget(5), 1).unwrap();
+    let run = guest.run_resident(&budget(5), 1).unwrap();
     assert_eq!(run.retired, 3);
     assert_eq!(guest.cpu.time.ticks(), 6);
     assert_eq!(guest.cpu_stall.unwrap().pending, 1);
     assert!(guest.advance_cpu_stall());
     assert!(!guest.advance_rsp_clock().unwrap());
-    assert!(guest.run_resident::<false>(&budget(5), 4).is_none());
+    assert!(guest.run_resident(&budget(5), 4).is_none());
     assert!(!guest.rsp.as_ref().unwrap().interrupt_pending());
     guest.catch_up_rsp_lead(false);
     guest.rsp_lead.close();
@@ -729,13 +760,13 @@ fn a_request_stop_bounds_the_run_and_a_missed_line_fills_from_ram() {
             stop_at: Some(VirtualAddress(ENTRY.0 + 12)),
             ..budget(9)
         };
-        assert!(guest.run_resident::<false>(&stop, 0).is_none());
+        assert!(guest.run_resident(&stop, 0).is_none());
         let mut control = copy(&guest);
         let before = guest.state_digest();
         // The run fills the second line as a step would, owing its fill
         // clocks and releasing the bank's read row, and executes the word
         // now in RAM.
-        let run = guest.run_resident::<false>(&budget(9), 0).unwrap();
+        let run = guest.run_resident(&budget(9), 0).unwrap();
         assert_eq!(run.retired, 9);
         assert_eq!(guest.cpu.gpr[9], 10);
         assert_eq!(guest.cpu.pc, VirtualAddress(last.0 + 4));
@@ -760,7 +791,7 @@ fn a_filled_word_that_steps_returns_the_line_and_row() {
             .unwrap()
             .hit_invalidate(last, PhysicalAddress(0x1020));
         let mut control = copy(&guest);
-        let run = guest.run_resident::<false>(&budget(9), 0).unwrap();
+        let run = guest.run_resident(&budget(9), 0).unwrap();
         assert_eq!(run.retired, 8);
         assert_eq!(guest.cpu.pc, last);
         // The step that follows misses, fills and charges the fill again.
@@ -802,7 +833,7 @@ fn cop1_words_alias_the_high_half_only_in_paired_mode() {
         guest.cop0.as_mut().unwrap().status = status;
         guest.cpu.gpr[9] = original;
         let mut control = copy(&guest);
-        let run = guest.run_resident::<false>(&budget(7), 0).unwrap();
+        let run = guest.run_resident(&budget(7), 0).unwrap();
         assert_eq!(run.retired, 7);
         assert_eq!(guest.cpu.time.ticks(), 10); // three store interlocks
         assert_eq!(&guest.cpu.gpr[10..12], &[stored, both]);
@@ -811,7 +842,7 @@ fn cop1_words_alias_the_high_half_only_in_paired_mode() {
     }
     let mut disabled = warm(&words[3..]);
     let before = disabled.state_digest();
-    assert!(disabled.run_resident::<false>(&budget(1), 0).is_none());
+    assert!(disabled.run_resident(&budget(1), 0).is_none());
     assert_eq!(disabled.state_digest(), before);
     assert_eq!(
         disabled.run(budget(1)).exit,
@@ -847,10 +878,23 @@ fn mapped() -> Machine {
 }
 
 #[test]
+fn mapped_code_reads_kseg0_data_uncached_after_k0_changes() {
+    let mut guest = mapped();
+    guest.cpu.gpr[8] = 0xffff_ffff_8000_2000;
+    guest.ram[0x2000..0x2004].copy_from_slice(&77u32.to_be_bytes());
+    let cop0 = guest.cop0.as_mut().unwrap();
+    cop0.config = cop0.config & !7 | 2;
+    let mut control = copy(&guest);
+    assert_eq!(guest.run(budget(4)), control.run_integer_ir(budget(4)).run);
+    assert_eq!(guest.cpu.gpr[9], 78);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
 fn mapped_load_and_store_use_the_live_translation() {
     let mut guest = mapped();
     let mut control = copy(&guest);
-    let run = guest.run_resident::<false>(&budget(4), 0).unwrap();
+    let run = guest.run_resident(&budget(4), 0).unwrap();
     assert_eq!(run.retired, 4);
     assert_eq!(guest.cpu.time.ticks(), 6); // load use, then store to load
     assert_eq!(guest.cpu.gpr[10], 1);
@@ -865,15 +909,12 @@ fn mapped_load_and_store_use_the_live_translation() {
         (3 << 6) | 0x1e, // a different physical tag
     ] {
         let mut guest = mapped();
-        assert_eq!(
-            guest.run_resident::<false>(&budget(2), 0).unwrap().retired,
-            2
-        );
+        assert_eq!(guest.run_resident(&budget(2), 0).unwrap().retired, 2);
         let tlb = &mut guest.cop0.as_mut().unwrap().tlb;
         assert!(tlb.write_word(2, lo));
         assert!(tlb.execute(TlbOperation::WriteIndexed));
         let mut control = copy(&guest);
-        assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+        assert!(guest.run_resident(&budget(1), 0).is_none());
         assert_eq!(guest.state_digest(), control.state_digest());
         let report = guest.run(budget(1));
         if lo == (2 << 6) | 0x1a {
@@ -895,10 +936,7 @@ fn mapped_load_and_store_use_the_live_translation() {
 fn mapped_fetch_requires_the_current_asid_and_address_mode() {
     for status in [0, 4, 0x80] {
         let mut guest = mapped();
-        assert_eq!(
-            guest.run_resident::<false>(&budget(2), 0).unwrap().retired,
-            2
-        );
+        assert_eq!(guest.run_resident(&budget(2), 0).unwrap().retired, 2);
         let cop0 = guest.cop0.as_mut().unwrap();
         if status == 0 {
             assert!(cop0.tlb.write_word(10, 0x2b));
@@ -906,7 +944,7 @@ fn mapped_fetch_requires_the_current_asid_and_address_mode() {
             cop0.status = status; // ERL bypasses the TLB, KX permits extended addresses.
         }
         let mut control = copy(&guest);
-        assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+        assert!(guest.run_resident(&budget(1), 0).is_none());
         assert_eq!(guest.state_digest(), control.state_digest());
         assert_eq!(guest.run(budget(1)), control.run_integer_ir(budget(1)).run);
         assert_eq!(guest.state_digest(), control.state_digest());
@@ -1011,7 +1049,7 @@ fn index_writeback_loop_stays_resident_and_matches_stepping_at_every_cut() {
     // Past the setup, one resident run retires CACHE and continues.
     let mut guest = index_writeback_loop();
     assert_eq!(guest.run_integer_ir(budget(4)).run.retired, 4);
-    let run = guest.run_resident::<false>(&budget(40), 4).unwrap();
+    let run = guest.run_resident(&budget(40), 4).unwrap();
     assert_eq!(run.retired, 36);
     assert_eq!(guest.state_digest(), reference[39].1);
 
@@ -1050,7 +1088,7 @@ fn index_writeback_with_a_dirty_victim_outside_ram_steps() {
     let cache = guest.dcache.as_mut().unwrap();
     cache.write_indexed_tag(DATA, 0x1_0000, true); // outside RDRAM
     let mut control = copy(&guest);
-    assert!(guest.run_resident::<false>(&budget(4), 4).is_none());
+    assert!(guest.run_resident(&budget(4), 4).is_none());
     assert_eq!(guest.state_digest(), control.state_digest());
     let report = guest.run(budget(1));
     assert_eq!(report, control.run_integer_ir(budget(1)).run);

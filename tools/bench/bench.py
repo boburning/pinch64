@@ -9,9 +9,8 @@ must agree on the common cartridge observations. Older v2 builds can omit save
 diagnostics. An explicit baseline adds descriptive, same-round elapsed changes.
 
 Usage: bench.py [--fields N] [--runs N] [--timeout SECONDS] [--format text|json]
-                [--baseline BUILD_INDEX]
-                [--engine reference|native]... [--rsp-blocks off|on]...
-                [--cpu-interval none|demand:N|stop:N]... [--arg=EXTRA]... ROM BUILD...
+                [--baseline BUILD_INDEX] [--rsp-blocks off|on]...
+                [--arg=EXTRA]... ROM BUILD...
 Pass extra `cartridge run` options in the `--arg=--option` form.
 Exit status: 0 when all output matches, 1 when any output differs or a
 run fails, 2 for a usage error.
@@ -29,23 +28,6 @@ import time
 
 GUEST_TICKS_PER_SECOND = 93_750_000  # CPU PClock (pinch64-core/src/m1.rs).
 MISSING = object()
-NATIVE_TRANSFERS = frozenset((
-    "byte_reads", "halfword_reads", "word_reads", "doubleword_reads",
-    "byte_writes", "halfword_writes", "word_writes", "doubleword_writes",
-))
-NATIVE_COUNTERS = NATIVE_TRANSFERS | frozenset((
-    "entries", "zero_retirement_entries", "iterations", "side_exits",
-    "native_retired", "reference_retired", "compiled_regions", "compiled_bytes",
-    "compilation_ns", "changed_code",
-))
-NATIVE_REFUSALS = frozenset((
-    "unsupported_region", "instruction_view", "data_guard",
-    "observation_boundary", "compile_failure",
-))
-INTERVAL_DELTAS = frozenset((
-    "entries", "zero_retirement_entries", "native_retired", "reference_retired",
-    "compiled_regions", "compiled_bytes", "compilation_ns",
-))
 RSP_HOST = frozenset((
     "enabled", "runs", "clocks", "segment_calls", "interpreted_words",
     "builds", "compiled", "flushes",
@@ -150,117 +132,6 @@ def check_counter(name, value):
         raise ValueError(f"expected an unsigned 64-bit integer {name}")
 
 
-def check_entries(stats):
-    productive = stats["entries"] - stats["zero_retirement_entries"]
-    native = stats["native_retired"]
-    if (productive < 0 or native < productive or (native > 0) != (productive > 0)):
-        raise ValueError("inconsistent native entry and retirement accounting")
-
-
-def check_interval(stats, requested, records, counters):
-    """Check the measured suffix and the implied warmup separately."""
-    interval = stats["interval"]
-    if (not isinstance(interval, dict)
-            or interval.keys() != INTERVAL_DELTAS | {
-                "policy", "after_request", "status", "compilation_attempts", "elapsed_ns",
-            } or interval["status"] != "measured"):
-        raise ValueError("unsupported execution.interval schema or incomplete interval")
-    for name in sorted(INTERVAL_DELTAS | {"after_request", "compilation_attempts", "elapsed_ns"}):
-        check_counter(f"execution.interval.{name}", interval[name])
-    after = interval["after_request"]
-    policy = interval["policy"]
-    if (policy, after) != requested or after >= len(records):
-        raise ValueError("CPU interval does not match the requested policy and boundary")
-    before = {name: stats[name] - interval[name] for name in INTERVAL_DELTAS}
-    if min(before.values()) < 0 or (after == 0 and any(before.values())):
-        raise ValueError("CPU interval counters disagree with whole-run totals")
-    check_entries(interval)
-    check_entries(before)
-    start = records[after - 1]["ticks"] if after else 0
-    ticks = records[-1]["ticks"] - start
-    total = interval["native_retired"] + interval["reference_retired"]
-    if total > ticks or before["native_retired"] + before["reference_retired"] > start:
-        raise ValueError("CPU retirements exceed the available interval clocks")
-    # Each opportunity follows a completed slot or a paid wait. The loop
-    # path can also compile an address prefix, then dispatch can try a block.
-    attempts = interval["compilation_attempts"]
-    if (attempts > 3 * ticks or interval["compiled_regions"] > attempts
-            or (not attempts and interval["compilation_ns"])
-            or interval["compilation_ns"] > interval["elapsed_ns"]
-            or any(bool(part["compiled_bytes"]) != bool(part["compiled_regions"])
-                   for part in (interval, before))
-            or (policy == "stop" and attempts)
-            or (interval["entries"] and not stats["compiled_regions"])
-            or (before["entries"] and not before["compiled_regions"])):
-        raise ValueError("inconsistent CPU interval compilation evidence")
-    # A stopped cold engine bypasses native dispatch altogether.
-    if policy == "stop" and after == 0 and (
-            any(stats[k] for k in counters - {"reference_retired"})
-            or any(stats["fallback"].values())):
-        raise ValueError("unexpected native CPU work with cold compilation disabled")
-    return total
-
-
-def execution_evidence(report, requested_engine, interval):
-    """Remove only the supported diagnostic schema from guest comparison."""
-    stats = report.get("execution", MISSING)
-    counters = NATIVE_COUNTERS
-    fraction = None
-    total = None
-    if stats is MISSING:
-        if requested_engine == "native":
-            raise ValueError("native engine requested but execution evidence is missing")
-        stats = None
-    else:
-        # Earlier v2 reports predate in-block D-cache fills.
-        if isinstance(stats, dict) and "data_fills" in stats:
-            counters |= {"data_fills"}
-        keys = counters | {"engine", "fallback"}
-        if interval is not None:
-            keys |= {"interval"}
-        if (not isinstance(stats, dict) or stats.keys() != keys
-                or stats.get("engine") != "native"):
-            raise ValueError("unsupported execution schema; expected current native CPU counters")
-        refusals = stats["fallback"]
-        if not isinstance(refusals, dict) or refusals.keys() != NATIVE_REFUSALS:
-            raise ValueError("unsupported execution.fallback schema")
-        for name, value in [(key, stats[key]) for key in sorted(counters)] + [
-            (f"fallback.{key}", refusals[key]) for key in sorted(NATIVE_REFUSALS)
-        ]:
-            check_counter(f"execution.{name}", value)
-        check_entries(stats)
-        native = stats["native_retired"]
-        if requested_engine != "native":
-            raise ValueError("reference engine requested but native execution evidence was reported")
-        total = native + stats["reference_retired"]
-        fraction = native / total if total else None
-        del report["execution"]
-    result = {
-        "stats": stats,
-        "cpu_total_retired": total,
-        "cpu_native_retirement_fraction": fraction,
-    }
-    if interval is not None:
-        count = check_interval(stats, interval, report["fields"], counters)
-        result["cpu_interval_total_retired"] = count
-        result["cpu_interval_native_retirement_fraction"] = (
-            stats["interval"]["native_retired"] / count if count else None
-        )
-    if stats is not None and "data_fills" in stats:
-        # Each successful in-block fill serves one counted load or store.
-        if stats["data_fills"] > sum(stats[k] for k in NATIVE_TRANSFERS):
-            raise ValueError("native CPU data fills exceed memory transfers")
-    return result
-
-
-def check_fill_schema(availability, digest, stats):
-    """A native executable must report the same counters on every run."""
-    if stats is not None:
-        supplied = "data_fills" in stats
-        if availability.setdefault(digest, supplied) != supplied:
-            raise ValueError("execution.data_fills availability changed between runs")
-
-
 def check_rsp_pairs(stats, vectors, total):
     issued = stats["issued"]
     words, pairs = stats["block_words"], stats["issue_pairs"]
@@ -362,48 +233,6 @@ def rsp_evidence(report, requested, mode, require_segment):
     }
 
 
-def selected_engines(parser, args):
-    """Keep shared legacy arguments, or select exactly one engine per build."""
-    shared = []
-    for index, argument in enumerate(args.arg):
-        if argument == "--engine":
-            shared.append(args.arg[index + 1] if index + 1 < len(args.arg) else None)
-        elif argument.startswith("--engine="):
-            shared.append(argument.partition("=")[2])
-    if len(shared) > 1 or any(value not in ("reference", "native") for value in shared):
-        parser.error("shared --arg engine selection must name reference or native exactly once")
-    if args.engine:
-        if shared:
-            parser.error("--engine cannot be combined with engine selection in --arg")
-        if len(args.engine) != len(args.builds):
-            parser.error("supply one --engine for each BUILD, in build order")
-        return args.engine, [(["--engine", "native"] if engine == "native" else [])
-                             for engine in args.engine]
-    return [shared[0] if shared else "reference"] * len(args.builds), [[] for _ in args.builds]
-
-
-def selected_intervals(parser, args, engines, arguments):
-    if any(arg.partition("=")[0] == "--cpu-interval" for arg in args.arg):
-        parser.error("select --cpu-interval per BUILD instead of using --arg")
-    intervals = args.cpu_interval or ["none"] * len(args.builds)
-    if len(intervals) != len(args.builds):
-        parser.error("supply one --cpu-interval for each BUILD, in build order")
-    selected = []
-    for option, engine, command in zip(intervals, engines, arguments):
-        if option == "none":
-            selected.append(None)
-            continue
-        policy, _, value = option.partition(":")
-        if (engine != "native" or policy not in ("demand", "stop")
-                or not value.isascii() or not value.isdecimal() or len(value) > 10
-                or int(value) >= min(args.fields, 2**32)):
-            parser.error("--cpu-interval needs none or (native only) demand:N or stop:N "
-                         "with 0 <= N < --fields")
-        command.extend(("--cpu-interval", option))
-        selected.append((policy, int(value)))
-    return selected
-
-
 def compare_optional(observations, digest, report, key, prefix=""):
     name = prefix + key
     by_build = observations.setdefault(name, {})
@@ -478,10 +307,6 @@ def main(argv=None, *, check_report=None):
                         help="summary format (default: text)")
     parser.add_argument("--baseline", type=int, metavar="BUILD_INDEX",
                         help="add paired elapsed changes against this 1-based BUILD position")
-    parser.add_argument("--engine", action="append", choices=("reference", "native"),
-                        help="CPU engine; repeat once per BUILD, in build order")
-    parser.add_argument("--cpu-interval", action="append", metavar="POLICY:N",
-                        help="none, demand:N or stop:N once per BUILD, in build order")
     parser.add_argument("--rsp-blocks", action="append", choices=("off", "on"),
                         help="select and measure RSP blocks once per BUILD, in build order")
     parser.add_argument("--arg", action="append", default=[], help="extra cartridge run option")
@@ -492,18 +317,9 @@ def main(argv=None, *, check_report=None):
         parser.error("--runs and --fields must be at least 1")
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be a finite positive number of seconds")
-    engines, engine_arguments = selected_engines(parser, args)
-    intervals = selected_intervals(parser, args, engines, engine_arguments)
     if args.baseline is not None:
         if len(args.builds) < 2 or not 1 <= args.baseline <= len(args.builds):
             parser.error("--baseline must name a 1-based BUILD position, with at least two BUILDs")
-        boundaries = {interval[1] if interval is not None else None for interval in intervals}
-        if len(boundaries) != 1:
-            parser.error("--baseline requires the same CPU interval boundary for every BUILD, "
-                         "or none for every BUILD; omit --baseline to retain raw mixed-window samples")
-    require_native = "--require-native-retirement" in args.arg
-    if require_native and "reference" in engines:
-        parser.error("--require-native-retirement requires --engine native for every BUILD")
     require_segment = "--require-rsp-segment" in args.arg
     if args.rsp_blocks:
         if len(args.rsp_blocks) != len(args.builds):
@@ -523,18 +339,15 @@ def main(argv=None, *, check_report=None):
     samples = [[] for _ in executables]
     execution_samples = [[] for _ in executables]
     reference = None
-    native_retirement_total = None
-    interval_totals = {}
     rsp_issue_total = None
     issue_reports = {}
     vector_reports = {}
-    fill_reports = {}
     optional = {}
     for round_index in range(args.runs):
         for offset in range(count):
             index = (round_index + offset) % count
             command = [str(executables[index]), "cartridge", "run", "--format", "json",
-                       "--fields", str(args.fields), *engine_arguments[index], *args.arg, args.rom]
+                       "--fields", str(args.fields), *args.arg, args.rom]
             mode = rsp_modes[index]
             env = None
             if mode is not None:
@@ -556,33 +369,9 @@ def main(argv=None, *, check_report=None):
                 if not math.isfinite(elapsed) or elapsed <= 0:
                     raise ValueError("process wall time must be finite and positive")
                 report = read_report(result.stdout)
-                interval = intervals[index]
-                if reference is None or interval is not None:
+                if reference is None:
                     fields, requests, ticks, halted = observed_progress(report, args.fields)
-                execution = execution_evidence(report, engines[index], interval)
-                measured = execution["stats"]
-                check_fill_schema(fill_reports, digests[index], measured)
-                if interval is not None:
-                    measured = measured["interval"]
-                    # The child times a subset of the parent process sample.
-                    # Allow one millisecond for differences in clock resolution.
-                    if measured["elapsed_ns"] > math.ceil(elapsed * 1e9) + 1_000_000:
-                        raise ValueError("CPU interval elapsed time exceeds the process sample")
-                    after = interval[1]
-                    count_retired = execution["cpu_interval_total_retired"]
-                    if interval_totals.setdefault(after, count_retired) != count_retired:
-                        raise ValueError(f"CPU interval retirement totals differ after request {after}")
-                if require_native and not measured["native_retired"]:
-                    raise ValueError("--require-native-retirement reported no generated work")
-                total = execution["cpu_total_retired"]
-                if total is not None:
-                    if native_retirement_total is not None and total != native_retirement_total:
-                        raise ValueError("total CPU retirements differ between native samples: "
-                                         f"baseline {native_retirement_total}; current {total}")
-                    if total > ticks:
-                        raise ValueError("CPU retirements exceed the available guest clocks")
-                    native_retirement_total = total
-                execution.update(rsp_evidence(report, rsp_requested, mode, require_segment))
+                execution = rsp_evidence(report, rsp_requested, mode, require_segment)
                 if check_report is not None:
                     check_report(report, execution)
                 issues = execution["rsp_total_issued"]
@@ -642,19 +431,6 @@ def main(argv=None, *, check_report=None):
                     "descriptive_only": True,
                     "process_wall": paired_elapsed_changes(samples[baseline], samples[index]),
                 }
-                if intervals[index] is not None:
-                    # Both arms have validated evidence for the same guest suffix.
-                    # Keep it separate from process startup and preparation time.
-                    before = [entry["stats"]["interval"]["elapsed_ns"] / 1e9
-                              for entry in execution_samples[baseline]]
-                    after = [entry["stats"]["interval"]["elapsed_ns"] / 1e9
-                             for entry in execution_samples[index]]
-                    comparison["cpu_interval"] = {
-                        "after_request": intervals[index][1],
-                        "baseline_policy": intervals[baseline][0],
-                        "candidate_policy": intervals[index][0],
-                        **paired_elapsed_changes(before, after),
-                    }
             except ValueError as error:
                 sys.exit(f"BUILD {index + 1} vs baseline BUILD {args.baseline}: {error}")
             comparisons.append(comparison)
@@ -665,15 +441,15 @@ def main(argv=None, *, check_report=None):
             mixed = True
             print(f"Some builds omit {name}. Compared it only where available.", file=sys.stderr)
     results = []
-    for build, digest, engine, mode, wall_seconds, execution in zip(
-        args.builds, digests, engines, rsp_modes, samples, execution_samples,
+    for build, digest, mode, wall_seconds, execution in zip(
+        args.builds, digests, rsp_modes, samples, execution_samples,
     ):
         seconds = min(wall_seconds)
         fields_per_second = fields / seconds
         ticks_per_second = ticks / seconds
         clock_ratio = ticks_per_second / GUEST_TICKS_PER_SECOND
         if args.format == "text":
-            print(f"{build} ({engine} requested): {fields_per_second:.1f} VI fields/s "
+            print(f"{build}: {fields_per_second:.1f} VI fields/s "
                   f"({fields}/{requests} requests produced a field); "
                   f"{ticks_per_second / 1e6:.1f}M guest ticks/s "
                   f"({clock_ratio:.2f}x guest clock); "
@@ -682,23 +458,6 @@ def main(argv=None, *, check_report=None):
                   + ("; halted on the marker request" if halted else ""))
             print(f"  executable SHA-256 {digest}")
             for round_number, evidence in enumerate(execution, 1):
-                stats = evidence["stats"]
-                if stats is not None:
-                    fraction = evidence["cpu_native_retirement_fraction"]
-                    coverage = "unavailable" if fraction is None else f"{fraction:.2%}"
-                    print(f"  round {round_number}: observed native CPU retirements {coverage}; "
-                          f"native {stats['native_retired']}, ordinary {stats['reference_retired']}; "
-                          f"compilation {stats['compilation_ns']} ns")
-                    if "interval" in stats:
-                        span = stats["interval"]
-                        fraction = evidence["cpu_interval_native_retirement_fraction"]
-                        share = "unavailable" if fraction is None else f"{fraction:.2%}"
-                        print(f"    CPU {span['policy']} after request {span['after_request']}: "
-                              f"native {span['native_retired']} ({share}), "
-                              f"ordinary {span['reference_retired']}, "
-                              f"{span['compilation_attempts']} compiler calls, "
-                              f"compilation {span['compilation_ns']} ns, "
-                              f"elapsed {span['elapsed_ns']} ns")
                 rsp = evidence["rsp_blocks"]
                 if rsp is not None:
                     fraction = evidence["rsp_native_retirement_fraction"]
@@ -711,7 +470,6 @@ def main(argv=None, *, check_report=None):
             results.append({
                 "path": build,
                 "executable_sha256": digest,
-                "requested_engine": engine,
                 "requested_rsp_blocks": mode,
                 "wall_seconds": wall_seconds,
                 "execution_samples": execution,
@@ -729,21 +487,16 @@ def main(argv=None, *, check_report=None):
             description = ("single sample, descriptive only" if args.runs == 1
                            else f"{args.runs} same-round pairs, descriptive only")
             print(f"  BUILD {index} ({args.builds[index - 1]}): {description}")
-            metrics = [("process wall", comparison["process_wall"])]
-            if "cpu_interval" in comparison:
-                span = comparison["cpu_interval"]
-                metrics.append((f"CPU interval after request {span['after_request']} "
-                                f"({span['baseline_policy']} to {span['candidate_policy']})", span))
-            for label, changes in metrics:
-                seconds, relative = changes["change_seconds"], changes["relative_change"]
-                print(f"    {label}: median change {seconds['median']:+.6g} s; "
-                      f"range [{seconds['min']:+.6g}, {seconds['max']:+.6g}] s; "
-                      f"median relative change {relative['median']:+.2%}; "
-                      f"range [{relative['min']:+.2%}, {relative['max']:+.2%}]")
+            changes = comparison["process_wall"]
+            seconds, relative = changes["change_seconds"], changes["relative_change"]
+            print(f"    process wall: median change {seconds['median']:+.6g} s; "
+                  f"range [{seconds['min']:+.6g}, {seconds['max']:+.6g}] s; "
+                  f"median relative change {relative['median']:+.2%}; "
+                  f"range [{relative['min']:+.2%}, {relative['max']:+.2%}]")
     elif args.format == "json":
         summary = {
             "format": "pinch64-throughput-benchmark",
-            "version": 1,
+            "version": 2,
             "requested_fields": args.fields,
             "completed_requests": requests,
             "completed_vi_fields": fields,

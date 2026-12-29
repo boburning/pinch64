@@ -1162,10 +1162,9 @@ checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 The Linux x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
-core's generated CPU and RSP code comparisons, their long ignored sweeps at
-default sizes, and the native backend's tests on GitHub's standard
-`ubuntu-24.04-arm` runner, which is free for public repositories; it needs no
-system packages. This is unit-level execution of AArch64 generated code on a
+core's CPU and generated RSP code comparisons, their long ignored sweeps, and
+the native backend's tests on GitHub's standard `ubuntu-24.04-arm` runner,
+which is free for public repositories; it needs no system packages. This is unit-level execution of AArch64 generated code on a
 cloud server CPU, not Arm64 or Android qualification. The long-sweep step fails
 unless both sweeps run, and it keeps their reach counts in the log. The Windows
 job runs the whole interface suite, because a change to any screen can fail
@@ -1210,8 +1209,7 @@ diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Scheduled and manual runs
 always run in full. Independent review, release and feature gates still apply.
 
-The lint job also runs the opt-in native CPU and IPL3 tests, the
-interpreter-only core and headless native RSP cases. Keep those Cargo
+The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
 for a passing case specific to each native feature. The network room
 stays in Tests with the other headless and player work.
@@ -1244,8 +1242,7 @@ and DMA, recovery after rejection, capture limits, default refusal and
 publication of multiple passes with the ordinary fast engine's timing.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
-libretro cartridge paths. The libretro CPU check exercises native progress,
-reset and restore without a renderer. CI lints the standalone player service and
+libretro cartridge paths. CI lints the standalone player service and
 tests it without Slint. Keep `pinch64-player` in the workspace command so
 its features still reach the other crates. After the unfiltered workspace
 tests pass, CI asks Cargo for the player library test executable in both
@@ -1322,7 +1319,7 @@ center, disconnect pause and seat reconnect. It checks Windows file sharing
 and overlapping writes. The service workflow tests the player without
 Slint, with profile conflicts and numbered card recovery.
 Verify the run's SHA, toolchain, named passes and outcome. Rendered
-native CPU sessions, physical controls and audio need separate evidence.
+sessions, physical controls and audio need separate evidence.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.

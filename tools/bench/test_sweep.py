@@ -42,7 +42,7 @@ class Sweep(unittest.TestCase):
         self.assertEqual(timeout, 10)
         self.assertIn("--controller-polls", command)
         self.assertIn("--input-digest", command)
-        report = fixtures["native_report" if "--engine" in command else "report"]()
+        report = fixtures["report"]()
         if "--rsp-block-stats" in command:
             report.update(fixtures["rsp_report"](env["PINCH64_NATIVE_RSP"] == "1"))
         for field in report["fields"]:
@@ -108,8 +108,7 @@ class Sweep(unittest.TestCase):
             path.write_bytes(path.read_bytes()[:-1] + b"B")
             self.run_sweep(self.first, options=options)
             self.assertEqual(len(self.calls), 2)
-        for extra in (["--expansion-pak"], ["--engine", "reference", "--engine", "native"],
-                      ["--rsp-blocks", "off", "--rsp-blocks", "on"]):
+        for extra in (["--expansion-pak"], ["--rsp-blocks", "off", "--rsp-blocks", "on"]):
             self.run_sweep(self.first, options=options + extra)
             self.assertEqual(len(self.calls), 2)
 
@@ -180,8 +179,10 @@ class Sweep(unittest.TestCase):
 
     def test_no_credit_for_fallback_only_or_changed_rom(self):
         def fallback(command, report):
-            if "execution" in report:
-                report["execution"].update(native_retired=0, zero_retirement_entries=2)
+            blocks = report["rsp_blocks"]
+            if blocks["enabled"]:
+                blocks.update(fixtures["rsp_report"]()["rsp_blocks"])
+                blocks["issued"] = {"generated": 0, "helpers": 1, "jumps": 1, "outside": 3}
 
         def no_vi(command, report):
             for field in report["fields"]:
@@ -191,9 +192,9 @@ class Sweep(unittest.TestCase):
         _, err = self.run_sweep(self.first, status=1)
         self.assertIn("no VI field", err)
         self.change = fallback
-        _, err = self.run_sweep(self.first, options=["--engine", "reference", "--engine", "native"],
+        _, err = self.run_sweep(self.first, options=["--rsp-blocks", "off", "--rsp-blocks", "on"],
                                 status=1)
-        self.assertIn("no generated CPU", err)
+        self.assertIn("no generated work", err)
 
         def mutate(command, report):
             if command[0] == str(self.candidate):

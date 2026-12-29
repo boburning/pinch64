@@ -22,8 +22,7 @@ fallback for JIT claims. Keep headless rates separate from gameplay FPS.
 - For same-engine comparisons use the [benchmark harness](../../../tools/bench/bench.py)
   with an affected public control and workload-appropriate timeout. Inspect
   JSON fingerprints, samples, ordering and output comparisons.
-- Across reference and native engines use the [native diagnostic](../../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic).
-  Preserve guest comparisons and identify engine-specific counters.
+- Across the exact and fast engines compare [declared routes](../../../docs/TESTING.md#routes), not equal state.
 - For Slint, [compare paced sessions](../../../tools/bench/README.md#compare-paced-sessions)
   from fresh launches. A [diagnostic preview](../../../tools/bench/README.md#slint-diagnostic-reports)
   can affect later redraws. Label [Windows intervals between reports](../../../tools/bench/README.md#measure-a-continuous-installed-windows-interval)

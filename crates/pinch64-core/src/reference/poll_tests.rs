@@ -42,18 +42,7 @@ fn check_dirty(machine: &Machine, expected: &[u8; 8]) {
 }
 
 fn check_run(candidate: &mut Machine, request: RunRequest, expected: RunReport) {
-    #[cfg(feature = "native-cpu")]
-    let mut mixed = copy(candidate);
     assert_eq!(candidate.run(request), expected);
-    #[cfg(feature = "native-cpu")]
-    {
-        let mut native = crate::reference::native::NativeCpu::default();
-        assert_eq!(mixed.run_native(request, &mut native), expected);
-        assert_eq!(mixed.state_digest(), candidate.state_digest());
-        assert_eq!(mixed.idle_ticks_skipped(), candidate.idle_ticks_skipped());
-        assert_eq!(native.stats().retired, 0);
-        assert_eq!(native.stats().reference_retired, expected.retired);
-    }
 }
 
 fn poll_program() -> [u32; 36] {
@@ -514,11 +503,6 @@ fn compare_short_poll(program: &[u32], expect_skip: bool) {
     ] {
         let mut candidate = copy(machine);
         let mut reference = copy(machine);
-        #[cfg(feature = "native-cpu")]
-        let (mut mixed, mut native) = (
-            copy(machine),
-            crate::reference::native::NativeCpu::default(),
-        );
         for (instructions, event) in cuts {
             let request = RunRequest {
                 event_at: event
@@ -528,11 +512,6 @@ fn compare_short_poll(program: &[u32], expect_skip: bool) {
             let expected = reference.run_integer_ir(request).run;
             assert_eq!(candidate.run(request), expected, "{program:08x?}");
             assert_eq!(candidate.state_digest(), reference.state_digest());
-            #[cfg(feature = "native-cpu")]
-            {
-                assert_eq!(mixed.run_native(request, &mut native), expected);
-                assert_eq!(mixed.state_digest(), reference.state_digest());
-            }
         }
         // A 32-byte backedge without a call link is not in the hint table.
         let hinted = expect_skip && program.len() < 10;

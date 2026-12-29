@@ -102,12 +102,6 @@ fn the_successor_survives_stops_and_restore_in_either_engine() {
         assert_eq!(left.exit, ExecutionExit::InterruptDelivered);
         assert_eq!(part.retired + left.retired, 2);
         assert_eq!(restored.state_digest(), control.state_digest());
-        #[cfg(feature = "native-cpu")]
-        {
-            let mut jit = crate::reference::native::NativeCpu::default();
-            assert_eq!(m.run_native(budget(6), &mut jit), left);
-            assert_eq!(m.state_digest(), control.state_digest());
-        }
     }
 }
 

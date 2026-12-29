@@ -1,8 +1,6 @@
 # Throughput benchmarks
 
-Reproducible headless measurements of guest execution speed for the
-ordinary and opt-in native CPU sessions
-([M3-07 #10](https://github.com/boburning/pinch64/issues/10)).
+Reproducible headless measurements of guest execution speed ([M3-07 #10](https://github.com/boburning/pinch64/issues/10)).
 The guest clock runs at 93.75 MHz. The benchmark cartridges generate about
 59.83 NTSC VI fields per guest second (3,094 VI clocks per line and 263 lines
 at 48,681,818 Hz). Other VI configurations can produce different rates.
@@ -17,15 +15,15 @@ by a small original guest that programs the VI before its main loop, so
 
 | Image | Guest work | What it measures |
 |---|---|---|
-| `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Generated call loop and link forwarding |
-| `two-calls.z64` | Calls an earlier leaf twice per iteration with different arguments | Short callers sharing a callee across native blocks |
+| `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Calls, returns and link values |
+| `two-calls.z64` | Calls an earlier leaf twice per iteration with different arguments | Short callers sharing a callee |
 | `likely.z64` | Counts every other delay slot of a BEQL | Annulled slot and discarded clock |
-| `leaves.z64` | Adds four dependent operations before each return in `calls` | Register work inside a generated call loop |
-| `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
-| `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
+| `leaves.z64` | Adds four dependent operations before each return in `calls` | Register work inside a call loop |
+| `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost |
+| `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | HI/LO updates, multiply timing and dependent loads across iterations |
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
-| `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
+| `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW and store-buffer admission |
 | `dma-rows.z64` | Queues an SP DMA read and write across the end of DMEM | CPU stalls during SP DMA and a running RSP |
 | `dma-idle.z64` | The same transfers during a cached CPU wait for an SP interrupt | DMA, flag loads and interrupt entry |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
@@ -41,17 +39,17 @@ by a small original guest that programs the VI before its main loop, so
 | `ties.z64`, `ties-zero.z64` | Sum the excess of a halfway product over 1.5 | Nearest-even and toward-zero rounding, CFC1, exact subtraction and addition |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
-| `replacement.z64`, `replacement-alias.z64` | Alternate two instructions at a hot PC, then run a stable loop | I-cache visibility, compilation capacity and index collisions |
+| `replacement.z64`, `replacement-alias.z64` | Alternate two instructions at a hot PC, then run a stable loop | I-cache visibility and index collisions |
 | `overlay.z64`, `overlay-same.z64` | Replace a branch slot by PI DMA, run once before invalidation and then restore the first image | Distinguish RAM contents from the visible instruction on the next page |
 | `indirect.z64`, `indirect-same.z64` | Make four calls from one JALR through a table | Withhold two destinations while keeping a one-target control |
-| `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
+| `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | A changing working set of code |
 | `lanes.z64` | Weigh bits at 768 forward branches per row | Block lookups after taken and untaken slots |
 | `mixchain.z64` | Chain 640 products per row through LO | Block lookups after multiply waits |
 | `masked-dot.z64` | Load 320 odd weights per row and select products by row bits | Mixed waits and forward slots with live data |
-| `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
-| `ring-unrolled.z64` | Visit four successive nodes in a 31-word loop | Generated execution through the fourth visit and backedge |
-| `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
-| `ring-next.z64` | Load the next node offset in the branch slot | Carry a load-use wait into the next generated pass |
+| `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Transfers with load-dependent addresses, store visibility and interlocks |
+| `ring-unrolled.z64` | Visit four successive nodes in a 31-word loop | Dependent visits under one branch |
+| `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Cursor increments and interlocks across live cache lines |
+| `ring-next.z64` | Load the next node offset in the branch slot | Carry a load-use wait into the next pass |
 | `ring8.z64`, `ring16.z64` | Follow halfword offsets and update byte or halfword counts | Cached narrow accesses, byte wrap and zero extension |
 | `ring64.z64` | Follow word offsets and update doubleword counts | Cached LD and SD, including reloading a dirty doubleword |
 | `ring-cop1.z64` | Visit the same nodes through paired floating-point registers | Cached LDC1 and SDC1, DMFC1 and DMTC1, and an immediate reload |
@@ -59,7 +57,7 @@ by a small original guest that programs the VI before its main loop, so
 | `tone.z64` | Polls AI_STATUS and queues a 1,024-frame square wave whenever the FIFO has room | Uncached register reads and device scheduling |
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
-| `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
+| `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | CPU execution while the RSP runs local instructions |
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
 | `rsp-vector-entry.z64` | Same products with the loop decrement after the vector work | Repeated branches to vector code in local RSP windows |
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
@@ -148,23 +146,20 @@ python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json 
   "$comparison/candidate/pinch64" > "$comparison/compute-comparison.json"
 ```
 
-The version 1 `pinch64-throughput-benchmark` result includes the common guest
+The version 2 `pinch64-throughput-benchmark` result includes the common guest
 progress and each build's executable SHA-256, wall-clock seconds in round
-order, best time, and rates from that best time. It also records the requested
-engine and `execution_samples` in the same round order as `wall_seconds`.
-Each execution sample retains available native counters, total CPU
-retirements, the observed CPU native retirement fraction and independent
-[RSP issue measurements](#compare-rsp-execution). Missing measurements
-remain `null`.
+order, best time, and rates from that best time. `execution_samples` holds the
+[RSP issue measurements](#compare-rsp-execution) in the same round order as
+`wall_seconds`. Missing measurements remain `null`.
 
 `--baseline N` selects a **1-based BUILD argument position** for elapsed
 comparisons: `1` is the first executable argument, `2` is the second, and
 so on. It requires at least two BUILD arguments. Each other position is
 compared with that baseline, even when positions use the same path or
-executable hash with different CPU engines or RSP modes. It selects the
+executable hash with different RSP modes. It selects the
 timing baseline; all runs still have to match the first guest report under
 the existing observation checks. Without this option, valid runs keep the
-existing text output and version 1 JSON fields.
+existing text output and JSON fields.
 
 Each comparison pairs the samples from the **same round**. The absolute
 change is `candidate_seconds - baseline_seconds`; the relative change is
@@ -190,7 +185,6 @@ candidate BUILD order, excluding the baseline itself:
 | `descriptive_only` | Always `true`; these summaries do not establish significance or a performance acceptance gate |
 | `process_wall.change_seconds` | Absolute changes in full-process wall time |
 | `process_wall.relative_change` | Relative elapsed changes, as fractions rather than percentages |
-| `cpu_interval` | Present when every arm selects a matching CPU interval; includes `after_request`, `baseline_policy`, `candidate_policy`, `change_seconds` and `relative_change` |
 
 Every `change_seconds` and `relative_change` object contains `samples` in
 round order, `median`, `min` and `max`. Text prints the medians and ranges,
@@ -200,18 +194,8 @@ maximum are the same observed value. The summaries use the rounds already
 collected by this invocation, with no additional runs or saved-report import.
 Python's standard-library `statistics.median` supplies the medians.
 
-For [CPU intervals](#measure-cpu-compilation-and-reuse), `--baseline` requires
-every arm to select the same `after_request` boundary, or every arm to select
-`none`. `demand:N` and `stop:N` can differ in policy at the same boundary.
-The measured status, requested policy, guest observations, guest-clock limits
-and retirement totals must still pass their existing checks before pairing.
-Interval summaries convert `stats.interval.elapsed_ns` to seconds and keep
-those changes separate from the full-process wall changes, which include
-startup and preparation. Mixed measured/unmeasured arms or differing interval
-boundaries are usage errors with `--baseline`; omit the option to retain the
-existing raw comparison for those configurations. Timing samples used for
-paired summaries must be positive and finite; zero intervals or overflowed
-changes fail without a summary.
+Timing samples used for paired summaries must be positive and finite;
+overflowed changes fail without a summary.
 
 Both modes interpret build
 arguments as file paths, including bare filenames in the current directory.
@@ -230,18 +214,8 @@ difference. Truncated values and paths are marked explicitly.
 
 Builds must emit equivalent version 2 JSON cartridge reports with positive
 guest-time progress. The comparison excludes executable version, host
-OS/architecture, and validated native execution measurements. Native/ordinary
-attribution, compilation timings and admission counters can differ while guest
-observations match; total CPU retirements must agree across all native samples.
-The measurements remain available separately in every JSON execution sample.
-
-`execution.data_fills` records the number of D-cache fills inside native
-CPU blocks over the whole run. Each fill serves a load or store, so the
-count cannot exceed the sum of the eight native read and write counters.
-The interval object has no fill count. Older v2 builds can omit the
-whole-run counter. When absent it stays absent in the JSON sample. Its
-presence must agree across native samples from the same executable, even
-across build labels.
+OS/architecture and validated RSP block measurements, which remain available
+separately in every JSON execution sample.
 
 Unknown or incomplete execution schemas fail. All other guest fields
 remain in the exact comparison, including unfamiliar fields.
@@ -259,18 +233,14 @@ Pass additional `cartridge run` options in the `--arg=` form, for example
 
 For `calls` and `leaves`, check the iteration count and the low word of the link
 at the uncached result marker. The call at 0x800004b4 returns to
-0x800004bc. Use 24 fields without the marker stop for timing. Both
-workloads can execute the call, leaf, return and closing branch in one
-generated loop. Look for many more generated iterations than entries.
-The empty leaf in `calls` exercises just the return and its slot.
+0x800004bc. Use 24 fields without the marker stop for timing. The empty
+leaf in `calls` exercises just the return and its slot.
 `leaves` adds dependent register work before that pair.
 
 ```sh
 for rom in calls leaves; do
-  for engine in reference native; do
-    pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-      --until-memory 0x300000:00100000800004bc "$rom.z64"
-  done
+  pinch64 cartridge run --fields 24 --format json \
+    --until-memory 0x300000:00100000800004bc "$rom.z64"
 done
 ```
 
@@ -278,58 +248,46 @@ In `two-calls`, iteration `i` passes `i` and `i − 1` to the same leaf.
 The arguments sum to the first `n` odd numbers, or `n²`, for
 `n = 1,048,583`. Each trip also adds the links 0x800004d8 and 0x800004e4.
 Check the low words of the trip count, visit count, argument sum, link
-sum and final link. For timing use 24 fields without the stop. Compare
-generated and ordinary instructions as well as time. The two calls can
-execute in separate blocks without compiling the whole loop.
+sum and final link. For timing use 24 fields without the stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:001000070020000e00e000319bc04424800004e4 two-calls.z64
-done
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:001000070020000e00e000319bc04424800004e4 two-calls.z64
 ```
 
 For `likely`, both successors are PC+8. Of 1,048,576 decisions, the
 524,288 even countdown values execute the increment in the slot. Check
-`--until-memory 0x300000:0010000000080000` with each engine. Use 16 fields
+`--until-memory 0x300000:0010000000080000`. Use 16 fields
 without the marker stop for timing.
 
 For `streams`, the first and last words start as `ff fe fd fc` and
 `03 02 01 00`. XOR with `0000ffff` gives the two big-endian results
 published at physical 0x300000. Check for a completed pass, then
-compare longer runs without the early stop. With native CPU selected, look
-for generated word reads and writes, byte reads and additional byte writes
-from the fill.
+compare longer runs without the early stop.
 
 ```sh
-pinch64 cartridge run --fields 4 --engine native --format json \
+pinch64 cartridge run --fields 4 --format json \
   --until-memory 0x300000:fffe02030302feff streams.z64
 ```
 
 For `palette`, the repeating indices 3, 1, 0, 2 select the low halfwords
 D44D, B22B, A11A, C33C. The final group starts at byte offset 2,040 in
-the output. Check it with both engines, including the untaken branch's
-slot. For timing, omit the stop and compare 60 requests.
+the output. Check it, including the untaken branch's slot. For timing, omit the stop and compare 60 requests.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x3007f8:d44db22ba11ac33c palette.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x3007f8:d44db22ba11ac33c palette.z64
 ```
 
 For `posted`, each record at 0x200000 + 28 × index ends with the
 running XOR and sum. XOR of 1 through 8,192 is 0x2000. Applied to
 0x02030405 this gives 0x02032405. Their sum is 8,192 × 8,193 / 2,
 or 0x02001000. Check the final eight bytes of the last record. For
-timing, omit the stop and compare 24 requests. The stores themselves
-remain ordinary work on both engines.
+timing, omit the stop and compare 24 requests.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x237ff8:0203240502001000 posted.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x237ff8:0203240502001000 posted.z64
 ```
 
 For `dma-rows`, the CPU alternates cached loads 8 KiB apart while the
@@ -343,20 +301,15 @@ The RSP writes 64 × 65 / 2 at DMEM 0x800, outside the wrapped transfer.
 The CPU publishes this sum after both DMA and the RSP stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --memory 0x300000:1024 --until-memory 0x300400:00000820 dma-rows.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --memory 0x300000:1024 --until-memory 0x300400:00000820 dma-rows.z64
 ```
 
 Check both the stop and the array. Then omit the stop, add
 `--memory 0x300400:4 --replay-trace --rsp-block-stats` and compare three
 requests with and without `--roundtrip-after 1`. Check equal guest ticks,
 state, memory, field traces and total RSP issues. Repeat with
-`PINCH64_NATIVE_RSP=0` and `1` on a build with both native engines.
-Inspect `execution.native_retired` and `rsp_blocks.issued.generated`
-separately. With zero native CPU retirements, the native run checks
-CPU fallback even when the RSP executes compiled blocks.
+`PINCH64_NATIVE_RSP=0` and `1` on a build with `native-rsp`.
 
 For `dma-idle`, require the same 1,024 bytes and sum. The CPU waits in
 a self-branch with a cached load in its delay slot. The SP interrupt
@@ -379,27 +332,21 @@ round trips or counters on each build.
 For `clock`, eight instructions including the branch slot and two
 interlocks take ten clocks. Count advances once per two clocks, so the
 last two samples differ by five even across wrap. Status has IM0 set
-with interrupts disabled. Check both words, then omit the stop for
-timing. Check generated retirement and repeated passes separately.
+with interrupts disabled. Check both words, then omit the stop for timing.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000000500000100 clock.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0000000500000100 clock.z64
 ```
 
 For `enable`, begin with Status clear, including every interrupt mask.
 Each pass reads the current Status, toggles IE, then reads it again.
 Of 16,383 passes, 8,191 start enabled and 8,192 finish enabled. Check
-the two sums in that order. For timing, omit the memory stop and
-report generated retirements and iterations alongside the elapsed time.
+the two sums in that order. For timing, omit the memory stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:00001fff00002000 enable.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:00001fff00002000 enable.z64
 ```
 
 For `deadline`, start a warm lap at the ADDIU. SP_STATUS issues at +1.
@@ -417,16 +364,14 @@ and all four waits fall in this interval. The age is
 `21 + 6 + 22 + 38 + 27 + 27 = 141` clocks. Depending on the opening
 half, this gives 70 or 71 Count increments. The adjacent result is
 `((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
-with inputs 1, 4, 0x56 and 0x4b. Check both ages on each engine in
+with inputs 1, 4, 0x56 and 0x4b. Check both ages in
 separate runs. The stops sample memory at request boundaries. Omit
-them for timing. Skipped issues count as reference work.
+them for timing.
 
 ```sh
-for engine in reference native; do
-  for age in 00000046 00000047; do
-    pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-      --until-memory "0x300000:${age}00000074" deadline.z64 || exit 1
-  done
+for age in 00000046 00000047; do
+  pinch64 cartridge run --fields 4 --format json \
+    --until-memory "0x300000:${age}00000074" deadline.z64 || exit 1
 done
 ```
 
@@ -435,28 +380,24 @@ Multiplying the packed value by 16 puts the weight in HI and the next
 address in LO. Each weight from 0 to 15 occurs 1,024 times across the
 16,384 visits, giving 122,880. In the low word of the address sum the
 base contribution wraps to zero. The offsets sum to
-`256 × 16 × (0 + … + 63) = 8,257,536`. Check both words, generated
-retirements and repeated passes before timing without the stop.
+`256 × 16 × (0 + … + 63) = 8,257,536`. Check both words before
+timing without the stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0001e000007e0000 weighted.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0001e000007e0000 weighted.z64
 ```
 
 For `folded`, each pass loads the previous term, increments it and adds
 it to the sum. BEQ compares zero with itself. Its slot stores the new
 term for the next pass, and the branch skips a write of −1 to the sum.
 After 8,192 passes the two words are 8,192 and
-`8192 × 8193 / 2 = 33,558,528`. Check generated word reads and writes
-as well as the two results before timing without the stop.
+`8192 × 8193 / 2 = 33,558,528`. Check the two results
+before timing without the stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000200002001000 folded.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0000200002001000 folded.z64
 ```
 
 For `replacement`, each phase adds one or two in a branch slot on 8,192
@@ -468,12 +409,10 @@ invalidation adds one. The first four words record the sum
 last instruction in RAM. The two cases run 258 and 256 phases.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:00306184000000000000010226b50001 replacement.z64
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:00300181000000000000010026b50001 replacement-alias.z64
-done
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:00306184000000000000010226b50001 replacement.z64
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:00300181000000000000010026b50001 replacement-alias.z64
 ```
 
 For `overlay`, a loop ends in a BNE at physical `0x1ffc`. Its slot
@@ -501,16 +440,14 @@ select the bin, so the last four words each equal a quarter of the
 final total. In `indirect-same` all four pointers select A.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:0006012326b50002000601240012036a26b500010012036c0018048f overlay.z64
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:0006012326b5000100060124000c024726b50001000c02480012036b overlay-same.z64
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:005000000098000000ac000000780000003c0000000000040000000a001e0000001e0000001e0000001e0000 indirect.z64
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:0050000000780000008c000000a00000003c0000000000040000000a00280000002800000028000000280000 indirect-same.z64
-done
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:0006012326b50002000601240012036a26b500010012036c0018048f overlay.z64
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:0006012326b5000100060124000c024726b50001000c02480012036b overlay-same.z64
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:005000000098000000ac000000780000003c0000000000040000000a001e0000001e0000001e0000001e0000 indirect.z64
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:0050000000780000008c000000a00000003c0000000000040000000a00280000002800000028000000280000 indirect-same.z64
 ```
 
 For `phases`, 264 distinct loops each visit four bins 2,048 times
@@ -520,20 +457,15 @@ sums 262,143 entries from those bins. The low word of the result is
 `0x7bbae000`.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:002100007bbae000 phases.z64
-done
+pinch64 cartridge run --fields 24 --format json \
+  --until-memory 0x300000:002100007bbae000 phases.z64
 ```
 
 For throughput, compare fresh invocations at 24 and 72 fields with
 `--memory 0x300000:8` and no early stop. Check guest reports first.
-Subtract the shorter run's generated and ordinary counts from the
-longer run's. This isolates work in the repeated sum even when the
-initial fill compiled successfully. Record compilation time and peak
-memory separately. Compiled regions and bytes are lifetime totals.
+The difference isolates work in the repeated sum.
 
-For [resident fallback](../../docs/EXECUTION_STRATEGY.md) use three
+For the cost of forward branches and multiply waits use three
 unrolled loops with row numbers 8,191 down to zero. They publish a count
 and a low word, then spin.
 
@@ -549,34 +481,27 @@ and a low word, then spin.
   the column weight `2 × i + 1` and sum across columns.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 40 --engine "$engine" --format json \
-    --until-memory 0x300000:0060000048180000 lanes.z64
-  pinch64 cartridge run --fields 40 --engine "$engine" --format json \
-    --until-memory 0x300000:005000009c280003 mixchain.z64
-  pinch64 cartridge run --fields 40 --engine "$engine" --format json \
-    --until-memory 0x300000:0028000036769800 masked-dot.z64
-done
+pinch64 cartridge run --fields 40 --format json \
+  --until-memory 0x300000:0060000048180000 lanes.z64
+pinch64 cartridge run --fields 40 --format json \
+  --until-memory 0x300000:005000009c280003 mixchain.z64
+pinch64 cartridge run --fields 40 --format json \
+  --until-memory 0x300000:0028000036769800 masked-dot.z64
 ```
 
 Flip one low bit of each objective and require a failure. Compare fixed
-4- and 24-field runs without an objective. Check the entire guest report
-and, within each engine, the amount of work and all fallback counters.
-Report compilation time separately. Verify actual generated retirement
-before treating a run as mixed execution. Some guests reach the final spin
+4- and 24-field runs without an objective. Check the entire guest
+report. Some guests reach the final spin
 before field 24, so keep the same endpoint on both sides.
 
 For `filter`, exclude the first and last value of each row from the
 integers 1 through 16,384. The remaining values form 7,168 pairs that
 each sum to 16,385. Expect 14,336 values totaling 117,447,680. Check
-both words before timing without the early stop. Inspect the generated
-retirements, iterations and side exits on the native path.
+both words before timing without the early stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000380007001c00 filter.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0000380007001c00 filter.z64
 ```
 
 For `checked`, adding 129 to the signed bytes −128, 1, 127 and −1 gives
@@ -588,26 +513,21 @@ Check all eight bytes before timing. The running word sum fits in 32
 bits, but the final total needs a doubleword.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000000406000000 checked.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0000000406000000 checked.z64
 ```
 
 For both `odds` guests the branch slot counts 16,384 inputs. The sparse
 case keeps 1,024 values of the form `32k + 1` for `k` from 0 through 1,023.
 Their sum is 16,761,856. The first 16,384 odd numbers sum to 16,384²,
 so the remaining 15,360 values sum to 251,673,600. Check the total count,
-kept count and sum, then compare generated entries, iterations and bytes
-on each workload without the early stop.
+kept count and sum, then time each workload without the early stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000400000003c000f003c00 odds.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:000040000000040000ffc400 odds-sparse.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0000400000003c000f003c00 odds.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:000040000000040000ffc400 odds-sparse.z64
 ```
 
 Both `shared-tail` guests first visit the tail 8,192 times with a zero
@@ -615,30 +535,24 @@ input. The second loop counts down from 65,536. The sparse variant counts
 the 4,096 multiples of 16 and the other counts the remaining 61,440 inputs.
 After decrementing in the slot, both sum all values from 65,535 through
 zero, giving `65,535 × 32,768 = 2,147,450,880`. The final slot counts all
-65,536 terms. Check the three words, then compare entries and iterations
-without the early stop on both branch frequencies.
+65,536 terms. Check the three words, then time both branch
+frequencies without the early stop.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000f0007fff800000010000 shared-tail.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:000010007fff800000010000 shared-tail-sparse.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0000f0007fff800000010000 shared-tail.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:000010007fff800000010000 shared-tail-sparse.z64
 ```
 
 For `dot`, each pair contributes `1.5 × 2.5 + 2 × 2.5 = 8.75`. The
 8,192 pairs give exactly 71,680, with 5 as the last product. All partial
 sums are multiples of a quarter within binary32 precision. Verify both
-words, then omit the early stop for timing. In the native run look for
-generated iterations, word reads, writes and retirements. The compiled
-loop calls the core for each product and sum.
+words, then omit the early stop for timing.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:478c000040a00000 dot.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:478c000040a00000 dot.z64
 ```
 
 For `ties`, one unit in the last place at 1.5 is 2⁻²³. The exact
@@ -650,32 +564,26 @@ after multiplication. Both set the Inexact cause and flag. The low
 bit identifies the toward-zero control.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:3b8000003fc0000200001004 ties.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:3b0000003fc0000100001005 ties-zero.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:3b8000003fc0000200001004 ties.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:3b0000003fc0000100001005 ties-zero.z64
 ```
 
 For `compare` and `bc1`, the integers from 8,192 down to 1 convert exactly to single
 precision. The last 4,096 satisfy the inclusive comparison, including the
 final input. The first reads the condition through CFC1 each time.
 The second adds one only in a live slot and reads the final condition
-after the loop. Check `--until-memory 0x300000:0000100000000001` in both
-engines. Omit the stop for timing over 24 fields.
+after the loop. Check `--until-memory 0x300000:0000100000000001`. Omit the stop for timing over 24 fields.
 
 For `scale`, each pair of positive inputs `2k − 1` and `2k` produces
 `3k − 2` and `3k` after multiplying by 1.5 and truncating. All products
 are exact in binary32. Summing `6k − 2` for `k = 1..4096` gives 50,335,744.
-The last integer is 12,288. Require generated retirement and iterations
-in the native run before comparing throughput without the stop.
+The last integer is 12,288.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0300100000003000 scale.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0300100000003000 scale.z64
 ```
 
 For `ring`, node `i` points to `17(i+1) mod 64`. Each step advances by
@@ -685,38 +593,31 @@ The four classes cover all 64 nodes. Each receives 256 visits in 16,384
 steps, so the reloaded counts sum to
 `64 × 256 × 257 / 2 = 0x00202000`. The last value is `0x00000100`.
 In `ring-unrolled`, four dependent visits share a single branch. The
-4,096 passes must give the same two words. Compare native retirements,
-reads, writes and iterations on this same image across builds. Unrolling
+4,096 passes must give the same two words. Unrolling
 changes the number of guest instructions between visits.
 In `ring-next`, the branch slot loads the offset for the next pass.
 The first ADDU consumes it immediately. Check the same sum and final
-value, then compare generated entries and iterations at equal guest work.
-The same values hold for `ring16`, `ring64` and `ring-cop1`. The latter
+value. The same values hold for `ring16`, `ring64` and `ring-cop1`. The latter
 moves each count through odd-numbered floating-point registers with FR
-clear. Check for generated doubleword reads and writes in its native run.
-In `ring8` each count wraps to zero on
+clear. In `ring8` each count wraps to zero on
 the last visit, so the sum is `64 × 255 × 256 / 2 = 0x001fe000`.
-Check both words with ordinary and native execution, then omit the early
-stop for a paired timing run. Inspect actual generated reads, writes and
-retirements alongside the ordinary contribution.
+Check both words, then omit the early stop for a paired timing run.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0020200000000100 ring.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0020200000000100 ring-unrolled.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0020200000000100 ring-next.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0020200000000100 ring16.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0020200000000100 ring64.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0020200000000100 ring-cop1.z64
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:001fe00000000000 ring8.z64
-done
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0020200000000100 ring.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0020200000000100 ring-unrolled.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0020200000000100 ring-next.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0020200000000100 ring16.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0020200000000100 ring64.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:0020200000000100 ring-cop1.z64
+pinch64 cartridge run --fields 4 --format json \
+  --until-memory 0x300000:001fe00000000000 ring8.z64
 ```
 
 For `rsp-status`, the RSP increments the DMEM count once for each of
@@ -750,27 +651,23 @@ done
 
 Build with `native-rsp`. Require the marker, equal guest reports and
 equal total RSP issues. Check that generated issues account for the
-polling loop with blocks enabled. With `native-cpu,native-rsp`, also
-repeat with `--engine native --require-native-retirement` to check that
-the CPU loop runs in generated code.
+polling loop with blocks enabled.
 
 The two `rsp-call` workloads run 4,096 increments per task. Each poll
 issues nine instructions including JAL, JR and their slots. The fourth
 instruction reads SP_STATUS and costs another 21–22 clocks. The next
 JR is independent, so a warm lap takes 30–31 clocks. The caller copies
 the count, the final status and a running call counter to `0x300000`.
-Check the first two words and compare all twelve bytes across engines
-and builds with the same guest timing. A timing change can move the
+Check the first two words and compare all twelve bytes across builds
+with the same guest timing. A timing change can move the
 last call relative to BREAK. The counter stays zero in `rsp-call`. In
 `rsp-call-live` the branch slot increments it on every call, including
 the one that sees HALT. Dropping even a taken slot changes this result.
 
 ```sh
 for image in rsp-call rsp-call-live; do
-  for engine in reference native; do
-    pinch64 cartridge run --fields 4 --engine "$engine" --memory 0x300000:12 \
-      --until-memory 0x300000:0000100000000003 --format json "$image.z64"
-  done
+  pinch64 cartridge run --fields 4 --memory 0x300000:12 \
+    --until-memory 0x300000:0000100000000003 --format json "$image.z64"
 done
 ```
 
@@ -865,57 +762,7 @@ QPC, not a real WSL clock check. The runner with the actual host reservation
 must exercise Windows interop and record the observed bounds for its
 own workload before relying on this method there.
 
-### Compare CPU execution strategies
-
-Build with `--features native-cpu` using the same isolated build and staging
-procedure above. A single staged native-enabled executable can run both
-strategies. Repeat `--engine` once for each executable argument, in the same
-order. The reference arm omits the headless engine option, so it can also use
-an ordinary build; the native arm passes `--engine native`.
-
-```sh
-python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json \
-  --engine reference --engine native "$comparison/compute.z64" \
-  "$comparison/candidate/pinch64" "$comparison/candidate/pinch64" \
-  > "$comparison/compute-engines.json"
-```
-
-Without `--engine`, each arm requests ordinary reference execution. Existing
-shared `--arg=--engine --arg=native` and `--arg=--engine=native` forms remain
-available for native-to-native build comparisons. Do not combine shared engine
-arguments with per-build selection. A native selection must produce the current
-native execution report; a reference selection must not report native execution.
-
-In each JSON execution sample, `stats` preserves the complete supported
-`execution` object from the headless report. It is `null` for reference reports,
-whose CPU retirement attribution is unavailable. `cpu_total_retired` is the sum
-of `native_retired` and `reference_retired`, or `null` when those counters are
-unavailable. Every native sample must report the same total across builds and
-rounds: native admission can change the distribution, but ordinary work includes
-the instructions represented by idle shortcuts. The benchmark does not infer a
-retirement total for reference reports or derive one from guest ticks. The
-`cpu_native_retirement_fraction` is `native_retired` divided by
-`native_retired + reference_retired`, or `null` when that denominator is zero.
-A native run with ordinary retirements but no generated retirements reports zero,
-even if it compiled regions or entered generated code. Counts must be unsigned
-integers, zero-retirement entries cannot exceed all entries, and productive
-entries must agree with positive native retirements. See the
-[native CPU diagnostic](../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic)
-for the attribution boundary and directed execution evidence.
-
-`reference_retired` counts ordinary CPU work, including qualified idle
-advancement; it is not exclusively interpreted fallback. The raw `fallback`
-counters count native admission refusals, not an exhaustive allocation of
-ordinary instructions or their time cost. `compilation_ns` is elapsed time spent
-in native compilation, not CPU utilization. Each invocation starts a fresh
-process, so these samples do not establish persistent warm-cache behavior.
-
-CPU native attribution measures only the workload that ran. It does
-not establish complete program discovery, all game modes, or
-correct whole-game operation. Matching shared-machine observations still needs
-the [independent expectations](../../docs/TESTING.md#evidence-and-independent-expectations)
-appropriate to the changed behavior. Text output summarizes each native sample;
-JSON retains every raw counter and its matching wall-time sample.
+### Limit noise on shared hosts
 
 Shared and virtual hosts are noisy. Run the same executable twice under
 different build labels to estimate the spread before interpreting a difference.
@@ -928,97 +775,6 @@ and raw retail output out of shared evidence, as the
 [decompilation workflow](../../docs/TESTING.md#decompilation-assisted-diagnostics)
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
-
-### Measure CPU compilation and reuse
-
-Use the [CPU interval](../../docs/TESTING.md#measure-a-native-cpu-interval)
-to compare continued demand compilation with guarded reuse and ordinary
-execution. Repeat `--cpu-interval` once per build, in build order. Use
-`none` to omit measurement on an arm, including any reference arm.
-This example compares the same executable from two points on either
-side of the workload change in `phases`.
-
-```sh
-exe="$comparison/candidate/pinch64"
-for n in 12 16; do
-  python3 -I tools/bench/bench.py --fields 26 --runs 4 --timeout 30 --format json --baseline 1 \
-    --engine native --engine native --cpu-interval "demand:$n" --cpu-interval "stop:$n" \
-    "$comparison/phases.z64" "$exe" "$exe" > "$comparison/phases-$n.json"
-done
-```
-
-Check the `0x300000:002100007bbae000` guest marker separately. An early marker can
-end a run before its interval. Check the number of compiler calls, generated
-and ordinary retirements and elapsed time in each sample's `stats.interval`.
-Look for work missed by the stopped engine when a new loop appears, then
-repeat after the loop has had time to compile. Try `stop:0` to check a cold
-start and `--arg=--roundtrip-after=16` to check a restore.
-
-The comparator checks the requested policy, boundary, counters and guest
-clock limits for both parts of the run. It allows up to three compiler
-calls per interval tick for the loop, its optional prefix and a block.
-Interval wall time must fit in the process sample with a millisecond for
-clock resolution. With `--arg=--require-native-retirement`, every arm
-must use the native engine and retire generated work in its selected
-interval or, for `none`, across the run. Samples with the same boundary
-must agree on `cpu_interval_total_retired`. The corresponding
-`cpu_interval_native_retirement_fraction` is the generated share, or
-`null` for no retirements. Keep preparation cost and full-process wall
-time alongside the interval samples. Compiling less can slow a run when
-ordinary execution costs more than the saved work.
-
-### Check code visibility and withheld targets
-
-Check the four `overlay` and `indirect` markers above. Then run the
-full requests without an early memory stop. Use request 6 during the
-middle image for `overlay` and request 5 during A for `indirect`.
-Recheck the cut with a short run through that request if timing changes.
-For `overlay` expect only the first three words written. For `indirect`
-require loop progress before the first total appears. The control uses
-the same cut. A stop prevents new compilation while allowing already
-generated code to run.
-
-```sh
-exe="$comparison/candidate/pinch64"
-for image in overlay overlay-same indirect indirect-same; do
-  case "$image" in
-    overlay*) cut=6; bytes=28 ;;
-    indirect*) cut=5; bytes=44 ;;
-  esac
-  python3 -I tools/bench/bench.py --fields 24 --runs 2 --timeout 30 --format json \
-    --engine reference --engine native --engine native \
-    --cpu-interval none --cpu-interval "demand:$cut" --cpu-interval "stop:$cut" \
-    --arg=--memory --arg="0x300000:$bytes" --arg=--replay-trace \
-    "$comparison/$image.z64" "$exe" "$exe" "$exe" > "$comparison/$image-lifetime.json"
-done
-```
-
-Repeat with `--arg=--roundtrip-after --arg="$cut"` and separate output
-paths. The runner compares guest reports within each invocation. Its
-summaries omit the individual guest observations.
-
-For the uninterrupted versus restored check, keep both raw reports
-locally. Inside the same loop, after setting `cut` and `bytes`, run
-
-```sh
-"$exe" cartridge run --engine native --fields 24 --format json \
-  --replay-trace --memory "0x300000:$bytes" "$comparison/$image.z64" \
-  > "$comparison/$image-continuous.json"
-"$exe" cartridge run --engine native --fields 24 --format json \
-  --replay-trace --memory "0x300000:$bytes" --roundtrip-after "$cut" \
-  "$comparison/$image.z64" > "$comparison/$image-restored.json"
-```
-
-Require a successful restore at the requested boundary. Separate the
-`roundtrip` and `execution` records before comparing the rest, including
-each ordered trace token, final state digest and memory hash.
-
-Compare the native intervals within each image. Check generated work
-actually ran and no new compilation occurred under `stop` after the
-cut. For a block spanning the changed slot, check `changed_code`
-against the identical-slot control. An aggregate count cannot identify
-which generation ran. A later compilation at the same address must not
-count as reuse of an earlier rejected block.
 
 ### Classify where fetched code came from
 
@@ -2304,30 +2060,6 @@ byte count and SHA-256 of the whole. It names no path.
 
 A dump and a derived image of a private game are private.
 
-### Recover capacity after instruction changes
-
-Check the two `replacement` markers above first. Then measure requests
-23 through 43, including the end of a Count wait and the new loop.
-The loop increments a register by four per visit and publishes the
-running total every 16,384 visits at `0x300010`. Its low PC bits are
-`0x9044` in `replacement` or `0x9004` in `replacement-alias`. The latter
-shares the folded block index of the original PC at `0x1000`.
-
-```sh
-for image in replacement replacement-alias; do
-  python3 -I tools/bench/bench.py --fields 43 --runs 4 --timeout 30 --format json \
-    --engine native --engine native --cpu-interval demand:22 --cpu-interval stop:22 \
-    --arg=--memory=0x300000:20 "$comparison/$image.z64" "$exe" "$exe" \
-    > "$comparison/$image.json"
-done
-```
-
-Compare the interval's compiler calls, useful native retirements and
-elapsed time. Check total retirements, guest clocks and the memory digest.
-The stopped engine cannot compile the new loop. Repeat with two demand
-arms across revisions and with `--arg=--roundtrip-after=22`. Keep the
-cost of the initial replacements separate from steady execution.
-
 ### RSP product check
 
 `rsp-products` sums four 16.16 products in each of eight lanes. The
@@ -2344,7 +2076,7 @@ multiply-adds, but the branch now targets VMUDL.
 ```sh
 for image in rsp-products rsp-vector-entry; do
   for rsp in 0 1; do
-    PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
       --format json --rsp-block-stats \
       --until-memory 0x300000:0006fff5000effeb0483fdbe7fff8000c000e0001000c0006000e0000000e000 \
       "$image.z64"
@@ -2352,10 +2084,9 @@ for image in rsp-products rsp-vector-entry; do
 done
 ```
 
-Use a headless build with `native-cpu,native-rsp`. For each image,
+Use a headless build with `native-rsp`. For each image,
 require the marker and matching guest reports with blocks off and on.
-These short runs can reach the marker with zero native CPU retirements.
-Check RSP execution separately in `rsp_blocks`.
+Check RSP execution in `rsp_blocks`.
 An immediate successor can enter a vector block even when the first
 word is VMUDL. A new local window or a failed block attempt leaves
 vector starts on the ordinary path, including vector batching.
@@ -2413,8 +2144,8 @@ maximum. The final word at offset 96 is the CPU sum of 1 through 4,096,
 
 ```sh
 for rsp in 0 1; do
-  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
-    --require-native-retirement --format json --rsp-block-stats \
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
     --until-memory 0x300000:0000005800000003000000f0000000a7 \
     --memory 0x300000:100 rsp-select.z64
 done
@@ -2423,8 +2154,7 @@ done
 Require the marker and matching guest reports. The SHA-256 of those 100
 bytes is `35d77e4961c5e685af99aef3dbe5bf1fb2de5eecb2ce7910816d7298443bef02`.
 With blocks on, require positive `select_words` on x86-64 and little-endian
-AArch64. Other hosts still run the selection handlers. Repeat with
-`--engine reference` and omit `--require-native-retirement`. To check
+AArch64. Other hosts still run the selection handlers. To check
 continuation, replace the marker with `--roundtrip-after 1` and compare
 with an uninterrupted run.
 
@@ -2453,8 +2183,8 @@ At `0x300000` expect four vectors followed by eight words in guest byte order.
 
 ```sh
 for rsp in 0 1; do
-  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
-    --require-native-retirement --format json --rsp-block-stats \
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
     --until-memory 0x300000:0001000180008001ffff40008000fffe \
     --memory 0x300000:96 rsp-clip.z64
 done
@@ -2464,9 +2194,7 @@ Require the marker, matching guest observations and SHA-256
 `470cfcb262e8a55b6698fb9c27fdb6f02ddccd97d4d0de963995c7ab06a15c41`
 for the 96 bytes. With blocks enabled, the hot loop has six CFC2 reads
 per three clips. On x86-64 and little-endian AArch64 require positive
-`select_words` and twice that many `move_words`. Repeat with
-`--engine reference` and omit `--require-native-retirement`. For
-continuation replace the marker with `--roundtrip-after 1`.
+`select_words` and twice that many `move_words`. For continuation replace the marker with `--roundtrip-after 1`.
 
 ### RSP logic and move check
 
@@ -2485,8 +2213,8 @@ The last word at offset 160 is the CPU sum of 1 through 4,096, `00800800`.
 
 ```sh
 for rsp in 0 1; do
-  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
-    --require-native-retirement --format json --rsp-block-stats \
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
     --until-memory 0x300000:ffffffffffdf00030156fefefec7007f \
     --memory 0x300000:164 rsp-logic.z64
 done
@@ -2496,8 +2224,7 @@ Require the marker, matching guest reports and the SHA-256 of the 164
 bytes, `c002c1a0654bf1f574f4c42d108c5d5f8ef2b39a074f07520402f8d948b997f2`.
 On x86-64 and little-endian AArch64 require positive `logic_words` and
 `move_words` with blocks enabled. Other hosts continue through their
-core handlers. Repeat with `--engine reference` and omit
-`--require-native-retirement`. Replace the marker with
+core handlers. Replace the marker with
 `--roundtrip-after 1` to check continuation.
 
 ### RSP fractional product check
@@ -2559,9 +2286,7 @@ and equal total issues with blocks off and on. In the enabled run require
 positive `promotions` and `transfer_words` and zero `product_words`.
 For a comparison with an older handler build, enable blocks in both
 and check the increase in `issued.generated` against the decrease in
-`issued.helpers`. To check both compilers, build with `native-cpu,native-rsp`,
-repeat with `--engine native --require-native-retirement` and check the
-same marker and guest results. Compare CPU and RSP counters separately.
+`issued.helpers`.
 
 ### RSP quad transfer check
 
@@ -2607,8 +2332,8 @@ the high byte of `81a5` at the end. The read at byte 15 wraps to byte 0.
 
 ```sh
 for rsp in 0 1; do
-  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
-    --require-native-retirement --format json --rsp-block-stats \
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
     --until-memory 0x300000:a0a1a2a3a4a5a6a71011121314151617 \
     --memory 0x300000:52 rsp-bytes.z64
 done
@@ -2619,8 +2344,7 @@ Require the marker, matching guest observations and the SHA-256 of the
 With blocks on, the hot loop has seven scalar moves per LRV. On x86-64
 with SSSE3 or little-endian AArch64, check positive `transfer_words`
 and seven times as many `move_words`. Without SSSE3 on x86-64 only
-the moves can run directly in that loop. Repeat with `--engine reference`
-and omit `--require-native-retirement`. For continuation replace the
+the moves can run directly in that loop. For continuation replace the
 marker with `--roundtrip-after 1`.
 
 ### RSP packed load check
@@ -2642,8 +2366,8 @@ At offset 80 the CPU writes the sum of 1 through 4,096, `00800800`.
 
 ```sh
 for rsp in 0 1; do
-  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
-    --require-native-retirement --format json --rsp-block-stats \
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
     --until-memory 0x300000:e000f000ff0010002000300040005000 \
     --memory 0x300000:84 rsp-packed.z64
 done
@@ -2653,8 +2377,7 @@ Require the marker, matching guest observations and the SHA-256 of the
 84 bytes, `5df52ac0b3a95cc5391944d71fb13d54864181b5b3fb86b3dd99a484e768a002`.
 With blocks enabled on x86-64 with SSSE3 or little-endian AArch64,
 expect positive `transfer_words`. Only the packed loads are in the hot
-loop. Repeat with `--engine reference` and omit `--require-native-retirement`.
-Replace the marker with `--roundtrip-after 1` to check continuation.
+loop. Replace the marker with `--roundtrip-after 1` to check continuation.
 
 ### Compare RSP execution
 
@@ -2670,8 +2393,7 @@ python3 -I tools/bench/bench.py --fields 18 --runs 4 --timeout 30 --format json 
   > "$comparison/rsp-blocks.json"
 ```
 
-Use `native-cpu,native-rsp` and repeat `--engine` as well to test both
-switches together. Without `--rsp-blocks` the child inherits the environment, so a `native-rsp`
+Without `--rsp-blocks` the child inherits the environment, so a `native-rsp`
 build runs blocks on x86-64 unless `PINCH64_NATIVE_RSP=0`.
 Shared `--arg=--rsp-block-stats` and `--arg=--require-rsp-segment` also
 collect RSP evidence. Requiring a segment conflicts with an explicit off arm.
@@ -2776,9 +2498,7 @@ runs with interim pauses, restarts, state loads or an earlier Diagnostics
 preview. Pausing can change pacing and audio even when the totals match.
 
 Use the same cartridge revision, starting progress, controls and route.
-Fix the host, devices, cache conditions, RSP path and picture scale. If
-comparing CPU engines, identify the distinct builds and verify independent
-output first.
+Fix the host, devices, cache conditions, RSP path and picture scale.
 Collect a complete worker window of at least one guest second. Pause at
 the same request boundary and save the report in each process.
 A manual route can miss the boundary. Keep mismatches as rejected trials.
@@ -2792,13 +2512,13 @@ capture order. It reports differences from the first sample. It requires
 matching input digests, request counts, guest audio batch totals, last
 complete worker window duration, phase, backend, save board, controller
 modes, Pak choices and memory settings.
-For Slint it also matches guest ticks, the RSP engine and the effective
-scale. Use one toolkit and version per comparison. A Slint report needs
+For Slint it also matches guest ticks, the engine (fast or exact), the RSP
+engine and the effective scale. Use one toolkit and version per comparison. A Slint report needs
 an identified Winit presentation path and guest Vulkan device. The UI
 and guest renderers can use different APIs.
 
 Check repeat variation, late work, missing frames, inserted silence,
-capacity drops, backlog trims and available native CPU work separately.
+capacity drops and backlog trims separately.
 Active callback demand is required. A paused queue can be empty even
 after successful playback. The input digest cannot prove which buttons
 the guest read, what it drew or what reached a speaker. Confirm those
@@ -2962,9 +2682,7 @@ the expectation to `80000000` must fail. The save check requires completed
 writes and verifies the file mounted on reboot and preserved on disk.
 The temporary files are removed on exit. A poll proves the controller was
 read. Use a missed-action control to establish an input-dependent objective.
-With `--native`, both boots must retire generated instructions and agree
-on whether the executable reports `execution.data_fills`. Each boot can
-perform a different amount of work.
+
 This checks the headless cartridge session. Verify play, exit and a fresh
 action after reopening in Slint and in RetroArch separately. Preserve
 the original scope of earlier Qt results.
@@ -3256,9 +2974,8 @@ python3 -I tools/bench/sweep.py --cache "$comparison/matches" --fields 120 --tim
 
 Each fresh case compares both v2 reports through `bench.py`, including
 input digests, port observations, audio, state and save evidence. Use
-`--input SCRIPT` for a shared route. For compiled paths, supply one
-`--engine` or `--rsp-blocks` choice per build. Enabled paths require
-generated work. For rendering, pass `--renderer "$device"` with the exact
+`--input SCRIPT` for a shared route. For compiled RSP blocks, supply
+one `--rsp-blocks` choice per build. Enabled blocks require generated work. For rendering, pass `--renderer "$device"` with the exact
 `renderer` string from a fresh `cartridge run --render --format json`
 preflight on this host. Both builds must name it and produce scanout.
 

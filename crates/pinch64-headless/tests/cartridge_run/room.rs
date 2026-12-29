@@ -145,10 +145,7 @@ fn both_players_run_the_plain_runs_machine() {
 #[test]
 fn both_players_render_the_plain_runs_pictures() {
     let scratch = Scratch::new("room-renders");
-    let rom = scratch.file(
-        "rectangle.z64",
-        &super::rollback::input_rectangle_image(false),
-    );
+    let rom = scratch.file("rectangle.z64", &super::rollback::input_rectangle_image());
     let script = history_script(12);
     let expected = plain(
         &scratch,

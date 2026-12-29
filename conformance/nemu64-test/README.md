@@ -57,8 +57,7 @@ python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch
 
 Compare the ordered `tests` arrays to the checked-in baseline; v2's input
 identity and the guest-time summary are separate observations, not values to
-copy from the historical run. Pass `--engine native` for a build with
-`native-cpu`; this uses the production option directly. Use the actual staged
+copy from the historical run. Use the actual staged
 executable, not a forwarding script whose digest cannot identify its target.
 Bare executable names refer to files in the current directory, not `PATH`.
 Supply the commit only for a binary built from that revision.
@@ -199,7 +198,7 @@ and the reference engine. The record is v2 and carries the run identity.
 
 - All 1,121 entries pass, none fail and none are blocked. Seven names appear twice.
 - The ROM reports `Failed 0 of 4742 tests`.
-- A second walk with `--engine native` gave the same ordered `tests` array.
+- A second walk with the compiled CPU path, since removed, gave the same ordered `tests` array.
 
 The move from `9a8b9f7` added 81 entries and removed none. The new tests
 found faults in jumps and `ERET` in delay slots

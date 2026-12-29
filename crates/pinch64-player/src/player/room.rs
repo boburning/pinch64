@@ -267,8 +267,6 @@ pub(super) struct Request {
 /// The machine this player brings to a room.
 struct Machine {
     session: CartridgeSession,
-    #[cfg(feature = "native-cpu")]
-    native: pinch64_core::NativeCpu,
     cartridge: Cartridge,
     /// The SHA-256 of the patch that made the game.
     patch: Option<[u8; 32]>,
@@ -398,8 +396,6 @@ impl Machine {
         }
         Ok(Self {
             session,
-            #[cfg(feature = "native-cpu")]
-            native: pinch64_core::NativeCpu::default(),
             cartridge,
             patch,
             starts,
@@ -431,7 +427,6 @@ impl Machine {
                 None => Render::Off,
             },
             renderer: renderer.as_ref(),
-            native_cpu: cfg!(feature = "native-cpu"),
             native_rsp: self.session.native_rsp(),
             cartridge: self.cartridge,
             program: &hex(self.session.cartridge_sha256()),
@@ -467,8 +462,6 @@ impl Machine {
         for together in self.together.iter_mut().flatten() {
             together.restarted();
         }
-        #[cfg(feature = "native-cpu")]
-        self.native.restart();
         match self.session.halted() {
             Some(halt) => {
                 report_error!("restart game: {halt:?}");
@@ -480,11 +473,6 @@ impl Machine {
 
     fn run(&mut self, ports: Ports, agreed: u32) -> CartridgeField {
         self.session.apply_cheats();
-        #[cfg(feature = "native-cpu")]
-        let ran = self
-            .session
-            .run_native_field_with_ports(ports, &mut self.native);
-        #[cfg(not(feature = "native-cpu"))]
         let ran = self.session.run_field_with_ports(ports);
         for (together, bytes) in self.together.iter_mut().zip(media(&self.session)) {
             if let Some((together, bytes)) = together.as_mut().zip(bytes) {

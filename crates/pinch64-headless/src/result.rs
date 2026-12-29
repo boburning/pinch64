@@ -941,81 +941,10 @@ impl Report {
     }
 }
 
-#[cfg(feature = "native-cpu")]
-pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_json::Value {
-    serde_json::json!({
-        "engine": "native",
-        "entries": stats.entries,
-        "zero_retirement_entries": stats.zero_retirement_entries,
-        "iterations": stats.iterations,
-        "side_exits": stats.side_exits,
-        "native_retired": stats.retired,
-        "reference_retired": stats.reference_retired,
-        "byte_reads": stats.byte_reads,
-        "byte_writes": stats.byte_writes,
-        "word_reads": stats.reads,
-        "halfword_reads": stats.halfword_reads,
-        "halfword_writes": stats.halfword_writes,
-        "word_writes": stats.writes,
-        "doubleword_reads": stats.doubleword_reads,
-        "doubleword_writes": stats.doubleword_writes,
-        "data_fills": stats.data_fills,
-        "compiled_regions": stats.compiled_regions,
-        "compiled_bytes": stats.compiled_bytes,
-        "compilation_ns": stats.compilation_ns as u64,
-        "changed_code": stats.changed_code,
-        "fallback": {
-            "unsupported_region": stats.unsupported_region,
-            "instruction_view": stats.instruction_view,
-            "data_guard": stats.data_guard,
-            "observation_boundary": stats.observation_boundary,
-            "compile_failure": stats.compile_failure,
-        },
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use pinch64_core::{Access, GuestTime};
-
-    #[cfg(feature = "native-cpu")]
-    #[test]
-    fn native_entries_include_guards_that_exit_without_guest_work() {
-        let report = native_execution(pinch64_core::NativeCpuStats {
-            entries: 7,
-            zero_retirement_entries: 2,
-            side_exits: 5,
-            ..Default::default()
-        });
-        assert_eq!(report["entries"], 7);
-        assert_eq!(report["zero_retirement_entries"], 2);
-        assert_eq!(report["side_exits"], 5);
-    }
-
-    #[cfg(feature = "native-cpu")]
-    #[test]
-    fn native_transfer_counts_keep_access_widths_separate() {
-        let report = native_execution(pinch64_core::NativeCpuStats {
-            byte_reads: 5,
-            byte_writes: 5,
-            halfword_reads: 9,
-            halfword_writes: 11,
-            writes: 3,
-            doubleword_reads: 13,
-            doubleword_writes: 7,
-            data_fills: 17,
-            ..Default::default()
-        });
-        assert_eq!(report["byte_reads"], 5);
-        assert_eq!(report["byte_writes"], 5);
-        assert_eq!(report["halfword_reads"], 9);
-        assert_eq!(report["halfword_writes"], 11);
-        assert_eq!(report["word_writes"], 3);
-        assert_eq!(report["doubleword_reads"], 13);
-        assert_eq!(report["doubleword_writes"], 7);
-        assert_eq!(report["data_fills"], 17);
-    }
 
     #[test]
     fn rsp_unsupported_exit_has_its_own_pc_and_opcode() {

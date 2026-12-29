@@ -892,14 +892,6 @@ pub fn run(options: &Options) -> Result<(), String> {
 }
 
 fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
-    let use_native = options.engine == Some(crate::CartridgeEngine::Native);
-    #[cfg(not(feature = "native-cpu"))]
-    if use_native {
-        return Err("--engine native requires a build with the native-cpu feature".into());
-    }
-    #[cfg(feature = "native-cpu")]
-    let mut native = use_native.then(pinch64_core::NativeCpu::default);
-
     let Launch {
         mut session,
         mut files,
@@ -1084,10 +1076,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                         }
                     }
                     CommandOutcome::TimelineChanged => {
-                        #[cfg(feature = "native-cpu")]
-                        if let Some(engine) = native.as_mut() {
-                            *engine = pinch64_core::NativeCpu::default();
-                        }
                         sound.clear();
                         output.replace_timeline();
                         paused = control.is_some();
@@ -1144,8 +1132,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                     keyboard_controller: !options.control_gamepads_only,
                     session: &session,
                     pending_write: files.pending_write().is_some(),
-                    #[cfg(feature = "native-cpu")]
-                    native: native.as_ref(),
                     field: run,
                     timeline: output.generation,
                     image: output.image,
@@ -1212,13 +1198,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 recorder.record(run, ports);
             }
             let before = session.machine().observe_cpu().time.ticks();
-            #[cfg(feature = "native-cpu")]
-            let outcome = if let Some(engine) = native.as_mut() {
-                session.run_native_field_with_ports(ports, engine)
-            } else {
-                session.run_field_with_ports(ports)
-            };
-            #[cfg(not(feature = "native-cpu"))]
             let outcome = session.run_field_with_ports(ports);
             let eeprom_activity = session.machine().eeprom_activity();
             if !reported_eeprom_contention
@@ -1442,19 +1421,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             crate::write_recording(path, &recorder.finish(recorded_until.unwrap_or(run)))
     {
         failures.push(format!("cannot write {}: {e}", path.display()));
-    }
-    #[cfg(feature = "native-cpu")]
-    if let Some(engine) = native.as_ref() {
-        diagnostic!("Native CPU {}", control::native_execution(engine));
-        let stats = engine.stats();
-        if options.require_native_retirement
-            && (stats.retired == 0 || stats.entries <= stats.zero_retirement_entries)
-        {
-            failures.push(format!(
-                "--require-native-retirement: expected generated work, got {} native retirements in {} entries ({} with zero retirements)",
-                stats.retired, stats.entries, stats.zero_retirement_entries
-            ));
-        }
     }
     if let Some(request) = quit {
         drop(control);

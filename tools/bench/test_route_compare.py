@@ -760,7 +760,7 @@ class RouteCompare(unittest.TestCase):
                            cheats={**cheats, "stores": 41, "skipped": 2},
                            paks=[{**pak, "final_sha256": "18" * 32, "changed": True}, None, None, None],
                            fields=[{"index": 1}], state_digest="29" * 32, requested_fields=9000,
-                           host={"os": "another"}, execution={"native_retired": 1}, halt=None)
+                           host={"os": "another"}, execution={"ir_retired": 1}, halt=None)
         result = self.judge(base, after)
         self.assertEqual((result["verdict"], result["setup_differences"]), ("pass", []))
         self.counts(result, judged=4, within=4)

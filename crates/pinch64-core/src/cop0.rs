@@ -360,22 +360,6 @@ impl Cop0 {
         }
     }
 
-    /// A block may only change IE. Leave writes that expose a pending
-    /// interrupt and the following instruction to ordinary stepping.
-    #[cfg(feature = "native-cpu")]
-    pub(crate) fn try_write_interrupt_enable(&mut self, source: u64, rcp_interrupt: bool) -> bool {
-        let Some(status) = self.written_status(source as u32) else {
-            return false;
-        };
-        if (status ^ self.status) & !Self::IE != 0 || self.interrupt_ready_at(status, rcp_interrupt)
-        {
-            return false;
-        }
-        self.status = status;
-        self.write_latch = source;
-        true
-    }
-
     pub(crate) fn read_doubleword(
         &self,
         register: u32,

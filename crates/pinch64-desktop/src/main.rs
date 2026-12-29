@@ -13,7 +13,7 @@
 mod cartridge;
 mod control;
 
-use clap::{CommandFactory as _, Parser, ValueEnum};
+use clap::Parser;
 use pinch64_host::{self as host, FieldOutcome, Pacer, Session, script, write_state};
 use pinch64_sdl::{Sound, diagnostic, gamepad, input};
 use sdl3::event::Event;
@@ -52,16 +52,6 @@ struct Options {
     /// Choose a game by its number in the ZIP listing, starting at 1.
     #[arg(long, value_name = "NUMBER", requires = "cartridge", value_parser = clap::value_parser!(u64).range(1..))]
     archive_entry: Option<u64>,
-    /// Cartridge CPU engine. Defaults to reference. Native requires a
-    /// native-cpu build and falls back to reference for uncovered work.
-    #[arg(long, value_enum, requires = "cartridge")]
-    engine: Option<CartridgeEngine>,
-    /// Fail the run at exit, including a control client's quit, unless
-    /// generated code retired guest instructions since the last reset, state
-    /// load or restore: a run that only fell back to the reference
-    /// interpreter is an error. Needs --engine native.
-    #[arg(long, requires = "engine")]
-    require_native_retirement: bool,
     /// The cartridge's save file: read at boot if it exists, and replaced
     /// whenever the guest's committed save changes. Without it a changed save
     /// is not kept.
@@ -189,12 +179,6 @@ struct Options {
     from_field: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum CartridgeEngine {
-    Reference,
-    Native,
-}
-
 /// A `PORT=FILE` argument: a controller port from 2 to 4 and a file.
 fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
     let (port, file) = text
@@ -214,14 +198,6 @@ fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
 
 fn main() -> ExitCode {
     let options = Options::parse();
-    if options.require_native_retirement && options.engine != Some(CartridgeEngine::Native) {
-        Options::command()
-            .error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--require-native-retirement requires --engine native",
-            )
-            .exit();
-    }
     let result = if options.cartridge {
         cartridge::run(&options)
     } else {
