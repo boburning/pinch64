@@ -136,6 +136,21 @@ fn main() {
 
     if storage32 {
         apply_patches(&manifest, &renderer, "-p1", &["native/storage32.patch"]);
+        if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+            // Include the helper in the staged source digest for this target.
+            println!("cargo:rerun-if-changed=native/masked_copy.hpp");
+            fs::copy(
+                manifest.join("native/masked_copy.hpp"),
+                renderer.join("masked_copy.hpp"),
+            )
+            .expect("stage the Android readback helper");
+            apply_patches(
+                &manifest,
+                &renderer,
+                "-p1",
+                &["native/arm64-readback.patch"],
+            );
+        }
     }
 
     let upstream_renderer = upstream.join("parallel-rdp");

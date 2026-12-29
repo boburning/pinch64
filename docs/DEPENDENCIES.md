@@ -1046,6 +1046,29 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
   memory modes on pin updates. Remove the patch when upstream covers
   full and longer GPU reads.
+- **Android mirrored readback.** On ARM64 with the
+  [storage32 bank](../crates/pinch64-rdp/generated/README.md#android-storage32),
+  the [readback patch](../crates/pinch64-rdp/native/arm64-readback.patch)
+  replaces the pinned four-byte loop in the fence worker. The
+  [copy helper](../crates/pinch64-rdp/native/masked_copy.hpp) skips empty
+  64-byte groups and copies fully marked groups together. A mixed group
+  still writes only bytes with nonzero masks. The checked mappings, page
+  counters, fences and upload order stay in the renderer. Recheck
+  [device effects](GRAPHICS_STRATEGY.md#android-storage32-checks) and the
+  [standalone test](../crates/pinch64-rdp/tests/support/masked-copy.cpp)
+  on pin changes. Remove the patch when the upstream path preserves
+  sparse writes at comparable CPU cost on this target.
+
+  Run the byte and protected-page checks on Linux from the repository root
+  with `work` set to a disposable build directory. The same test builds
+  for the phone with the NDK's `aarch64-linux-android26-clang++ -static-libstdc++`.
+
+  ```sh
+  c++ -std=c++17 -O3 -Wall -Wextra -Werror -Icrates/pinch64-rdp/native \
+    crates/pinch64-rdp/tests/support/masked-copy.cpp -o "$work/masked-copy"
+  "$work/masked-copy"
+  ```
+
 - **Mirrored RDRAM upload order.** Where the host can map the renderer's
   RDRAM but not import its own, the pinned renderer copies a page without
   outstanding GPU writes on the CPU at once and clears its write mask. A
