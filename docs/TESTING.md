@@ -4791,10 +4791,15 @@ and
 `surface_tests::visibility_tests::the_page_shows_the_picture_of_the_current_state`.
 Check the first page, the reconnect instruction with Gamepads and the
 question beside the preview. Try disconnecting and reconnecting a controller
-with Pause on disconnect set. Check that you still have to resume. In the
-native player, follow an exposed part of the picture through Pause, Game
-setup, Gamepads and Resume. Check a screenshot and state preview separately
-for the original colors.
+with Pause on disconnect set. Check that you still have to resume. With
+a screen reader and no higher-priority warning, check for one instruction
+when Resume receives focus. Page through the text, resize and close the
+window with the controller still missing. Listen for unwanted repeats.
+Check again after reconnecting. The instruction should be gone.
+
+In the native player, follow an exposed part of the picture through Pause,
+Game setup, Gamepads and Resume. Check a screenshot and state preview
+separately for the original colors.
 
 Check movement before waiting for the list to settle. At 420 × 400 with
 double text, use Shift+Tab from Resume to reach Diagnostics. Tab back to

@@ -132,9 +132,10 @@ export component SessionPanel inherits FocusScope {
     private property <string> session-title: root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
     private property <bool> paused: screen.paused && root.idle;
     private property <bool> can-load: (root.paused && progress.has-state) || (screen.can-retry && root.idle);
-    private property <string> reconnect: !root.screen.pad-missing ? ""
-        : root.screen.paused ? @tr("{} You can also open Gamepads.", root.reconnect-hint)
-        : root.reconnect-hint;
+    // Resume can keep focus briefly as Pause closes. Switching its
+    // description to the stopped game's wording repeats the instruction.
+    private property <string> pause-reconnect: !root.screen.pad-missing ? ""
+        : @tr("{} You can also open Gamepads.", root.reconnect-hint);
     private property <string> save-hint: root.screen.rejected-write
         ? @tr("The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you check your progress after reopening.")
         : root.screen.buffered
@@ -405,7 +406,7 @@ export component SessionPanel inherits FocusScope {
                     color: Theme.error;
                 }
                 if root.menu && root.screen.pad-missing : Explanation {
-                    text: root.reconnect;
+                    text: root.screen.paused ? root.pause-reconnect : root.reconnect-hint;
                 }
                 if root.menu && root.screen.no-audio : Explanation {
                     text: @tr("No sound. Check your system’s playback device. Sound starts by itself once one works.");
@@ -455,7 +456,7 @@ export component SessionPanel inherits FocusScope {
                     caption: root.card-alert ? @tr("Review card warning…") : @tr("Resume");
                     // The reconnect paragraph can be entirely above the first view.
                     description: root.card-alert ? root.card-notice
-                        : root.save-hint != "" ? root.save-hint : root.reconnect;
+                        : root.save-hint != "" ? root.save-hint : root.pause-reconnect;
                     enabled: root.idle && (root.card-alert || root.screen.can-resume);
                     preferred: !root.returning && root.progress.focus == Intent.resume;
                     init => { if (self.preferred) { scroll.show-first(self.y, self.height); } }
