@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Announcement } from "announcement.slint";
-import { GameList } from "archive-picker.slint";
+import { GameList, GameListFrame } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum LibraryAction { show, back, choose-folder, check, open, favorite, add-picture, remove-picture }
 // Whether the selected game has one of its own.
@@ -36,7 +36,7 @@ export struct LibraryView {
     refused: bool,
 }
 
-component LibraryPage inherits Rectangle {
+component LibraryPage inherits PanelSurface {
     in property <LibraryView> library;
     in property <bool> enabled;
     in property <string> status;
@@ -44,11 +44,6 @@ component LibraryPage inherits Rectangle {
         ? @tr("Couldn’t save this choice. Check the profile folder.")
         : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the file chooser.") : "";
     callback action(LibraryAction, int, string);
-
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
 
     // Both stay, unlike those for hotkey results in AppWindow. A screen
     // reader can miss the message of an announcer that was just replaced.
@@ -74,6 +69,7 @@ export component FirstFolder inherits LibraryPage {
     height: min(root.available, content.preferred-height);
 
     scroll := ActionList {
+        edge-padding: content.padding;
         content-height: content.preferred-height;
         content := VerticalLayout {
             width: scroll.visible-width;
@@ -211,6 +207,7 @@ export component LibraryPanel inherits LibraryPage {
         // Everything scrolls when a small window or large text needs it.
         // Otherwise the list takes the room that is left.
         scroll := ActionList {
+            edge-padding: content.padding;
             width: 100%;
             height: 100%;
             content-height: max(self.visible-height, content.preferred-height);
@@ -262,34 +259,28 @@ export component LibraryPanel inherits LibraryPage {
                     vertical-stretch: 1;
                     min-height: self.wide ? max(frame.min-height, 160px + cover-button.height + 10px)
                         : frame.min-height + cover-button.height + 10px;
-                    frame := Rectangle {
+                    frame := GameListFrame {
                         x: Theme.rtl && parent.wide ? parent.width - self.width : 0px;
                         y: 0px;
                         width: parent.wide ? parent.width - parent.side - 10px : parent.width;
                         height: parent.wide ? parent.height : parent.height - cover-button.height - 10px;
-                        border-color: list.has-focus ? Theme.focus-ring
-                            : Theme.high-contrast ? Theme.surface : Theme.control-line;
-                        border-width: list.has-focus ? 2px : 1px;
-                        border-radius: 8px;
-                        VerticalLayout {
-                            padding: Theme.high-contrast ? 2px : 3px;
-                            list := GameList {
-                                accessible-label: @tr("Games in this folder");
-                                accessible-description: root.status;
-                                model: root.rows;
-                                request-key: root.key;
-                                min-height: max(100px, 4rem);
-                                preferred-height: self.min-height;
-                                changed has-focus => {
-                                    if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
-                                }
-                                min-width: 0px;
-                                changed current-item => {
-                                    if (self.current-item >= 0) { root.selected(self.current-item, root.key); }
-                                }
-                                open(index) => {
-                                    if (root.enabled) { root.action(LibraryAction.open, index, root.key); }
-                                }
+                        focused: list.show-focus;
+                        list := GameList {
+                            accessible-label: @tr("Games in this folder");
+                            accessible-description: root.status;
+                            model: root.rows;
+                            request-key: root.key;
+                            min-height: max(100px, 4rem);
+                            preferred-height: self.min-height;
+                            changed has-focus => {
+                                if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
+                            }
+                            min-width: 0px;
+                            changed current-item => {
+                                if (self.current-item >= 0) { root.selected(self.current-item, root.key); }
+                            }
+                            open(index) => {
+                                if (root.enabled) { root.action(LibraryAction.open, index, root.key); }
                             }
                         }
                     }

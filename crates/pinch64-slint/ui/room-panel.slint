@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { SearchField } from "search-field.slint";
 import { Intent, Screen, TextSizeText, VolumeText } from "screen.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum RoomAction { show, back, host, here, computers, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, picture, volume, text-size, copy, end, stay }
 export enum RoomBegin { together, save, beginning }
@@ -206,13 +206,6 @@ component Caption inherits Text {
     accessible-role: none;
 }
 
-component Frame inherits Rectangle {
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
-}
-
 // The text to copy, which can also be read or selected by hand.
 component Invitation inherits Rectangle {
     in property <string> text;
@@ -245,7 +238,14 @@ component Action inherits WrappedButton {
     changed has-focus => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
 }
 
-export component RoomPanel inherits Frame {
+// Keep the same spoken counts used in the related seat announcements.
+component SeatCount inherits Action {
+    in property <int> count;
+    value: "\{root.count}";
+    accessible-label: @tr("{}: {}", root.caption, root.count);
+}
+
+export component RoomPanel inherits PanelSurface {
     in property <RoomPanelView> room;
     in property <[string]> found;
     in property <bool> enabled;
@@ -425,6 +425,7 @@ export component RoomPanel inherits Frame {
         : @tr("Ask the other player to let you in. Their screen must show the same code:");
 
     scroll := ActionList {
+        edge-padding: rows.padding;
         content-height: rows.preferred-height;
         rows := VerticalLayout {
             width: scroll.visible-width;
@@ -489,12 +490,13 @@ export component RoomPanel inherits Frame {
                     root.action(RoomAction.host, "");
                 }
             }
-            if root.choosing : Action {
+            if root.choosing : SeatCount {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: @tr("Players on this computer: {}", root.room.here);
+                caption: @tr("Players on this computer");
+                count: root.room.here;
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
                 clicked => {
@@ -502,12 +504,13 @@ export component RoomPanel inherits Frame {
                     root.action(RoomAction.here, "");
                 }
             }
-            if root.choosing : Action {
+            if root.choosing : SeatCount {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: @tr("Other computers: {}", root.room.computers);
+                caption: @tr("Other computers");
+                count: root.room.computers;
                 description: @tr("For a game that you host. With more than one, one player plays on each of them.");
                 enabled: root.enabled;
                 private property <bool> several: root.room.computers > 1;
@@ -520,12 +523,13 @@ export component RoomPanel inherits Frame {
                     root.action(RoomAction.computers, "");
                 }
             }
-            if root.choosing && root.room.computers <= 1 : Action {
+            if root.choosing && root.room.computers <= 1 : SeatCount {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: @tr("Players on the other computer: {}", root.room.there);
+                caption: @tr("Players on the other computer");
+                count: root.room.there;
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
                 changed has-focus => { root.on-there = self.has-focus; }
@@ -539,9 +543,10 @@ export component RoomPanel inherits Frame {
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: root.room.begin == RoomBegin.save ? @tr("Start from · Your save")
-                    : root.room.begin == RoomBegin.beginning ? @tr("Start from · The beginning")
-                    : @tr("Start from · Your last game together");
+                caption: @tr("Start from");
+                value: root.room.begin == RoomBegin.save ? @tr("Your save")
+                    : root.room.begin == RoomBegin.beginning ? @tr("The beginning")
+                    : @tr("Your last game together");
                 description: @tr("For a game that you host.") + " " + root.begins;
                 enabled: root.enabled;
                 clicked => { root.action(RoomAction.start, ""); }
@@ -854,7 +859,7 @@ export component RoomPanel inherits Frame {
 
 // The pause comes when both players have reached it, or not at all while
 // the other one can't be heard. This is usable either way.
-export component RoomMenu inherits Frame {
+export component RoomMenu inherits PanelSurface {
     in property <RoomPanelView> room;
     in property <bool> stopped;
     // Why it stopped, or what else needs attention.
@@ -995,6 +1000,7 @@ export component RoomMenu inherits Frame {
     }
 
     scroll := ActionList {
+        edge-padding: rows.padding;
         content-height: rows.preferred-height;
         rows := VerticalLayout {
             width: scroll.visible-width;
@@ -1170,7 +1176,8 @@ export component RoomMenu inherits Frame {
             if !root.stopped && !root.question && !root.away : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
-                caption: VolumeText.row(root.volume, root.muted);
+                caption: VolumeText.name;
+                value: VolumeText.value(root.volume, root.muted);
                 description: @tr("Only on this computer.");
                 enabled: root.enabled;
                 clicked => { root.action(RoomAction.volume, ""); }
@@ -1178,7 +1185,8 @@ export component RoomMenu inherits Frame {
             if !root.stopped && !root.question && !root.away : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
-                caption: TextSizeText.row(root.text-size);
+                caption: TextSizeText.name;
+                value: TextSizeText.value(root.text-size);
                 description: @tr("Only on this computer.");
                 enabled: root.enabled && root.room.paused && root.text-size-editable;
                 clicked => {
@@ -1249,7 +1257,7 @@ export component RoomMenu inherits Frame {
 }
 
 // The picture of a paused game together, in place of its menu.
-export component RoomPicture inherits Frame {
+export component RoomPicture inherits PanelSurface {
     in property <Screen> screen;
     in property <Intent> preferred;
     in property <bool> enabled;
@@ -1257,6 +1265,8 @@ export component RoomPicture inherits Frame {
     out property <length> content-height: rows.preferred-height;
 
     scroll := ActionList {
+        read-tall-rows: true;
+        edge-padding: rows.padding;
         content-height: rows.preferred-height;
         rows := VerticalLayout {
             width: scroll.visible-width;

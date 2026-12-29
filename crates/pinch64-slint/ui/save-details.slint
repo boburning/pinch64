@@ -2,7 +2,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { WrappedButton } from "button.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export global SaveMessages {
     out property <string> cartridge: @tr("Cartridge save");
@@ -37,12 +37,7 @@ export component SaveDetails inherits FocusScope {
             scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
         return accept;
     }
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-width: 1px;
-        border-radius: 12px;
-    }
+    PanelSurface { }
     VerticalLayout {
         padding: 16px;
         spacing: 10px;

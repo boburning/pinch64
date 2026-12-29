@@ -2,7 +2,7 @@
 
 import { Announcement } from "announcement.slint";
 import { ActionList, Button, WrappedButton } from "button.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum KeyboardAction { choose, reset, back, left-hand, right-hand, edit }
 export enum KeyboardStatus { ready, saving, saved, reset, left-hand, right-hand, canceled, unsupported, unavailable, failed, unsynced, speed-failed, speed-unreadable, taken }
@@ -75,12 +75,7 @@ export component ControlsPanel inherits FocusScope {
             scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
         return accept;
     }
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-width: 1px;
-        border-radius: 12px;
-    }
+    PanelSurface { }
     VerticalLayout {
         padding: 16px;
         spacing: 10px;
@@ -92,6 +87,9 @@ export component ControlsPanel inherits FocusScope {
         scroll := ActionList {
             content-height: guide.preferred-height;
             guide := VerticalLayout {
+                // Align the guide with its heading. Leave the far edge clear
+                // for the scrollbar instead of splitting its space in half.
+                x: 0px;
                 width: max(1px, scroll.visible-width - 12px);
                 alignment: start;
                 spacing: 10px;
@@ -114,7 +112,7 @@ export component ControlsPanel inherits FocusScope {
                 GuideText { text: @tr("By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… on Home or in the pause menu."); }
                 GuideText { text: @tr("During play or on the first page of the pause menu"); font-weight: 700; }
                 GuideText { text: @tr("{} or Alt+Enter switches fullscreen.", root.keyboard.keys[25]); }
-                GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} goes to the next slot, and to the previous one with Shift.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
+                GuideText { text: @tr("Press {} to quick save or {} to quick load. Quick save replaces the current state without asking unless it’s protected. {} goes to the next slot, and to the previous one with Shift.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
                 GuideText { text: @tr("To quick save or load during frame advance or while running until a Pak change, pause first."); }
                 GuideText { text: @tr("{} saves the game picture in your profile’s screenshots folder.", root.keyboard.keys[24]); }
                 GuideText { text: @tr("Press {} for quieter, {} for louder or {} to mute. Only this computer’s sound changes.", root.keyboard.keys[29], root.keyboard.keys[30], root.keyboard.keys[28]); }
@@ -315,12 +313,7 @@ export component KeyboardPanel inherits FocusScope {
             scroll.content-y + (event.text == Key.PageUp ? step : -step)));
         return accept;
     }
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-width: 1px;
-        border-radius: 12px;
-    }
+    PanelSurface { }
 
     VerticalLayout {
         x: 0px;
@@ -328,7 +321,9 @@ export component KeyboardPanel inherits FocusScope {
         width: root.width;
         height: root.height;
         padding-left: root.inset;
-        padding-right: root.inset;
+        // Extend just the track into the margin. Keep the old 6px gap
+        // on the left of the mappings and give the scrollbar all 14px.
+        padding-right: root.inset - 8px;
         padding-top: root.vertical-inset;
         padding-bottom: root.vertical-inset;
         spacing: root.vertical-gap;
@@ -370,7 +365,8 @@ export component KeyboardPanel inherits FocusScope {
             content-height: rows.preferred-height;
             follow: rows.preferred-height;
             rows := VerticalLayout {
-                width: max(1px, scroll.visible-width - 12px);
+                x: 6px;
+                width: max(1px, scroll.visible-width - 6px - 14px);
                 spacing: 6px;
                 alignment: start;
                 if !root.pin : feedback-text := GuideText {
@@ -397,7 +393,10 @@ export component KeyboardPanel inherits FocusScope {
                 for name[index] in root.names : MappingButton {
                     viewport: scroll.bounds;
                     reveal(position, size) => { root.reveal(position, size); }
-                    text: Bindings.row(name, root.keyboard.keys[index]);
+                    // A long name may already need both lines left above
+                    // the compact footer. Let the key share the last line.
+                    text: root.compact || root.tight ? Bindings.row(name, root.keyboard.keys[index]) : name;
+                    value: root.compact || root.tight ? "" : Bindings.key-name(root.keyboard.keys[index]);
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
                     description: root.result && root.source == KeyboardAction.choose && index == root.source-index ? root.message : "";
                     private property <bool> selected: root.keyboard.capture == index + 1;
@@ -443,7 +442,7 @@ export component KeyboardPanel inherits FocusScope {
                     // Each edit result already belongs to the control that made it.
                     description: self.visible && (!root.result || root.source == KeyboardAction.back)
                         ? root.message : "";
-                    primary: true;
+                    emphasize: true;
                     init => { if (self.enabled) { self.focus(); } }
                     focus-gained => { scroll.content-y = 0px; }
                     revision: root.keyboard.key;

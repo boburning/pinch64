@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ActionList, ActionViewport, ButtonFace, ButtonPointer, ReleaseScope } from "button.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum GamepadPage { home, assignments, controls, source, reset, travel, toggles, repair, delete-own, setup }
 export enum GamepadAction {
@@ -189,7 +189,7 @@ component GamepadButton inherits Rectangle {
     }
 }
 
-export component GamepadPanel inherits Rectangle {
+export component GamepadPanel inherits PanelSurface {
     in property <GamepadView> gamepads;
     in property <bool> in-room;
     callback command(GamepadCommand);
@@ -473,10 +473,6 @@ export component GamepadPanel inherits Rectangle {
         }
     }
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
     forward-focus: back;
     changed page => { if (root.current == -1) { root.scroll-to(0px); } }
 
@@ -527,6 +523,7 @@ export component GamepadPanel inherits Rectangle {
                 color: Theme.high-contrast ? Theme.text : Theme.action;
             }
             scroll := ActionList {
+                edge-padding: items.padding;
                 content-height: items.preferred-height;
                 items := VerticalLayout {
                     width: scroll.visible-width;

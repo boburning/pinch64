@@ -464,13 +464,16 @@ fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     assert!(top() < -1.);
     route(ScrollUp);
     assert!(top().abs() <= 1.);
-    for _ in 0..20 {
-        route(ScrollDown);
-        if top() + headings.size().height <= notice.size().height + 1. {
-            break;
+    let read_to_end = || {
+        for pages in 1..=20 {
+            route(ScrollDown);
+            if top() + headings.size().height <= notice.size().height + 1. {
+                return pages;
+            }
         }
-    }
-    assert!(top() + headings.size().height <= notice.size().height + 1.);
+        panic!("cannot read the end of the report notice")
+    };
+    read_to_end();
     check();
     route(Activate);
     route(Next);
@@ -486,6 +489,113 @@ fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     draw(&ui);
     check();
     assert!(top().abs() <= 1.);
+
+    // When preparation fails there is no report to review.
+    ui.set_report(ReportView {
+        step: ReportStep::Failed,
+        ..Default::default()
+    });
+    draw(&ui);
+    inside(&ui, "Close report");
+    inside(&ui, "Save report…");
+    assert_eq!(
+        button(&ui, "Save report…").accessible_enabled(),
+        Some(false)
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Report contents")
+            .next()
+            .is_none()
+    );
+    assert!(top().abs() <= 1.);
+    let height = notice.size().height;
+    assert!(
+        notice.absolute_position().y + height
+            <= button(&ui, "Close report").absolute_position().y + 1.
+    );
+    let pages = read_to_end();
+    for _ in 0..pages {
+        route(ScrollUp);
+    }
+    assert!(top().abs() <= 1.);
+    ui.set_text_size(30.);
+    draw(&ui);
+    assert!(top().abs() <= 1.);
+    assert!(headings.size().height <= notice.size().height + 1.);
+    capture(&ui, "report-unavailable");
+    route(Activate);
+    assert_eq!(requests.take(), [(ReportAction::Back, "".into())]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn the_resting_menu_shows_where_more_actions_remain() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(800., 520.));
+    ui.on_desktop_text(|| 14.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        text_size: 100,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    // Look for contrasting ink in each arrow position, away from the
+    // thumb. Don't depend on individual antialiased pixels or text metrics.
+    let check = |expected: [bool; 2]| {
+        let image = ui.window().take_snapshot().unwrap();
+        let bounds = list.size();
+        let pos = list.absolute_position();
+        let scale = ui.window().scale_factor();
+        let side = (14. * scale).round() as usize;
+        let x = ((pos.x + bounds.width) * scale).round() as usize - side;
+        let ink = |edge: f32| has_ink(&image, x, (edge * scale).round() as usize, side, side);
+        assert_eq!([ink(pos.y), ink(pos.y + bounds.height - 14.)], expected);
+    };
+    for (scale_factor, width, height, text) in [(1.25, 420., 400., 28.), (1., 800., 520., 14.)] {
+        let size = LogicalSize::new(width, height);
+        // Slint 1.19's testing adapter stores the supplied size at 1×.
+        // Give the software buffer its physical extent, then the layout
+        // the logical viewport that a native resize would report.
+        ui.window().set_size(size.to_physical(scale_factor));
+        ui.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        ui.window().dispatch_event(WindowEvent::Resized { size });
+        ui.set_text_size(text);
+        draw(&ui);
+        for (dark, contrast) in [(true, false), (false, false), (false, true), (true, true)] {
+            ui.global::<Theme>().set_dark(dark);
+            ui.global::<Theme>().set_high_contrast(contrast);
+            check([false, true]);
+        }
+    }
+    // Automatic scrolling may leave just the empty padding offscreen.
+    keystroke(&ui, Key::Backtab);
+    within_scroll(&ui, "SessionPanel", "Diagnostics…");
+    check([true, false]);
+    keystroke(&ui, Key::Tab);
+    within_scroll(&ui, "SessionPanel", "Resume");
+    check([false, true]);
+    wheel(&ui, &list, false, -80.);
+    check([true, true]);
+    capture(&ui, "pause-middle-contrast");
+    wheel(&ui, &list, false, -10_000.);
+    check([true, false]);
+    ui.window().set_size(LogicalSize::new(1280., 1080.));
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Resume");
+    within_scroll(&ui, "SessionPanel", "Diagnostics…");
+    check([false, false]);
     ui.hide().unwrap();
 }
 
@@ -1092,6 +1202,38 @@ fn home_notice_reading_does_not_steal_folder_navigation() {
 }
 
 #[test]
+fn outgoing_save_description_clears_when_the_report_closes() {
+    let ui = compact();
+    ui.show().unwrap();
+    ui.set_report(ReportView {
+        step: ReportStep::Saved,
+        content: "{}".into(),
+        ..Default::default()
+    });
+    draw(&ui);
+    let save = button(&ui, "Save report…");
+    assert_eq!(save.accessible_description().unwrap(), "Report saved.");
+
+    // The outgoing button can still send a description change while
+    // the accessibility adapter switches back to the previous page.
+    ui.set_report(ReportView::default());
+    assert!(save.accessible_description().is_none_or(|s| s.is_empty()));
+    draw(&ui);
+
+    ui.set_report(ReportView {
+        step: ReportStep::Failed,
+        ..Default::default()
+    });
+    draw(&ui);
+    assert_eq!(
+        button(&ui, "Close report")
+            .accessible_description()
+            .unwrap(),
+        "Couldn’t prepare the report. Reopen Diagnostics to try again."
+    );
+}
+
+#[test]
 fn opening_pause_with_long_notices_keeps_resume_in_view() {
     let ui = compact();
     ui.set_screen(Screen {
@@ -1111,6 +1253,49 @@ fn opening_pause_with_long_notices_keeps_resume_in_view() {
     within_scroll(&ui, "SessionPanel", "Resume");
     draw(&ui);
     within_scroll(&ui, "SessionPanel", "Resume");
+    // Paging can put the same focused action outside the visible subtree.
+    let action = button(&ui, "Resume");
+    let detail = || {
+        assert_eq!(action.accessible_label().unwrap(), "Resume");
+        action.accessible_description().unwrap_or_default()
+    };
+    assert_eq!(
+        detail(),
+        "Gamepad disconnected. You can also open Gamepads."
+    );
+
+    // The instruction can be completely above the viewport at this size.
+    let mut screen = ui.get_screen();
+    screen.primary_missing = true;
+    ui.set_screen(screen.clone());
+    draw(&ui);
+    let reconnect = "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. You can also open Gamepads.";
+    assert_eq!(detail(), reconnect);
+    tap_key(&ui, Key::PageUp);
+    draw(&ui);
+    assert_eq!(detail(), reconnect);
+
+    screen.buffered = true;
+    ui.set_screen(screen.clone());
+    assert!(detail().contains("same save file"));
+    screen.rejected_write = true;
+    ui.set_screen(screen.clone());
+    assert!(detail().contains("rejected some save writes"));
+    let mut progress = ui.get_progress();
+    progress.warning.port = 1;
+    progress.warning.card = 4;
+    ui.set_progress(progress);
+    assert_eq!(action.accessible_label().unwrap(), "Review card warning…");
+    let warning = action.accessible_description().unwrap();
+    assert!(warning.contains("Card 4") && warning.contains("format"));
+    assert!(!warning.contains("reconnect"));
+    ui.set_progress(ProgressView::default());
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    assert!(detail().is_empty());
     ui.hide().unwrap();
 }
 
@@ -2511,7 +2696,11 @@ fn enlarged_keyboard_rows_scroll_once_per_tab() {
     let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
         .next()
         .unwrap();
-    let row = button(&ui, "Left-hand keys").size().height;
+    let left = button(&ui, "Left-hand keys");
+    // Neither a resting cue nor Fluent's 14px track may cover the row.
+    let right = left.absolute_position().x + left.size().width;
+    assert!(right <= list.absolute_position().x + list.size().width - 14.);
+    let row = left.size().height;
     let outside = 600. - list.size().height;
     ui.window()
         .set_size(LogicalSize::new(420., outside + row + 16.));
@@ -3717,6 +3906,330 @@ fn moving_down_to_a_reset_shows_what_it_does() {
 }
 
 #[test]
+fn read_a_paused_games_reset_and_warning_before_acting() {
+    use MenuCommand::{Activate, Next, Previous, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        launch_editable: true,
+        game_start: GameStart::Newer,
+        game_start_editable: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        settings: crate::SettingsPage::Starting,
+        focus: Intent::ResumeGames,
+        ready: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    route(Next);
+    draw(&ui);
+    let row = button(
+        &ui,
+        "When this game opens · Reset the setting of a newer version",
+    );
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let top = || row.absolute_position().y - list.absolute_position().y;
+    let tail = || top() + row.size().height - list.size().height;
+    assert!(list.size().height >= 100., "{}", list.size().height);
+    assert!(top() >= -1.);
+    // Even a shortened setting name needs space beside the focus border.
+    capture(&ui, "starting-reset");
+    let position = row.absolute_position();
+    let image = ui.window().take_snapshot().unwrap();
+    let x = position.x.round() as usize;
+    let y = position.y.round() as usize;
+    assert!(!has_ink(&image, x + 6, y + 7, 4, 90));
+    // A movement can read a covered line, never confirm a reset.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    keystroke(&ui, Key::PageUp);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    assert!(top() > 5.);
+    let description = row.accessible_description().unwrap();
+    assert!(description.contains("A newer version"));
+    let note = ElementHandle::find_by_accessible_label(&ui, &description)
+        .next()
+        .unwrap();
+    let start = || note.absolute_position().y - list.absolute_position().y;
+    for _ in 0..24 {
+        if start() >= -1. {
+            break;
+        }
+        route(ScrollUp);
+    }
+    assert!(start().abs() <= 1., "{}", start());
+    for _ in 0..32 {
+        if tail() <= 1. {
+            break;
+        }
+        route(ScrollDown);
+    }
+    assert!(tail().abs() <= 1., "{}", tail());
+    // Return to the start of the explanation, then reveal the button.
+    keystroke(&ui, Key::PageUp);
+    for _ in 0..24 {
+        if start() >= -1. {
+            break;
+        }
+        route(ScrollUp);
+    }
+    route(Activate);
+    assert!(top() >= -1. && requests.borrow().is_empty());
+    route(Next);
+    route(Previous);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::GameStart]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_controller_can_read_settings_when_only_back_is_enabled() {
+    use crate::SettingsPage;
+    testing_backend();
+    for (settings, first, last) in [
+        (
+            SettingsPage::Picture,
+            "Picture settings · Couldn’t use this game’s",
+            "Game resolution · Original",
+        ),
+        (
+            SettingsPage::Speed,
+            "Fast-forward limit · Unlimited",
+            "Rewind · Off",
+        ),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        ui.set_text_size(35.);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            picture_scope: crate::PictureScope::Unreadable,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings,
+            focus: Intent::Back,
+            ready: true,
+            ..Default::default()
+        });
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let route = |command| {
+            app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+            draw(&ui);
+        };
+        for (label, down) in [(last, true), (first, false)] {
+            let reached = || {
+                ElementHandle::find_by_accessible_label(&ui, label).any(|row| {
+                    assert_eq!(row.accessible_enabled(), Some(false));
+                    let y = row.absolute_position().y - list.absolute_position().y;
+                    if down {
+                        y + row.size().height <= list.size().height + 1.
+                    } else {
+                        y >= -1.
+                    }
+                })
+            };
+            assert!(!reached());
+            for _ in 0..48 {
+                route(if down {
+                    MenuCommand::ScrollDown
+                } else {
+                    MenuCommand::ScrollUp
+                });
+                if reached() {
+                    break;
+                }
+            }
+            assert!(reached(), "could not read {label}");
+        }
+        route(MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::Back]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn read_the_skipped_defaults_around_like_every_game() {
+    let ui = compact();
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.set_screen(Screen {
+        paused: true,
+        speed_editable: true,
+        launch_editable: false,
+        game_start: GameStart::LikeOthers,
+        game_start_editable: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        settings: crate::SettingsPage::Starting,
+        focus: Intent::Background,
+        ready: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    let read = |label: &str| {
+        let mut covered = 0.;
+        for _ in 0..16 {
+            if let Some(row) = ElementHandle::find_by_accessible_label(&ui, label).next() {
+                assert_eq!(row.accessible_enabled(), Some(false));
+                let y = row.absolute_position().y - list.absolute_position().y;
+                assert!(y + covered >= -1., "skipped part of {label}");
+                covered = list.size().height - y;
+                if covered + 1. >= row.size().height {
+                    return;
+                }
+            }
+            route(MenuCommand::ScrollDown);
+        }
+        panic!("could not reach the end of {label}");
+    };
+    read("When a game opens · Start from the beginning");
+    route(MenuCommand::Next);
+    draw(&ui);
+    button(&ui, "When this game opens · Like every game");
+    read("When Pinch64 starts · Show Home");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn read_past_a_disabled_launch_choice_in_either_direction() {
+    testing_backend();
+    for shared in [true, false] {
+        let ui = AppWindow::new().unwrap();
+        ui.set_text_size(35.);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            speed_editable: true,
+            launch_editable: shared,
+            game_start: GameStart::Unreadable,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings: crate::SettingsPage::Starting,
+            focus: if shared {
+                Intent::ResumeGames
+            } else {
+                Intent::Background
+            },
+            ready: true,
+            ..Default::default()
+        });
+        let weak = ui.as_weak();
+        ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        let first = button(
+            &ui,
+            if shared {
+                "When a game opens · Start from the beginning"
+            } else {
+                "In another window · Pause"
+            },
+        );
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let y = || first.absolute_position().y;
+        let top = || list.absolute_position().y;
+        // A clipped element is absent from Slint's search until it enters the view.
+        let label = "When this game opens · Couldn’t use its setting";
+        let end_visible = || {
+            ElementHandle::find_by_accessible_label(&ui, label).any(|row| {
+                row.absolute_position().y + row.size().height <= top() + list.size().height + 1.
+            })
+        };
+        let start_visible = || {
+            ElementHandle::find_by_element_type_name(&ui, "Text").any(|note| {
+                note.accessible_label()
+                    .is_some_and(|why| why.contains("couldn’t open this game’s own setting"))
+                    && note.absolute_position().y >= top() - 1.
+            })
+        };
+        let route = |command| {
+            app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+            draw(&ui);
+        };
+        for down in [true, false] {
+            if !down {
+                // Move directly to the next usable action. The disabled
+                // row and its explanation should be reachable from there too.
+                route(MenuCommand::Next);
+                draw(&ui);
+            }
+            for _ in 0..32 {
+                let was = y();
+                route(if down {
+                    MenuCommand::ScrollDown
+                } else {
+                    MenuCommand::ScrollUp
+                });
+                let step = (y() - was) * if down { -1. } else { 1. };
+                assert!(step > 0. && step <= list.size().height / 2. + 1., "{step}");
+                if down && end_visible() {
+                    break;
+                }
+                if !down && start_visible() {
+                    break;
+                }
+            }
+            if down {
+                assert!(end_visible());
+                let row = button(&ui, label);
+                assert_eq!(row.accessible_enabled(), Some(false));
+                assert!(
+                    row.accessible_description()
+                        .unwrap()
+                        .contains("couldn’t open")
+                );
+            } else {
+                assert!(start_visible());
+            }
+        }
+        assert!(asked.borrow().is_empty());
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn moving_down_to_softer_flashing_shows_its_limits() {
     testing_backend();
     for (width, height) in [(420., 400.), (640., 480.)] {
@@ -3770,6 +4283,78 @@ fn moving_down_to_softer_flashing_shows_its_limits() {
             ui.hide().unwrap();
         }
     }
+}
+
+#[test]
+fn read_both_ways_through_the_flashing_warning() {
+    let ui = compact();
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        display_editable: true,
+        picture_scope: crate::PictureScope::EveryGame,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        settings: crate::SettingsPage::Picture,
+        focus: Intent::PictureSize,
+        ready: true,
+        ..Default::default()
+    });
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    // Tab still moves directly from Television lines to Soften flashing.
+    for _ in 0..4 {
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+    }
+    let row = button(&ui, "Soften flashing · Off");
+    let warning = row.accessible_description().unwrap();
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let height = list.size().height;
+    // Read towards Television lines, then back down. A clipped note
+    // disappears from Slint's search. Check every slice for gaps.
+    for (key, destination) in [
+        (Key::UpArrow, "Television lines · Off"),
+        (Key::DownArrow, "Soften flashing · Off"),
+    ] {
+        let mut covered = 0.;
+        for _ in 0..24 {
+            if let Some(note) = ElementHandle::find_by_accessible_label(&ui, &warning).next() {
+                let y = note.absolute_position().y - list.absolute_position().y;
+                let size = note.size().height;
+                let offset = if key == Key::UpArrow {
+                    height - y - size
+                } else {
+                    y
+                };
+                assert!(offset + covered >= -1., "skipped part of the warning");
+                covered = height - offset;
+                if covered + 1. >= size {
+                    break;
+                }
+            }
+            keystroke(&ui, key);
+        }
+        let note = ElementHandle::find_by_accessible_label(&ui, &warning)
+            .next()
+            .unwrap();
+        assert!(covered + 1. >= note.size().height);
+        keystroke(&ui, key);
+        draw(&ui);
+        button(&ui, destination);
+    }
+    assert!(asked.borrow().is_empty());
+    keystroke(&ui, Key::Space);
+    assert_eq!(asked.take(), [Intent::PictureFlashing]);
+    ui.hide().unwrap();
 }
 
 #[test]
@@ -5013,6 +5598,218 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     ui.set_screen(home(true));
     settle();
     assert!(!visible(opens) && !visible(offline));
+    ui.hide().unwrap();
+}
+
+#[test]
+fn settings_align_the_name_and_value_but_keep_one_target() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1280., 800.));
+    ui.set_text_size(14.);
+    let screen = Screen {
+        home: true,
+        display_editable: true,
+        speed_editable: true,
+        launch_editable: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        ..Default::default()
+    };
+    ui.set_screen(screen.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        return_focus: false,
+    });
+    draw(&ui);
+    capture(&ui, "settings-columns");
+    // Sample the outer sixths of the interior, away from the focus ring.
+    // The accessible name must remain complete and unique.
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        let image = ui.window().take_snapshot().unwrap();
+        let rows = ["Volume · 100%", "Text size · 100%", "Picture size · Fit"]
+            .map(|label| (label, button(&ui, label)));
+        ui.set_screen(Screen {
+            muted: true,
+            text_size: 125,
+            picture_size: crate::PictureSize::Whole,
+            ..screen.clone()
+        });
+        let changed = ui.window().take_snapshot().unwrap();
+        for (label, row) in rows {
+            let pos = row.absolute_position();
+            let x = pos.x.round() as usize + 7;
+            let y = pos.y.round() as usize + 7;
+            let width = row.size().width as usize - 14;
+            let height = row.size().height as usize - 14;
+            let span = width / 6;
+            for (left, start) in [(true, x), (false, x + width - span)] {
+                assert!(
+                    has_ink(&image, start, y, span, height),
+                    "{label}, rtl={rtl}"
+                );
+                // Only the trailing value changes. Ink on both edges
+                // alone would also accept a pair in the wrong order.
+                let different = (y..y + height).any(|line| {
+                    let at = line * image.width() as usize + start;
+                    image.as_slice()[at..at + span] != changed.as_slice()[at..at + span]
+                });
+                assert_eq!(different, left == rtl, "{label}, rtl={rtl}, left={left}");
+            }
+        }
+        ui.set_screen(screen.clone());
+    }
+    // A setting can change while the action is armed. Its value still
+    // forms part of the identity checked on key release.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    ui.set_screen(Screen {
+        muted: true,
+        ..screen
+    });
+    draw(&ui);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "SettingsPanel", "Volume · Muted");
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::Volume]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn both_translated_launch_choices_fit_the_compact_settings_list() {
+    testing_backend();
+    for mode in ["long", "rtl"] {
+        let ui = AppWindow::new().unwrap();
+        pseudolocale(&ui, mode).unwrap();
+        ui.global::<Theme>().set_high_contrast(true);
+        ui.set_text_size(28.);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        let mut screen = Screen {
+            home: true,
+            launch_editable: true,
+            ..Default::default()
+        };
+        ui.set_screen(screen.clone());
+        ui.show().unwrap();
+        ui.set_settings(crate::SettingsView {
+            showing: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        // Volume and the two launch settings are enabled in this fixture.
+        keystroke(&ui, Key::Tab);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        for (resume, value) in [(false, "bégîññîñg"), (true, "Çöñtîñüé")] {
+            screen.resumes = resume;
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            draw(&ui);
+            let label = i_slint_backend_testing::ElementQuery::from_root(&ui)
+                .match_descendants()
+                .find_all()
+                .into_iter()
+                .filter_map(|item| item.accessible_label())
+                .find(|s| s.contains("öpéñš") && s.contains(value))
+                .expect("launch setting with its value");
+            within_scroll(&ui, "SettingsPanel", &label);
+            if resume {
+                capture(&ui, &format!("settings-compact-{mode}"));
+            }
+            keystroke(&ui, Key::Return);
+            assert_eq!(asked.take(), [Intent::ResumeGames]);
+        }
+        ui.hide().unwrap();
+    }
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
+fn read_a_setting_taller_than_the_list_without_changing_it() {
+    use MenuCommand::{Activate, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    // Make even a narrow desktop typeface wrap the action and its value.
+    ui.set_text_size(40.);
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.set_screen(Screen {
+        home: true,
+        launch_editable: true,
+        resumes: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    // The test backend only exposes visible items. Move off Volume first.
+    route(ScrollDown);
+    draw(&ui);
+    let row = button(&ui, "When a game opens · Continue where you left off");
+    let list = ElementHandle::find_by_element_id(&ui, "SettingsPanel::scroll")
+        .next()
+        .unwrap();
+    let top = || row.absolute_position().y - list.absolute_position().y;
+    let tail = || top() + row.size().height - list.size().height;
+    assert!(
+        top() >= -1. && tail() > 1.,
+        "top {}, tail {}",
+        top(),
+        tail()
+    );
+    // Reading even one page cancels a held press.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    keystroke(&ui, Key::PageDown);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    assert!(top() < -1. && requests.borrow().is_empty());
+    keystroke(&ui, Key::PageUp);
+    assert!(top() >= -1.);
+    // A short D-pad press at a time, including the end of the value.
+    for _ in 0..6 {
+        if tail() <= 1. {
+            break;
+        }
+        route(ScrollDown);
+    }
+    assert!(
+        top() < -1. && tail().abs() <= 1.,
+        "top {}, tail {}",
+        top(),
+        tail()
+    );
+    route(Activate);
+    assert!(top() >= -1. && requests.borrow().is_empty());
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::ResumeGames]);
+    route(ScrollDown);
+    route(ScrollUp);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::ResumeGames]);
     ui.hide().unwrap();
 }
 

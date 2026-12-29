@@ -2,7 +2,7 @@
 
 import { WrappedButton } from "button.slint";
 import { ScrollView, TextEdit } from "std-widgets.slint";
-import { ControlSurface, Theme } from "theme.slint";
+import { ControlSurface, PanelSurface, Theme } from "theme.slint";
 
 export enum ReportStep {
     closed, preparing, preview, choosing, no-selection, writing, saved, needs-json, exists, write-error, no-dialog, failed
@@ -33,7 +33,9 @@ export component ReportPanel inherits FocusScope {
         : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
         : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
         : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Try another folder.")
-        : @tr("Couldn’t prepare the report.");
+        : root.report.step == ReportStep.failed ? @tr("Couldn’t prepare the report. Reopen Diagnostics to try again.")
+        // A focused Save can outlive the transition to Closed.
+        : "";
     private property <bool> working: root.report.step == ReportStep.preparing
         || root.report.step == ReportStep.writing;
     private property <bool> failed: root.report.step == ReportStep.failed
@@ -58,12 +60,7 @@ export component ReportPanel inherits FocusScope {
     private property <bool> compact: max(close-label.preferred-width, save-label.preferred-width)
         > (actions.width - actions.spacing) / 2 - 24px;
 
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-radius: 12px;
-        border-width: 1px;
-    }
+    PanelSurface { }
     VerticalLayout {
         // The panel is sized by the window. Size its action row from that
         // width without contributing button widths back to the window.
@@ -76,7 +73,9 @@ export component ReportPanel inherits FocusScope {
         // Its scroll position is separate from the reviewed report text.
         notice := ScrollView {
             horizontal-scrollbar-policy: always-off;
-            height: min(headings.preferred-height, max(1px, (root.height - 28px - actions.height) * 0.45));
+            private property <length> available: root.height - 28px - actions.height;
+            height: min(headings.preferred-height, max(1px, root.report.step == ReportStep.failed
+                ? self.available - contents.min-height : self.available * 0.45));
             content-height: headings.preferred-height;
             headings := VerticalLayout {
                 width: max(1px, root.width - 34px);
@@ -104,7 +103,9 @@ export component ReportPanel inherits FocusScope {
                 }
             }
         }
-        ControlSurface {
+        contents := ControlSurface {
+            // A failed preparation has no report to review. A failed export still does.
+            visible: root.report.step != ReportStep.failed;
             focused: preview.has-focus;
             preview := TextEdit {
                 min-height: 48px;
@@ -139,7 +140,7 @@ export component ReportPanel inherits FocusScope {
                 caption: save-label.text;
                 description: root.review ? "" : root.message;
                 short-label: root.compact ? @tr("Save…") : "";
-                primary: true;
+                emphasize: true;
                 enabled: preview.enabled && root.report.content == preview.text;
                 private property <bool> preferred: self.enabled && root.report.step != ReportStep.preview && root.report.step != ReportStep.choosing;
                 init => { if (self.preferred) { self.focus(); } }
