@@ -94,7 +94,7 @@
 //! publishes. Guest observations stay in the same order.
 //! [`Machine::send_rdp_output`](crate::Machine::send_rdp_output) hands deferred
 //! commands to the renderer early. What they write stays guarded in the same way
-//! until it is published, apart from output that the guest submits later.
+//! until it is published, separately from output that the guest submits later.
 
 mod command;
 pub(crate) mod contention;
@@ -1042,7 +1042,8 @@ impl Dpc {
             !(deferred && rdram_access && deferral.is_none()),
             "an RDRAM-effecting DPC write joined deferred output without a deferral"
         );
-        let joins = self.unsent && rdram_access;
+        // A capture that begins after a send joins nothing.
+        let joins = deferred && rdram_access && (self.unsent || self.sent.is_none());
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
