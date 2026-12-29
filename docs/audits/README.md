@@ -20,6 +20,9 @@ below describe the revisions, proposals and evidence at the time.
 
 ## Architecture and roadmap
 
+- [ARM and Android assessment](2026-12-29-arm-android-strategy.md) records
+  current physical evidence, ARMSX2 lessons and bounded follow-through under
+  D33/D34, M4-05 and the existing constrained-host investigation.
 - [December 9 roadmap](2026-12-09-roadmap.md) and
   [December 11 architecture and portability](2026-12-11-architecture.md)
   informed the [near-term plan](../IMPLEMENTATION_PLAN.md#near-term-evidence-and-parallel-work).

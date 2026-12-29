@@ -4336,15 +4336,16 @@ development resources, not published minimum specifications or measured results.
 | Owner's PC | Current hardware-specific gameplay, graphics, input/audio and performance reference; also a development host | Routine work may use applicable local/cloud evidence without PC access; qualify this PC's actual OS/backend configurations for claims about it. |
 | Windows 10 PC with a GeForce GT 1030 | Optional NVIDIA and lower-end desktop tests | Identify the CPU, driver and card memory type (DDR4 or GDDR5) before interpreting results. |
 | ThinkPad T480 | Optional laptop and integrated graphics tests | Confirm the installed CPU, active GPU and driver. |
-| Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
-| Owner-reported Xiaomi "9T/K20 Pro" | Available for optional Android testing | Exact model/variant and installed environment remain to be confirmed; no native, renderer, or performance qualification is claimed. |
+| Owned Steam Deck | Handheld/Linux comparison and the named target of D33's separate speed investigation | The [D33 device-specific speed gate](DECISIONS.md#december-28-speed-direction-for-native-builds) does not add a PC beta gate or establish ARM performance. Keep each recorded route and runtime scope. |
+| Xiaomi Mi 9T Pro | Available Android device with [scoped M1 and optional cartridge evidence](https://github.com/boburning/pinch64/issues/12#issuecomment-8176256278) | Recorded LineageOS 24, Android 17/API 37, ARM64, 4 KiB pages and stock Adreno 640 Vulkan 1.1.128. Loading, rendered progression, touch, surface recreation and ordinary save/cold-reopen evidence apply to the named debug builds. Sustained full speed, assessed real audio, process-death continuation and Android release qualification remain open. |
 | Owned Xiaomi Redmi Note 7 | Available for optional Android testing | Installed environment and capabilities remain unverified; no required run, minimum performance, or supported-device claim. |
-| H700/RK3566 and other unowned ARM64/Android devices | Possible future portability and efficiency targets | No availability, native verification, minimum performance, or supported-device claim is assumed. |
+| Owner-reported Miyoo Flip (RK3566 family) | Optional constrained-host investigation under [#2337](https://github.com/boburning/pinch64/issues/2337) | Hardware revision, access, firmware, ABI, RAM and driver remain unverified. Ownership does not establish Linux or Android support, a performance floor or a PC gate. |
+| H700 and other ARM64/Android devices | Possible future portability and efficiency targets | Availability, native verification, minimum performance and supported-device claims require their own evidence. |
 
-The phone inventory records availability reported on December 7, 2026, not
-verified specifications. Before interpreting a device result, record its exact
+The inventory separates owner-reported availability from the linked
+December 29 device evidence. Before interpreting a new result, record its exact
 model/variant, installed Android/API and firmware, ABI, page size, and relevant
-GPU/driver capabilities. Availability does not make either phone a mandatory
+GPU/driver capabilities. Availability does not make a phone a mandatory
 reference device or a representative of every Android version or handheld.
 
 Keep caches, background work, and diagnostics bounded; measure CPU/RSP/GPU costs,
