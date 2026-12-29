@@ -268,23 +268,45 @@ fn events_keep_their_order_around_drawing_pauses() {
 }
 
 /// A conversion in another rounding mode runs in the burst that selected the
-/// mode and else as an exact step, so requests decide which. The next word can
-/// wait for its result.
+/// mode and else as an exact step, as it always is here at one instruction a
+/// request. The next word can wait for its result, and a step's fetch closes a
+/// row that the video output opened. That shows only within a slice, because
+/// the output opens a row again at the end.
 #[test]
 fn conversions_cost_the_same_in_a_burst_and_as_a_step() {
-    let digests = |request| {
-        let mut run = Run::new(Host {
-            guest: rounding_guest,
-            request,
-            ..Host::default()
-        });
-        let digests = run.digests();
-        assert!(run.register(S1) > 1000, "{} passes", run.register(S1));
-        digests
-    };
-    let expected = digests(None);
-    for request in [1, 2, 7, 97] {
-        assert_eq!(digests(Some(request)), expected, "request {request}");
+    for guest in [rounding_guest, converting_guest] {
+        let machine = || {
+            let mut run = Run::new(Host {
+                guest,
+                ..Host::default()
+            });
+            // Into the picture.
+            run.run_until(GuestTime::from_ticks(4_500_000));
+            run.machine
+        };
+        let (mut whole, mut single) = (machine(), machine());
+        let run = |machine: &mut Machine, instruction_budget| {
+            let report = machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget,
+                event_at: None,
+            });
+            assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+            report.retired
+        };
+        let (mut ahead, mut compared) = (0, 0);
+        for _ in 0..200 {
+            ahead += run(&mut whole, 997);
+            while ahead > 0 {
+                // A delay slot can come on top of a request.
+                ahead = ahead.saturating_sub(run(&mut single, 1));
+            }
+            if whole.observe_cpu().pc == single.observe_cpu().pc {
+                assert_eq!(whole.state_digest(), single.state_digest());
+                compared += 1;
+            }
+        }
+        assert!(compared > 100, "{compared}");
     }
 }
 

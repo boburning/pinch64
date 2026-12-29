@@ -3,7 +3,7 @@
 //! A burst: an interpreter for ordinary instructions over live RDRAM words.
 //!
 //! Each word either completes with the exact architectural result (less the
-//! FPU Inexact flag) or is refused before any effect, and then goes to the
+//! FPU Inexact flag, see [`Burst::convert_in_mode`]) or is refused before any effect, and then goes to the
 //! exact step. Refused are every device address, COP0 word, exception,
 //! subnormal, NaN, infinity and reserved encoding.
 
@@ -75,6 +75,9 @@ pub(super) struct Burst<'a> {
     pub converts: bool,
     /// The register that such a conversion wrote, and what was left after it.
     pub converted: Option<(u8, i64)>,
+    /// A bit for each MiB of RDRAM, a bank, from which such a conversion or
+    /// CTC1 came. An exact step's fetch closes the bank's row.
+    pub stepped_banks: u8,
     pub full_fpr: bool,
     /// An access must wait for the deferred RDP output at this physical
     /// address. Whether it is a store. `None` at the start.
@@ -266,6 +269,7 @@ impl Burst<'_> {
                 let left_page = match flow {
                     Flow::Stepped(fd) => {
                         spent += 1;
+                        self.stepped_banks |= 1 << (at >> 20);
                         self.converted = fd.map(|fd| (fd, self.left - spent));
                         pc = pc.wrapping_add(4);
                         at += 4;

@@ -932,6 +932,7 @@ impl Machine {
             fast_fp: cop1 && burst::has_fast_fp(*fcsr),
             converts: false,
             converted: None,
+            stepped_banks: 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
             publish: None,
@@ -941,6 +942,7 @@ impl Machine {
         let result = burst
             .converted
             .and_then(|(fd, left)| (left == burst.left).then_some(fd));
+        let stepped_banks = burst.stepped_banks;
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time - (burst.fills + burst.data_fills) * u64::from(LINE_FILL) - burst.stalls;
@@ -957,6 +959,13 @@ impl Machine {
         if count != 0 {
             self.cop0.as_mut().expect("checked").tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = result;
+            if stepped_banks != 0
+                && let Some(ri) = &mut self.ri
+            {
+                for bank in (0..8).filter(|bank| stepped_banks >> bank & 1 != 0) {
+                    ri.forget_read_row(bank << 20);
+                }
+            }
             self.pass_fast_time(now + time);
         }
         match end {

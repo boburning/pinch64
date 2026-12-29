@@ -377,6 +377,7 @@ impl Bench {
             fast_fp,
             converts: false,
             converted: None,
+            stepped_banks: 0,
             full_fpr: self.status & FR != 0,
             publish: None,
         };
@@ -764,7 +765,17 @@ fn conversions_in_another_rounding_mode_stay_in_the_burst() {
         2 << 26 | ((CODE + 28) >> 2) & 0x03ff_ffff,
         0,
     ];
-    let values = [0.0, 1.0, 1.5, 2.5, -0.25, -1.5, -7.0, 8_388_607.5];
+    let values = [
+        0.0,
+        1.0,
+        1.5,
+        2.5,
+        -0.25,
+        -1.5,
+        -7.0,
+        8_388_607.5,
+        -2_147_483_648.0,
+    ];
     for mode in 0..4 {
         for value in values {
             let mut first = blank(CODE);

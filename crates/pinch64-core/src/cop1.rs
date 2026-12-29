@@ -629,8 +629,8 @@ impl Cop1 {
     /// Commit a control-register write and report the resulting synchronous FPE.
     #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn write_fcsr(&mut self, value: u32) -> bool {
-        let raises;
-        (self.fcsr, raises) = Self::written_fcsr(value);
+        let (fcsr, raises) = Self::written_fcsr(value);
+        self.fcsr = fcsr;
         raises
     }
 
