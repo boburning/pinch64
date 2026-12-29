@@ -5,15 +5,13 @@ import android.app.AlertDialog
 import android.app.NativeActivity
 import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.CancellationSignal
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
+import android.os.Process
 import android.view.WindowManager
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -120,27 +118,20 @@ class CartridgeActivity : NativeActivity() {
             choices.finish(requestCode, Selection(null, "Open canceled."))
             return
         }
+        val access = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val offered = data.flags and access != 0
         val signal = CancellationSignal()
         opening = signal
         scope.launch {
             val document = withContext(Dispatchers.IO) {
-                // Allow room for the read buffer and final array on small heaps.
                 val limit = minOf(64L shl 20, Runtime.getRuntime().maxMemory() / 4).toInt()
-                try {
+                readSelection(granted = {
+                    offered && checkUriPermission(uri, Process.myPid(), Process.myUid(), access) ==
+                        PackageManager.PERMISSION_GRANTED
+                }) {
                     val file = contentResolver.openAssetFileDescriptor(uri, "r", signal)
                         ?: throw IOException()
-                    file.use { asset ->
-                        val regular = OsConstants.S_ISREG(Os.fstat(asset.fileDescriptor).st_mode)
-                        readCartridge(regular, limit, asset::createInputStream) { ensureActive() }
-                    }
-                } catch (_: ErrnoException) {
-                    Selection(null, "Could not inspect the game. Choose the file again.")
-                } catch (canceled: CancellationException) {
-                    throw canceled
-                } catch (_: IOException) {
-                    Selection(null, "Could not read the game. Choose the file again.")
-                } catch (_: RuntimeException) {
-                    Selection(null, "Document unavailable. Choose the file again.")
+                    file.use { asset -> readCartridge(asset, limit) { ensureActive() } }
                 }
             }
             opening = null

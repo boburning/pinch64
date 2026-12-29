@@ -139,8 +139,8 @@ APK. Record which one you actually ran.
 1. Cancel Open, retry and choose a **local raw cartridge** you may use.
    Android grants read access to that document. There is no library scan,
    remembered grant or write to the source. Pipes, archives and clock
-   cartridges are unsupported. The byte limit is the smaller of 64 MiB and
-   a quarter of the app heap limit. The shared loader still validates
+   cartridges are unsupported. See [document access](#cartridge-document-access)
+   for the byte limit and refusal checks. The shared loader still validates
    the image, normalizes byte order and chooses launch hardware.
 2. Record a named scene and a repeatable input with an observable result.
    Touch one control at a time. Arrows move the stick. A, B, Z and Start
@@ -167,6 +167,35 @@ APK. Record which one you actually ran.
 Only cartridge saves are mounted. Controller Pak progress, diagnostic
 snapshots in games, automatic resume and process-death recovery are outside
 this build. Use the APK only with isolated test progress.
+
+### Cartridge document access
+
+Open requires a picker result with read permission. The activity checks
+the [URI grant](https://developer.android.com/reference/android/content/Context#checkUriPermission(android.net.Uri,%20int,%20int,%20int))
+before opening and after closing the read-only descriptor. The worker
+receives no cartridge on refusal. Choose the file again to retry.
+
+The [asset](https://developer.android.com/reference/android/content/res/AssetFileDescriptor)
+must be a seekable regular file or a declared slice within one. The
+smaller of 64 MiB and a quarter of the app heap limit bounds the selected
+bytes. Positional reads start at the asset offset regardless of the
+provider's cursor. They stop at its declared end. For an unknown length
+the asset must start at zero and reach the file's measured end.
+Open rejects early EOF and out-of-bounds ranges. It compares file size,
+modification time and metadata change time before and after reading.
+Timestamps have only second precision on API 26. These checks cannot guarantee an immutable
+source. Cancellation covers descriptor opening and is checked between
+reads. A provider can still stall an individual system call.
+
+For a device check use a fresh copy of an authored cartridge through
+DocumentsUI. Check Cancel, an over-limit file and a successful retry.
+Verify the grant while reading, unchanged source and progress on refusal,
+and no new persisted permission. Separately test the reader with a regular
+descriptor positioned eight bytes into the file. An unknown-length asset
+must still return the whole file. Declare a slice at offset 32 with length
+64 and require only bytes 32 through 95. Declare a length 256 bytes longer
+than the file and require refusal even when the prefix is itself a game.
+These descriptor checks do not establish provider grant revocation.
 
 ### Reading a run
 
