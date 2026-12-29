@@ -77,6 +77,10 @@ fn whole_functions_match_the_interpreter_at_retirement() {
             "looping",
             "80000400 24020003,2442ffff,1440fffe,24630001,0000000d",
         ),
+        (
+            "rewrite_edge",
+            "80000400 10000001,ac220008,24040007,0000000d",
+        ),
         ("rewrite_slot", "80000400 24030001,1000fefd,ac220000"),
         ("refused_block", "80000400 2404000a,0c000110,8c220001"),
         ("relocated", "80000400 08000000j,00000000"),

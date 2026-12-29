@@ -159,6 +159,16 @@ static void transfers(void) {
   CHECK(c.pc == target && c.stale && !c.slot && s.stores == 1 && s.written == 1);
   CHECK(be32(s.ram + 0x400) == 0x24040007 && s.r[3] == 1 && !s.r[4]);
 
+  // A slot replaces an internal branch target with BREAK. Leaving the
+  // function is essential here. Following its old edge would write r4.
+  start(rewrite_edge, 24);
+  s.r[1] = p;
+  s.r[2] = 0x0000000d;
+  s.pages[0] = s.lines[0x400 / 32] = 1;
+  compare(NEXT, 2, 2);
+  CHECK(c.pc == p + 8 && c.stale && !c.slot && s.stores == 1);
+  CHECK(be32(s.ram + 0x408) == 13 && !s.r[4] && c.left == 14);
+
   // Three laps. BNE reaches the interior twice. Both paths run the slot.
   start(looping, 14);
   compare(STEP, 10, 0);
