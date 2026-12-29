@@ -4710,7 +4710,7 @@ impl Active {
     }
 
     /// This point of the session, unless it can't be saved here.
-    fn point(&self) -> Option<State> {
+    fn point(&mut self) -> Option<State> {
         #[cfg(test)]
         if self
             .refuse_capture
@@ -4719,6 +4719,7 @@ impl Active {
         {
             return None;
         }
+        self.session.finish_drawing();
         Some(State {
             snapshot: self.session.snapshot()?,
             mounted: Mounted::new(&self.session, &self.progress),
@@ -4921,7 +4922,7 @@ impl Active {
 
     /// A halted game or unfinished save leaves the earlier point. Otherwise
     /// an unavailable capture or failed write must be reported to the caller.
-    fn keep_end(&self) -> bool {
+    fn keep_end(&mut self) -> bool {
         if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
             return true;
         }

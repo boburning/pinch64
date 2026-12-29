@@ -4218,7 +4218,7 @@ fn home_does_not_go_on_past_newer_progress() {
 #[test]
 fn only_the_games_that_ended_last_keep_a_point() {
     let scratch = Scratch::new("left-off-games");
-    let active = waiting_game(&scratch.0);
+    let mut active = waiting_game(&scratch.0);
     let states = scratch.0.join("states");
     fs::create_dir(&states).unwrap();
     let hour = Duration::from_secs(3600);
@@ -4675,7 +4675,7 @@ fn a_game_goes_on_by_itself_unless_that_went_wrong_the_last_time() {
 
     // A new point has not gone wrong.
     drop(open(&resume));
-    let (active, ..) = open(&resume);
+    let (mut active, ..) = open(&resume);
     active.keep_end();
     assert!(!trying(&active));
     drop(active);
@@ -5137,7 +5137,7 @@ fn only_a_game_of_an_odd_size_may_be_cut_off() {
 fn a_point_that_cannot_load_is_not_offered() {
     // Closing during a save is refused, and the game stays open.
     let scratch = Scratch::new("left-off-refused");
-    let active = flash_guest(&scratch.0, 0x31);
+    let mut active = flash_guest(&scratch.0, 0x31);
     active.keep_end();
     drop(active);
     let mut player = play(&scratch.0, |profile| {
@@ -5158,7 +5158,7 @@ fn a_point_that_cannot_load_is_not_offered() {
 
     // Nor while progress still has to be written.
     let scratch = Scratch::new("left-off-blocked");
-    let active = waiting_game(&scratch.0);
+    let mut active = waiting_game(&scratch.0);
     active.keep_end();
     drop(active);
     let mut active = waiting_game(&scratch.0);

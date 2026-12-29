@@ -11,8 +11,8 @@
 //! in order, as a real renderer's do.
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpOutput, RdpWrite, RunReport,
-    RunRequest, VirtualAddress,
+    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCapture, RdpOutput, RdpWrite,
+    RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -131,6 +131,12 @@ struct FakeRenderer {
 impl FakeRenderer {
     fn complete(&mut self, machine: &mut Machine) {
         let capture = machine.take_rdp_commands().unwrap();
+        let words = self.draw(&capture);
+        publish(machine, &words);
+    }
+
+    /// The color image words that the captured fills write, by address.
+    fn draw(&mut self, capture: &RdpCapture) -> Vec<(u32, [u8; 4])> {
         assert!(!capture.incomplete);
         let mut words = Vec::new();
         for command in capture.commands.iter() {
@@ -139,15 +145,19 @@ impl FakeRenderer {
                 words.push((COLOR_IMAGE + 4 * (self.fills % 4), self.fills.to_be_bytes()));
             }
         }
-        let writes: Vec<_> = words
-            .iter()
-            .map(|(address, bytes)| RdpWrite {
-                address: *address,
-                bytes,
-            })
-            .collect();
-        machine.complete_rdp(&writes).unwrap();
+        words
     }
+}
+
+fn publish(machine: &mut Machine, words: &[(u32, [u8; 4])]) {
+    let writes: Vec<_> = words
+        .iter()
+        .map(|(address, bytes)| RdpWrite {
+            address: *address,
+            bytes,
+        })
+        .collect();
+    machine.complete_rdp(&writes).unwrap();
 }
 
 fn run_once(machine: &mut Machine, budget: u64) -> RunReport {
@@ -411,20 +421,7 @@ fn a_draw_over_dma_in_flight_is_published_at_once() {
 /// leaves exactly what it does when each is published at once.
 #[test]
 fn deferral_preserves_every_observation() {
-    let mut p = Program::new();
-    let mut commands = IMAGES.to_vec();
-    commands.push(FILL_RECTANGLE);
-    p.submit(&commands);
-    p.store(T0, 0x3000, 5);
-    p.submit(&[FILL_RECTANGLE]);
-    p.submit(&TEXTURE_LOAD);
-    let (_, unrelated) = p.lw(T0, 0x3000);
-    let (_, first) = p.lw(COLOR, 4);
-    p.submit(&[FILL_RECTANGLE, FILL_RECTANGLE]);
-    p.store(T0, 0x3004, 6);
-    let (_, last) = p.lw(COLOR, 0xc);
-    p.submit(&[FILL_RECTANGLE]);
-    p.store(TEXTURE, 0, 7);
+    let (p, [unrelated, first, last]) = draws_between_accesses();
 
     let mut immediate = p.machine(false);
     let mut immediate_renderer = FakeRenderer::default();
@@ -446,6 +443,25 @@ fn deferral_preserves_every_observation() {
         immediate.observe_bytes(PhysicalAddress(0), 0x40_0000)
     );
     assert_eq!(deferred.state_digest(), immediate.state_digest());
+}
+
+/// Draws, loads and stores, with reads of the color image and of another page.
+fn draws_between_accesses() -> (Program, [u8; 3]) {
+    let mut p = Program::new();
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    p.submit(&commands);
+    p.store(T0, 0x3000, 5);
+    p.submit(&[FILL_RECTANGLE]);
+    p.submit(&TEXTURE_LOAD);
+    let (_, unrelated) = p.lw(T0, 0x3000);
+    let (_, first) = p.lw(COLOR, 4);
+    p.submit(&[FILL_RECTANGLE, FILL_RECTANGLE]);
+    p.store(T0, 0x3004, 6);
+    let (_, last) = p.lw(COLOR, 0xc);
+    p.submit(&[FILL_RECTANGLE]);
+    p.store(TEXTURE, 0, 7);
+    (p, [unrelated, first, last])
 }
 
 /// Once a batch has published, its pages must stop blocking accesses
@@ -594,4 +610,117 @@ fn successive_draws_retain_their_submission_boundary_in_one_capture() {
     let next_draw = first.len() + state.len();
     assert_eq!(capture.submission_boundaries, [next_draw]);
     assert_eq!(capture.commands[next_draw], FILL_RECTANGLE);
+}
+
+/// A host that takes the deferred commands to draw them can publish them any
+/// time later. Wherever it takes them, the guest observes the same and leaves
+/// the same as with immediate publication.
+#[test]
+fn output_sent_at_any_instruction_preserves_every_observation() {
+    let (p, observed) = draws_between_accesses();
+    let mut immediate = p.machine(false);
+    run(&mut immediate, &p, &mut FakeRenderer::default());
+
+    let immediate_digest = immediate.state_digest();
+
+    let mut sends = 0;
+    for at in 0..=p.here() {
+        let mut machine = p.machine(true);
+        let mut renderer = FakeRenderer::default();
+        let mut sent = None;
+        let sends_before = sends;
+        let mut retired = 0;
+        loop {
+            if retired == at && sent.is_none() {
+                sent = machine
+                    .send_rdp_output()
+                    .map(|capture| renderer.draw(&capture));
+                sends += u32::from(sent.is_some());
+                assert_eq!(machine.rdp_output_sent(), sent.is_some());
+            }
+            let end = if retired < at { at } else { p.here() };
+            let report = run_once(&mut machine, end - retired);
+            retired += report.retired;
+            let finished = match report.exit {
+                ExecutionExit::RdpOutputPending => false,
+                ExecutionExit::BudgetExhausted if retired < p.here() => continue,
+                ExecutionExit::BudgetExhausted => {
+                    machine.publish_rdp_output();
+                    true
+                }
+                exit => panic!("unexpected exit {exit:?} after {retired}"),
+            };
+            if machine.rdp_output_sent() {
+                publish(&mut machine, &sent.take().unwrap());
+                assert!(!machine.rdp_output_sent());
+            }
+            if machine.rdp_output_pending() {
+                renderer.complete(&mut machine);
+            }
+            if finished {
+                break;
+            }
+        }
+        for register in observed {
+            assert_eq!(reg(&machine, register), reg(&immediate, register), "{at}");
+        }
+        if sends != sends_before {
+            assert_eq!(machine.state_digest(), immediate_digest, "{at}");
+        }
+    }
+    assert!(sends > 20);
+}
+
+/// After the host has taken a draw and a load, the guest may change what they
+/// read but not touch what they write. Publishing them leaves a later draw
+/// deferred.
+#[test]
+fn sent_output_guards_only_what_it_writes() {
+    let mut p = Program::new();
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    p.submit(&commands);
+    let taken = p.submit(&TEXTURE_LOAD) + 1;
+    p.store(TEXTURE, 0, 7);
+    let mut second = vec![[0x3f10_000f, COLOR_IMAGE + 0x1000]];
+    second.push(FILL_RECTANGLE);
+    let drawn = p.submit(&second) + 1;
+    let (read, color) = p.lw(COLOR, 4);
+    let (reread, later) = p.lw(COLOR, 0x1008);
+
+    let mut machine = p.machine(true);
+    let mut renderer = FakeRenderer::default();
+    assert_eq!(run_once(&mut machine, taken).retired, taken);
+    let capture = machine.send_rdp_output().unwrap();
+    assert_eq!(capture.commands.len(), commands.len() + TEXTURE_LOAD.len());
+    let sent = renderer.draw(&capture);
+    assert!(machine.send_rdp_output().is_none(), "nothing is left");
+    assert_eq!(run_once(&mut machine, drawn - taken).retired, drawn - taken);
+    assert!(machine.send_rdp_output().is_none(), "one batch at a time");
+
+    // Drawn in time: the read goes on, and only the later draw is deferred.
+    let mut ready = p.machine(true);
+    let mut other = FakeRenderer::default();
+    run_once(&mut ready, taken);
+    let early = other.draw(&ready.send_rdp_output().unwrap());
+    run_once(&mut ready, drawn - taken);
+    publish(&mut ready, &early);
+    assert!(ready.rdp_output_deferred() && !ready.rdp_output_sent());
+    let report = run_once(&mut ready, p.here() - drawn);
+    assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(drawn + report.retired, reread);
+    assert_eq!(reg(&ready, color), 1);
+
+    // Not yet: the read stops, and both are published in order.
+    let report = run_once(&mut machine, p.here() - drawn);
+    assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(drawn + report.retired, read);
+    publish(&mut machine, &sent);
+    assert!(machine.rdp_output_pending() && !machine.rdp_output_sent());
+    renderer.complete(&mut machine);
+    assert_eq!(
+        run_once(&mut machine, p.here() - read).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!((reg(&machine, color), reg(&machine, later)), (1, 0));
 }

@@ -1126,8 +1126,6 @@ pub struct CartridgeSession {
     #[cfg(feature = "rdp")]
     pending_pictures: bool,
     #[cfg(feature = "rdp")]
-    draw_ahead: bool,
-    #[cfg(feature = "rdp")]
     prepared_pipelines: bool,
     /// Diagnostic: RDP submissions complete without drawing anything.
     #[cfg(feature = "rdp")]
@@ -1310,8 +1308,6 @@ impl CartridgeSession {
             pictures: true,
             #[cfg(feature = "rdp")]
             pending_pictures: false,
-            #[cfg(feature = "rdp")]
-            draw_ahead: std::env::var_os("PINCH64_DRAW_AHEAD").is_some(),
             #[cfg(feature = "rdp")]
             prepared_pipelines: false,
             #[cfg(feature = "rdp")]
@@ -2040,6 +2036,16 @@ impl CartridgeSession {
         }
     }
 
+    /// Wait until the machine's RDRAM holds everything drawn so far. Only
+    /// needed after a request with [`Self::set_pending_pictures`], before
+    /// [`Self::snapshot`] or another look at RDRAM or the machine's digest.
+    /// If the renderer fails, the session halts.
+    #[cfg(feature = "rdp")]
+    pub fn finish_drawing(&mut self) {
+        // The halt is recorded.
+        let _ = self.publish_deferred();
+    }
+
     /// Publish RDP output the machine deferred, before the host observes the
     /// machine or the request ends. Returns whether there was any.
     #[cfg(feature = "rdp")]
@@ -2078,14 +2084,15 @@ impl CartridgeSession {
 
     fn present(&mut self) -> CartridgeField {
         #[cfg(feature = "rdp")]
-        if !self.draw_ahead || self.discard_draws || !self.pictures {
-            if let Err(halted) = self.publish_deferred() {
-                return halted;
+        if self.pending_pictures && self.pictures && !self.discard_draws {
+            // The renderer draws what is left while the guest goes on.
+            if let Some(renderer) = self.renderer.as_mut()
+                && let Err(error) = renderer.publish_sent(&mut self.machine)
+            {
+                return self.halt(Halt::Render(error));
             }
-        } else if let Some(renderer) = self.renderer.as_mut()
-            && let Err(error) = renderer.publish_sent(&mut self.machine)
-        {
-            return self.halt(Halt::Render(error));
+        } else if let Err(halted) = self.publish_deferred() {
+            return halted;
         }
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut()
@@ -2381,6 +2388,9 @@ impl CartridgeSession {
     // Finish all fallible work, including replacing the renderer. On success
     // the caller must immediately install the corresponding machine state.
     fn prepare_restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
+        // The current machine stays if the restore fails.
+        #[cfg(feature = "rdp")]
+        self.finish_drawing();
         #[cfg(feature = "rdp")]
         let device = self.render_device.clone();
         #[cfg(feature = "rdp")]
@@ -2805,8 +2815,12 @@ impl CartridgeSession {
     /// picture. Off by default. [`Self::take_pending_frame`] then hands the
     /// picture to a thread that can wait for it, [`Self::take_frame`] waits
     /// for it, and [`Self::frame`] stays empty. The guest and the pixels are
-    /// the same either way. A frontend's device never waits, so there this
-    /// changes nothing.
+    /// the same either way.
+    ///
+    /// The guest then also runs on while the GPU draws the field's last
+    /// commands. Between requests RDRAM can lack them, and
+    /// [`Self::snapshot`] refuses, until [`Self::finish_drawing`]. A
+    /// frontend's device never waits for a picture, but this holds there too.
     pub fn set_pending_pictures(&mut self, on: bool) {
         self.pending_pictures = on;
         if let Some(renderer) = self.renderer.as_mut() {

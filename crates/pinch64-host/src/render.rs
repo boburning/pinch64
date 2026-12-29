@@ -2705,7 +2705,10 @@ mod tests {
     /// which needs a publication.
     /// The guest waits for each pending DPC start like on hardware, though
     /// the modeled RDP completes each list at its submission.
-    fn multi_submission_rom() -> Vec<u8> {
+    ///
+    /// Without `read`, the CPU leaves the drawing alone, so all of it can stay
+    /// deferred until a field starts.
+    fn multi_submission_rom(read: bool) -> Vec<u8> {
         const FB: u32 = 0x0010_0000;
         const Z: u32 = 0x0012_0000;
         const LISTS: u32 = 0x1000;
@@ -2775,7 +2778,7 @@ mod tests {
         code.push(0x3c0a_a010); // lui t2, uncached FB
         let mut address = LISTS;
         for (index, list) in lists.iter().enumerate() {
-            if index == 3 {
+            if index == 3 && read {
                 // Read the copy while it is still deferred.
                 code.push(0x8d42_1908); // lw v0, copied texels at (4, 50)
             }
@@ -2830,37 +2833,54 @@ mod tests {
         use crate::CartridgeSession;
         use pinch64_core::ControllerState;
 
-        let rom = multi_submission_rom();
-        let run = |pending: bool| {
-            let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
-            session.set_pending_pictures(pending);
-            assert!(session.attach_renderer(Renderer::new().unwrap()));
-            let mut fields = Vec::new();
-            let mut pictures = Vec::new();
-            for index in 0..8 {
-                fields.push((
-                    session.run_field(ControllerState::default()),
-                    session.machine().observe_cpu().time,
-                ));
-                // Turning pictures off for a field must not disturb the next.
-                session.set_pictures(index != 4);
-                pictures.push(session.take_pending_frame());
-            }
-            let digest = session.machine().state_digest();
-            // The pictures outlive the session and finish out of order.
-            drop(session);
-            let mut pictures: Vec<_> = pictures
-                .into_iter()
-                .rev()
-                .map(|picture| picture.map(|picture| picture.finish().unwrap()))
-                .filter(|picture| picture.as_ref().is_none_or(|p| !p.rgba.is_empty()))
-                .collect();
-            pictures.reverse();
-            (fields, digest, pictures)
-        };
-        let waited = run(false);
-        assert!(waited.2.iter().flatten().count() >= 4);
-        assert!(run(true) == waited);
+        for read in [true, false] {
+            let rom = multi_submission_rom(read);
+            let run = |pending: bool| {
+                let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+                session.set_pending_pictures(pending);
+                let mut renderer = Renderer::new().unwrap();
+                renderer.defer = true;
+                assert!(session.attach_renderer(renderer));
+                let mut fields = Vec::new();
+                let mut pictures = Vec::new();
+                let mut drawing = 0;
+                for index in 0..8 {
+                    fields.push((
+                        session.run_field(ControllerState::default()),
+                        session.machine().observe_cpu().time,
+                    ));
+                    // Turning pictures off for a field must not disturb the next.
+                    session.set_pictures(index != 4);
+                    pictures.push(session.take_pending_frame());
+                    if session.machine().rdp_output_sent() {
+                        drawing += 1;
+                        // Once only: the other fields run on without waiting.
+                        if index == 3 {
+                            assert!(session.snapshot().is_none());
+                            session.finish_drawing();
+                            assert!(session.snapshot().is_some());
+                        }
+                    }
+                }
+                assert!(pending || drawing == 0);
+                assert!(!pending || read || drawing >= 4);
+                session.finish_drawing();
+                let digest = session.machine().state_digest();
+                // The pictures outlive the session and finish out of order.
+                drop(session);
+                let mut pictures: Vec<_> = pictures
+                    .into_iter()
+                    .rev()
+                    .map(|picture| picture.map(|picture| picture.finish().unwrap()))
+                    .filter(|picture| picture.as_ref().is_none_or(|p| !p.rgba.is_empty()))
+                    .collect();
+                pictures.reverse();
+                (fields, digest, pictures)
+            };
+            let waited = run(false);
+            assert!(waited.2.iter().flatten().count() >= 4);
+            assert!(run(true) == waited, "read: {read}");
+        }
     }
 
     #[test]
@@ -2868,7 +2888,7 @@ mod tests {
         use crate::{CartridgeField, CartridgeSession};
         use pinch64_core::ControllerState;
 
-        let rom = multi_submission_rom();
+        let rom = multi_submission_rom(true);
         let run = |defer, run_field: &mut dyn FnMut(&mut CartridgeSession) -> CartridgeField| {
             let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
             let mut renderer = Renderer::new().unwrap();
