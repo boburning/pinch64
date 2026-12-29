@@ -136,9 +136,10 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   available CPUs can change how LLVM groups calls to generated RSP code,
   changing the profile digest even for identical raw files. The merge excludes
   functions with `cranelift` or `RandomState` in their names because their
-  counts vary between runs, and the renderer's (`pinch64_host::render`,
-  `pinch64_rdp`) because training never calls them: a count of zero would have
-  them built as code that hardly runs. Calls into generated RSP code are removed after the merge:
+  counts vary between runs. Functions that training never entered, such as the
+  renderer's, are removed after the merge: a count of zero would have them
+  built for size, and [that made one game 11% slower](https://github.com/boburning/pinch64/issues/1264)
+  than no profile on a Steam Deck. Calls into generated RSP code are removed too:
   the profile tells that code apart by address, and an allocator may or may not
   reuse a released one. `--verify` repeats the training and
   compares the resulting packages byte for byte. The indexed profile also

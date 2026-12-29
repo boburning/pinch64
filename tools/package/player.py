@@ -43,9 +43,7 @@ TRAINING_SCENE = "crates/pinch64-headless/tests/fixtures/libdragon-training/trai
 SCENE_FIELDS = 300
 # Counts in hash-seeded tables and in Cranelift's own compiler vary between
 # runs. Leave those functions unprofiled so the same source trains the same profile.
-# The renderer never runs in training. A profile that says so would have it
-# built for size, although it is busy in every game.
-PROFILE_EXCLUDE = "cranelift|RandomState|pinch64_host6render|pinch64_rdp"
+PROFILE_EXCLUDE = "cranelift|RandomState"
 MSVC_RUNTIME = re.compile(
     r"(msvcp140(_1|_2|_atomic_wait|_codecvt_ids)?|vcruntime140(_1)?|concrt140)\.dll", re.I
 )
@@ -301,6 +299,17 @@ def drop_generated_targets(text):
     text.write_bytes(data)
 
 
+def drop_unreached(text):
+    """Remove functions that training never entered from a text profile.
+
+    Their zero counts would have them built for size. Games reach many of them:
+    training draws nothing and uses few of the console's features."""
+    text.write_bytes(re.sub(
+        rb"(?m)^[^#\r\n][^\r\n]*\r?\n# Func Hash:\r?\n\d+\r?\n# Num Counters:\r?\n\d+\r?\n"
+        rb"# Counter Values:\r?\n(?:0\r?\n)+(?:#[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*)?\r?\n",
+        b"", text.read_bytes()))
+
+
 def train(source, work, env, offline):
     """Build an instrumented player and headless trainer in one feature graph,
     run the trainer on the public images and merge one profile."""
@@ -355,6 +364,7 @@ def train(source, work, env, offline):
     run([str(profdata), "merge", "--text", "--num-threads=1", f"--no-function={PROFILE_EXCLUDE}",
          "-o", str(text), *profiles], source, clean)
     drop_generated_targets(text)
+    drop_unreached(text)
     run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
     # The instrumented build is a second full release tree. Keep only the profile.
     for directory in (target, raw):
