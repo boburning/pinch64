@@ -54,7 +54,8 @@ const MIN_WORDS: usize = 2;
 /// compiled code reach this many, to bound host memory.
 const MAX_ENTRIES: usize = 4096;
 /// Compile the larger plan, with generated vector work and every segment,
-/// only on the 2,048th actual run of the same code. A fit check that fails or a new timing entry alone costs none.
+/// only on the 2,048th actual run of the same code. A fit check that fails or
+/// a new timing entry alone costs none.
 const PROMOTION_RUNS: u16 = 2048;
 
 /// Cumulative host work in local RSP windows, including any run-ahead.
@@ -91,7 +92,8 @@ pub struct RspBlockStats {
     pub move_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
-    /// Words blocks ran through core handlers: vector work and COP2 moves.
+    /// Words blocks ran through core handlers: vector work, COP2 moves and
+    /// local COP0 moves.
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
     pub flushes: u64,
@@ -179,7 +181,8 @@ fn addresses(pc: u16, words: &[u32]) -> impl Iterator<Item = (u16, u32)> {
 pub struct RspIssueStats {
     /// Words lowered into generated segments, once per guest word.
     pub generated: u64,
-    /// Vector instructions and COP2 moves run by ordinary handlers inside blocks.
+    /// Vector instructions, COP2 moves and local COP0 moves run by ordinary
+    /// handlers inside blocks.
     pub helpers: u64,
     /// Direct jumps resolved by a block's exit without generated operations.
     pub jumps: u64,

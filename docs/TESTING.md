@@ -3205,7 +3205,7 @@ during instruction-cache synchronization.
   including pipeline waits. `block_words` counts all words in those runs,
   including direct jumps, delay slots and discarded leads. An issue pair
   contributes two words in one clock. `interpreted_words` counts words
-  handled by the vector unit or interpreter **inside** those runs.
+  handled by the vector unit or other core code **inside** those runs.
 - `builds` counts timing entries including refusals, `compiled` counts
   successful compilations shared across pipeline variants, and
   `flushes` counts cache size resets. `promotions` counts successful

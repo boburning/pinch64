@@ -592,6 +592,45 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
 }
 
 #[test]
+fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
+    let mut start = Rsp::default();
+    for index in 0..0x400 {
+        let word = match index {
+            2 => 0x1420_0080, // bne r1, r0, never taken
+            _ => i_type(9, 2, 2, 1),
+        };
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index), word));
+    }
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    let words = super::MAX_UNTIMED_WORDS as u64;
+    assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
+    for code in blocks.code.iter_mut().flatten() {
+        code.until_promotion = code.until_promotion.min(1);
+    }
+    let run = |start: &Rsp, blocks: &mut Blocks| {
+        let runs = blocks.stats().runs;
+        let mut rsp = start.clone();
+        assert_eq!(rsp.run_untimed(words, true, blocks), words);
+        (rsp.registers[2], blocks.stats().runs - runs)
+    };
+    run(&start, &mut blocks);
+    let whole = words as u32 - 1;
+    assert_eq!(
+        run(&start, &mut blocks),
+        (whole, 1),
+        "one trace holds them all"
+    );
+    for index in 3..words as u32 {
+        let mut changed = start.clone();
+        let address = PhysicalAddress(0x0400_1000 + 4 * index);
+        assert!(changed.write_local_word(address, i_type(9, 2, 2, 0x100)));
+        assert_eq!(run(&changed, &mut blocks).0, whole + 0xff, "word {index}");
+    }
+}
+
+#[test]
 fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
     let words = [
         0x8c01_0000, // lw r1, 0(r0)

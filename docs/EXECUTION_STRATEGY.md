@@ -222,7 +222,7 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   that word. No block runs while an SP DMA is active.
 - **Segments on the fast engine.** That engine has no pipeline, so a block
   can go on past a branch that isn't taken and past a direct jump to words
-  it doesn't hold yet, up to 64 words. The code leaves at a taken branch, or
+  it doesn't hold yet, up to 64 words and a last delay slot. The code leaves at a taken branch, or
   before a segment that no longer fits in the slice, with the registers and
   counts of exactly the words it ran. Code starts with the first segment
   and gets the others when it is promoted (hot vector work, below):

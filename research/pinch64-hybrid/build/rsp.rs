@@ -24,12 +24,15 @@ fn items(path: &str) -> impl Iterator<Item = Item> {
 fn operation(mut item: Item) -> Option<Item> {
     match &mut item {
         Item::Enum(e) if e.ident == "Operation" => {
-            // The ordinary emitter matches this variant. Regions reject
-            // ordinary host calls and have a separate vector helper ABI.
-            let call = e.variants.iter_mut().find(|v| v.ident == "Call").unwrap();
-            call.attrs.push(
-                syn::parse_quote!(#[expect(dead_code, reason = "no ordinary host in a region")]),
-            );
+            // The ordinary emitter matches these variants. Regions reject
+            // ordinary host calls, have a separate vector helper ABI and
+            // leave through their own exits.
+            for name in ["Call", "Boundary"] {
+                let variant = e.variants.iter_mut().find(|v| v.ident == name).unwrap();
+                variant.attrs.push(
+                    syn::parse_quote!(#[expect(dead_code, reason = "no ordinary host in a region")]),
+                );
+            }
         }
         Item::Const(_) | Item::Enum(_) => {}
         Item::Struct(s)
@@ -48,7 +51,9 @@ fn operation(mut item: Item) -> Option<Item> {
                     let ImplItem::Fn(f) = method else {
                         return false;
                     };
-                    f.sig.ident != "register" && f.sig.ident != "write"
+                    !["register", "write", "leave"]
+                        .iter()
+                        .any(|name| f.sig.ident == name)
                 }),
                 _ => return None,
             }

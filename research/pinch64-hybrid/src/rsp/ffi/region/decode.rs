@@ -13,6 +13,11 @@ struct Rsp;
 
 impl Rsp {
     const PC_MASK: u16 = 0xffc;
+
+    /// COP0 is decided below, before the ordinary decoder sees it.
+    fn local_word(_: u32) -> bool {
+        false
+    }
 }
 
 include!(concat!(env!("OUT_DIR"), "/decoder.rs"));
@@ -47,10 +52,15 @@ pub(super) fn effects(word: u32, pc: u16) -> Option<(Vec<Action>, Option<End>)> 
         _ => {}
     }
     let mut operations = Vec::new();
-    let exit = match decode(word, pc, &mut operations) {
+    let end = match decode(word, pc, &mut operations) {
         Word::Stop => return None,
-        Word::Plain => Exit::Sequential,
-        Word::Control(exit) => exit,
+        Word::Plain => None,
+        Word::Control(Exit::Branch(taken)) => Some(End::Branch {
+            taken,
+            otherwise: sequential(sequential(pc)),
+        }),
+        Word::Control(Exit::Jump(target)) => Some(End::Jump(target)),
+        Word::Control(Exit::Register) => Some(End::Register),
         Word::Interpreted => {
             let action = arithmetic(word)
                 .map(Operation::Vector)
@@ -67,15 +77,6 @@ pub(super) fn effects(word: u32, pc: u16) -> Option<(Vec<Action>, Option<End>)> 
                 _ => None,
             };
         }
-    };
-    let end = match exit {
-        Exit::Sequential => None,
-        Exit::Branch(taken) => Some(End::Branch {
-            taken,
-            otherwise: sequential(sequential(pc)),
-        }),
-        Exit::Jump(target) => Some(End::Jump(target)),
-        Exit::Register => Some(End::Register),
     };
     Some((operations.into_iter().map(Action::Operation).collect(), end))
 }
