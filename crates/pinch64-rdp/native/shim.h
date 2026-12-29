@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Narrow C ABI between Pinch64 and the pinned paraLLEl-RDP CommandProcessor.
-// All functions are called from one owning thread; none of them throws.
+// The owner and its field thread take turns: one thread at a time calls these
+// functions. Only a pending scanout may be waited for, read and freed on another
+// thread meanwhile. None of them throws.
 
 #pragma once
 

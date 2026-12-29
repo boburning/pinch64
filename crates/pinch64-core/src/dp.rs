@@ -92,6 +92,9 @@
 //! records a conservative memory footprint ([`RdpFootprint`]). At the first
 //! conflict the access makes the output pending and retries after the host
 //! publishes. Guest observations stay in the same order.
+//! [`Machine::send_rdp_output`](crate::Machine::send_rdp_output) hands deferred
+//! commands to the renderer early. What they write stays guarded in the same way
+//! until it is published, apart from output that the guest submits later.
 
 mod command;
 pub(crate) mod contention;
@@ -1039,6 +1042,7 @@ impl Dpc {
             !(deferred && rdram_access && deferral.is_none()),
             "an RDRAM-effecting DPC write joined deferred output without a deferral"
         );
+        let joins = self.unsent && rdram_access;
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
@@ -1079,7 +1083,7 @@ impl Dpc {
                 }
             };
         }
-        if deferred && rdram_access {
+        if joins {
             self.capture
                 .submission_boundaries
                 .push(self.capture.commands.len());

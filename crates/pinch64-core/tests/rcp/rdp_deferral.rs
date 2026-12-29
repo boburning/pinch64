@@ -774,5 +774,9 @@ fn every_access_to_sent_output_waits_for_it_alone() {
         assert!(machine.rdp_output_deferred(), "{name}");
         let report = run_once(&mut machine, 1);
         assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{name}");
+        // The later draw begins a capture, so it joins no other submission.
+        assert!(machine.publish_rdp_output(), "{name}");
+        let later = machine.take_rdp_commands().unwrap();
+        assert!(later.submission_boundaries.is_empty(), "{name}");
     }
 }

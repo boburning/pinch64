@@ -1013,6 +1013,7 @@ impl Machine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        debug_assert!(!self.rdp_output_sent(), "a snapshot would lose the drawing");
         Snapshot {
             state: self.capture_state(),
         }
@@ -1021,6 +1022,7 @@ impl Machine {
     /// Encode the same bytes as `self.snapshot().to_bytes()` without
     /// making an intermediate copy of RDRAM or its hidden bits.
     pub fn snapshot_bytes(&self) -> Vec<u8> {
+        debug_assert!(!self.rdp_output_sent(), "a snapshot would lose the drawing");
         self.capture_state::<&[u8]>().encode()
     }
 
