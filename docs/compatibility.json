@@ -996,7 +996,7 @@
       "title": "Mario Kart 64",
       "kind": "retail",
       "summary": "The first race ran at full speed on one Windows PC and a Steam Deck. Preview 20 dropped some sound on the Deck. Finishing a race and saving weren’t tested.",
-      "answer": "One driver raced in the first Grand Prix race. On one Windows PC it held full speed for 85 seconds with no sound missing during play. On a Steam Deck, Preview 20 kept up overall but lost about 0.3 seconds of sound near the start of every run. A later build held full speed for 50 seconds in three runs with no sound missing. These tests didn’t finish a race, check saving or split-screen, or include listening to the sound.",
+      "answer": "One driver raced in the first Grand Prix race. On one Windows PC it held full speed for 85 seconds with no sound missing during play. On a Steam Deck, Preview 20 kept up overall but lost about 0.3 seconds of sound near the start of every run. A later build held full speed for 50 seconds in three runs with no sound missing during play. These tests didn’t finish a race, check saving or split-screen, or include listening to the sound.",
       "sources": [
         "mk64-us-luigi-raceway-windows-player",
         "mk64-us-speed-windows-fast",
@@ -1015,7 +1015,7 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "This run didn’t test saving and restarting.",
+        "note": "These runs didn’t test saving and restarting.",
         "sources": [
           "mk64-us-luigi-raceway-windows-player"
         ]
