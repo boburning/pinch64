@@ -147,6 +147,8 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
         hash.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     );
+    // Only a package has one.
+    assert!(report["build"]["commit"].is_null());
     assert!(
         !report["build"]["slint_version"]
             .as_str()

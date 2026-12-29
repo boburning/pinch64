@@ -533,9 +533,10 @@ chooser. The report stays local. Review it before sharing.
 - Current reports use `schema` 1 and `scope` `pinch64-slint-player`.
   The comparison tool also recognizes historical `pinch64-qt-player`
   reports. Keep these populations separate.
-- `build` identifies architecture, Slint version and the running
-  executable's SHA-256. Hashing is attempted once per process and can
-  leave `executable_sha256` null. `backend` records the window system,
+- `build` identifies architecture, Slint version, the running
+  executable's SHA-256 and the `commit` that the package's `MANIFEST.json`
+  names. Both are read once per process. `executable_sha256` can be null, and
+  `commit` is null in a build from source. `backend` records the window system,
   Slint backend, renderer and graphics API separately from the configured
   guest renderer. A software UI still needs the guest Vulkan path.
 - `backend.guest_vulkan` requires an active session and usable device
