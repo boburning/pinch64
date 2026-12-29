@@ -3349,6 +3349,10 @@ fn a_paused_game_protects_the_current_slot() {
             (Phase::Paused, result, protection)
         );
     }
+    assert!(player.request(Action::RenameState("Castle".into())));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(view.state_result, StateResult::Renamed);
+    assert_eq!(&*view.state_name, "Castle");
     // Another window changes this slot, and saves and protects a state in the
     // next one. Only the second one shows here: this window still has its own
     // state for the first.
@@ -3449,6 +3453,111 @@ fn protection_is_for_the_state_that_the_window_shows() {
         active.protect_state(2, true),
         (StateResult::SlotTaken, false)
     );
+}
+
+#[test]
+fn a_name_stays_with_its_state() {
+    let scratch = Scratch::new("state-name");
+    let open = || boot(&scratch.0, "count.z64", counting_game());
+    let mut active = open();
+    let name = |active: &Active| active.state_files.kept().name(0);
+    let named = (StateResult::Renamed, false);
+    save_at_next_step(&mut active, SHOWN[0]);
+    assert_eq!(active.rename_state(0, " First\ncastle "), named);
+    assert_eq!(&*name(&active), "First castle");
+    // The same point in another slot has no name.
+    active.capture_state(1);
+    active.state_files.finish();
+    assert_eq!(&*active.state_files.kept().name(1), "");
+
+    // A new state has none, from the moment the player saves it.
+    step(&mut active);
+    let newer = Arc::new(active.point().unwrap());
+    active.state_files.write(0, newer, None);
+    assert_eq!(&*name(&active), "");
+    active.state_files.finish();
+    assert_eq!(&*name(&active), "");
+    assert_eq!(active.rename_state(0, "Second"), named);
+    for (result, expected) in [
+        (StateResult::SaveUndone, "First castle"),
+        (StateResult::SaveRedone, "Second"),
+    ] {
+        assert_eq!(active.undo_save(0), result);
+        assert_eq!(&*name(&active), expected);
+        // Also in the next session.
+        drop(active);
+        active = open();
+        assert_eq!(&*name(&active), expected);
+    }
+
+    // Naming changes neither state nor what is protected.
+    let files = || first_slot(&scratch.0).map(|path| fs::read(path).unwrap());
+    let before = files();
+    assert_eq!(active.state_files.protect(0, true), StateResult::Protected);
+    assert_eq!(active.rename_state(0, "Third"), named);
+    assert_eq!(active.state_files.kept().protection(0), Protection::On);
+    assert_eq!(&*name(&active), "Third");
+    assert_eq!(active.rename_state(0, " "), named);
+    assert_eq!(&*name(&active), "");
+    assert_eq!(files(), before);
+    // The one before it keeps its own.
+    assert_eq!(
+        active.state_files.protect(0, false),
+        StateResult::Unprotected
+    );
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(&*name(&active), "First castle");
+
+    // A damaged file costs the names and nothing else.
+    let [slot, _] = first_slot(&scratch.0);
+    let list = slot.with_extension("names");
+    fs::write(&list, b"Pinch64 state names 1\n1 ").unwrap();
+    drop(active);
+    active = open();
+    assert_eq!(&*name(&active), "");
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    assert_eq!(active.rename_state(0, "Again"), named);
+    assert_eq!(&*name(&active), "Again");
+    // A newer version's stays as it is.
+    let newer = b"Pinch64 state names 2\n\xff";
+    fs::write(&list, newer).unwrap();
+    assert_eq!(active.rename_state(0, "Lost").0, StateResult::SlotFailed);
+    assert_eq!(fs::read(&list).unwrap(), newer);
+    // One that can't be written leaves the name there was.
+    fs::remove_file(&list).unwrap();
+    fs::create_dir(&list).unwrap();
+    assert_eq!(active.rename_state(0, "Lost").0, StateResult::SlotFailed);
+    assert_eq!(&*name(&active), "Again");
+}
+
+#[test]
+fn a_name_is_for_the_state_that_the_window_shows() {
+    let scratch = Scratch::new("state-name-windows");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let own = save_at_next_step(&mut active, SHOWN[0]);
+    active.state_files.finish();
+    let mut viewer = StateFiles::new(&active.progress, &active.session);
+    let mut other = StateFiles::new(&active.progress, &active.session);
+    step(&mut active);
+    other.write(0, Arc::new(active.point().unwrap()), None);
+    other.finish();
+    assert_eq!(other.rename(0, "Other"), StateResult::Renamed);
+
+    // A window with its own state there keeps it, and one without shows the
+    // other one first, with its name.
+    let refused = (StateResult::SlotTaken, false);
+    assert_eq!(active.rename_state(0, "Mine"), refused);
+    assert_eq!(&*active.state_files.kept().name(0), "");
+    assert_eq!(load_first(&mut active), own);
+    assert_eq!(viewer.rename(0, "Mine"), StateResult::SlotChanged);
+    assert_eq!(&*viewer.kept().name(0), "");
+    viewer.show(0);
+    assert_eq!(&*viewer.kept().name(0), "Other");
+    assert_eq!(viewer.rename(0, "Mine"), StateResult::Renamed);
+    other.show(0);
+    assert_eq!(&*other.kept().name(0), "Mine");
+    // An undo still notices the state that this window has not seen.
+    assert_eq!(active.undo_save(0), StateResult::SlotChanged);
 }
 
 /// The states and pictures of three points, by the color in the picture.

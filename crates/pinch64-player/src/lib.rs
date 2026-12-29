@@ -22,6 +22,7 @@ macro_rules! report_error {
 pub mod artwork;
 mod audio;
 pub mod internet;
+mod names;
 mod player;
 mod progress;
 mod protection;
@@ -34,6 +35,7 @@ mod states;
 use std::path::Path;
 
 pub use audio::{AudioHealth, PullHealth, QueueHealth, ShortPull};
+pub use names::state_name_fits;
 pub use pinch64_core::{Engine, SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::cheats::{Cheat, CheatFile};
 pub use pinch64_host::{CapabilityFailure, DeviceProfile, WriteStateError, library};

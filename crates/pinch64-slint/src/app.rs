@@ -629,6 +629,12 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
+        ui.on_rename_state(move |name| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().rename_state(&ui, &name);
+            }
+        });
+        let (state, window) = weak();
         ui.on_confirm(move |token| {
             if let (Some(state), Some(ui), Ok(key)) =
                 (state.upgrade(), window.upgrade(), token.parse::<u64>())
@@ -1360,6 +1366,27 @@ impl Desktop {
             self.message = ui
                 .global::<crate::PlayerMessages>()
                 .get_action_unavailable();
+        }
+        self.observe(ui, false);
+    }
+
+    /// The field for the name is only on Game progress, but its press can
+    /// come late.
+    fn rename_state(&mut self, ui: &AppWindow, name: &str) {
+        if self.picking
+            || self.closing
+            || self.progress.page != progress::Page::Progress
+            || self.progress.confirming()
+        {
+            return;
+        }
+        self.retire_slot_notice();
+        self.progress.save = progress::SaveFeedback::None;
+        self.progress.focus = Intent::Rename;
+        self.message = SharedString::default();
+        if !self.player.request(Action::RenameState(name.to_owned())) {
+            let text = ui.global::<crate::PlayerMessages>();
+            self.message = text.get_action_unavailable();
         }
         self.observe(ui, false);
     }
