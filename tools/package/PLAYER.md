@@ -35,7 +35,7 @@ If something doesn't start, see [what you need](#what-you-need) and
 ## Coming from an older version
 
 Save in the game before you update. This version can't load save states from
-Preview 18 or earlier. [Keep progress safe](#keep-progress-safe) has the details.
+Preview 20 or earlier. [Keep progress safe](#keep-progress-safe) has the details.
 
 Your saves and settings are in a folder called the profile. Close the player
 and back up that whole folder before you start another version, and keep your
@@ -217,7 +217,7 @@ a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
 Save in the game before you upgrade. **This version can't load save states
-from Preview 18 or earlier.** The layout of the saved console state has changed.
+from Preview 20 or earlier.** The layout of the saved console state has changed.
 Keep the old version's executable and a full copy of its stopped profile if you
 rely on those states. Ordinary in-game saves are separate.
 Versions can load states from other builds with the same layout, but
@@ -305,8 +305,6 @@ Most of these problems were found before games ran in a new way, described below
 It should help with the slow ones, but they haven't all been checked again. If you
 still notice one of them, a report helps:
 
-- **Steam Deck:** too slow for now. The three games tried there with an earlier
-  version ran at about half speed, with broken sound.
 - **Short gaps in the sound before play begins,** for example while a game or a
   course loads. In tests on the PC described below, Super Mario 64, Mario Kart 64
   and Ocarina of Time each lost up to about 0.12 seconds in total.
@@ -329,8 +327,9 @@ The end of this guide says what to include.
   freezes or acts oddly, please report it, also if it worked before.
 - **Other computers.** Super Mario 64, Mario Kart 64 and Ocarina of Time ran at
   full speed in short tests on one Windows PC, with a Ryzen 7 5700X and a Radeon
-  RX 9070 XT. A slower processor may not keep up. Graphics cards from other
-  makers, and speed on a Linux desktop, aren't tested.
+  RX 9070 XT, and on a Steam Deck. A slower processor may not keep up, and more
+  demanding games can still be too slow on a Steam Deck. Graphics cards from
+  other makers, and speed on a Linux desktop, aren't tested.
 - **Later parts of games.** Most games are only tried in their menus and early
   play.
 - **Real gamepads and vibration.** The tests use simulated gamepads.
