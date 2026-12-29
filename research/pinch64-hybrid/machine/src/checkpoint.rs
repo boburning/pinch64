@@ -59,32 +59,13 @@ impl Machine {
 
 impl ReplayCheckpoint {
     pub(crate) fn capture(machine: &Machine, position: Position) -> Self {
-        let mut registers = BTreeMap::new();
-        let mut add = |name: &str, value: u64| {
-            assert!(registers.insert(name.to_owned(), value).is_none());
-        };
-        let CpuObservation {
-            pc,
-            time: _,
-            delay_slot,
-            gpr,
-        } = machine.cpu;
-        add("pc", pc.0);
-        if let Some(slot) = delay_slot {
-            add("branch pc", slot.branch_pc.0);
-            add("resume pc", slot.resume_pc.0);
-        }
-        add("hi", machine.hi_lo.hi);
-        add("lo", machine.hi_lo.lo);
-        add("fcsr", machine.cop1.fcsr().into());
-        add("cop2 latch", machine.cop2_latch);
-        for (index, value) in gpr.into_iter().enumerate() {
-            add(&format!("r{index}"), value);
-        }
-        for (index, &value) in machine.cop1.registers().iter().enumerate() {
-            add(&format!("f{index}"), value);
-        }
-        cop0_values(machine.checkpoint_cop0(), &mut add);
+        let registers = Self::values(
+            machine.cpu,
+            machine.hi_lo,
+            machine.cop1,
+            machine.cop2_latch,
+            machine.checkpoint_cop0(),
+        );
         let pages = machine
             .ram
             .chunks(PAGE)
@@ -95,6 +76,63 @@ impl ReplayCheckpoint {
             registers,
             pages,
         }
+    }
+
+    // Start with the recorded image. Advance the expected page hashes
+    // only from the log, including when a page changes back.
+    pub(crate) fn advance(
+        &mut self,
+        at: Position,
+        state: &crate::bus::CpuState,
+        pages: Vec<(u32, [u8; 32])>,
+    ) {
+        self.position = at;
+        self.registers = Self::values(
+            state.cpu,
+            state.hi_lo,
+            state.cop1,
+            state.cop2_latch,
+            state.cop0,
+        );
+        for (offset, hash) in pages {
+            self.pages[offset as usize / PAGE] = hash;
+        }
+    }
+
+    fn values(
+        cpu: CpuObservation,
+        hi_lo: crate::machine::HiLo,
+        cop1: crate::cop1::Cop1,
+        cop2_latch: u64,
+        cop0: Cop0,
+    ) -> BTreeMap<String, u64> {
+        let mut registers = BTreeMap::new();
+        let mut add = |name: &str, value: u64| {
+            assert!(registers.insert(name.to_owned(), value).is_none());
+        };
+        let CpuObservation {
+            pc,
+            time: _,
+            delay_slot,
+            gpr,
+        } = cpu;
+        add("pc", pc.0);
+        if let Some(slot) = delay_slot {
+            add("branch pc", slot.branch_pc.0);
+            add("resume pc", slot.resume_pc.0);
+        }
+        add("hi", hi_lo.hi);
+        add("lo", hi_lo.lo);
+        add("fcsr", cop1.fcsr().into());
+        add("cop2 latch", cop2_latch);
+        for (index, value) in gpr.into_iter().enumerate() {
+            add(&format!("r{index}"), value);
+        }
+        for (index, &value) in cop1.registers().iter().enumerate() {
+            add(&format!("f{index}"), value);
+        }
+        cop0_values(cop0, &mut add);
+        registers
     }
 
     pub fn position(&self) -> Position {

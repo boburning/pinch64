@@ -10,9 +10,9 @@ pub(super) fn instrument(name: &str, mut text: String) -> String {
         "machine.rs" => &[
             (
                 "pub struct Machine {",
-                "pub struct Machine {\n    pub(crate) bus_log: Option<Box<crate::bus::Recorder>>,",
+                "pub struct Machine {\n    pub(crate) bus_log: Option<Box<crate::bus::Recorder>>,\n    pub(crate) replay: Option<Box<crate::bus::Inputs>>,",
             ),
-            ("fast_map: None,", "fast_map: None,\n            bus_log: None,"),
+            ("fast_map: None,", "fast_map: None,\n            bus_log: None,\n            replay: None,"),
         ],
         "hidden_rdram.rs" => &[
             ("identity_view: bool,", "identity_view: bool,\n    pub(crate) bus_writes: Option<Vec<Range<usize>>>,"),
@@ -58,32 +58,59 @@ pub(super) fn instrument(name: &str, mut text: String) -> String {
                 "self.read_ram_bytes(address, mapped, &mut bytes)?;",
                 "self.live_ram_bytes(address, mapped, &mut bytes)?;",
             ),
+            // A remapped chip can answer outside the replay's flat array.
+            // Replay still checks the CPU's translation, lanes and watch.
+            ("if !memory {", "if !memory && self.replay.is_none() {"),
+            ("let supported = if mapped.cached {", "let supported = self.replay.is_some() || if mapped.cached {"),
+            (
+                "cop0.watch_pending.get_or_insert(PendingWatch {
+                address,
+                store: access == Access::Store,
+            });",
+                "let first = cop0.watch_pending.is_none();
+            cop0.watch_pending.get_or_insert(PendingWatch {
+                address,
+                store: access == Access::Store,
+            });
+            if first && self.replay.as_ref().is_some_and(|input| input.latching()) {
+                return Err(ExecutionExit::RejectedAssumption);
+            }",
+            ),
             // Store after address checks, before the device can change its
             // own mode. Only a completed step publishes staged operands.
             (
                 "let mapped = self.data_address(address, 4, access)?;",
                 "let mapped = self.data_address(address, 4, access)?;
-        self.bus_scalar(address, mapped.physical, 4, u64::from(value));",
+        if self.bus_scalar(address, mapped.physical, 4, u64::from(value))? { return Ok(()); }",
             ),
             (
                 "let mapped = self.data_address(address, WIDTH, Access::Store)?;",
                 "let mapped = self.data_address(address, WIDTH, Access::Store)?;
-        self.bus_scalar(address, mapped.physical, WIDTH, value);",
+        if self.bus_scalar(address, mapped.physical, WIDTH, value)? { return Ok(()); }",
+            ),
+            (
+                "transfer.access == Access::Store && !cached && self.mi_repeat_active()",
+                "transfer.access == Access::Store && !cached && self.bus_repeat()",
             ),
             (
                 "self.store_repeat_merge(address, physical, self.cpu.gpr[register], transfer)?;",
-                "self.bus_store(physical, transfer.width, &self.cpu.gpr[register].to_be_bytes(), true);
-            self.store_repeat_merge(address, physical, self.cpu.gpr[register], transfer)?;",
+                "if !self.bus_store(physical, transfer.width, &self.cpu.gpr[register].to_be_bytes(), true)? {
+                self.store_repeat_merge(address, physical, self.cpu.gpr[register], transfer)?;
+            }",
             ),
             (
                 "self.store_unconditional(address, mapped, &bytes[lanes])?;",
-                "self.bus_store(mapped.physical, lanes.len(), &bytes[lanes.clone()], false);
-            self.store_unconditional(address, mapped, &bytes[lanes])?;",
+                "if !self.bus_store(mapped.physical, lanes.len(), &bytes[lanes.clone()], false)? {
+                self.store_unconditional(address, mapped, &bytes[lanes])?;
+            }",
             ),
             (
                 "if linked {\n                    let cached = mapped.cached;",
                 "if linked {\n                    let cached = mapped.cached;
-                    self.bus_store(mapped.physical, width, &target.to_be_bytes()[8-width..], !cached && self.mi_repeat_active());",
+                    if self.bus_store(mapped.physical, width, &target.to_be_bytes()[8-width..], !cached && self.bus_repeat())? {
+                        self.write_register(register, 1);
+                        return Ok(InstructionFlow::Sequential);
+                    }",
             ),
             (
                 "self.finish_uncached_store(range);",
@@ -91,12 +118,12 @@ pub(super) fn instrument(name: &str, mut text: String) -> String {
             ),
             (
                 "let affects_interrupts =",
-                "self.bus_move(&transfer, gpr);\n        let affects_interrupts =",
+                "self.bus_move(&transfer, gpr)?;\n        let affects_interrupts =",
             ),
             (
                 "self.fast_mapping_changed();\n        self.cop0",
                 "self.fast_mapping_changed();
-        if matches!(operation, TlbOperation::WriteRandom) { self.bus_cop0(None); }
+        if matches!(operation, TlbOperation::WriteRandom) { self.bus_cop0(None)?; }
         self.cop0",
             ),
         ],

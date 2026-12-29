@@ -4,10 +4,13 @@
 //! reference/flat/bus.rs at 35781b48. Position precedes a CPU operation.
 //! DMA and other writes appear before the CPU next sees the affected RAM.
 
+mod replay;
 mod stream;
 
+pub(crate) use replay::Inputs;
+pub use replay::{ReplayCounts, ReplayDivergence, ReplayFailure};
 pub use stream::BusIdentity;
-pub(crate) use stream::Recorder;
+pub(crate) use stream::{CpuState, Recorder};
 
 use crate::{Machine, Position, checkpoint::INPUT_LINES};
 use serde::{Deserialize, Serialize};
@@ -28,8 +31,9 @@ pub enum BusEvent {
         physical: u32,
         bytes: Vec<u8>,
     },
-    /// The operand to check, before lane selection. Narrow scalar stores
-    /// drive the entire low word. Repeat can write a different range.
+    /// Narrow scalars drive the entire low word. Merged stores supply
+    /// the selected lanes, except under Repeat which can use the entire
+    /// source to write a different range.
     Store {
         pc: u64,
         physical: u32,
@@ -50,6 +54,12 @@ pub enum BusEvent {
     },
     Interrupt {
         lines: u32,
+    },
+    /// Either MI mode keeps execution on the reference path. A branch
+    /// and empty slot which would otherwise idle can both retire.
+    MiMode {
+        repeat: bool,
+        upper: bool,
     },
     /// A postponed watch delivered between instructions.
     Watch,
@@ -116,6 +126,9 @@ impl Machine {
         let (Some(fast), Some(log)) = (&self.fast, &mut self.bus_log) else {
             return;
         };
+        if let Some(mi) = &self.mi {
+            log.mi_mode(fast.position, mi.repeating(), mi.upper());
+        }
         let writes = self
             .hidden_rdram
             .as_mut()

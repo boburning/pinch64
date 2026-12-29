@@ -155,7 +155,7 @@ jobs:
           cargo fmt --all -- --check
           cargo fmt --manifest-path research/pinch64-hybrid/Cargo.toml --all -- --check
           # Their parent modules are generated inside the research build.
-          rustfmt --edition 2024 --check research/pinch64-hybrid/machine/src/{cartridge.rs,bus/reference.rs,checkpoint/dp.rs,checkpoint/tlb.rs,rsp/*.rs}
+          rustfmt --edition 2024 --check research/pinch64-hybrid/machine/src/{cartridge.rs,bus/execute.rs,bus/reference.rs,checkpoint/dp.rs,checkpoint/tlb.rs,rsp/*.rs}
       - name: Check Cargo dependency policy
         shell: bash
         env:
@@ -339,18 +339,22 @@ jobs:
           grep -Fxq 'test cartridge_tests::checkpoint::a_count_write_and_load_link_survive_a_pause ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::checkpoint::chip_selection_changes_the_bus_address_but_keeps_the_backing_offset ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::checkpoint::active_fields_match_across_request_sizes_and_rewind ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::bus::a_remapped_unaligned_pair_checks_only_the_transferred_lanes ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::an_overwritten_dma_is_visible_before_the_first_cpu_access ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::cartridge_and_pif_transfers_precede_the_next_processor_read ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::commands_and_replies_are_ordered_by_retirement ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::identity::failed_writes_or_flush_never_give_an_identity_or_perturb_the_guest ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::identity::frame_checks_and_eof_are_independent_of_the_external_digest ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::identity::internally_complete_alternatives_are_not_the_same_recording ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::bus::identity::replay_executes_both_paths_across_a_checkpoint_or_restart ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::identity::reset_and_rewinding_to_exact_start_only_at_takeover ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::bus::mi_modes_can_retire_an_apparent_idle_loop ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::partial_and_linked_device_accesses_keep_the_original_lanes ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::random_and_handler_inputs_follow_retirements_and_faults ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::remap_records_fetches_and_separates_bus_and_backing_addresses ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::repeat_separates_the_store_operand_from_the_bytes_delivered ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::a_refused_transfer_can_latch_a_watch_before_restore ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::bus::sustained_reference_stores_keep_the_bytes_across_restore ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::the_first_tlb_shutdown_keeps_only_completed_fetches ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::draw::bus_distinguishes_a_latched_watch_from_the_completed_retry ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::draw::bus_records_a_retired_submission_and_a_retried_external_fetch_once ... ok' "$RUNNER_TEMP/hybrid.log"
@@ -377,6 +381,13 @@ jobs:
           grep -Fxq 'test checkpoint::tests::absent_entries_and_both_wired_stages_are_distinct ... ok' "$RUNNER_TEMP/fast-words.log"
           grep -Fxq 'test checkpoint::tests::every_page_counts_in_both_directions ... ok' "$RUNNER_TEMP/fast-words.log"
           grep -Fxq 'test bus::stream::tests::live_slot_and_last_installed_page_survive_the_wire ... ok' "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test bus::stream::tests::replay::a_later_clock_and_an_external_line_preserve_the_software_request ... ok' "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test bus::stream::tests::replay::a_wrong_device_command_fails_at_the_access ... ok' "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test bus::stream::tests::replay::check_every_boundary_even_when_a_page_returns_to_its_start ... ok' "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test bus::stream::tests::replay::fault_and_retirement_are_not_interchangeable ... ok' "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test bus::stream::tests::replay::first_bad_checkpoint_names_cpu_tlb_and_backing_pages ... ok' "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test bus::stream::tests::replay::idle_without_an_external_reason_cannot_pay_retirements ... ok' "$RUNNER_TEMP/fast-words.log"
+          grep -Fxq 'test bus::stream::tests::replay::random_and_the_full_cop0_source_come_from_the_cpu ... ok' "$RUNNER_TEMP/fast-words.log"
           cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
           python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
       - name: Run the workspace tests

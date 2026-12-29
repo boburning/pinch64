@@ -3,6 +3,8 @@
 //! Read back the actual start image and page deltas with no visitor,
 //! renderer, or CPU interpreter producing the expected observations.
 
+mod replay;
+
 use super::*;
 use crate::{DelaySlot, VirtualAddress};
 use std::sync::{Arc, Mutex};

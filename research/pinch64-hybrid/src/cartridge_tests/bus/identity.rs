@@ -24,7 +24,25 @@ fn run(split: u64, restart: bool, early: bool) -> (BusIdentity, Vec<u8>) {
 }
 
 fn check(id: &BusIdentity, bytes: &[u8]) -> io::Result<()> {
-    id.verify(bytes, |_, _, _| {})
+    let inspected = id.verify(bytes, |_, _, _| {});
+    let replayed = id.replay(bytes);
+    assert_eq!(inspected.is_ok(), replayed.is_ok(), "{replayed:?}");
+    inspected
+}
+
+#[test]
+fn replay_executes_both_paths_across_a_checkpoint_or_restart() {
+    // JAL enters its slot at retirement six. PRId in the slot needs the
+    // reference step. The rest of this guest is covered by C.
+    for restart in [false, true] {
+        let (id, bytes) = run(6, restart, false);
+        let work = id.replay(&bytes[..]).unwrap();
+        assert_eq!((work.interpreted, work.stepped, work.faults), (8, 1, 0));
+        assert_eq!(
+            (work.checkpoints, id.starts),
+            (2, if restart { 2 } else { 1 })
+        );
+    }
 }
 
 #[test]
@@ -92,6 +110,13 @@ fn frame_checks_and_eof_are_independent_of_the_external_digest() {
             Err(io::ErrorKind::ConnectionReset.into())
         }
     }
+    let tail = io::Read::chain(&log[..], UnreadableTail);
+    let failure = id.replay(tail).unwrap_err();
+    assert_eq!(failure.matched_checkpoints, id.checkpoints);
+    assert!(matches!(
+        failure.failure,
+        pinch64_hybrid_machine::ReplayFailure::Recording(e) if e.kind() == io::ErrorKind::ConnectionReset
+    ));
     let tail = io::Read::chain(&log[..], UnreadableTail);
     assert_eq!(
         id.verify(tail, |_, _, _| {}).unwrap_err().kind(),

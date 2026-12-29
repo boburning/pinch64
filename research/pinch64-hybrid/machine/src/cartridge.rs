@@ -167,7 +167,7 @@ impl Cpu {
         self.interpreter.invalidate();
     }
 
-    pub(super) fn run(&mut self, b: &mut Burst<'_>, position: &mut Position) -> End {
+    pub(super) fn run(&mut self, b: &mut Burst<'_>, position: &mut Position, single: bool) -> End {
         let mut guest = pinch64_hybrid::Burst {
             gpr: b.gpr,
             fpr: b.fpr,
@@ -203,7 +203,7 @@ impl Cpu {
             fill_cost: LINE_FILL,
             data_fill_cost: LINE_FILL,
             budget: b.left.try_into().expect("positive, slice-bounded budget"),
-            single: false,
+            single,
         };
         let report = self.interpreter.run(&mut guest);
         if report.retired > 0 {

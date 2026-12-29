@@ -29,13 +29,13 @@ pub struct BusIdentity {
 }
 
 #[derive(Serialize, Deserialize)]
-struct CpuState {
-    cpu: CpuObservation,
-    hi_lo: HiLo,
-    cop1: Cop1,
-    cop2_latch: u64,
-    cop0: Cop0,
-    stall: CpuStall,
+pub(crate) struct CpuState {
+    pub(crate) cpu: CpuObservation,
+    pub(crate) hi_lo: HiLo,
+    pub(crate) cop1: Cop1,
+    pub(crate) cop2_latch: u64,
+    pub(crate) cop0: Cop0,
+    pub(crate) stall: CpuStall,
 }
 
 impl CpuState {
@@ -52,7 +52,7 @@ impl CpuState {
 }
 
 #[derive(Serialize, Deserialize)]
-enum Entry {
+pub(super) enum Entry {
     Start {
         state: Box<CpuState>,
         ram: Vec<u8>,
@@ -115,6 +115,7 @@ pub(crate) struct Recorder {
     // None during exact boot and between segments.
     previous: Option<Vec<u8>>,
     staged: Vec<BusEvent>,
+    mi_mode: (bool, bool),
 }
 
 impl Recorder {
@@ -128,12 +129,14 @@ impl Recorder {
             record: Record::header(schema),
             previous: None,
             staged: Vec::new(),
+            mi_mode: (false, false),
         })
     }
 
     pub(super) fn start(&mut self, at: Position, machine: &Machine) {
         let ram = machine.ram.to_vec();
         self.previous = Some(ram.clone());
+        self.mi_mode = (false, false);
         self.record.starts += 1;
         self.write(
             at,
@@ -142,6 +145,13 @@ impl Recorder {
                 ram,
             },
         );
+    }
+
+    pub(super) fn mi_mode(&mut self, at: Position, repeat: bool, upper: bool) {
+        if self.mi_mode != (repeat, upper) {
+            self.event(at, BusEvent::MiMode { repeat, upper });
+            self.mi_mode = (repeat, upper);
+        }
     }
 
     pub(crate) fn stage(&mut self, event: BusEvent) {
@@ -245,15 +255,30 @@ impl BusIdentity {
     /// checks the recording, not whether a CPU can reproduce the guest.
     pub fn verify(
         &self,
-        mut input: impl Read,
+        input: impl Read,
         mut visit: impl FnMut(u64, Position, &BusEvent),
     ) -> io::Result<()> {
+        self.inspect(input, |segment, at, entry| {
+            if let Entry::Event(event) = entry {
+                visit(segment, at, &event);
+            }
+            Ok(())
+        })
+    }
+
+    // One framing, sequencing and integrity check for both consumers.
+    // A caller cannot accept a prefix or skip the separate receipt.
+    pub(super) fn inspect<E: From<io::Error>>(
+        &self,
+        mut input: impl Read,
+        mut visit: impl FnMut(u64, Position, Entry) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut tag = [0; TAG.len()];
         let mut schema = [0; 32];
         input.read_exact(&mut tag)?;
         input.read_exact(&mut schema)?;
         if tag != TAG || schema != crate::snapshot::schema() {
-            return Err(invalid("different bus log or build"));
+            return Err(invalid("different bus log or build").into());
         }
         let mut record = Record::header(schema);
         let mut checked = false;
@@ -264,73 +289,73 @@ impl BusIdentity {
             input.read_exact(&mut length)?;
             let n = u32::from_le_bytes(length) as usize;
             if !(1..=MAX_FRAME).contains(&n) {
-                return Err(invalid("bad bus entry length"));
+                return Err(invalid("bad bus entry length").into());
             }
             bytes.resize(n, 0);
             input.read_exact(&mut bytes)?;
             let ((at, entry), rest): ((Position, Entry), _) =
                 postcard::take_from_bytes(&bytes).map_err(|_| invalid("bad bus entry"))?;
             if !rest.is_empty() {
-                return Err(invalid("extra bytes in bus entry"));
+                return Err(invalid("extra bytes in bus entry").into());
             }
             if !matches!(entry, Entry::Start { .. })
                 && (record.starts == 0
                     || at.retired < record.at.retired
                     || at.faults < record.at.faults)
             {
-                return Err(invalid("missing start or backwards position"));
+                return Err(invalid("missing start or backwards position").into());
             }
             let done = matches!(entry, Entry::End { .. });
-            match entry {
+            match &entry {
                 Entry::Start { ram, .. } => {
                     if (record.starts != 0 && !checked)
                         || !matches!(ram.len(), 0x40_0000 | 0x80_0000)
                     {
-                        return Err(invalid("invalid bus log start"));
+                        return Err(invalid("invalid bus log start").into());
                     }
                     installed = ram.len();
                     record.starts += 1;
                     checked = false;
                 }
                 Entry::Event(event) => {
-                    if let BusEvent::Write { offset, bytes } = &event
+                    if let BusEvent::Write { offset, bytes } = event
                         && (bytes.is_empty()
                             || (*offset as usize).saturating_add(bytes.len()) > installed)
                     {
-                        return Err(invalid("invalid RDRAM write"));
+                        return Err(invalid("invalid RDRAM write").into());
                     }
-                    visit(record.starts, at, &event);
                     checked = false;
                 }
                 Entry::Checkpoint {
                     preceding, pages, ..
                 } => {
-                    if preceding != record.preceding() {
-                        return Err(invalid("corrupt checkpoint interval"));
+                    if *preceding != record.preceding() {
+                        return Err(invalid("corrupt checkpoint interval").into());
                     }
                     if pages.iter().any(|&(offset, _)| {
                         offset as usize >= installed || !(offset as usize).is_multiple_of(PAGE)
                     }) || pages.windows(2).any(|pair| pair[0].0 >= pair[1].0)
                     {
-                        return Err(invalid("invalid checkpoint pages"));
+                        return Err(invalid("invalid checkpoint pages").into());
                     }
                     record.checkpoints += 1;
                     checked = true;
                 }
                 Entry::End { preceding } => {
-                    if !checked || record.at != at || preceding != record.preceding() {
-                        return Err(invalid("missing or corrupt final checkpoint"));
+                    if !checked || record.at != at || *preceding != record.preceding() {
+                        return Err(invalid("missing or corrupt final checkpoint").into());
                     }
                 }
             }
             record.frame(at, length, &bytes);
+            visit(record.starts, at, entry)?;
             if done {
                 break;
             }
         }
         let mut extra = [0];
         if input.read(&mut extra)? != 0 || record.identity() != *self {
-            return Err(invalid("different recording or bytes after end"));
+            return Err(invalid("different recording or bytes after end").into());
         }
         Ok(())
     }

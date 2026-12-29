@@ -56,6 +56,7 @@ fn a_slot_fault_and_nested_syscalls_share_one_retirement_count() {
     ];
     let mut c = payload(&words);
     let exact = c.snapshot_bytes().unwrap();
+    let log = super::bus::record(&mut c);
     assert_eq!(
         c.run(budget(20)).exit,
         ExecutionExit::AddressErrorDelivered {
@@ -67,6 +68,7 @@ fn a_slot_fault_and_nested_syscalls_share_one_retirement_count() {
     assert_ne!(c.exception_registers().cause & (1 << 31), 0);
     assert_eq!(c.position(), at(4, 1));
     let first = c.snapshot_bytes().unwrap();
+    assert!(c.checkpoint_bus_log());
     for fault in 2..=3 {
         assert_eq!(c.observe_cpu().pc.0, 0xffff_ffff_8000_0180);
         assert_eq!(
@@ -89,6 +91,16 @@ fn a_slot_fault_and_nested_syscalls_share_one_retirement_count() {
         assert_eq!(c.position(), at(4, fault));
     }
     assert_eq!(c.state_digest(), end);
+    let (id, bytes, _) = super::bus::finish(&mut c, log);
+    let work = id.replay(&bytes[..]).unwrap();
+    assert_eq!(
+        (
+            work.interpreted + work.stepped,
+            work.faults,
+            work.checkpoints
+        ),
+        (4, 5, 3)
+    );
     c.restore(&exact).unwrap();
     assert_eq!(c.position(), at(0, 0));
     c.restore(&first).unwrap();
@@ -104,6 +116,7 @@ fn a_fetch_miss_follows_the_retired_jump_and_its_slot() {
         0x2410_002a,
         STOP,
     ]);
+    let log = super::bus::record(&mut c);
     assert_eq!(
         c.run(budget(20)).exit,
         ExecutionExit::TlbFaultDelivered {
@@ -115,6 +128,8 @@ fn a_fetch_miss_follows_the_retired_jump_and_its_slot() {
     assert_eq!(c.observe_cpu().register(16), Some(42));
     assert_eq!(c.exception_registers().epc.0, 0x0020_0000);
     assert_eq!(c.position(), at(3, 1));
+    let (id, _, _) = super::bus::finish(&mut c, log);
+    assert_eq!(id.at, at(3, 1));
 }
 
 #[test]
