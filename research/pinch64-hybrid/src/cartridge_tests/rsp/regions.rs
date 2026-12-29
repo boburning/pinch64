@@ -90,8 +90,8 @@ fn early_late_withdrawn_and_absent_code_keep_the_same_clock() {
             assert_eq!(c.observe_cpu().time.ticks() - at, 40);
             let (pc, image) = c.running_rsp().unwrap();
             assert_eq!(pc, 26 * 4);
-            for (bytes, word) in image.chunks_exact(4).zip(&imem) {
-                assert_eq!(bytes, word.to_be_bytes());
+            for (bytes, word) in image.as_chunks::<4>().0.iter().zip(&imem) {
+                assert_eq!(*bytes, word.to_be_bytes());
             }
             let first = if early { 26 } else { 0 };
             counts(&c, 26 - first, first);
