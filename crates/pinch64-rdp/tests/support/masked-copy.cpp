@@ -20,8 +20,10 @@ auto *volatile copy = Pinch64::masked_copy;
 void check_values()
 {
 	std::array<uint8_t, 2112> data, dst, mask;
+	// Distinguish groups 128 bytes apart as well as each byte within
+	// a group. The high bit keeps every byte distinct from the sentinel.
 	for (size_t i = 0; i < data.size(); i++)
-		data[i] = uint8_t((i * 73 + 17) | 0x80);
+		data[i] = uint8_t((i * 73 + 17 + i / 128) | 0x80);
 
 	for (size_t len : {0, 1, 31, 63, 64, 65, 127, 128, 129, 1024, 2048})
 		for (size_t offset = 0; offset < 64; offset++)
