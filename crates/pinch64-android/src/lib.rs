@@ -11,6 +11,8 @@
 //! is stored. Audio output is not provided yet: each field's PCM is drained
 //! and only reported in the trace.
 
+#[cfg(all(feature = "game", any(target_os = "android", test)))]
+mod game;
 pub mod jni;
 
 use pinch64_core::{ControllerState, ExecutionExit, VideoError};

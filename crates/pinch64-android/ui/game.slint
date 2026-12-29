@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+component Control inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback pressed(bool);
+    callback clicked();
+    min-height: 46px;
+    border-radius: 12px;
+    background: !enabled ? #222932 : area.pressed ? #84ceba : primary ? #67f5c7 : #293846;
+    accessible-role: button;
+    accessible-label: label;
+    Text {
+        text: root.label;
+        font-weight: 650;
+        font-size: 16px;
+        color: !root.enabled ? #9dabb4 : area.pressed || root.primary ? #102229 : #f5f8fc;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        changed pressed => { root.pressed(self.pressed); }
+        clicked => { root.clicked(); }
+    }
+}
+
+export component GameWindow inherits Window {
+    title: "Pinch64";
+    background: #0e151d;
+    in property <image> frame;
+    in property <bool> playing;
+    in property <bool> busy;
+    in property <string> message: "Open a raw N64 cartridge file to begin.";
+    callback open-game();
+    callback end-game();
+    callback button(int, bool);
+    private property <bool> landscape: self.width > self.height;
+    VerticalLayout {
+        padding-top: root.safe-area-insets.top + 8px;
+        padding-bottom: root.safe-area-insets.bottom + 10px;
+        padding-left: root.safe-area-insets.left + 16px;
+        padding-right: root.safe-area-insets.right + 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 48px;
+            spacing: 12px;
+            Text {
+                text: "Pinch64";
+                font-size: 22px;
+                font-weight: 750;
+                color: #67f5c7;
+                vertical-alignment: center;
+            }
+            if root.playing: Control {
+                width: 112px;
+                label: "End game";
+                enabled: !root.busy;
+                clicked => { root.end-game(); }
+            }
+        }
+        if !root.playing: VerticalLayout {
+            alignment: center;
+            spacing: 20px;
+            Text {
+                text: "Cartridge player";
+                font-size: 25px;
+                font-weight: 700;
+                color: #f5f8fc;
+                horizontal-alignment: center;
+            }
+            Text {
+                horizontal-alignment: center;
+                font-size: 16px;
+                wrap: word-wrap;
+                color: #c9d2dd;
+                text: root.message;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Control {
+                    width: 188px;
+                    height: 54px;
+                    enabled: !root.busy;
+                    label: root.busy ? "Opening…" : "Open game";
+                    primary: true;
+                    clicked => { root.open-game(); }
+                }
+            }
+        }
+        if root.playing: Rectangle {
+            vertical-stretch: 1;
+            view := Rectangle {
+                width: root.landscape ? parent.width - 208px : parent.width;
+                height: root.landscape ? parent.height : parent.height - 176px;
+                background: black;
+                Image {
+                    width: min(parent.width, parent.height * 4 / 3);
+                    height: self.width * 3 / 4;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: root.frame;
+                    image-fit: fill;
+                    image-rendering: pixelated;
+                }
+            }
+            VerticalLayout {
+                x: root.landscape ? view.width + 12px : 0px;
+                y: root.landscape ? 0px : view.height + 12px;
+                width: root.landscape ? 196px : parent.width;
+                height: root.landscape ? parent.height : 164px;
+                alignment: center;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Control { label: "↑"; pressed(down) => { root.button(2048, down); } }
+                    Control { label: "↓"; pressed(down) => { root.button(1024, down); } }
+                    Control { label: "←"; pressed(down) => { root.button(512, down); } }
+                    Control { label: "→"; pressed(down) => { root.button(256, down); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Control { label: "Z"; pressed(down) => { root.button(8192, down); } }
+                    Control { label: "B"; pressed(down) => { root.button(16384, down); } }
+                    Control { label: "A"; primary: true; pressed(down) => { root.button(32768, down); } }
+                }
+                Control { label: "Start"; pressed(down) => { root.button(4096, down); } }
+            }
+        }
+        if root.playing && root.message != "": Text {
+            color: #c9d2dd;
+            wrap: word-wrap;
+            font-size: 14px;
+            text: root.message;
+        }
+    }
+}

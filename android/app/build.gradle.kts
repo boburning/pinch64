@@ -6,6 +6,8 @@ plugins {
 /// The ABIs cargo-ndk builds: 64-bit ARM devices and the x86_64 emulator.
 val abis = listOf("arm64-v8a", "x86_64")
 val minSdkVersion = 26
+// Only the optional game build needs the renderer submodule and Slint.
+val game = providers.gradleProperty("pinch64.game").orNull == "true"
 val repositoryRoot = rootDir.parentFile
 val nativeLibraries = layout.buildDirectory.dir("cargo-ndk/jniLibs")
 val cargoOutput = layout.buildDirectory.dir("cargo-ndk/target")
@@ -32,6 +34,13 @@ android {
 
     sourceSets.getByName("main").jniLibs.directories.add(nativeLibraries.get().asFile.path)
 
+    if (game) {
+        sourceSets.getByName("debug") {
+            manifest.srcFile("src/game/AndroidManifest.xml")
+            kotlin.directories.add("src/game/kotlin")
+        }
+    }
+
     testOptions.unitTests.all { test ->
         // The JVM test of the native methods loads the host build of the
         // library; without this property it is skipped (and reported so).
@@ -50,8 +59,14 @@ android {
 val cargoNdk = tasks.register<Exec>("cargoNdk") {
     workingDir = repositoryRoot
     val ndk = androidComponents.sdkComponents.ndkDirectory
+    val bootClasspath = androidComponents.sdkComponents.bootClasspath
     doFirst {
         environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+        if (game) {
+            // android-build 0.1.4 does not recognize the android-37.0 directory.
+            environment("ANDROID_JAR", bootClasspath.get().single { it.asFile.name == "android.jar" }.asFile.path)
+            environment("ANDROID_NDK_ROOT", ndk.get().asFile.path)
+        }
         // cargo-ndk uses Cargo metadata to locate the libraries it stages.
         val output = cargoOutput.get().asFile.path
         environment("CARGO_TARGET_DIR", output)
@@ -63,7 +78,7 @@ val cargoNdk = tasks.register<Exec>("cargoNdk") {
                 "-P", minSdkVersion.toString(),
                 "-o", nativeLibraries.get().asFile.path,
                 "build", "--locked", "--release", "-p", "pinch64-android",
-            ),
+            ) + if (game) listOf("--features", "game") else emptyList(),
     )
     outputs.dir(nativeLibraries)
     outputs.upToDateWhen { false }
