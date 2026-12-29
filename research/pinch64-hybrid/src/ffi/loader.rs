@@ -6,8 +6,9 @@
 use super::Ctx;
 use crate::compile::{self, Verified};
 use crate::native::Function;
-use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+use libloading::os::unix::{Library, RTLD_LAZY, RTLD_LOCAL, RTLD_NOW};
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use rustix::io::fcntl_dupfd_cloexec;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -19,8 +20,8 @@ type Entry = unsafe extern "C" fn(*mut Ctx) -> i32;
 
 struct Module {
     entries: Vec<(Function, Entry)>,
-    // Drop the handle after its symbols, before the file. Keep the fd open
-    // so dlopen cannot return this module on a later reuse of its path.
+    // Drop the handle after its symbols. Keep this fd number reserved
+    // for the lifetime of the module.
     _library: Library,
     _image: File,
 }
@@ -68,7 +69,7 @@ pub(crate) fn supported() -> bool {
 
 impl Module {
     fn load(batch: Verified) -> io::Result<Self> {
-        let (functions, bytes) = batch.into_parts();
+        let (binding, functions, bytes) = batch.into_parts();
         let mut image = File::from(memfd_create(
             c"pinch64-functions",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
@@ -78,12 +79,30 @@ impl Module {
             &image,
             SealFlags::GROW | SealFlags::SHRINK | SealFlags::WRITE | SealFlags::SEAL,
         )?;
-        let path = format!("/proc/self/fd/{}", image.as_raw_fd());
+        // dlclose need not unload an image. A later dlopen can match its
+        // old name before inspecting the new file. Skip any resident names,
+        // moving only upward through the available descriptor numbers.
+        let path = loop {
+            let fd = image.as_raw_fd();
+            let path = format!("/proc/self/fd/{fd}");
+            // SAFETY: RTLD_NOLOAD only looks for an existing handle.
+            let resident =
+                unsafe { Library::open(Some(&path), libc::RTLD_NOLOAD | RTLD_LOCAL | RTLD_LAZY) };
+            if resident.is_err() {
+                break path;
+            }
+            image = File::from(fcntl_dupfd_cloexec(&image, fd + 1)?);
+        };
         // SAFETY: Verified only contains this process's own trusted compiler
         // output. The sealed image holds those very bytes. No caller can
         // provide native code, a file name, or a manifest to the loader.
         let library = unsafe { Library::open(Some(path), RTLD_LOCAL | RTLD_NOW) }
             .map_err(io::Error::other)?;
+        // SAFETY: This byte is exported by exactly one compiler invocation.
+        // Check the handle itself before accepting any F<n> from it, even
+        // if the residency probe failed for some other reason.
+        unsafe { library.get::<*const u8>(binding.as_bytes()) }
+            .map_err(|_| io::Error::other("native library identity mismatch"))?;
         let mut entries = Vec::new();
         for (index, function) in functions.into_iter().enumerate() {
             let name = format!("F{index}");

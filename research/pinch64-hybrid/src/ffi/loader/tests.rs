@@ -81,8 +81,10 @@ fn fresh_libraries_keep_their_own_symbols_and_code() {
     let second = Prepared::compile(b).unwrap();
     check(&first.modules[0], 0, 7);
     check(&second.modules[0], 0, 0xfffd);
-    drop(first);
+    // Keep both handles resident after releasing their descriptor numbers.
+    let resident: Vec<_> = first.modules.into_iter().map(|m| m._library).collect();
     let third = Prepared::compile(c).unwrap();
     check(&third.modules[0], 0, 42);
     check(&second.modules[0], 0, 0xfffd);
+    drop(resident);
 }

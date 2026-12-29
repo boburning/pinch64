@@ -279,7 +279,9 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   uses [rustix](https://github.com/bytecodealliance/rustix) with `fs`
   (MIT, Apache-2.0 or Apache-2.0 with the LLVM exception) to seal each
   image in memory and [libloading](https://github.com/nagisa/rust_libloading)
-  (ISC) for local, eager resolution on Linux x86-64-v2. Keep the compiler,
+  (ISC) for local, eager resolution on Linux x86-64-v2. It uses
+  [libc](https://github.com/rust-lang/libc) (MIT or Apache-2.0, defaults
+  off) for the system loader's `RTLD_NOLOAD` flag. Keep the compiler,
   system libraries and temporary root trusted. The research workspace
   uses versions already in the main lockfile. The ordinary headless
   executable has no dependency on the research library.

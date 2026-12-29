@@ -13,6 +13,7 @@ resolver = "3"
 
 [dependencies]
 # Only the private, opt-in CPU compiler opens freshly built code.
+libc = { version = "0.2", default-features = false }
 libloading = "0.8.9"
 rustix = { version = "1.1.6", features = ["fs"] }
 serde = { version = "1.0.230", features = ["derive"] }

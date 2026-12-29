@@ -279,6 +279,7 @@ jobs:
           grep -Fxq 'test compile::tests::refuse_incomplete_or_changed_builds_before_loading ... ok' "$RUNNER_TEMP/context.log"
           grep -Fxq 'test compile::tests::refuse_substitution_even_with_consistent_disk_hashes ... ok' "$RUNNER_TEMP/context.log"
           grep -Fxq 'test compile::tests::missing_export_refuses_the_whole_set ... ok' "$RUNNER_TEMP/context.log"
+          grep -Fxq 'test compile::tests::refuse_a_resident_image_even_for_the_same_plan ... ok' "$RUNNER_TEMP/context.log"
           grep -Fxq 'test ffi::loader::tests::fresh_libraries_keep_their_own_symbols_and_code ... ok' "$RUNNER_TEMP/context.log"
           cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- --show-output | tee "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cpu_tests::m0_matches_the_reference_after_every_word_and_as_one_burst ... ok' "$RUNNER_TEMP/hybrid.log"

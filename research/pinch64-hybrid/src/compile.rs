@@ -15,6 +15,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +76,7 @@ struct Build {
 
 struct Batch {
     name: String,
+    binding: String,
     manifest: String,
     functions: Vec<Function>,
     digest: String,
@@ -176,6 +178,14 @@ fn compile(directory: &Path, version: &str, batch: Vec<Function>) -> io::Result<
         function.write_c(&format!("F{index}"), &mut source);
     }
 
+    // An in-process marker distinguishes even two builds of the same
+    // plan. It is host bookkeeping only and never enters guest state.
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    let name = sha256_hex(manifest.as_bytes());
+    let binding = format!("pinch64_{name}_{serial}");
+    source.push_str(&format!("const unsigned char {binding} = 1;\n"));
+
     // Keep guest words and compiler temporaries private. Pass no user-supplied
     // path or plan text as a compiler argument.
     fs::write(directory.join("batch.c"), source)?;
@@ -191,7 +201,6 @@ fn compile(directory: &Path, version: &str, batch: Vec<Function>) -> io::Result<
     let object = directory.join("batch.tmp");
     let bytes = fs::read(&object)?;
     let digest = sha256_hex(&bytes);
-    let name = sha256_hex(manifest.as_bytes());
     fs::remove_file(directory.join("batch.c"))?;
     fs::rename(object, directory.join(format!("{name}.so")))?;
     manifest.push_str(&digest);
@@ -199,6 +208,7 @@ fn compile(directory: &Path, version: &str, batch: Vec<Function>) -> io::Result<
     fs::write(directory.join(format!("{name}.functions")), &manifest)?;
     Ok(Batch {
         name,
+        binding,
         manifest,
         functions: batch,
         digest,
@@ -209,13 +219,14 @@ fn compile(directory: &Path, version: &str, batch: Vec<Function>) -> io::Result<
 /// Only this module can construct a verified object. The loader gets the
 /// actual checked bytes, never a path to open again.
 pub(crate) struct Verified {
+    binding: String,
     functions: Vec<Function>,
     code: Vec<u8>,
 }
 
 impl Verified {
-    pub(crate) fn into_parts(self) -> (Vec<Function>, Vec<u8>) {
-        (self.functions, self.code)
+    pub(crate) fn into_parts(self) -> (String, Vec<Function>, Vec<u8>) {
+        (self.binding, self.functions, self.code)
     }
 }
 
@@ -254,6 +265,7 @@ impl Build {
                 return Err(io::Error::other("changed native library"));
             }
             checked.push(Verified {
+                binding: batch.binding,
                 functions: batch.functions,
                 code,
             });

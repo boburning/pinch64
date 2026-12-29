@@ -67,6 +67,20 @@ fn refuse_substitution_even_with_consistent_disk_hashes() {
 }
 
 #[test]
+fn refuse_a_resident_image_even_for_the_same_plan() {
+    // Simulate dlopen returning the previous image for the same fd path.
+    // Both have valid F0s and identical plans. The second invocation must
+    // recognize its own image before resolving any functions.
+    let first = verified(PLAN).unwrap().pop().unwrap();
+    let mut second = verified(PLAN).unwrap();
+    second[0].code = first.code;
+    let Err(error) = Prepared::load(second) else {
+        panic!("accepted an earlier build");
+    };
+    assert_eq!(error.to_string(), "native library identity mismatch");
+}
+
+#[test]
 fn missing_export_refuses_the_whole_set() {
     // Simulate a generator omitting F1 in the final library. Both images
     // are unmodified local builds with just F0, and the first resolves.

@@ -1121,9 +1121,12 @@ module fails preparation of the whole set. The interpreter remains available.
 The [build tests](../../research/pinch64-hybrid/src/compile/tests.rs)
 replace a library and its digest together. The [execution test](../../research/pinch64-hybrid/src/ffi/loader/tests.rs)
 runs distinct `F0` entries from two batches and from concurrent builds.
-Each sealed image and library handle stays alive with its functions.
-This checks symbol identity before dispatch. A live machine must still
-verify mapped guest words and handle writes to code.
+Keep each sealed image and library handle alive with its functions.
+Closing a library can leave its code resident. The loader skips occupied
+descriptor paths and checks a build-specific symbol on the handle before
+accepting any entry. Even a previous build of the same plan must fail
+that identity check. A live machine must still verify mapped guest words
+and handle writes to code.
 
 ### Compare CPU instructions across engines
 
