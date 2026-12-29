@@ -5,8 +5,8 @@
       "id": "super-mario-64",
       "title": "Super Mario 64",
       "kind": "retail",
-      "summary": "Mario kept his first star after a restart. The opening area runs at full speed on Windows and the Steam Deck.",
-      "answer": "In Preview 14 on Windows, Mario earned a star in Bob-omb Battlefield and still had it after reopening the game. Newer versions held full speed in the opening area on one Windows PC and on a Steam Deck, with no sound missing during play. The title screen can run slightly slow on the Deck. Later courses at full speed and audible playback remain unverified.",
+      "summary": "Mario kept his first star after a restart. The opening area ran at full speed on one Windows PC and a Steam Deck.",
+      "answer": "In Preview 14 on Windows, Mario earned a star in Bob-omb Battlefield and still had it after reopening the game. The first course entry ran just below full speed. Newer versions held full speed in the opening area on one Windows PC and on a Steam Deck, with no sound missing during play. The title screen can run slightly slow on the Deck. Later courses at full speed and audible playback remain unverified.",
       "sources": [
         "sm64-us-first-star",
         "sm64-us-first-star-windows-player",
@@ -49,7 +49,7 @@
       "platforms": [
         {
           "name": "Windows",
-          "note": "The opening area and the title screen ran at full speed on one PC, with short sound gaps before play. In Preview 14, File A reopened with one star and a score of two coins, but audio ran short at startup, on first course entry and around saving. An older build slowed down during the long jump. A separate earlier attempt ended at Game Over.",
+          "note": "The opening area and the title screen ran at full speed on one PC, with short sound gaps before play. In Preview 14, File A reopened with one star and a score of two coins, but audio ran short at startup, on first course entry and around saving. That entry was just below full speed. An older build slowed down during the long jump and missed audio samples. A separate earlier attempt ended at Game Over.",
           "sources": [
             "sm64-us-first-star-windows-player",
             "sm64-us-first-star-windows",
@@ -520,8 +520,8 @@
       "id": "zelda-ocarina-of-time",
       "title": "The Legend of Zelda: Ocarina of Time",
       "kind": "retail",
-      "summary": "Link kept eleven rupees after a restart. The opening area runs at full speed on Windows and the Steam Deck.",
-      "answer": "Preview 14 on Windows remembered all four open chests in Mido’s House. Preview 4 on Linux was checked through three chests. Those versions could run slowly. Newer ones held full speed in the opening area on one Windows PC and on a Steam Deck, with no sound missing during play. Later areas at full speed and audible playback remain unverified.",
+      "summary": "Link kept eleven rupees after a restart. The opening area ran at full speed on one Windows PC and a Steam Deck.",
+      "answer": "Preview 14 on Windows remembered all four open chests in Mido’s House. Preview 4 on Linux was checked through three chests. Preview 4 and older Windows builds ran slowly. Newer versions held full speed in the opening area on one Windows PC and on a Steam Deck, with no sound missing during play. Later areas at full speed and audible playback remain unverified.",
       "sources": [
         "oot-forest",
         "oot-us-chests-windows-player",
@@ -571,7 +571,7 @@
         },
         {
           "name": "Linux",
-          "note": "Preview 20 held full speed in the opening area on a Steam Deck, indoors and outdoors, with no sound missing during play. The preview.4 player restored six rupees, then eleven on a second restart. It warned of slow play with software rendering and often ran short of audio data.",
+          "note": "Preview 20 held full speed in the opening area on a Steam Deck, indoors and outdoors, with no sound missing during play. The preview.4 player restored six rupees, then eleven on a second restart. It warned of slow play with software rendering and often ran short of audio data. Its sound went to a file only.",
           "sources": [
             "oot-us-chests-linux-preview4",
             "oot-us-speed-steam-deck-preview20"
@@ -995,8 +995,8 @@
       "id": "mario-kart-64",
       "title": "Mario Kart 64",
       "kind": "retail",
-      "summary": "The first race runs at full speed on Windows and the Steam Deck. Finishing a race and saving are untried.",
-      "answer": "One driver raced in the first Grand Prix race. Newer versions held full speed for 85 seconds on one Windows PC and 50 seconds on a Steam Deck, with no sound missing during play. Preview 20 still lost short bits of sound near the start on the Deck. Nobody has finished a race, listened to the sound or tried saving and split-screen.",
+      "summary": "The first race ran at full speed on one Windows PC and a Steam Deck. Preview 20 dropped some sound on the Deck. Finishing a race and saving weren’t tested.",
+      "answer": "One driver raced in the first Grand Prix race. On one Windows PC it held full speed for 85 seconds with no sound missing during play. On a Steam Deck, Preview 20 kept up overall but lost about 0.3 seconds of sound near the start of every run. A later build held full speed for 50 seconds in three runs with no sound missing. These tests didn’t finish a race, check saving or split-screen, or include listening to the sound.",
       "sources": [
         "mk64-us-luigi-raceway-windows-player",
         "mk64-us-speed-windows-fast",
@@ -1040,7 +1040,7 @@
         },
         {
           "name": "Linux",
-          "note": "The first race held full speed on a Steam Deck. Preview 20 lost about 0.3 seconds of sound near the start in every run. A build made a few hours later lost none during play.",
+          "note": "On a Steam Deck, Preview 20 kept up overall but lost about 0.3 seconds of sound near the start in every run. A build from the next day held full speed and lost none during play, in three runs.",
           "sources": [
             "mk64-us-speed-steam-deck-preview20",
             "mk64-us-speed-steam-deck-72c4f590"
@@ -2225,12 +2225,12 @@
           "adapter": "Finished x64 player package with profile-guided optimization, built from the branch of #2323, paraLLEl-RDP at 1×, live sound output",
           "cpu": "Fast interpreter, timing profile 1",
           "rdram_mib": 8,
-          "setup": "Isolated profile with default settings, sent keyboard controls to the focused player on port 1.",
+          "setup": "Isolated profile, fast engine chosen with PINCH64_ENGINE, sent keyboard controls to the focused player on port 1.",
           "scenario": "Reach the opening area and walk Link about for 66 seconds.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "Game time kept up with real time in both runs, with no late field, no missing sound and no 10 seconds below 0.998. Before play, 89 and 119 ms of sound were missing.",
-          "limits": "One PC and two runs, timed by the clock, without an independent recomputation. No listening, physical controller, game save or longer session.",
+          "limits": "One PC and two runs, timed by the clock, without an independent recomputation. No listening, physical controller, game save or longer session. The linked record does not say whether a cartridge save was copied in first.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-8161584631"
           ]
@@ -2249,8 +2249,8 @@
           "scenario": "Cold start and menus, then walk Link about in the opening area, three runs outdoors and two indoors.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "All five runs held full speed in play, with no 10 seconds below 0.997 and no sound missing.",
-          "limits": "Opening scene only. The speaker was muted, so nobody listened. No physical controller, game save after a cold start or longer session.",
+          "result": "All five runs held full speed in play, with no 10 seconds below 0.997 and no sound missing. Outdoors 43 to 49% of the fields were late, indoors under 1%.",
+          "limits": "Opening scene only. The speaker was muted, so nobody listened. No physical controller, game save after a cold start or longer session. The linked record does not say whether a cartridge save was copied in first.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-8178082483",
             "https://github.com/boburning/pinch64/issues/2299#issuecomment-8168904461",
@@ -3412,12 +3412,12 @@
           "adapter": "Finished x64 player package with profile-guided optimization, built from the branch of #2323, paraLLEl-RDP at 1×, live sound output",
           "cpu": "Fast interpreter, timing profile 1",
           "rdram_mib": 8,
-          "setup": "Isolated profile with default settings, sent keyboard controls to the focused player on port 1.",
+          "setup": "Isolated profile, fast engine chosen with PINCH64_ENGINE, sent keyboard controls to the focused player on port 1.",
           "scenario": "Pass the title and move Mario about in the opening area for 61 seconds.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "Game time kept up with real time in both runs, with no late field, no missing sound and no 10 seconds below 0.9995. The title screen ran at full speed too. Before play, 97 ms of sound were missing in each run.",
-          "limits": "One PC and two runs, timed by the clock, without an independent recomputation. No listening, physical controller, game save or longer session.",
+          "limits": "One PC and two runs, timed by the clock, without an independent recomputation. No listening, physical controller, game save or longer session. The linked record does not say whether a cartridge save was copied in first.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-8161584631"
           ]
@@ -3436,8 +3436,8 @@
           "scenario": "Cold start, title and menus, then move Mario about in the opening area.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "Five of five runs held full speed in play, with no 10 seconds below 0.998 and no sound missing. The title screen ran at 0.974 to 1.000 of real time.",
-          "limits": "Opening scene only. The speaker was muted, so nobody listened. No physical controller, game save after a cold start or longer session.",
+          "result": "Five of five runs held full speed in play, with no 10 seconds below 0.998 and no sound missing. The title screen ran at 0.974 to 1.000 of real time. In play, 7 to 11% of the fields were late.",
+          "limits": "Opening scene only. The speaker was muted, so nobody listened. No physical controller, game save after a cold start or longer session. The linked record does not say whether a cartridge save was copied in first.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-8178082483",
             "https://github.com/boburning/pinch64/issues/2299#issuecomment-8168904461",
@@ -8327,7 +8327,7 @@
           "adapter": "Finished x64 player package with profile-guided optimization, built from the branch of #2323, paraLLEl-RDP at 1×, live sound output",
           "cpu": "Fast interpreter, timing profile 1",
           "rdram_mib": 8,
-          "setup": "Isolated profile with default settings, sent keyboard controls to the focused player on port 1.",
+          "setup": "Isolated profile, fast engine chosen with PINCH64_ENGINE, sent keyboard controls to the focused player on port 1.",
           "scenario": "Start a one-player Grand Prix and drive in the first race for 85 seconds.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
@@ -8349,10 +8349,10 @@
           "cpu": "Fast interpreter, timing profile 1",
           "rdram_mib": 8,
           "setup": "Fresh profile with default settings for each run, sent keyboard controls to the focused player on port 1.",
-          "scenario": "Cold start and menus, then drive in the first race.",
+          "scenario": "Cold start and menus, then drive in the first race at full speed with at most 0.1% of the sound missing.",
           "level": "Gameplay demonstrated",
-          "outcome": "passed",
-          "result": "Five runs averaged full speed, with no 10 seconds below 0.998. In every run one second near the start ran at 0.80 to 0.85, and 0.62 to 0.68% of the sound was missing.",
+          "outcome": "failed",
+          "result": "All five runs missed the sound limit: 0.62 to 0.68% was missing, about 0.3 seconds. Speed averaged 1.002, with no 10 seconds below 0.998, but one second near the start ran at 0.80 to 0.85. Of the fields, 41 to 48% were late.",
           "limits": "First race only, not to the finish. The speaker was muted, so nobody listened. No physical controller, game save after a cold start or longer session.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-8178082483",
@@ -8366,16 +8366,16 @@
           "tested_at": "2026-12-29",
           "build": "72c4f590feeab4f5df5587c620f5008ba76b62c6",
           "platform": "Linux",
-          "host": "Steam Deck OLED, AMD Custom APU 0932, SteamOS 3.9.8, RADV VANGOGH from Mesa 26.2.0-devel, Vulkan 1.4.350, plugged in",
-          "adapter": "Linux x64 player built with the release recipe, paraLLEl-RDP at 1×, live sound output",
+          "host": "Steam Deck",
+          "adapter": "Linux x64 player built with the release recipe",
           "cpu": "Fast interpreter, timing profile 1",
           "rdram_mib": 8,
-          "setup": "Fresh profile with default settings for each run, sent keyboard controls to the focused player on port 1.",
+          "setup": "Fresh profile for each run.",
           "scenario": "Cold start and menus, then drive in the first race for 50 seconds, with the start line.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "Three of three runs held full speed with no sound missing in play. Up to 0.05 s of sound was missing before it.",
-          "limits": "First race only, not to the finish. The speaker was muted, so nobody listened. No physical controller, game save after a cold start or longer session. Without an independent recomputation.",
+          "limits": "First race only, not to the finish. The record names no system versions. No listening, physical controller, game save after a cold start, longer session or independent recomputation is recorded.",
           "compared_with": "mk64-us-speed-steam-deck-preview20",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-8188997068"
