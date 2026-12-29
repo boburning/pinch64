@@ -3,7 +3,9 @@
 //! A bounded live run and its device-free check. Build from plan text
 //! for each process. No input path selects an existing shared library.
 
-use super::{Cartridge, compile};
+mod fallback;
+
+use super::{Cartridge, Fallback, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
 use pinch64_hybrid::{rsp, thread_cpu_time};
 use pinch64_hybrid_machine::{
@@ -32,8 +34,15 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             fields,
             plan,
             record,
+            fallback,
             rom,
-        } => run(&rom, fields.get(), plan.as_deref(), record.as_deref()),
+        } => run(
+            &rom,
+            fields.get(),
+            plan.as_deref(),
+            record.as_deref(),
+            &fallback,
+        ),
         Cartridge::BusReplay {
             log,
             identity,
@@ -83,7 +92,11 @@ fn run(
     fields: u32,
     plan: Option<&Path>,
     record: Option<&Path>,
+    fallback: &Fallback,
 ) -> Result<Value, Error> {
+    if fallback.fallback_record.is_some() && !rom.is_file() {
+        return Err("expected a regular cartridge file".into());
+    }
     let mut bytes = Vec::new();
     File::open(rom)?
         .take(CARTRIDGE_ROM_MAX_BYTES as u64 + 1)
@@ -93,9 +106,21 @@ fn run(
     let boot = Machine::start_cartridge_ipl3(image)?;
     let mut cpu = CartridgeCpu::request_with_rsp(boot)
         .map_err(|_| "cartridge or host cannot use the research engine")?;
-    if let Some(plan) = plan {
-        cpu.set_cpu_functions(Some(prepare(plan)?));
-    }
+    let capture = if let Some(output) = fallback.fallback_record.as_deref() {
+        Some(fallback::Capture::start(
+            &mut cpu,
+            output,
+            fallback,
+            plan.ok_or("missing fallback plan")?,
+            record,
+            digest,
+        )?)
+    } else {
+        if let Some(plan) = plan {
+            cpu.set_cpu_functions(Some(prepare(plan)?));
+        }
+        None
+    };
     if let Some(dir) = record {
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         cpu.start_bus_log(BufWriter::new(private_file(&dir.join("bus.log"))?))?;
@@ -107,7 +132,14 @@ fn run(
     // measurement never enters a guest result or a timing decision.
     let start = thread_cpu_time();
     for i in 0..fields {
-        let event = next_field(&mut cpu, &mut prepared)?;
+        let event = next_field(&mut cpu, &mut prepared).map_err(|error| -> Error {
+            if capture.is_some() {
+                // A stop can include the private instruction or address.
+                "cartridge stopped before completing the fallback run".into()
+            } else {
+                error
+            }
+        })?;
         if cpu.takeover().is_none() {
             return Err("field request ended before takeover".into());
         }
@@ -130,7 +162,7 @@ fn run(
         serde_json::to_writer(private_file(&dir.join("identity.json"))?, &receipt)?;
     }
     // Keep the host CPU partition out of the comparable guest report.
-    Ok(json!({
+    let mut result = json!({
         "report": {
             "rom_sha256": hex(digest),
             "timing": Engine::Fast.timing_profile(),
@@ -146,7 +178,14 @@ fn run(
         },
         "share": share,
         "thread_cpu_ns": elapsed.map(|time| time.as_nanos()),
-    }))
+    });
+    if let Some(capture) = capture {
+        let words = cpu
+            .finish_fallback_record()
+            .ok_or("incomplete fallback counts")?;
+        result["fallback"] = capture.write(words, &result["report"], share)?;
+    }
+    Ok(result)
 }
 
 fn next_field(
