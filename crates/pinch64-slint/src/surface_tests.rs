@@ -36,7 +36,7 @@ pub(super) fn capture(ui: &AppWindow, name: &str) {
 
 // The first pixel in each region is unmarked surface or button fill.
 // Count a patch of contrasting ink, independent of its precise shape.
-fn has_ink(
+pub(super) fn has_ink(
     image: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
     x: usize,
     y: usize,

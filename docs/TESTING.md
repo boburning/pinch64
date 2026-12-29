@@ -4731,6 +4731,12 @@ Drop a multi-game archive from another window. If the source stays
 active, the list frame should stay neutral. Activate the player, check
 for the focus ring and press Escape to return to Open game.
 
+For search, run
+`contrast_tests::the_search_hint_and_clear_mark_use_the_control_color_pair`.
+Compare `search-contrast.png` and `search-clear.png` with a custom Windows
+contrast theme where Window and Button Face have opposite colors. Hover
+the clear mark, click it, type again and try Escape.
+
 For keyboard edits, use the same capture command with just
 `surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`
 and

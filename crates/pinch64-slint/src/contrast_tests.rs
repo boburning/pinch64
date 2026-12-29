@@ -4,7 +4,7 @@
 //! desktop notifications and assistive technology require separate exercises.
 
 use super::*;
-use crate::surface_tests::capture;
+use crate::surface_tests::{capture, has_ink};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use slint::platform::{Key, WindowEvent};
 use slint::{Color, LogicalSize, ModelRc, StandardListViewItem, VecModel};
@@ -271,6 +271,71 @@ fn only_the_focused_footer_action_stands_out_beside_its_neighbor() {
     tap(&ui, Key::Tab);
     check("Save report…", "Close report");
     ui.hide().unwrap();
+}
+
+#[test]
+fn the_search_hint_and_clear_mark_use_the_control_color_pair() {
+    let ui = software_window();
+    let theme = ui.global::<Theme>();
+    theme.set_high_contrast(true);
+    ui.set_text_size(14.);
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_library(LibraryView {
+        showing: true,
+        folder: "Games".into(),
+        status: LibraryStatus::Ready,
+        ..Default::default()
+    });
+    ui.window().set_size(LogicalSize::new(900., 640.));
+    ui.show().unwrap();
+
+    let black = Color::from_rgb_u8(0, 0, 0);
+    let white = Color::from_rgb_u8(255, 255, 255);
+    for (window, text) in [(black, white), (white, black)] {
+        theme.set_system_colors(SystemColors {
+            active: true,
+            window,
+            text,
+            button: text,
+            button_text: window,
+            disabled: text,
+            highlight: text,
+            highlighted_text: window,
+        });
+        let image = ui.window().take_snapshot().unwrap();
+        let field = find(&ui, "Search games");
+        let p = field.absolute_position();
+        let (x, y) = (p.x.round() as usize, p.y.round() as usize);
+        let size = field.size();
+        let (w, h) = (size.width.round() as usize, size.height.round() as usize);
+        // Exclude the field frame and any insertion caret.
+        assert!(has_ink(&image, x + 20, y + 4, w / 2, h - 8), "hint");
+        if window == black {
+            capture(&ui, "search-contrast");
+        }
+        field.set_accessible_value("Signal");
+        let image = ui.window().take_snapshot().unwrap();
+        assert!(has_ink(&image, x + w - h - 4, y + 4, h, h - 8), "clear");
+        if window == black {
+            capture(&ui, "search-clear");
+        }
+        let position = slint::LogicalPosition::new(
+            p.x + size.width - size.height / 2. - 4.,
+            p.y + size.height / 2.,
+        );
+        let button = slint::platform::PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        assert_eq!(field.accessible_value().as_deref(), Some(""));
+    }
 }
 
 #[test]
