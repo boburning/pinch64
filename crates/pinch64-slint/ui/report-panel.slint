@@ -33,7 +33,7 @@ export component ReportPanel inherits FocusScope {
         : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
         : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
         : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Try another folder.")
-        : root.report.step == ReportStep.failed ? @tr("Couldn’t prepare the report.")
+        : root.report.step == ReportStep.failed ? @tr("Couldn’t prepare the report. Reopen Diagnostics to try again.")
         // A focused Save can outlive the transition to Closed.
         : "";
     private property <bool> working: root.report.step == ReportStep.preparing
@@ -73,7 +73,9 @@ export component ReportPanel inherits FocusScope {
         // Its scroll position is separate from the reviewed report text.
         notice := ScrollView {
             horizontal-scrollbar-policy: always-off;
-            height: min(headings.preferred-height, max(1px, (root.height - 28px - actions.height) * 0.45));
+            private property <length> available: root.height - 28px - actions.height;
+            height: min(headings.preferred-height, max(1px, root.report.step == ReportStep.failed
+                ? self.available - contents.min-height : self.available * 0.45));
             content-height: headings.preferred-height;
             headings := VerticalLayout {
                 width: max(1px, root.width - 34px);
@@ -101,7 +103,9 @@ export component ReportPanel inherits FocusScope {
                 }
             }
         }
-        ControlSurface {
+        contents := ControlSurface {
+            // A failed preparation has no report to review. A failed export still does.
+            visible: root.report.step != ReportStep.failed;
             focused: preview.has-focus;
             preview := TextEdit {
                 min-height: 48px;

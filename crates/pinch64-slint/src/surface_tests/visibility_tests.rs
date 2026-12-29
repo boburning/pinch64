@@ -464,13 +464,16 @@ fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     assert!(top() < -1.);
     route(ScrollUp);
     assert!(top().abs() <= 1.);
-    for _ in 0..20 {
-        route(ScrollDown);
-        if top() + headings.size().height <= notice.size().height + 1. {
-            break;
+    let read_to_end = || {
+        for pages in 1..=20 {
+            route(ScrollDown);
+            if top() + headings.size().height <= notice.size().height + 1. {
+                return pages;
+            }
         }
-    }
-    assert!(top() + headings.size().height <= notice.size().height + 1.);
+        panic!("cannot read the end of the report notice")
+    };
+    read_to_end();
     check();
     route(Activate);
     route(Next);
@@ -486,6 +489,42 @@ fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     draw(&ui);
     check();
     assert!(top().abs() <= 1.);
+
+    // When preparation fails there is no report to review.
+    ui.set_report(ReportView {
+        step: ReportStep::Failed,
+        ..Default::default()
+    });
+    draw(&ui);
+    inside(&ui, "Close report");
+    inside(&ui, "Save report…");
+    assert_eq!(
+        button(&ui, "Save report…").accessible_enabled(),
+        Some(false)
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Report contents")
+            .next()
+            .is_none()
+    );
+    assert!(top().abs() <= 1.);
+    let height = notice.size().height;
+    assert!(
+        notice.absolute_position().y + height
+            <= button(&ui, "Close report").absolute_position().y + 1.
+    );
+    let pages = read_to_end();
+    for _ in 0..pages {
+        route(ScrollUp);
+    }
+    assert!(top().abs() <= 1.);
+    ui.set_text_size(30.);
+    draw(&ui);
+    assert!(top().abs() <= 1.);
+    assert!(headings.size().height <= notice.size().height + 1.);
+    capture(&ui, "report-unavailable");
+    route(Activate);
+    assert_eq!(requests.take(), [(ReportAction::Back, "".into())]);
     ui.hide().unwrap();
 }
 
@@ -1176,7 +1215,7 @@ fn outgoing_save_description_clears_when_the_report_closes() {
         button(&ui, "Close report")
             .accessible_description()
             .unwrap(),
-        "Couldn’t prepare the report."
+        "Couldn’t prepare the report. Reopen Diagnostics to try again."
     );
 }
 
