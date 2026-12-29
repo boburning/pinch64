@@ -84,6 +84,6 @@ class AppStateStore(file: File) : StateStore {
 
     override fun write(state: ByteArray): StateWrite = synchronized(lock) {
         recover()
-        if (Native.writeCheckpoint(slot.toString(), state)) StateWrite.Confirmed else StateWrite.Unconfirmed
+        if (Native.writePrivateFile(slot.toString(), state)) StateWrite.Confirmed else StateWrite.Unconfirmed
     }
 }

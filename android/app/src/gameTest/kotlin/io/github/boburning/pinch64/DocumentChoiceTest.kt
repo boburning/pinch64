@@ -162,6 +162,51 @@ class DocumentChoiceTest {
     }
 
     @Test
+    fun onlyTheWorkerClosingAPlayedGameCanOfferItsFile() {
+        val choices = DocumentChoice()
+        val bytes = byteArrayOf(1, 2, 3)
+        val file = GameFile("content://example/document/1", bytes)
+        val other = GameFile("content://example/document/2", bytes)
+        fun choose(): Int {
+            val request = choices.begin()!!
+            assertTrue(choices.accept(request))
+            choices.finish(request, Selection(bytes, ""), file)
+            return request
+        }
+        val stale = choose()
+        choices.gameClosed(true) // No game has consumed this choice.
+        assertNull(choices.lastPlayed())
+        choices.take()
+        assertNull(choices.lastPlayed()) // The worker rejects this load.
+        choose()
+        choices.take()
+        choices.gameClosed(false) // Never reached a field or halted.
+        assertNull(choices.lastPlayed())
+        choose()
+        choices.finish(stale, Selection(bytes, ""), other)
+        choices.take()
+        choices.gameClosed(true)
+        assertEquals(file, choices.lastPlayed())
+        choices.forget(other)
+        assertEquals(file, choices.lastPlayed())
+        choices.forget(file)
+        assertNull(choices.lastPlayed())
+        choose()
+        choices.take()
+        choices.gameClosed(true)
+        val temporary = choices.begin()!!
+        choices.finish(temporary, Selection(bytes, ""))
+        choices.take()
+        choices.gameClosed(true)
+        assertNull(choices.lastPlayed())
+        choose()
+        choices.take()
+        choices.close()
+        choices.gameClosed(true)
+        assertNull(choices.lastPlayed())
+    }
+
+    @Test
     fun destroyedActivityCannotPublishAReadOrKeepAnUnreadResult() {
         for (alreadyRead in listOf(true, false)) {
             val choices = DocumentChoice()

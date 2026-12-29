@@ -210,10 +210,10 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_saveState<'caller
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// Publish the app-private diagnostic checkpoint. Only a directory sync
+/// Publish an app-private file. Only a directory sync
 /// failure can make the new bytes visible without confirming the write.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_boburning_pinch64_Native_writeCheckpoint<'caller>(
+pub extern "system" fn Java_io_github_boburning_pinch64_Native_writePrivateFile<'caller>(
     mut env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     path: JString<'caller>,

@@ -33,7 +33,7 @@ export component GameWindow inherits Window {
     in property <bool> playing;
     in property <bool> busy;
     in property <string> message: "Open a raw N64 cartridge file to begin.";
-    callback open-game();
+    callback open-game(bool);
     callback end-game();
     callback button(int, bool);
     private property <bool> landscape: self.width > self.height;
@@ -63,6 +63,12 @@ export component GameWindow inherits Window {
                 font-weight: 750;
                 color: #67f5c7;
                 vertical-alignment: center;
+            }
+            if !root.playing: Control {
+                width: 136px;
+                label: "File shortcut";
+                enabled: !root.busy;
+                clicked => { root.open-game(true); }
             }
             if root.playing: Control {
                 width: 112px;
@@ -103,7 +109,7 @@ export component GameWindow inherits Window {
                     enabled: !root.busy;
                     label: root.busy ? "Opening…" : "Open game";
                     primary: true;
-                    clicked => { root.open-game(); }
+                    clicked => { root.open-game(false); }
                 }
             }
         }

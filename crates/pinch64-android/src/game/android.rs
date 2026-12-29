@@ -19,7 +19,7 @@ slint::slint! {
 
 enum Command {
     Active(bool),
-    Choose,
+    Choose { shortcut: bool },
     Button(u16, bool),
     End,
     Quit,
@@ -64,11 +64,15 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let ui = GameWindow::new()?;
     let actions = sender.clone();
     let view = ui.as_weak();
-    ui.on_open_game(move || {
+    ui.on_open_game(move |shortcut| {
         if let Some(view) = view.upgrade() {
             view.set_busy(true);
-            view.set_message("Choose a cartridge file.".into());
-            let _ = actions.send(Command::Choose);
+            view.set_message(if shortcut {
+                "Checking file shortcut.".into()
+            } else {
+                "Choose a cartridge file.".into()
+            });
+            let _ = actions.send(Command::Choose { shortcut });
         }
     });
     let actions = sender.clone();
@@ -246,9 +250,9 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
                 continue;
             }
-            Ok(Command::Choose) => {
+            Ok(Command::Choose { shortcut }) => {
                 if !choosing && game.is_none() {
-                    choosing = platform.choose().unwrap_or(false);
+                    choosing = platform.choose(shortcut).unwrap_or(false);
                     if !choosing {
                         status(&view, false, "Could not open the picker.".into());
                     }
@@ -323,6 +327,8 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 stopped = false;
                 if close {
                     eprintln!("Pinch64: closed ticks={}", current.ticks());
+                    let eligible = current.saw_field && current.session.halted().is_none();
+                    let _ = platform.game_closed(eligible);
                     game = None;
                     pictures.slot.lock().unwrap().take();
                     pictures = Pictures::default();
