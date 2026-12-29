@@ -1265,6 +1265,11 @@ require the named cartridge results for VI fields, a restored slot, TLB
 remapping and fault delivery, Count and LL state, and CPU and RSP submissions.
 Check backing offsets after a guest moves a chip. Require the machine tests
 for isolated position, register, watch, TLB and page changes.
+For [bus recording](../tools/bench/README.md#record-research-cartridge-cpu-inputs),
+require the named cartridge results for device access, DMA and Repeat,
+chip remapping, COP0, interrupts, watch delivery, drawing retries, rewind,
+recording identity, EOF and writer failures. Require the machine result
+for direct readback of the live CPU, installed memory and page changes.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and

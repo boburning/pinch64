@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod tests;
 
 const PAGE: usize = 4096;
-const INPUT_LINES: u32 = 0xfc00; // Cause.IP2..7, sampled from outside the CPU
+pub(crate) const INPUT_LINES: u32 = 0xfc00; // Cause.IP2..7, sampled from outside the CPU
 
 /// A CPU observation and a SHA-256 hash of each installed 4 KiB RDRAM page.
 /// Excludes the clock, sampled interrupt lines, devices and hidden RDRAM.
@@ -45,6 +45,18 @@ pub struct ReplayMismatch {
     pub rdram_page_offsets: Vec<u32>,
 }
 
+impl Machine {
+    pub(crate) fn checkpoint_cop0(&self) -> Cop0 {
+        let mut cop0 = self.cop0.expect("cartridge COP0");
+        if self.dp.as_ref().is_some_and(crate::dp::Dpc::cpu_tick_owed) {
+            // The store has retired. Only the live machine still has to
+            // finish its tick after drawing. Advance a private copy.
+            cop0.tlb.advance();
+        }
+        cop0
+    }
+}
+
 impl ReplayCheckpoint {
     pub(crate) fn capture(machine: &Machine, position: Position) -> Self {
         let mut registers = BTreeMap::new();
@@ -72,17 +84,7 @@ impl ReplayCheckpoint {
         for (index, &value) in machine.cop1.registers().iter().enumerate() {
             add(&format!("f{index}"), value);
         }
-        let mut cop0 = machine.cop0.expect("cartridge COP0");
-        if machine
-            .dp
-            .as_ref()
-            .is_some_and(crate::dp::Dpc::cpu_tick_owed)
-        {
-            // The store has retired. Only the live machine still has to
-            // finish its tick after drawing. Advance a private copy.
-            cop0.tlb.advance();
-        }
-        cop0_values(cop0, &mut add);
+        cop0_values(machine.checkpoint_cop0(), &mut add);
         let pages = machine
             .ram
             .chunks(PAGE)

@@ -7,6 +7,7 @@
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
+use crate::BusIdentity;
 use crate::reference::{InstructionFlow, Step};
 use crate::{
     CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RdpCapture,
@@ -14,6 +15,7 @@ use crate::{
     SnapshotError, VirtualAddress,
 };
 use pinch64_hybrid::{Access, Exit, Interpreter, Page, rsp::Prepared};
+use std::io::{self, Write};
 
 /// CPU position since takeover, for ordering bus events within one run.
 /// A faulting instruction does not retire. Successive exceptions at the
@@ -31,6 +33,8 @@ pub struct Position {
 // watch delivered by this step faults. One postponed under EXL and later
 // sampled between steps does not. A drawing retry may never reach execute.
 pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
+    m.flush_bus_writes();
+    let before = m.fast_state().position;
     let result = m.step::<false, false>(None);
     if m.fast_map
         .as_ref()
@@ -72,6 +76,7 @@ pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
             ) => {}
         }
     }
+    m.bus_step_finished(before);
     result
 }
 
@@ -353,7 +358,9 @@ impl CartridgeCpu {
         {
             return Err(Box::new(boot));
         }
-        *self = Self::enter(boot, self.cpu().rsp.is_some())?;
+        let mut fresh = Self::enter(boot, self.cpu().rsp.is_some())?;
+        fresh.machine.bus_log = self.machine.take_bus_log();
+        *self = fresh;
         Ok(())
     }
 
@@ -386,8 +393,11 @@ impl CartridgeCpu {
             return Err(SnapshotError::Incompatible);
         }
         let with_rsp = self.cpu().rsp.is_some();
+        let log = self.machine.take_bus_log();
         self.machine.restore_owned(saved);
         Self::attach(&mut self.machine, with_rsp);
+        self.machine.bus_log = log;
+        self.machine.begin_bus_segment();
         Ok(())
     }
 
@@ -473,6 +483,35 @@ impl CartridgeCpu {
     pub fn replay_checkpoint(&self) -> Option<crate::ReplayCheckpoint> {
         let position = self.machine.fast.as_ref()?.position;
         Some(crate::ReplayCheckpoint::capture(&self.machine, position))
+    }
+
+    /// Begin at takeover, or now on an active machine. The log includes
+    /// guest memory. Use a private destination for private inputs.
+    pub fn start_bus_log(&mut self, sink: impl Write + Send + 'static) -> io::Result<()> {
+        if self.machine.bus_log.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "already recording",
+            ));
+        }
+        self.machine.bus_log = Some(Box::new(crate::bus::Recorder::new(Box::new(sink))?));
+        self.machine.begin_bus_segment();
+        Ok(())
+    }
+
+    /// Request a checkpoint, for example after reaching a VI field. False
+    /// before takeover or without a recording. Check I/O at finish.
+    pub fn checkpoint_bus_log(&mut self) -> bool {
+        self.machine.checkpoint_bus()
+    }
+
+    /// Include the last checkpoint, end the stream and flush. No identity
+    /// is returned for a failed recording or one that never took over.
+    pub fn finish_bus_log(&mut self) -> io::Result<BusIdentity> {
+        self.machine
+            .take_bus_log()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no bus log"))?
+            .finish()
     }
 
     /// Live instruction bytes in guest order for [`Prepared::compile`].

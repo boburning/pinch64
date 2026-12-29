@@ -3,6 +3,9 @@
 //! Compile the same modules at crate root. A nested module would change the
 //! meaning of both crate:: imports and pub(in crate::...) visibility.
 
+#[path = "build/bus.rs"]
+mod bus;
+
 use quote::quote;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -44,7 +47,7 @@ fn cartridge_hooks(mut source: String) -> String {
         // FlatMode, keep the position out of the canonical guest digest.
         (
             "pub(crate) struct FastState {",
-            "pub(crate) struct FastState {\n    position: cartridge::Position,",
+            "pub(crate) struct FastState {\n    pub(crate) position: cartridge::Position,",
         ),
         (
             "profile: PROFILE,",
@@ -117,6 +120,7 @@ fn main() {
     for path in [
         CORE,
         "build.rs",
+        "build",
         "src",
         "../build.rs",
         "../build",
@@ -159,6 +163,7 @@ fn main() {
                 definitions.add(&format!("src/{name}"), &text).unwrap();
             }
             let dest = modules.join(path);
+            let text = bus::instrument(name, text);
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
             if name == "lib.rs" {
                 // The outer crate supplies its own docs and forbids unsafe.
@@ -179,7 +184,9 @@ fn main() {
                     "self.execute(instruction)",
                     "fast::cartridge::reference(self, instruction)",
                 );
-                fs::write(dest, source).unwrap();
+                fs::write(dest, with_accessors(source, "bus/reference.rs")).unwrap();
+            } else if matches!(name, "machine.rs" | "hidden_rdram.rs") {
+                fs::write(dest, text).unwrap();
             } else if name == "dp.rs" {
                 // Compare the live and decoded output modes before committing
                 // a restore. Extend only the borrowed record, never the DPC
