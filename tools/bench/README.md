@@ -1747,6 +1747,14 @@ trusted inputs from the same build. Recording covers the Fast v1
 profile after takeover. Use `Engine::Fast.timing_profile()` for its costs.
 The stream omits the exact boot interval.
 
+Each start in the private v2 stream carries the [recording contract](../../research/pinch64-hybrid/machine/src/bus/timing.rs).
+So does the separate receipt. Its `contract.timing` names the profile,
+version and fixed costs from the live engine. `contract.drawing_percent`
+is 100. All starts must match this one contract, including starts after
+restore or reset. Both readers check the timing before using each start.
+The interval and stream digests cover it. Re-record older inputs with
+the same build you will replay them on.
+
 Each [event](../../research/pinch64-hybrid/machine/src/bus.rs) carries
 the position before the CPU operation. Check device commands against
 their original operands. Distinguish these from device replies and
@@ -1875,7 +1883,13 @@ checkpoints. It excludes CPU compilation, the final checkpoint, close
 and final digest. Keep it out of the equality check.
 
 Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
-and prints its five counters as JSON. The executable tests use an
+and prints its five counters as JSON. The command checks the receipt's
+contract before preparing functions. On success `recording` gives the
+complete receipt including the recorded timing and `execution` is
+`"untimed"`. The replay CPU consumes logged inputs without advancing
+a device clock. Its work counters describe execution across all starts.
+
+The executable tests use an
 authored kernel, two fields, real RSP work and a stale plan. These
 checks complement the [public trial](#run-the-public-native-trial).
 
@@ -1979,7 +1993,10 @@ once. It records the interpreter, runs the same workload with fresh CPU
 functions and replays the recording with a fresh build of that plan.
 Each live report must declare Fast v1 with full drawing cost, 3 half
 ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
-quarter ticks) per burst instruction. The tool keeps the receipt and
+quarter ticks) per burst instruction. The receipt must name this same
+contract. Successful replay must report untimed execution and return
+the same receipt. Missing or conflicting evidence prevents a verdict.
+The tool keeps the receipt and
 private diagnostics. Add `--keep-log` to keep the bus stream after replay.
 
 The [trial](../../research/pinch64-hybrid/tools/native_trial.py) preserves

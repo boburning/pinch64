@@ -9,7 +9,7 @@ use super::{Cartridge, Fallback, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
 use pinch64_hybrid::{rsp, thread_cpu_time};
 use pinch64_hybrid_machine::{
-    BusIdentity, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, Engine, ExecutionExit,
+    BusIdentity, BusTiming, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, ExecutionExit,
     Machine,
 };
 use serde_json::{Value, json};
@@ -49,7 +49,8 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             plan,
         } => {
             let receipt: BusIdentity =
-                serde_json::from_reader(BufReader::new(File::open(identity)?))?;
+                serde_json::from_reader(BufReader::new(File::open(identity)?))
+                    .map_err(|_| "invalid bus identity or recording timing")?;
             let input = BufReader::new(File::open(log)?);
             let result = match plan {
                 Some(path) => receipt.replay_with_functions(input, prepare(&path)?),
@@ -61,7 +62,10 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
                     e.segment, e.at, e.pc, e.matched_checkpoints, e.failure
                 )
             })?;
-            Ok(json!(counts))
+            let mut result = json!(counts);
+            result["execution"] = json!("untimed");
+            result["recording"] = json!(receipt);
+            Ok(result)
         }
     }
 }
@@ -165,8 +169,8 @@ fn run(
     let mut result = json!({
         "report": {
             "rom_sha256": hex(digest),
-            "timing": Engine::Fast.timing_profile(),
-            "drawing_percent": 100,
+            "timing": BusTiming.profile(),
+            "drawing_percent": BusTiming::DRAWING_PERCENT,
             "takeover_ticks": takeover.ticks(),
             "fields": stops,
             "cpu": cpu.observe_cpu(),

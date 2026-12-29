@@ -97,6 +97,7 @@ class CartridgeRun(unittest.TestCase):
         self.assertEqual(self.record.stat().st_mode & 0o077, 0)
         receipt = json.loads(self.identity.read_bytes())
         self.assertEqual(receipt["at"], last["at"])
+        self.assertEqual(receipt["contract"], {k: report[k] for k in ("timing", "drawing_percent")})
         self.assertEqual((receipt["starts"], receipt["checkpoints"]), (1, 2))
         args = ("bus-replay", "--identity", self.identity, self.bus)
         plain = self.invoke(*args)
@@ -108,9 +109,41 @@ class CartridgeRun(unittest.TestCase):
         self.assertEqual(plain["compiled"], 0)
         self.assertGreater(generated["compiled"], generated["interpreted"])
         for result in plain, generated:
+            self.assertEqual(result["execution"], "untimed")
+            self.assertEqual(result["recording"], receipt)
             self.assertEqual((result["faults"], result["checkpoints"]), (4, 2))
             self.assertEqual(sum(result[k] for k in ("compiled", "interpreted", "stepped")),
                              retired)
+
+    def test_refuse_a_receipt_with_other_recording_timing_before_compiling(self):
+        self.invoke("run", "--fields", "1", self.cart, "--record", self.record)
+        receipt = json.loads(self.identity.read_bytes())
+        contract = receipt["contract"]
+        fast = contract["timing"]
+        costs = fast["costs"]
+        self.plan.write_text("not a plan")
+        args = ("bus-replay", "--identity", self.identity, "--plan", self.plan, self.bus)
+        def refuse(data):
+            self.identity.write_text(data)
+            error = self.invoke(*args, status=1)
+            self.assertIn("recording timing", error)
+            self.assertNotIn(str(self.root), error)
+        refuse(json.dumps({k: v for k, v in receipt.items() if k != "contract"}))
+        refuse(json.dumps(receipt | {"contract": contract | {"drawing_percent": 50}}))
+        for other in (
+            {"name": "exact", "version": 1, "costs": {}},
+            fast | {"name": "unknown"}, fast | {"version": 2}, fast | {"version": True},
+            fast | {"costs": costs | {"line_fill_ticks": 0}},
+            fast | {"costs": {k: v for k, v in costs.items() if k != "slice_ticks"}},
+            fast | {"costs": costs | {"another_override": 1}},
+        ):
+            refuse(json.dumps(receipt | {"contract": contract | {"timing": other}}))
+        # An ordinary dictionary would keep only the last, correct value.
+        for key in ("line_fill_ticks", "version", "drawing_percent"):
+            marker = f'"{key}":'
+            data = json.dumps(receipt)
+            self.assertEqual(data.count(marker), 1)
+            refuse(data.replace(marker, marker + "0, " + marker))
 
     def test_wrong_receipt_and_truncated_log(self):
         self.invoke("run", "--fields", "1", self.cart, "--record", self.record)
