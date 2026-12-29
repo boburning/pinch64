@@ -3858,7 +3858,7 @@ fn desktop_controls_on_the_semantic_backend() {
     protected.unkept = true;
     ui.set_progress(protected.clone());
     assert!(shown(
-        "Another window protected the state that is kept in this slot. To save, choose another slot."
+        "The state kept in this slot is protected. To save, choose another slot."
     ));
     protected.unkept = false;
     protected.protection_unknown = true;

@@ -191,6 +191,9 @@ pub enum StateResult {
     /// The state that the slot's newest one replaced can't be read, or is
     /// damaged.
     EarlierUnreadable,
+    /// Another window changed the slot, but this one still has the state that
+    /// it shows there. Nothing changed.
+    SlotTaken,
     /// The slot's files couldn't change.
     SlotFailed,
     /// Nothing was saved, because the slot has a protected state.
@@ -4757,6 +4760,9 @@ impl Active {
 
     fn capture_state(&mut self, slot: usize) -> StateResult {
         if self.state_files.protects(slot) {
+            if self.states[slot].is_none() {
+                self.state_files.show(slot);
+            }
             return StateResult::SlotProtected;
         }
         let Some(state) = self.point() else {
@@ -4826,10 +4832,21 @@ impl Active {
         }
     }
 
-    /// Take the slot as another window left it.
-    fn show_slot(&mut self, slot: usize) -> Option<Arc<str>> {
-        self.states[slot] = None;
-        self.state_files.show(slot)
+    /// Protect the state that the slot shows, or stop that. If another window
+    /// changed the slot, it shows that one's state now, which is the second
+    /// result, but not while this window has its own in memory. That can be
+    /// the only copy.
+    fn protect_state(&mut self, slot: usize, on: bool) -> (StateResult, bool) {
+        match self.state_files.protect(slot, on) {
+            StateResult::SlotChanged if self.states[slot].is_some() => {
+                (StateResult::SlotTaken, false)
+            }
+            StateResult::SlotChanged => {
+                self.state_files.show(slot);
+                (StateResult::SlotChanged, true)
+            }
+            result => (result, false),
+        }
     }
 
     /// Put back the state that this slot's newest one replaced, or take that
@@ -5975,11 +5992,10 @@ fn run(
                 if let Some(active) = &mut active {
                     // The slot can't change while the request is pending.
                     let slot = exchange.output.lock().unwrap().state_slot;
-                    let result = active.state_files.protect(slot, on);
+                    let (result, shows) = active.protect_state(slot, on);
                     let mut output = exchange.output.lock().unwrap();
-                    // The choice was for the state that the window showed.
-                    if result == StateResult::SlotChanged {
-                        output.states[slot] = active.show_slot(slot);
+                    if shows {
+                        output.states[slot] = active.state_files.saved(slot);
                     }
                     output.finish_state_action(result, false);
                     output.pending = Pending::None;
@@ -5996,6 +6012,9 @@ fn run(
                         (!live, output.state_slot, output.shown.take())
                     };
                     active.see(shown);
+                    // Then a refused save and a load show what is in the file.
+                    // Another window may have saved there.
+                    let empty = active.states[slot].is_none();
                     let result = match action {
                         Action::CaptureState if stopped || active.session.halted().is_some() => {
                             StateResult::CaptureUnavailable
@@ -6025,11 +6044,10 @@ fn run(
                     // Saving can only add one. A refused file stays.
                     if result == StateResult::Captured {
                         output.states[slot] = Some(saved_at(SystemTime::now()));
-                    } else if result == StateResult::SlotProtected && active.states[slot].is_none()
+                    } else if empty
+                        && (result == StateResult::SlotProtected || active.states[slot].is_some())
                     {
-                        // Another window may have saved there. This one's own
-                        // state stays until the player chooses again.
-                        output.states[slot] = active.show_slot(slot);
+                        output.states[slot] = active.state_files.saved(slot);
                     }
                     output.finish_state_action(result, active.session.halted().is_some());
                     output.undo_load = active.undo_load;

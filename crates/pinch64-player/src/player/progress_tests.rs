@@ -3349,28 +3349,41 @@ fn a_paused_game_protects_the_current_slot() {
             (Phase::Paused, result, protection)
         );
     }
-    // Another window saved an older point there. The first request only shows
-    // that one.
-    let path = fs::read_dir(scratch.0.join("states")).unwrap();
-    let path = path
+    // Another window changes this slot, and saves and protects a state in the
+    // next one. Only the second one shows here: this window still has its own
+    // state for the first.
+    let paths = fs::read_dir(scratch.0.join("states")).unwrap();
+    let path = paths
         .map(|entry| entry.unwrap().path())
         .find(|path| path.extension().is_some_and(|kind| kind == "state"))
         .unwrap();
     let mut bytes = fs::read(&path).unwrap();
     bytes[7] = if bytes[7] == b'0' { b'1' } else { b'0' };
-    fs::write(&path, bytes).unwrap();
+    let digest = String::from_utf8(bytes[7..71].to_vec()).unwrap();
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let next = path.with_file_name(format!("{name}-2.state"));
     let old = SystemTime::now() - Duration::from_secs(400 * 24 * 3600);
-    let file = fs::File::options().write(true).open(&path).unwrap();
-    file.set_modified(old).unwrap();
-    for (result, protection) in [
-        (StateResult::SlotChanged, Protection::Off),
-        (StateResult::Protected, Protection::On),
-    ] {
-        assert!(player.request(Action::ProtectState(true)));
-        let view = wait_for(&mut player, &idle);
-        assert_eq!((view.state_result, view.protection), (result, protection));
-        assert_eq!(view.state_saved, saved_at(old));
+    for path in [&path, &next] {
+        fs::write(path, &bytes).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
     }
+    let list = format!("Pinch64 protected states 1\n2 {digest}\nend\n");
+    fs::write(path.with_extension("protected"), list).unwrap();
+    let saved = player.observe(false).state_saved;
+    assert!(player.request(Action::ProtectState(true)));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(view.state_result, StateResult::SlotTaken);
+    assert_eq!(view.state_saved, saved);
+    assert!(player.next_state_slot());
+    assert!(!player.observe(false).has_state);
+    assert!(player.request(Action::CaptureState));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(
+        (view.state_result, view.protection, view.has_state),
+        (StateResult::SlotProtected, Protection::On, true)
+    );
+    assert_eq!(view.state_saved, saved_at(old));
     // There is nothing to protect in an empty slot.
     assert!(player.next_state_slot());
     assert!(!player.request(Action::ProtectState(true)));
@@ -3394,28 +3407,34 @@ fn protection_is_for_the_state_that_the_window_shows() {
         assert_eq!(other.protect(slot, true), StateResult::Protected);
     }
     let mut active = opened(active).publish(&mut player.exchange.output.lock().unwrap());
-    // This window still has its own state, and no choice changes the other.
+    // This window may have the only copy of its state, so no choice drops it.
     assert_eq!(active.capture_state(0), StateResult::SlotProtected);
-    assert_eq!(load_first(&mut active), own);
     for on in [false, true] {
-        assert_eq!(active.state_files.protect(0, on), StateResult::SlotChanged);
+        let refused = (StateResult::SlotTaken, false);
+        assert_eq!(active.protect_state(0, on), refused);
+        assert_eq!(load_first(&mut active), own);
         assert!(other.protects(0));
     }
-    assert!(active.show_slot(0).is_some());
-    let picture = active.state_files.pictures().get(0).unwrap();
-    assert_eq!(picture.rgba()[..4], SHOWN[1]);
-    assert_eq!(
-        active.state_files.protect(0, false),
-        StateResult::Unprotected
-    );
-    assert_eq!(load_first(&mut active), newer);
     // A slot that was empty when this window looked.
     assert_eq!(active.capture_state(1), StateResult::SlotProtected);
-    assert!(active.states[1].is_none());
-    assert!(active.show_slot(1).is_some());
+    let picture = active.state_files.pictures().get(1).unwrap();
+    assert_eq!(picture.rgba()[..4], SHOWN[1]);
+    let done = (StateResult::Unprotected, false);
+    assert_eq!(active.protect_state(1, false), done);
+    // Once this window loaded it, the choice is for that one, even if the
+    // earlier one is back.
+    assert_eq!(active.capture_state(2), StateResult::Captured);
+    active.state_files.finish();
+    active.states[2] = None;
+    let mut other = StateFiles::new(&active.progress, &active.session);
+    other.write(2, point, None);
+    other.finish();
+    assert_eq!(active.load_state(2), StateResult::Loaded);
+    assert_eq!(active.session.machine().state_digest(), newer);
+    assert_eq!(other.undo_save(2), StateResult::SaveUndone);
     assert_eq!(
-        active.state_files.protect(1, false),
-        StateResult::Unprotected
+        active.protect_state(2, true),
+        (StateResult::SlotTaken, false)
     );
 }
 

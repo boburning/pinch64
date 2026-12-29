@@ -294,7 +294,7 @@ impl Kept {
             report_error!("look at a save state: {error}");
             None
         });
-        self.update(slot, head, path, replaced, protected);
+        self.update(slot, head, None, path, replaced, protected);
     }
 
     /// After this window gave the slot a state with this head. Another one
@@ -307,8 +307,8 @@ impl Kept {
         replaced: &Path,
         protected: &Protected,
     ) {
-        self.update(slot, head, path, replaced, protected);
-        self.show(slot);
+        let shown = Some(head.clone());
+        self.update(slot, head, shown, path, replaced, protected);
     }
 
     /// This window shows what it last saw in the slot.
@@ -317,10 +317,12 @@ impl Kept {
         files.shown = files.head.clone();
     }
 
+    /// With what this window shows from now on, if that changes.
     fn update(
         &self,
         slot: usize,
         head: Option<Vec<u8>>,
+        shown: Option<Option<Vec<u8>>>,
         path: &Path,
         replaced: &Path,
         protected: &Protected,
@@ -334,6 +336,9 @@ impl Kept {
         };
         let mut files = self.0[slot].lock().unwrap();
         (files.head, files.undo, files.protection) = (head, undo, protection);
+        if let Some(shown) = shown {
+            files.shown = shown;
+        }
     }
 }
 
@@ -448,13 +453,11 @@ impl StateFiles {
         self.kept.protection(slot) != Protection::Off
     }
 
-    /// Take the slot as its file is now, with its picture. Returns when that
-    /// state was saved.
-    pub(crate) fn show(&self, slot: usize) -> Option<Arc<str>> {
+    /// Show the slot as its file is now, with its picture.
+    pub(crate) fn show(&self, slot: usize) {
         self.look(slot);
         self.kept.show(slot);
         self.pictures.read(slot, &self.paths[slot]);
-        self.saved(slot)
     }
 
     /// Protect the state that this window shows in the slot from replacement,
@@ -555,10 +558,12 @@ impl StateFiles {
         mounted: Mounted,
     ) -> Result<State, StateResult> {
         settle(&self.paths[slot], &self.replaced[slot]);
-        let state = read(&self.paths[slot], session, mounted, false)?;
+        let bytes = read(&self.paths[slot])?;
+        let state = State::decode(&bytes, session, mounted, false)?;
         // Another window may have replaced both since the game was opened.
         self.pictures.read(slot, &self.paths[slot]);
         self.look(slot);
+        self.kept.0[slot].lock().unwrap().shown = Some(head_of(&bytes).to_vec());
         Ok(state)
     }
 
@@ -572,7 +577,7 @@ impl StateFiles {
         let time = fs::metadata(&self.end)
             .and_then(|file| file.modified())
             .map_err(|_| StateResult::Unreadable)?;
-        let state = read(&self.end, session, mounted, true)?;
+        let state = State::decode(&read(&self.end)?, session, mounted, true)?;
         let picture = end_picture(&self.end).map(Arc::new);
         Ok((saved_at(time), state, picture))
     }
@@ -727,17 +732,11 @@ impl Drop for StateFiles {
     }
 }
 
-fn read(
-    path: &Path,
-    session: &CartridgeSession,
-    mounted: Mounted,
-    offer: bool,
-) -> Result<State, StateResult> {
-    let bytes = progress::read_file(path, LIMIT).map_err(|error| {
+fn read(path: &Path) -> Result<Vec<u8>, StateResult> {
+    progress::read_file(path, LIMIT).map_err(|error| {
         report_error!("read save state: {error}");
         StateResult::Unreadable
-    })?;
-    State::decode(&bytes, session, mounted, offer)
+    })
 }
 
 /// The digest that the file of a state names, without checking it. None if
