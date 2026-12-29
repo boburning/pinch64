@@ -66,6 +66,7 @@ const SCANOUT_CAPACITY: usize = 1024 * 1024 * 4;
 pub enum RenderScale {
     #[default]
     Native,
+    /// The Android storage32 proof rejects this scale at creation.
     Double,
 }
 
@@ -2103,11 +2104,23 @@ mod frontend_device_tests {
                 profile.frontend,
                 matches!(device, RdpDevice::Frontend { .. })
             );
-            assert!(profile.supported.storage_buffer_8bit && profile.enabled.storage_buffer_8bit);
-            assert!(profile.supported.storage_buffer_16bit && profile.enabled.storage_buffer_16bit);
+            let narrow = !cfg!(pinch64_storage32);
+            assert_eq!(profile.required.storage_buffer_8bit, narrow);
+            assert_eq!(profile.required.storage_buffer_16bit, narrow);
+            if narrow {
+                assert!(
+                    profile.supported.storage_buffer_8bit && profile.enabled.storage_buffer_8bit
+                );
+                assert!(
+                    profile.supported.storage_buffer_16bit && profile.enabled.storage_buffer_16bit
+                );
+            }
             assert!(profile.enabled.render_pass_2);
             if profile.frontend {
-                assert!(profile.required.khr_8bit_storage && profile.enabled.khr_8bit_storage);
+                assert_eq!(profile.required.khr_8bit_storage, narrow);
+                if narrow {
+                    assert!(profile.enabled.khr_8bit_storage);
+                }
                 assert!(
                     profile.required.khr_create_renderpass2
                         && profile.enabled.khr_create_renderpass2

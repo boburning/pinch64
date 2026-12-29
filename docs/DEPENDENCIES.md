@@ -1265,6 +1265,11 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   original regenerated bank (SHA-256
   `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`)
   was reproduced with CMake 4.2.3 and GCC 15.2.0.
+  The opt-in Android [storage32 bank](../crates/pinch64-rdp/generated/README.md#android-storage32)
+  adds one shader patch to the same pinned generator inputs. Its source
+  record covers the Joey64 adaptations and notices. It uses a matching
+  [native layout patch](../crates/pinch64-rdp/native/storage32.patch).
+  Rebuild and compare both headers when updating the generator or shaders.
 - **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
   Volk is MIT and the Khronos headers are Apache-2.0. Notices stay with their
   source in the submodule, beside the selected Volk files in

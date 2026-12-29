@@ -81,6 +81,9 @@ fn hidden_rdram_ranges_read_and_write_in_place() {
     let mut rdp = renderer();
     let len = rdp.hidden_rdram_len();
     assert_eq!(len, pinch64_rdp::RDRAM_BASE_BYTES / 2);
+    // The native processor clears each logical entry to 3, including
+    // both ends of a widened device allocation.
+    assert!(rdp.hidden_rdram().unwrap().iter().all(|&byte| byte == 3));
     rdp.set_hidden_rdram(&vec![0b11; len]).unwrap();
     rdp.write_hidden_rdram(5, &[0, 1, 2]).unwrap();
     let mut part = [9; 5];
