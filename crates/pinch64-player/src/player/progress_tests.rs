@@ -3380,7 +3380,7 @@ fn a_paused_game_protects_the_current_slot() {
 #[test]
 fn protection_is_for_the_state_that_the_window_shows() {
     let scratch = Scratch::new("protect-shown");
-    let mut player = Player::new(|| {}).unwrap();
+    let player = Player::new(|| {}).unwrap();
     let mut active = boot(&scratch.0, "count.z64", counting_game());
     let own = save_at_next_step(&mut active, SHOWN[0]);
     active.state_files.finish();
