@@ -1168,6 +1168,49 @@ fn opening_pause_with_long_notices_keeps_resume_in_view() {
     within_scroll(&ui, "SessionPanel", "Resume");
     draw(&ui);
     within_scroll(&ui, "SessionPanel", "Resume");
+    // Paging can put the same focused action outside the visible subtree.
+    let action = button(&ui, "Resume");
+    let detail = || {
+        assert_eq!(action.accessible_label().unwrap(), "Resume");
+        action.accessible_description().unwrap_or_default()
+    };
+    assert_eq!(
+        detail(),
+        "Gamepad disconnected. You can also open Gamepads."
+    );
+
+    // The instruction can be completely above the viewport at this size.
+    let mut screen = ui.get_screen();
+    screen.primary_missing = true;
+    ui.set_screen(screen.clone());
+    draw(&ui);
+    let reconnect = "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. You can also open Gamepads.";
+    assert_eq!(detail(), reconnect);
+    tap_key(&ui, Key::PageUp);
+    draw(&ui);
+    assert_eq!(detail(), reconnect);
+
+    screen.buffered = true;
+    ui.set_screen(screen.clone());
+    assert!(detail().contains("same save file"));
+    screen.rejected_write = true;
+    ui.set_screen(screen.clone());
+    assert!(detail().contains("rejected some save writes"));
+    let mut progress = ui.get_progress();
+    progress.warning.port = 1;
+    progress.warning.card = 4;
+    ui.set_progress(progress);
+    assert_eq!(action.accessible_label().unwrap(), "Review card warning…");
+    let warning = action.accessible_description().unwrap();
+    assert!(warning.contains("Card 4") && warning.contains("format"));
+    assert!(!warning.contains("reconnect"));
+    ui.set_progress(ProgressView::default());
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    assert!(detail().is_empty());
     ui.hide().unwrap();
 }
 
