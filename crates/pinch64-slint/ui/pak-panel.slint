@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 import { ActionList, ActionViewport } from "button.slint";
 import { Detail, Directory, PakFeedback, Setting, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView } from "setup-panel.slint";
 
@@ -93,12 +93,7 @@ export component PakPanel inherits FocusScope {
         }
         return reject;
     }
-    Rectangle {
-        background: Theme.surface;
-        border-radius: 12px;
-        border-width: 1px;
-        border-color: Theme.divider;
-    }
+    PanelSurface { }
     VerticalLayout {
         padding: 16px;
         spacing: 10px;

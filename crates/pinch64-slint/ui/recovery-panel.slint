@@ -2,7 +2,7 @@
 
 import { Button } from "button.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum RecoveryMedia { cartridge, foreign, card }
 export enum RecoveryStatus { idle, working, imported, invalid, occupied, storage, unconfirmed, in-use, changed }
@@ -70,7 +70,7 @@ export component RecoveryFeedback inherits Line {
     text: RecoveryText.feedback(data);
 }
 
-export component RecoveryPanel inherits Rectangle {
+export component RecoveryPanel inherits PanelSurface {
     in property <RecoveryView> data;
     in property <string> game;
     callback decide(string, bool);
@@ -96,10 +96,6 @@ export component RecoveryPanel inherits Rectangle {
         : card ? @tr("Stored Controller Pak\n{}", data.destination)
         : @tr("Stored cartridge save\n{}", data.destination);
     private property <string> description: @tr("{}\n{}\n{}\n{}\n{}", target, warning, retention, selected, stored);
-    background: Theme.surface;
-    border-radius: 12px;
-    border-color: Theme.divider;
-    border-width: 1px;
 
     FocusScope {
         focus-on-tab-navigation: false;

@@ -5,7 +5,7 @@ import { ActionList, ActionViewport, Activation, Button, WrappedButton } from "b
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryText, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
-import { SystemColors, Theme } from "theme.slint";
+import { PanelSurface, SystemColors, Theme } from "theme.slint";
 import { CardWarning, CopyResult, CopyStatus, GameResolution, GameStart, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { FirstFolder, LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
@@ -201,7 +201,7 @@ export global PlayerMessages {
 
 component PlayNotice inherits Text {
     wrap: word-wrap;
-    color: #f7ecdf;
+    color: Theme.play-text;
     horizontal-alignment: center;
     accessible-role: text;
 }
@@ -842,7 +842,7 @@ export component AppWindow inherits Window {
             }
             stage := Rectangle {
                 vertical-stretch: 1;
-                background: root.screen.home ? Theme.background : #0b0a0e;
+                background: root.screen.home ? Theme.background : Theme.game-background;
                 clip: true;
 
                 if !root.screen.home : picture := Image {
@@ -903,7 +903,7 @@ export component AppWindow inherits Window {
                     y: 8px;
                     width: min(badge.preferred-width + 16px, stage.width - 16px);
                     height: badge.preferred-height + 8px;
-                    background: #18151ce6;
+                    background: Theme.play-notice;
                     // At large desktop text sizes, reserve space for a
                     // short temporary notice even when one is not showing.
                     // The compact caption preserves the field and step
@@ -920,7 +920,7 @@ export component AppWindow inherits Window {
                         text: full-hold.preferred-height + max(64px, 3rem) + 28px > stage.height
                             ? root.compact-hold-text : root.hold-text;
                         wrap: word-wrap;
-                        color: #f7ecdf;
+                        color: Theme.play-text;
                         accessible-role: text;
                         accessible-label: root.hold-text;
                     }
@@ -932,7 +932,7 @@ export component AppWindow inherits Window {
                     y: hold-badge.visible ? hold-badge.y + hold-badge.height + 4px : 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
                     height: fast.preferred-height + 8px;
-                    background: #18151ce6;
+                    background: Theme.play-notice;
                     fast := Text {
                         x: 8px;
                         width: parent.width - 16px;
@@ -945,7 +945,7 @@ export component AppWindow inherits Window {
                             : root.screen.speed == "" ? @tr("Fast forward")
                             : @tr("Fast forward {}×", root.screen.speed);
                         wrap: word-wrap;
-                        color: #f7ecdf;
+                        color: Theme.play-text;
                         accessible-role: text;
                         accessible-label: self.text;
                     }
@@ -971,7 +971,7 @@ export component AppWindow inherits Window {
                         || root.screen.pad-missing || root.hardware-hint != "");
                     height: self.visible ? notices.preferred-height + 16px : 0px;
                     y: stage.height - self.height;
-                    background: #18151ce6;
+                    background: Theme.play-notice;
                     // Measure full instructions independently of what is drawn.
                     messages := Text {
                         visible: false;
@@ -1014,7 +1014,7 @@ export component AppWindow inherits Window {
                 }
                 // Keep the same shade when a panel replaces either menu.
                 if root.session-menu || root.room.menu : Rectangle {
-                    background: #100d159e;
+                    background: Theme.pause-shade;
                 }
                 if root.recovery.key != "" : RecoveryPanel {
                     width: min(stage.width - 32px, 620px);
@@ -1261,12 +1261,7 @@ export component AppWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         width: min(520px, stage.width - 40px);
                         height: min(content.min-height, stage.height - 24px);
-                        Rectangle {
-                            border-radius: 12px;
-                            border-width: 1px;
-                            border-color: Theme.divider;
-                            background: Theme.surface;
-                        }
+                        PanelSurface { }
                         home := ActionList {
                             has-notice: root.home-result != "";
                             // Feedback height is a live layout binding, not a

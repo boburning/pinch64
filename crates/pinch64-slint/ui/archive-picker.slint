@@ -2,7 +2,7 @@
 
 import { Button, ReleaseScope } from "button.slint";
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 // Keep the model lazy. Rows may wrap to different heights, so selection
 // uses each selected row's actual laid-out position and height.
@@ -227,7 +227,7 @@ export component GameList inherits GameRows {
 }
 
 // The action bar stays outside the scrolling area, even for large ZIPs.
-export component ArchivePicker inherits Rectangle {
+export component ArchivePicker inherits PanelSurface {
     in property <[StandardListViewItem]> members;
     in property <string> request-key;
     in property <bool> importing;
@@ -236,10 +236,6 @@ export component ArchivePicker inherits Rectangle {
     callback choose(string, int);
     callback cancel();
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
     forward-focus: list;
     init => { list.focus(); }
 

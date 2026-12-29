@@ -4,7 +4,7 @@ import { ActionList } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { Intent, Screen, TextSizeText, VolumeText } from "screen.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export struct SettingsView {
     showing: bool,
@@ -31,7 +31,7 @@ component Heading inherits Line {
 }
 
 // The settings for every game, on Home.
-export component SettingsPanel inherits Rectangle {
+export component SettingsPanel inherits PanelSurface {
     in property <Screen> screen;
     // Some settings could not be read.
     in property <string> warning;
@@ -43,11 +43,6 @@ export component SettingsPanel inherits Rectangle {
     changed problem => {
         if (!root.roomy && root.problem != "") { scroll.content-y = 0px; }
     }
-
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
 
     VerticalLayout {
         // The window gives the panel its size. What the panel holds depends

@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { SearchField } from "search-field.slint";
 import { Intent, Screen, TextSizeText, VolumeText } from "screen.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum RoomAction { show, back, host, here, computers, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, picture, volume, text-size, copy, end, stay }
 export enum RoomBegin { together, save, beginning }
@@ -206,13 +206,6 @@ component Caption inherits Text {
     accessible-role: none;
 }
 
-component Frame inherits Rectangle {
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
-}
-
 // The text to copy, which can also be read or selected by hand.
 component Invitation inherits Rectangle {
     in property <string> text;
@@ -245,7 +238,7 @@ component Action inherits WrappedButton {
     changed has-focus => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
 }
 
-export component RoomPanel inherits Frame {
+export component RoomPanel inherits PanelSurface {
     in property <RoomPanelView> room;
     in property <[string]> found;
     in property <bool> enabled;
@@ -854,7 +847,7 @@ export component RoomPanel inherits Frame {
 
 // The pause comes when both players have reached it, or not at all while
 // the other one can't be heard. This is usable either way.
-export component RoomMenu inherits Frame {
+export component RoomMenu inherits PanelSurface {
     in property <RoomPanelView> room;
     in property <bool> stopped;
     // Why it stopped, or what else needs attention.
@@ -1251,7 +1244,7 @@ export component RoomMenu inherits Frame {
 }
 
 // The picture of a paused game together, in place of its menu.
-export component RoomPicture inherits Frame {
+export component RoomPicture inherits PanelSurface {
     in property <Screen> screen;
     in property <Intent> preferred;
     in property <bool> enabled;

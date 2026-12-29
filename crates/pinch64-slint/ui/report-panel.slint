@@ -2,7 +2,7 @@
 
 import { WrappedButton } from "button.slint";
 import { ScrollView, TextEdit } from "std-widgets.slint";
-import { ControlSurface, Theme } from "theme.slint";
+import { ControlSurface, PanelSurface, Theme } from "theme.slint";
 
 export enum ReportStep {
     closed, preparing, preview, choosing, no-selection, writing, saved, needs-json, exists, write-error, no-dialog, failed
@@ -58,12 +58,7 @@ export component ReportPanel inherits FocusScope {
     private property <bool> compact: max(close-label.preferred-width, save-label.preferred-width)
         > (actions.width - actions.spacing) / 2 - 24px;
 
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-radius: 12px;
-        border-width: 1px;
-    }
+    PanelSurface { }
     VerticalLayout {
         // The panel is sized by the window. Size its action row from that
         // width without contributing button widths back to the window.

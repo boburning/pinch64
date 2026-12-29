@@ -3,7 +3,7 @@
 import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
 
 component Explanation inherits Text {
@@ -234,19 +234,14 @@ export component SessionPanel inherits FocusScope {
         }
         return reject;
     }
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-width: 1px;
-        border-radius: 12px;
-    }
+    PanelSurface { }
 
     if root.pictured : Rectangle {
         x: root.width - self.width - body.padding;
         y: body.padding-top;
         width: root.picture-width;
         height: root.picture-height;
-        background: #000000;
+        background: Theme.preview-background;
         border-width: 1px;
         border-color: Theme.control-line;
         if root.shown-picture.width > 0 : Image {
@@ -270,7 +265,7 @@ export component SessionPanel inherits FocusScope {
             overflow: elide;
             font-size: min(1rem, 24px);
             text: root.switch-page || root.progress.has-state ? @tr("No picture") : @tr("Empty");
-            color: #ffffff;
+            color: Theme.preview-text;
         }
     }
     body := VerticalLayout {

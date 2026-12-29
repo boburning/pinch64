@@ -4,7 +4,7 @@ import { Announcement } from "announcement.slint";
 import { GameList } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum LibraryAction { show, back, choose-folder, check, open, favorite, add-picture, remove-picture }
 // Whether the selected game has one of its own.
@@ -36,7 +36,7 @@ export struct LibraryView {
     refused: bool,
 }
 
-component LibraryPage inherits Rectangle {
+component LibraryPage inherits PanelSurface {
     in property <LibraryView> library;
     in property <bool> enabled;
     in property <string> status;
@@ -44,11 +44,6 @@ component LibraryPage inherits Rectangle {
         ? @tr("Couldn’t save this choice. Check the profile folder.")
         : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the file chooser.") : "";
     callback action(LibraryAction, int, string);
-
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
 
     // Both stay, unlike those for hotkey results in AppWindow. A screen
     // reader can miss the message of an announcer that was just replaced.

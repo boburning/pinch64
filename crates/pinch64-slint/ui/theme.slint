@@ -32,6 +32,15 @@ export global Theme {
         return high-contrast ? (self.dark ? contrast-dark : contrast-light) : (self.dark ? dark : light);
     }
 
+    // Game video can be any color. Keep the overlay pairs independent
+    // of the desktop appearance and dim the paused picture only once.
+    out property <color> game-background: #0b0a0e;
+    out property <color> play-notice: #18151ce6;
+    out property <color> play-text: #f7ecdf;
+    out property <color> pause-shade: #100d159e;
+    out property <color> preview-background: #000000;
+    out property <color> preview-text: #ffffff;
+
     out property <color> background: use-system ? system-colors.window : pick(#1c1920, #f6f0e6, #000000, #ffffff);
     out property <color> header: use-system ? system-colors.window : pick(#18151c, #eee6dc, #000000, #ffffff);
     out property <color> surface: use-system ? system-colors.window : pick(#26212b, #fffaf2, #000000, #ffffff);
@@ -53,6 +62,15 @@ export global Theme {
     out property <color> selection: use-system ? system-colors.highlight : pick(#403344, #efe0ed, #00ffff, #00007a);
     out property <color> selection-text: use-system ? system-colors.highlighted-text : pick(#f7ecdf, #28172f, #000000, #ffffff);
     out property <color> error: use-system ? system-colors.text : pick(#ffae9a, #9e2729, #ff9999, #9e0000);
+}
+
+// Shared by panels that own the surface and focus scopes that paint it
+// behind their contents. Each panel still measures its own layout.
+export component PanelSurface inherits Rectangle {
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
 }
 
 // Fluent's editor has a translucent background and fixed foreground.

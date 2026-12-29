@@ -2,7 +2,7 @@
 
 import { ActionLabel, ActionList, ActionViewport, ButtonFace, ButtonPointer, ReleaseScope } from "button.slint";
 import { SearchField } from "search-field.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 
 export enum SetupPage { closed, overview, memory, connection, accessory, cards, cheats, paks, slot, repair }
@@ -432,12 +432,7 @@ export component SetupPanel inherits FocusScope {
         }
         return reject;
     }
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-width: 1px;
-        border-radius: 12px;
-    }
+    PanelSurface { }
 
     VerticalLayout {
         padding: 16px;

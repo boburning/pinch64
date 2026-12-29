@@ -2,7 +2,7 @@
 
 import { GameList } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum FolderAction { back, up, places, enter, use }
 export enum FolderStatus { reading, ready, unreadable, busy }
@@ -26,7 +26,7 @@ export struct FolderView {
 
 // Finds a file or folder with a gamepad. A keyboard or mouse gets the
 // system's window for it.
-export component FolderPanel inherits Rectangle {
+export component FolderPanel inherits PanelSurface {
     in property <FolderView> folders;
     in property <[StandardListViewItem]> rows;
     in property <bool> enabled;
@@ -50,10 +50,6 @@ export component FolderPanel inherits Rectangle {
 
     changed key => { list.restart(root.folders.selected); }
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
     init => {
         list.restart(root.folders.selected);
         list.focus();
