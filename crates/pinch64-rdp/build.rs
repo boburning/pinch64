@@ -38,7 +38,14 @@ fn main() {
     // added to the wildcard directory by a pin update. The compiled shader bank
     // is the committed one below, not the export's.
     println!("cargo:rerun-if-changed={}", upstream.display());
-    println!("cargo:rerun-if-changed=generated/slangmosh.hpp");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let storage32 = target_os == "android" && cfg!(feature = "android-storage32");
+    let bank = if storage32 {
+        "generated/storage32.hpp"
+    } else {
+        "generated/slangmosh.hpp"
+    };
+    println!("cargo:rerun-if-changed={bank}");
     println!("cargo:rerun-if-changed=native/shim.cpp");
     println!("cargo:rerun-if-changed=native/shim.h");
     println!("cargo:rerun-if-changed=native/capabilities.hpp");
@@ -78,7 +85,7 @@ fn main() {
     let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));
     let renderer = stage_renderer(
         &upstream.join("parallel-rdp"),
-        &manifest.join("generated/slangmosh.hpp"),
+        &manifest.join(bank),
         &staging.join("parallel-rdp"),
     );
     // The submodule can be checked out as CRLF on Windows independently of
@@ -124,6 +131,10 @@ fn main() {
 
     apply_patches(&manifest, &staging, "-p1", &["native/host-flush.patch"]);
     apply_patches(&manifest, &staging, "-p1", &["native/device-profile.patch"]);
+
+    if storage32 {
+        apply_patches(&manifest, &renderer, "-p1", &["native/storage32.patch"]);
+    }
 
     let upstream_renderer = upstream.join("parallel-rdp");
     let upstream_granite = upstream.join("vulkan");
@@ -185,9 +196,9 @@ fn main() {
                 .map(|path| manifest.join(path)),
             ),
         &staging.join("source_digest.rs"),
+        storage32,
     );
 
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let mut c = cc::Build::new();
     c.files(&c_sources).includes(&includes).warnings(false);
     let mut cxx = cc::Build::new();
@@ -199,6 +210,9 @@ fn main() {
         .include("native")
         // Upstream warnings are not Pinch64 diagnostics.
         .warnings(false);
+    if storage32 {
+        cxx.define("PINCH64_RDP_STORAGE32", None);
+    }
     if target_os == "windows" {
         c.define("VK_USE_PLATFORM_WIN32_KHR", None);
         cxx.define("VK_USE_PLATFORM_WIN32_KHR", None);
@@ -240,7 +254,12 @@ fn main() {
 /// changes the digest. Compiler, flags and Vulkan driver are not included,
 /// and the crate's Rust sources count in `pinch64-host`'s build digest, so a
 /// change to them does not compile the renderer again.
-fn fingerprint(roots: &[(&str, &Path)], paths: impl Iterator<Item = PathBuf>, digest: &Path) {
+fn fingerprint(
+    roots: &[(&str, &Path)],
+    paths: impl Iterator<Item = PathBuf>,
+    digest: &Path,
+    storage32: bool,
+) {
     fn hex(bytes: &[u8]) -> String {
         use std::fmt::Write;
         let mut text = String::with_capacity(bytes.len() * 2);
@@ -288,7 +307,12 @@ fn fingerprint(roots: &[(&str, &Path)], paths: impl Iterator<Item = PathBuf>, di
             // The limits in capabilities.hpp were checked against this bank.
             let bank = hex(&Sha256::digest(&text));
             assert_eq!(
-                bank, "d3e99b8ca44405d260c031a91917fd5da077b4c520089d3f6546548f685dab01",
+                bank,
+                if storage32 {
+                    "924fee08483c3592f449b01c75e6969ccce57141c5c3b9c145136306d4401dac"
+                } else {
+                    "d3e99b8ca44405d260c031a91917fd5da077b4c520089d3f6546548f685dab01"
+                },
                 "review RDP device requirements against the new shader bank"
             );
             println!("cargo:rustc-env=PINCH64_RDP_SHADER_BANK={bank}");

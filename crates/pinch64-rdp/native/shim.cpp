@@ -21,6 +21,7 @@
 #include <mutex>
 #include <new>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 // A Granite context around a device a libretro frontend owns. The context
@@ -255,7 +256,7 @@ namespace
 {
 bool valid_scale(unsigned scale)
 {
-	return scale == 1 || scale == 2;
+	return scale == 1 || (!Profile::storage32 && scale == 2);
 }
 
 bool valid_rdram(void *rdram, size_t rdram_size, size_t rdram_alignment)
@@ -1008,6 +1009,9 @@ extern "C" int p64_rdp_end_host_access(p64_rdp *rdp)
 	}
 }
 
+// The logical host and snapshot format stays one byte per halfword.
+using HiddenSlot = std::conditional_t<Profile::storage32, uint32_t, uint8_t>;
+
 extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *out, size_t size)
 {
 	if (!rdp || (!out && size) || offset > rdp->hidden_rdram_size || size > rdp->hidden_rdram_size - offset ||
@@ -1017,11 +1021,11 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *o
 	{
 		if (!rdp->synchronize_processor())
 			return P64_RDP_INTERNAL_ERROR;
-		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
+		auto *hidden = static_cast<const HiddenSlot *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
 		if (size)
-			std::memcpy(out, hidden + offset, size);
+			std::copy_n(hidden + offset, size, out);
 		return P64_RDP_OK;
 	}
 	catch (...)
@@ -1042,13 +1046,13 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 		// access flushes the host writes for the next command.
 		if (!rdp->synchronize_processor())
 			return P64_RDP_INTERNAL_ERROR;
-		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
+		auto *hidden = static_cast<HiddenSlot *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
 		// Keep further commands blocked if the host bytes cannot be published.
 		rdp->host_access = true;
 		if (size)
-			std::memcpy(hidden + offset, in, size);
+			std::copy_n(in, size, hidden + offset);
 		if (!rdp->processor->end_write_hidden_rdram())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = false;

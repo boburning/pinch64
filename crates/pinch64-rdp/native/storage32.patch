@@ -1,0 +1,136 @@
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -125,13 +125,15 @@
+ 	if (!rdram)
+ 		LOGE("Failed to allocate RDRAM.\n");
+ 
+-	info.size = hidden_rdram_size;
++	info.size = hidden_rdram_size * sizeof(uint32_t);
+ 	// Should be CachedHost, but seeing some insane bug on incoherent Arm systems for time being,
+ 	// so just forcing coherent memory here for now. Not sure what is going on.
+ 	info.domain = (flags & COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT) != 0 ?
+ 	              BufferDomain::CachedCoherentHostPreferCoherent : BufferDomain::Device;
+ 	info.misc = 0;
+ 	hidden_rdram = device.create_buffer(info);
++	if (!hidden_rdram)
++		return;
+ 
+ 	info.size = 0x1000;
+ 	info.domain = (flags & COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT) != 0 ?
+@@ -270,7 +272,7 @@
+ 
+ void CommandProcessor::clear_hidden_rdram()
+ {
+-	clear_buffer(*hidden_rdram, 0x03030303);
++	clear_buffer(*hidden_rdram, 3u);
+ }
+ 
+ void CommandProcessor::clear_tmem()
+@@ -1085,7 +1087,7 @@
+ 
+ size_t CommandProcessor::get_hidden_rdram_size() const
+ {
+-	return hidden_rdram->get_create_info().size;
++	return hidden_rdram->get_create_info().size / sizeof(uint32_t);
+ }
+ 
+ void *CommandProcessor::get_tmem()
+@@ -1150,7 +1152,9 @@
+ 	// The timeline worker has published completed writes to host RDRAM.
+ 	// A device mirror may be unmappable or contain only a subset of pages.
+ 	dump_writer->flush_dram(is_host_coherent ? begin_read_rdram() : host_rdram, rdram_size);
+-	dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
++	const auto *wide = static_cast<const uint32_t *>(begin_read_hidden_rdram());
++	std::vector<uint8_t> bytes(wide, wide + get_hidden_rdram_size());
++	dump_writer->flush_hidden_dram(bytes.data(), uint32_t(bytes.size()));
+ }
+ 
+ void CommandProcessor::prepare_scanout(Vulkan::Fence *upload)
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -309,74 +309,8 @@
+ 		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
+ 	}
+ 
+-	bool allow_small_types = true;
+-	bool forces_small_types = false;
+-	if (const char *small_type = getenv("PARALLEL_RDP_SMALL_TYPES"))
+-	{
+-		allow_small_types = strtol(small_type, nullptr, 0) > 0;
+-		forces_small_types = true;
+-		LOGI("Allow small types = %d.\n", int(allow_small_types));
+-	}
+-
+-	if (!features.vk11_features.storageBuffer16BitAccess)
+-	{
+-		LOGE("16-bit storage for SSBOs is not supported! This is a minimum requirement for paraLLEl-RDP.\n");
+-		return false;
+-	}
+-
+-	if (!features.vk12_features.storageBuffer8BitAccess)
+-	{
+-		LOGE("8-bit storage for SSBOs is not supported! This is a minimum requirement for paraLLEl-RDP.\n");
+-		return false;
+-	}
+-
+-	// Driver workarounds here for 8/16-bit integer support.
+-	if (features.supports_driver_properties && !forces_small_types)
+-	{
+-		if (features.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY_KHR)
+-		{
+-			LOGW("Current proprietary AMD driver is known to be buggy with 8/16-bit integer arithmetic, disabling support for time being.\n");
+-			allow_small_types = false;
+-		}
+-		else if (features.driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE_KHR ||
+-		         features.driver_id == VK_DRIVER_ID_MESA_RADV_KHR)
+-		{
+-			LOGW("Current open-source AMD drivers are known to be slightly faster without 8/16-bit integer arithmetic.\n");
+-			allow_small_types = false;
+-		}
+-		else if (features.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY_KHR)
+-		{
+-			LOGW("Current NVIDIA driver is known to be slightly faster without 8/16-bit integer arithmetic.\n");
+-			allow_small_types = false;
+-		}
+-		else if (features.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS_KHR)
+-		{
+-			LOGW("Current proprietary Intel Windows driver is tested to perform much better without 8/16-bit integer support.\n");
+-			allow_small_types = false;
+-		}
+-		else if (features.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY_KHR)
+-		{
+-			LOGW("Current proprietary Qcom driver is known to be buggy with 8/16-bit integer arithmetic, disabling support for time being.\n");
+-			allow_small_types = false;
+-		}
+-
+-		// Intel ANV *must* use small integer arithmetic, or it doesn't pass test suite.
+-	}
+-
+-	if (!allow_small_types)
+-	{
+-		caps.supports_small_integer_arithmetic = false;
+-	}
+-	else if (features.enabled_features.shaderInt16 && features.vk12_features.shaderInt8)
+-	{
+-		LOGI("Enabling 8 and 16-bit integer arithmetic support for more efficient shaders!\n");
+-		caps.supports_small_integer_arithmetic = true;
+-	}
+-	else
+-	{
+-		LOGW("Device does not support 8 and 16-bit integer arithmetic support. Falling back to 32-bit arithmetic everywhere.\n");
+-		caps.supports_small_integer_arithmetic = false;
+-	}
++	// The storage32 bank has no narrow storage or arithmetic variants.
++	caps.supports_small_integer_arithmetic = false;
+ 
+ 	uint32_t subgroup_size = features.vk11_props.subgroupSize;
+ 
+@@ -527,7 +461,7 @@
+ 		per_tile_shaded_depth = scratch_buffer(retained_scratch.per_tile_shaded_depth, info);
+ 		device->set_name(*per_tile_shaded_depth, "per-tile-shaded-depth");
+ 
+-		info.size = sizeof(uint8_t) *
++		info.size = sizeof(uint32_t) *
+ 		            caps.max_num_tile_instances *
+ 		            ImplementationConstants::TileWidth *
+ 		            ImplementationConstants::TileHeight;

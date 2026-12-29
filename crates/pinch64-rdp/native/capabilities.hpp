@@ -15,7 +15,13 @@
 
 namespace Profile
 {
-// Bits shared with profile.rs. The first three are always required.
+#ifdef PINCH64_RDP_STORAGE32
+constexpr bool storage32 = true;
+#else
+constexpr bool storage32 = false;
+#endif
+
+// Bits shared with profile.rs. Only the default bank needs narrow storage.
 // KHR_8bit_storage and KHR_create_renderpass2 supply the 1.1 route.
 enum Feature : uint32_t
 {
@@ -24,12 +30,15 @@ enum Feature : uint32_t
 	Storage8Extension = 256, RenderPass2Extension = 512
 };
 
-constexpr p64_rdp_check check_features(uint32_t supported, uint32_t enabled, uint32_t api)
+constexpr p64_rdp_check check_features(uint32_t supported, uint32_t enabled, uint32_t api,
+                                       bool wide = storage32)
 {
 	if (api < VK_API_VERSION_1_1)
 		return { "negotiation", "apiVersion", VK_API_VERSION_1_1, api };
 	for (auto bit : { Storage8, Storage16, RenderPass2, Storage8Extension, RenderPass2Extension })
 	{
+		if (wide && (bit == Storage8 || bit == Storage16 || bit == Storage8Extension))
+			continue;
 		if (api >= VK_API_VERSION_1_2 && (bit == Storage8Extension || bit == RenderPass2Extension))
 			continue;
 		if ((supported & enabled & bit) == 0)
@@ -317,13 +326,20 @@ constexpr void failed_import(p64_rdp_profile &p, const char *property)
 static_assert([] {
 	constexpr auto required = Storage8 | Storage16 | RenderPass2;
 	constexpr auto khr = required | Storage8Extension | RenderPass2Extension;
-	if (check_features(required, required, VK_API_VERSION_1_2).stage ||
-	    check_features(khr, khr, VK_API_VERSION_1_1).stage)
+	if (check_features(required, required, VK_API_VERSION_1_2, false).stage ||
+	    check_features(khr, khr, VK_API_VERSION_1_1, false).stage)
 		return false;
 	for (auto bit : { Storage8, Storage16, RenderPass2, Storage8Extension, RenderPass2Extension })
-		if (!check_features(khr & ~bit, khr, VK_API_VERSION_1_1).stage ||
-		    !check_features(khr, khr & ~bit, VK_API_VERSION_1_1).stage)
+		if (!check_features(khr & ~bit, khr, VK_API_VERSION_1_1, false).stage ||
+		    !check_features(khr, khr & ~bit, VK_API_VERSION_1_1, false).stage)
 			return false;
+	constexpr auto wide_khr = RenderPass2 | RenderPass2Extension;
+	if (check_features(RenderPass2, RenderPass2, VK_API_VERSION_1_2, true).stage ||
+	    check_features(wide_khr, wide_khr, VK_API_VERSION_1_1, true).stage ||
+	    !check_features(wide_khr, RenderPass2, VK_API_VERSION_1_1, true).stage ||
+	    !check_features(0, RenderPass2, VK_API_VERSION_1_2, true).stage ||
+	    !check_features(wide_khr, wide_khr, VK_API_VERSION_1_0, true).stage)
+		return false;
 	auto limits = minimum(1, true);
 	const auto matches = [&]() { return !check_limits(limits, minimum(1, true), "mirror").stage; };
 	if (!matches())

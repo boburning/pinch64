@@ -1,0 +1,1686 @@
+Pinch64 Android 1x paraLLEl-RDP experiment. Apply to 1cecd042b261
+after the five Pinch64 shader patches. Keep the ordinary bank separate.
+
+Adapted from Joey's changes under mupen64plus-video-paraLLEl/parallel-rdp
+in https://github.com/JoeysRetroHandhelds/joey64-core at
+cc1ff25b09bde98d474713aba9b9db50ef4f5400 (packed byte fields),
+2d6568d23c35b3a6b5ed552366a53c6c9872ab91 (packed halfwords) and
+116f35d2c223e225c3e73c18fd917238a537a2a9 (atomic TMEM reads).
+The shader files retain the paraLLEl-RDP MIT notices, copyright (c) 2020
+Themaister. Joey64's repository root is GPL-2.0-or-later.
+
+Both SMALL_TYPES resolver keys use 32-bit integers. Preserve the existing
+bindings, including separate 32-bit shade alpha and signed coverage buffers.
+Store each hidden RDRAM byte in a uint. Update shared words with atomic
+compare/exchange and use atomic reads for mutable words.
+
+--- a/parallel-rdp/shaders/data_structures.h
++++ b/parallel-rdp/shaders/data_structures.h
+@@ -76,17 +76,17 @@
+ const int DEPTH_BLEND_AA_BIT = 1 << 7;
+ const int DEPTH_BLEND_DITHER_ENABLE_BIT = 1 << 8;
+ 
++// The native little-endian layouts are unchanged. Group adjacent fields in a uint.
+ struct TriangleSetupMem
+ {
+ 	int xh, xm, xl;
+-	mem_i16 yh, ym;
++	uint yh_ym;
+ 	int dxhdy, dxmdy, dxldy;
+-	mem_i16 yl; mem_u8 flags; mem_u8 tile;
++	uint yl_flags_tile;
+ };
++#define triangle_setup_flags(index) unpack_mem_u8(triangle_setup.elems[index].yl_flags_tile, 2)
++#define triangle_setup_tile(index) unpack_mem_u8(triangle_setup.elems[index].yl_flags_tile, 3)
+ 
+-#if SMALL_TYPES
+-#define TriangleSetup TriangleSetupMem
+-#else
+ struct TriangleSetup
+ {
+ 	int xh, xm, xl;
+@@ -94,7 +94,6 @@
+ 	int dxhdy, dxmdy, dxldy;
+ 	i16 yl; u8 flags; u8 tile;
+ };
+-#endif
+ 
+ struct AttributeSetupMem
+ {
+@@ -115,18 +114,15 @@
+ 	ivec4 rgba;
+ 	ivec4 stzw;
+ 
+-	mem_u16x4 xleft;
+-	mem_u16x4 xright;
++	uvec2 xleft;
++	uvec2 xright;
+ 
+ 	int interpolation_base_x;
+ 	int start_x;
+ 	int end_x;
+-	mem_i16 lodlength;
+-	mem_u16 valid_line;
++	uint lodlength_valid_line;
+ };
+-#if SMALL_TYPES
+-#define SpanSetup SpanSetupMem
+-#else
++#define span_setup_valid_line(e) unpack_mem_u16((e).lodlength_valid_line, 1)
+ struct SpanSetup
+ {
+ 	ivec4 rgba;
+@@ -141,7 +137,6 @@
+ 	i16 lodlength;
+ 	u16 valid_line;
+ };
+-#endif
+ 
+ struct SpanInfoOffsetsMem
+ {
+@@ -154,30 +149,24 @@
+ 
+ struct DerivedSetupMem
+ {
+-	mem_u8x4 constant_muladd0;
+-	mem_u8x4 constant_mulsub0;
+-	mem_u8x4 constant_mul0;
+-	mem_u8x4 constant_add0;
+-
+-	mem_u8x4 constant_muladd1;
+-	mem_u8x4 constant_mulsub1;
+-	mem_u8x4 constant_mul1;
+-	mem_u8x4 constant_add1;
++	uint constant_muladd0_packed;
++	uint constant_mulsub0_packed;
++	uint constant_mul0_packed;
++	uint constant_add0_packed;
++
++	uint constant_muladd1_packed;
++	uint constant_mulsub1_packed;
++	uint constant_mul1_packed;
++	uint constant_add1_packed;
+ 
+-	mem_u8x4 fog_color;
+-	mem_u8x4 blend_color;
++	uint fog_color_packed;
++	uint blend_color_packed;
+ 	uint fill_color;
+ 
+-	mem_u16 dz;
+-	mem_u8 dz_compressed;
+-	mem_u8 min_lod;
+-
+-	mem_i16x4 factors;
++	uint dz_dz_compressed_min_lod;
++	uvec2 factors;
+ };
+ 
+-#if SMALL_TYPES
+-#define DerivedSetup DerivedSetupMem
+-#else
+ struct DerivedSetup
+ {
+ 	u8x4 constant_muladd0;
+@@ -200,7 +189,6 @@
+ 
+ 	i16x4 factors;
+ };
+-#endif
+ 
+ #define ScissorStateMem ivec4
+ 
+@@ -222,19 +210,10 @@
+ 	uint thi;
+ 	uint offset;
+ 	uint stride;
+-	mem_u8 fmt;
+-	mem_u8 size;
+-	mem_u8 palette;
+-	mem_u8 mask_s;
+-	mem_u8 shift_s;
+-	mem_u8 mask_t;
+-	mem_u8 shift_t;
+-	mem_u8 flags;
++	uint fmt_size_palette_mask_s;
++	uint shift_s_mask_t_shift_t_flags;
+ };
+ 
+-#if SMALL_TYPES
+-#define TileInfo TileInfoMem
+-#else
+ struct TileInfo
+ {
+ 	uint slo;
+@@ -252,23 +231,19 @@
+ 	u8 shift_t;
+ 	u8 flags;
+ };
+-#endif
+ 
+ struct StaticRasterizationStateMem
+ {
+-	mem_u8x4 combiner_inputs_rgb0;
+-	mem_u8x4 combiner_inputs_alpha0;
+-	mem_u8x4 combiner_inputs_rgb1;
+-	mem_u8x4 combiner_inputs_alpha1;
++	uint combiner_inputs_rgb0_packed;
++	uint combiner_inputs_alpha0_packed;
++	uint combiner_inputs_rgb1_packed;
++	uint combiner_inputs_alpha1_packed;
+ 	uint flags;
+ 	int dither;
+ 	int texture_size;
+ 	int texture_fmt;
+ };
+ 
+-#if SMALL_TYPES
+-#define StaticRasterizationState StaticRasterizationStateMem
+-#else
+ struct StaticRasterizationState
+ {
+ 	u8x4 combiner_inputs_rgb0;
+@@ -280,22 +255,15 @@
+ 	int texture_size;
+ 	int texture_fmt;
+ };
+-#endif
+ 
+ struct DepthBlendStateMem
+ {
+-	mem_u8x4 blend_modes0;
+-	mem_u8x4 blend_modes1;
++	uint blend_modes0_packed;
++	uint blend_modes1_packed;
+ 	uint flags;
+-	mem_u8 coverage_mode;
+-	mem_u8 z_mode;
+-	mem_u8 padding0;
+-	mem_u8 padding1;
++	uint coverage_mode_z_mode;
+ };
+ 
+-#if SMALL_TYPES
+-#define DepthBlendState DepthBlendStateMem
+-#else
+ struct DepthBlendState
+ {
+ 	u8x4 blend_modes0;
+@@ -306,23 +274,20 @@
+ 	u8 padding0;
+ 	u8 padding1;
+ };
+-#endif
+ 
+ struct InstanceIndicesMem
+ {
+-	mem_u8x4 static_depth_tmem;
+-	mem_u8x4 other;
+-	mem_u8 tile_infos[8];
+-};
+-
+-struct TMEMInstance16Mem
+-{
+-	mem_u16 elems[2048];
++	uint static_depth_tmem_packed;
++	uint other_packed;
++	uint tile_infos_packed[2];
+ };
++#define instance_static_depth_tmem(prim) unpack_mem_u8x4(state_indices.elems[prim].static_depth_tmem_packed)
++#define instance_tile_info(prim, tile) unpack_mem_u8(state_indices.elems[prim].tile_infos_packed[(tile) >> 2], (tile) & 3)
+ 
+-struct TMEMInstance8Mem
++// The same 4 KiB a TMEM instance, read as 32-bit words.
++struct TMEMInstance32Mem
+ {
+-	mem_u8 elems[4096];
++	uint elems[1024];
+ };
+ 
+ struct ShadedData
+--- a/parallel-rdp/shaders/data_structures_buffers.h
++++ b/parallel-rdp/shaders/data_structures_buffers.h
+@@ -30,30 +30,19 @@
+ 	uint data[];
+ } vram32;
+ 
+-layout(set = 0, binding = 0, std430) buffer VRAM16
+-{
+-	mem_u16 data[];
+-} vram16;
+-
+-layout(set = 0, binding = 0, std430) buffer VRAM8
+-{
+-	mem_u8 data[];
+-} vram8;
++#define vram16_load(i) atomic_load_u16(vram32.data, i)
++#define vram16_store(i, v) store_u16_to_u32(vram32.data, i, v)
++#define vram16_set_ones(i) set_u16_in_u32(vram32.data, i)
+ 
+ layout(set = 0, binding = 1, std430) buffer HiddenVRAM
+ {
+-	mem_u8 data[];
++	uint data[];
+ } hidden_vram;
+ 
+-layout(set = 0, binding = 2, std430) readonly buffer TMEM16
+-{
+-	TMEMInstance16Mem instances[];
+-} tmem16;
+-
+-layout(set = 0, binding = 2, std430) readonly buffer TMEM8
++layout(set = 0, binding = 2, std430) readonly buffer TMEM32
+ {
+-	TMEMInstance8Mem instances[];
+-} tmem8;
++	TMEMInstance32Mem instances[];
++} tmem32;
+ 
+ layout(set = 1, binding = 0, std430) readonly buffer TriangleSetupBuffer
+ {
+--- a/parallel-rdp/shaders/depth_blend.comp
++++ b/parallel-rdp/shaders/depth_blend.comp
+@@ -36,11 +36,6 @@
+ #include "data_structures_buffers.h"
+ #include "memory_interfacing.h"
+ 
+-layout(set = 0, binding = 3, std430) readonly buffer ColorBuffer
+-{
+-    mem_u8x4 elems[];
+-} color;
+-
+ layout(set = 0, binding = 3, std430) readonly buffer ColorRawBuffer
+ {
+     uint elems[];
+@@ -53,12 +48,12 @@
+ 
+ layout(set = 0, binding = 5, std430) readonly buffer ShadeAlpha
+ {
+-    mem_u8 elems[];
++    uint elems[];
+ } shade_alpha;
+ 
+ layout(set = 0, binding = 6, std430) readonly buffer Coverage
+ {
+-    mem_i8 elems[];
++    int elems[];
+ } coverage;
+ 
+ layout(std430, set = 0, binding = 7) readonly buffer TileInstanceOffset
+@@ -131,7 +126,7 @@
+                 else
+                 {
+                     ShadedData shaded;
+-                    shaded.combined = u8x4(color.elems[index]);
++                    shaded.combined = unpack_mem_u8x4(raw_color.elems[index]);
+                     shaded.z_dith = depth.elems[index];
+                     shaded.shade_alpha = u8(shade_alpha.elems[index]);
+                     shaded.coverage_count = u8(coverage);
+--- a/parallel-rdp/shaders/extract_vram.comp
++++ b/parallel-rdp/shaders/extract_vram.comp
+@@ -26,11 +26,6 @@
+ // Copies VRAM into a texture which is then consumed by VI scanout.
+ 
+ layout(set = 0, binding = 0, rgba8ui) uniform writeonly uimage2D uAAInput;
+-layout(set = 0, binding = 1, std430) readonly buffer RDRAM16
+-{
+-	mem_u16 elems[];
+-} vram16;
+-
+ layout(set = 0, binding = 1, std430) readonly buffer RDRAM32
+ {
+ 	uint elems[];
+@@ -38,7 +33,7 @@
+ 
+ layout(set = 0, binding = 2, std430) readonly buffer HiddenRDRAM
+ {
+-	mem_u8 elems[];
++	uint elems[];
+ } hidden_vram;
+ 
+ layout(push_constant, std430) uniform Registers
+@@ -90,7 +85,7 @@
+ 		bool missing = unanswered(linear_coord, 1u);
+ 		linear_coord &= RDRAM_MASK_16;
+ 		linear_coord += slice * (RDRAM_SIZE >> 1);
+-		uint word = missing ? 0u : uint(vram16.elems[linear_coord ^ 1]);
++		uint word = missing ? 0u : load_u16_from_u32(vram32.elems, linear_coord ^ 1);
+ 		uint hidden_word = missing ? 0u : uint(hidden_vram.elems[linear_coord]);
+ 
+ 		uint r = (word >> 8u) & 0xf8u;
+--- a/parallel-rdp/shaders/load_depth_blend_state.h
++++ b/parallel-rdp/shaders/load_depth_blend_state.h
+@@ -25,17 +25,13 @@
+ 
+ DepthBlendState load_depth_blend_state(uint index)
+ {
+-#if SMALL_TYPES
+-	return depth_blend_state.elems[index];
+-#else
+ 	return DepthBlendState(
+-			u8x4(depth_blend_state.elems[index].blend_modes0),
+-			u8x4(depth_blend_state.elems[index].blend_modes1),
++			unpack_mem_u8x4(depth_blend_state.elems[index].blend_modes0_packed),
++			unpack_mem_u8x4(depth_blend_state.elems[index].blend_modes1_packed),
+ 			depth_blend_state.elems[index].flags,
+-			u8(depth_blend_state.elems[index].coverage_mode),
+-			u8(depth_blend_state.elems[index].z_mode),
++			unpack_mem_u8(depth_blend_state.elems[index].coverage_mode_z_mode, 0),
++			unpack_mem_u8(depth_blend_state.elems[index].coverage_mode_z_mode, 1),
+ 			u8(0), u8(0));
+-#endif
+ }
+ 
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/load_derived_setup.h
++++ b/parallel-rdp/shaders/load_derived_setup.h
+@@ -25,26 +25,25 @@
+ 
+ DerivedSetup load_derived_setup(uint index)
+ {
+-#if SMALL_TYPES
+-	return derived_setup.elems[index];
+-#else
++	uint dz_word = derived_setup.elems[index].dz_dz_compressed_min_lod;
++	uint dz_compressed_min_lod = dz_word >> 16u;
++	uvec2 f = derived_setup.elems[index].factors;
+ 	return DerivedSetup(
+-			u8x4(derived_setup.elems[index].constant_muladd0),
+-			u8x4(derived_setup.elems[index].constant_mulsub0),
+-			u8x4(derived_setup.elems[index].constant_mul0),
+-			u8x4(derived_setup.elems[index].constant_add0),
+-			u8x4(derived_setup.elems[index].constant_muladd1),
+-			u8x4(derived_setup.elems[index].constant_mulsub1),
+-			u8x4(derived_setup.elems[index].constant_mul1),
+-			u8x4(derived_setup.elems[index].constant_add1),
+-			u8x4(derived_setup.elems[index].fog_color),
+-			u8x4(derived_setup.elems[index].blend_color),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_muladd0_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_mulsub0_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_mul0_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_add0_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_muladd1_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_mulsub1_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_mul1_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].constant_add1_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].fog_color_packed),
++			unpack_mem_u8x4(derived_setup.elems[index].blend_color_packed),
+ 			uint(derived_setup.elems[index].fill_color),
+-			u16(derived_setup.elems[index].dz),
+-			u8(derived_setup.elems[index].dz_compressed),
+-			u8(derived_setup.elems[index].min_lod),
+-			i16x4(derived_setup.elems[index].factors));
+-#endif
++			u16(unpack_mem_u16(dz_word, 0)),
++			unpack_mem_u8(dz_compressed_min_lod, 0),
++			unpack_mem_u8(dz_compressed_min_lod, 1),
++			i16x4(unpack_mem_i16(f.x, 0), unpack_mem_i16(f.x, 1), unpack_mem_i16(f.y, 0), unpack_mem_i16(f.y, 1)));
+ }
+ 
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/load_span_setup.h
++++ b/parallel-rdp/shaders/load_span_setup.h
+@@ -25,20 +25,19 @@
+ 
+ SpanSetup load_span_setup(uint index)
+ {
+-#if SMALL_TYPES
+-	return span_setups.elems[index];
+-#else
++	uvec2 xl = span_setups.elems[index].xleft;
++	uvec2 xr = span_setups.elems[index].xright;
++	uint lv = span_setups.elems[index].lodlength_valid_line;
+ 	return SpanSetup(
+ 			span_setups.elems[index].rgba,
+ 			span_setups.elems[index].stzw,
+-			u16x4(uvec4(span_setups.elems[index].xleft)),
+-			u16x4(uvec4(span_setups.elems[index].xright)),
++			u16x4(unpack_mem_u16(xl.x, 0), unpack_mem_u16(xl.x, 1), unpack_mem_u16(xl.y, 0), unpack_mem_u16(xl.y, 1)),
++			u16x4(unpack_mem_u16(xr.x, 0), unpack_mem_u16(xr.x, 1), unpack_mem_u16(xr.y, 0), unpack_mem_u16(xr.y, 1)),
+ 			span_setups.elems[index].interpolation_base_x,
+ 			span_setups.elems[index].start_x,
+ 			span_setups.elems[index].end_x,
+-			i16(span_setups.elems[index].lodlength),
+-			u16(span_setups.elems[index].valid_line));
+-#endif
++			i16(unpack_mem_i16(lv, 0)),
++			u16(unpack_mem_u16(lv, 1)));
+ }
+ 
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/load_static_raster_state.h
++++ b/parallel-rdp/shaders/load_static_raster_state.h
+@@ -25,18 +25,14 @@
+ 
+ StaticRasterizationState load_static_rasterization_state(uint index)
+ {
+-#if SMALL_TYPES
+-	return static_raster_state.elems[index];
+-#else
+ 	return StaticRasterizationState(
+-			u8x4(static_raster_state.elems[index].combiner_inputs_rgb0),
+-			u8x4(static_raster_state.elems[index].combiner_inputs_alpha0),
+-			u8x4(static_raster_state.elems[index].combiner_inputs_rgb1),
+-			u8x4(static_raster_state.elems[index].combiner_inputs_alpha1),
++			unpack_mem_u8x4(static_raster_state.elems[index].combiner_inputs_rgb0_packed),
++			unpack_mem_u8x4(static_raster_state.elems[index].combiner_inputs_alpha0_packed),
++			unpack_mem_u8x4(static_raster_state.elems[index].combiner_inputs_rgb1_packed),
++			unpack_mem_u8x4(static_raster_state.elems[index].combiner_inputs_alpha1_packed),
+ 			static_raster_state.elems[index].flags,
+ 			static_raster_state.elems[index].dither,
+ 			0, 0);
+-#endif
+ }
+ 
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/load_tile_info.h
++++ b/parallel-rdp/shaders/load_tile_info.h
+@@ -25,9 +25,6 @@
+ 
+ TileInfo load_tile_info(uint index)
+ {
+-#if SMALL_TYPES
+-	return tile_infos.elems[index];
+-#else
+ 	return TileInfo(
+ 			tile_infos.elems[index].slo,
+ 			tile_infos.elems[index].shi,
+@@ -35,15 +32,14 @@
+ 			tile_infos.elems[index].thi,
+ 			tile_infos.elems[index].offset,
+ 			tile_infos.elems[index].stride,
+-			u8(tile_infos.elems[index].fmt),
+-			u8(tile_infos.elems[index].size),
+-			u8(tile_infos.elems[index].palette),
+-			u8(tile_infos.elems[index].mask_s),
+-			u8(tile_infos.elems[index].shift_s),
+-			u8(tile_infos.elems[index].mask_t),
+-			u8(tile_infos.elems[index].shift_t),
+-			u8(tile_infos.elems[index].flags));
+-#endif
++			unpack_mem_u8(tile_infos.elems[index].fmt_size_palette_mask_s, 0),
++			unpack_mem_u8(tile_infos.elems[index].fmt_size_palette_mask_s, 1),
++			unpack_mem_u8(tile_infos.elems[index].fmt_size_palette_mask_s, 2),
++			unpack_mem_u8(tile_infos.elems[index].fmt_size_palette_mask_s, 3),
++			unpack_mem_u8(tile_infos.elems[index].shift_s_mask_t_shift_t_flags, 0),
++			unpack_mem_u8(tile_infos.elems[index].shift_s_mask_t_shift_t_flags, 1),
++			unpack_mem_u8(tile_infos.elems[index].shift_s_mask_t_shift_t_flags, 2),
++			unpack_mem_u8(tile_infos.elems[index].shift_s_mask_t_shift_t_flags, 3));
+ }
+ 
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/load_triangle_setup.h
++++ b/parallel-rdp/shaders/load_triangle_setup.h
+@@ -25,22 +25,20 @@
+ 
+ TriangleSetup load_triangle_setup(uint index)
+ {
+-#if SMALL_TYPES
+-	return triangle_setup.elems[index];
+-#else
++	uint yh_ym = triangle_setup.elems[index].yh_ym;
++	uint yl_flags_tile = triangle_setup.elems[index].yl_flags_tile;
+ 	return TriangleSetup(
+ 			triangle_setup.elems[index].xh,
+ 			triangle_setup.elems[index].xm,
+ 			triangle_setup.elems[index].xl,
+-			i16(triangle_setup.elems[index].yh),
+-			i16(triangle_setup.elems[index].ym),
++			i16(unpack_mem_i16(yh_ym, 0)),
++			i16(unpack_mem_i16(yh_ym, 1)),
+ 			triangle_setup.elems[index].dxhdy,
+ 			triangle_setup.elems[index].dxmdy,
+ 			triangle_setup.elems[index].dxldy,
+-			i16(triangle_setup.elems[index].yl),
+-			u8(triangle_setup.elems[index].flags),
+-			u8(triangle_setup.elems[index].tile));
+-#endif
++			i16(unpack_mem_i16(yl_flags_tile, 0)),
++			unpack_mem_u8(yl_flags_tile, 2),
++			unpack_mem_u8(yl_flags_tile, 3));
+ }
+ 
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/memory_interfacing.h
++++ b/parallel-rdp/shaders/memory_interfacing.h
+@@ -46,6 +46,11 @@
+ layout(constant_id = 1) const int FB_FMT = 0;
+ layout(constant_id = 2) const bool FB_COLOR_DEPTH_ALIAS = false;
+ 
++// Adjacent pixels share words. Use atomics for both sides of each access.
++#define vram_load_u8(i) atomic_load_u8(vram32.data, i)
++#define vram_store_u8(i, v) store_u8_to_u32(vram32.data, i, v)
++#define vram_set_u8(i) atomicOr(vram32.data[uint(i) >> 2u], 0xffu << ((uint(i) & 3u) * 8u))
++
+ u8x4 current_color;
+ bool current_color_dirty;
+ 
+@@ -62,8 +67,8 @@
+ 	{
+ 		index &= RDRAM_MASK_8;
+ 		index += slice * RDRAM_SIZE;
+-		u8 word = u8(vram8.data[index ^ 3u]);
+-		current_color = u8x4(word, word, word, u8(hidden_vram.data[index >> 1]));
++		u8 word = u8(vram_load_u8(index ^ 3u));
++		current_color = u8x4(word, word, word, u8(atomicOr(hidden_vram.data[index >> 1], 0u)));
+ 		break;
+ 	}
+ 
+@@ -71,9 +76,9 @@
+ 	{
+ 		index &= RDRAM_MASK_16;
+ 		index += slice * (RDRAM_SIZE >> 1);
+-		uint word = uint(vram16.data[index ^ 1u]);
++		uint word = vram16_load(index ^ 1u);
+ 		uvec3 rgb = uvec3(word >> 8u, word >> 3u, word << 2u) & 0xf8u;
+-		current_color = u8x4(rgb, (u8(hidden_vram.data[index]) << U8_C(5)) | u8((word & 1) << 7));
++		current_color = u8x4(rgb, (u8(atomicOr(hidden_vram.data[index], 0u)) << U8_C(5)) | u8((word & 1) << 7));
+ 		break;
+ 	}
+ 
+@@ -81,7 +86,7 @@
+ 	{
+ 		index &= RDRAM_MASK_16;
+ 		index += slice * (RDRAM_SIZE >> 1);
+-		uint word = uint(vram16.data[index ^ 1u]);
++		uint word = vram16_load(index ^ 1u);
+ 		current_color = u8x4(u8x3(word >> 8u), word & 0xff);
+ 		break;
+ 	}
+@@ -90,7 +95,7 @@
+ 	{
+ 		index &= RDRAM_MASK_32;
+ 		index += slice * (RDRAM_SIZE >> 2);
+-		uint word = vram32.data[index];
++		uint word = atomicOr(vram32.data[index], 0u);
+ 		current_color = u8x4((uvec4(word) >> uvec4(24, 16, 8, 0)) & uvec4(0xff));
+ 		break;
+ 	}
+@@ -154,9 +159,9 @@
+ {
+ 	index &= RDRAM_MASK_16;
+ 	index += slice * (RDRAM_SIZE >> 1);
+-	u16 word = u16(vram16.data[index ^ 1u]);
++	u16 word = u16(vram16_load(index ^ 1u));
+ 	current_depth = word >> U16_C(2);
+-	current_dz = u8(hidden_vram.data[index]) | u8((word & U16_C(3)) << U16_C(2));
++	current_dz = u8(atomicOr(hidden_vram.data[index], 0u)) | u8((word & U16_C(3)) << U16_C(2));
+ }
+ 
+ void store_unscaled_write_mask(uint index)
+@@ -167,16 +172,16 @@
+ 		{
+ 		case FB_FMT_I4:
+ 		case FB_FMT_I8:
+-			vram8.data[(index ^ 3u) + RDRAM_SIZE] = mem_u8(0xff);
++			vram_set_u8((index ^ 3u) + RDRAM_SIZE);
+ 			break;
+ 
+ 		case FB_FMT_RGBA5551:
+ 		case FB_FMT_IA88:
+-			vram16.data[(index ^ 1u) + (RDRAM_SIZE >> 1u)] = mem_u16(0xffff);
++			vram16_set_ones((index ^ 1u) + (RDRAM_SIZE >> 1u));
+ 			break;
+ 
+ 		case FB_FMT_RGBA8888:
+-			vram32.data[index + (RDRAM_SIZE >> 2u)] = ~0u;
++			atomicOr(vram32.data[index + (RDRAM_SIZE >> 2u)], ~0u);
+ 			break;
+ 		}
+ 	}
+@@ -192,9 +197,9 @@
+ 		{
+ 			index &= RDRAM_MASK_8;
+ 			index += slice * RDRAM_SIZE;
+-			vram8.data[index ^ 3u] = mem_u8(0);
++			vram_store_u8(index ^ 3u, 0);
+ 			if ((index & 1u) != 0u)
+-				hidden_vram.data[index >> 1u] = mem_u8(current_color.a);
++				atomicExchange(hidden_vram.data[index >> 1u], uint(current_color.a) & 0xffu);
+ 			break;
+ 		}
+ 
+@@ -203,9 +208,9 @@
+ 			index &= RDRAM_MASK_8;
+ 			index += slice * RDRAM_SIZE;
+ 			uint col = (index & 1) != 0 ? current_color.g : current_color.r;
+-			vram8.data[index ^ 3u] = mem_u8(col);
++			vram_store_u8(index ^ 3u, col);
+ 			if ((index & 1u) != 0u)
+-				hidden_vram.data[index >> 1u] = mem_u8((col & 1) * 3);
++				atomicExchange(hidden_vram.data[index >> 1u], uint((col & 1) * 3) & 0xffu);
+ 			break;
+ 		}
+ 
+@@ -217,8 +222,8 @@
+ 			c.rgb &= 0xf8u;
+ 			uint cov = c.w >> 5u;
+ 			uint word = (c.x << 8u) | (c.y << 3u) | (c.z >> 2u) | (cov >> 2u);
+-			vram16.data[index ^ 1u] = mem_u16(word);
+-			hidden_vram.data[index] = mem_u8(cov & U8_C(3));
++			vram16_store(index ^ 1u, word);
++			atomicExchange(hidden_vram.data[index], uint(cov & U8_C(3)) & 0xffu);
+ 			break;
+ 		}
+ 
+@@ -228,8 +233,8 @@
+ 			index += slice * (RDRAM_SIZE >> 1);
+ 			uvec2 col = current_color.ra;
+ 			uint word = (col.x << 8u) | col.y;
+-			vram16.data[index ^ 1u] = mem_u16(word);
+-			hidden_vram.data[index] = mem_u8((col.y & 1) * 3);
++			vram16_store(index ^ 1u, word);
++			atomicExchange(hidden_vram.data[index], uint((col.y & 1) * 3) & 0xffu);
+ 			break;
+ 		}
+ 
+@@ -239,9 +244,9 @@
+ 			index += slice * (RDRAM_SIZE >> 2);
+ 			uvec4 col = current_color;
+ 			uint word = (col.r << 24u) | (col.g << 16u) | (col.b << 8u) | (col.a << 0u);
+-			vram32.data[index] = word;
+-			hidden_vram.data[2u * index] = mem_u8((current_color.g & 1) * 3);
+-			hidden_vram.data[2u * index + 1u] = mem_u8((current_color.a & 1) * 3);
++			atomicExchange(vram32.data[index], word);
++			atomicExchange(hidden_vram.data[2u * index], uint((current_color.g & 1) * 3) & 0xffu);
++			atomicExchange(hidden_vram.data[2u * index + 1u], uint((current_color.a & 1) * 3) & 0xffu);
+ 			break;
+ 		}
+ 		}
+@@ -265,8 +270,8 @@
+ 		{
+ 			index &= RDRAM_MASK_16;
+ 			index += slice * (RDRAM_SIZE >> 1);
+-			vram16.data[index ^ 1u] = mem_u16((current_depth << U16_C(2)) | (current_dz >> U16_C(2)));
+-			hidden_vram.data[index] = mem_u8(current_dz & U16_C(3));
++			vram16_store(index ^ 1u, (current_depth << U16_C(2)) | (current_dz >> U16_C(2)));
++			atomicExchange(hidden_vram.data[index], uint(current_dz & U16_C(3)) & 0xffu);
+ 		}
+ 
+ 		if (RDRAM_UNSCALED_WRITE_MASK)
+@@ -276,7 +281,7 @@
+ 			// also coherent.
+ 			memoryBarrierBuffer();
+ 			if (current_depth_dirty)
+-				vram16.data[(index ^ 1) + (RDRAM_SIZE >> 1u)] = mem_u16(0xffff);
++				vram16_set_ones((index ^ 1) + (RDRAM_SIZE >> 1u));
+ 		}
+ 	}
+ }
+@@ -493,7 +498,7 @@
+ 	u8x4 combined = shaded.combined;
+ 	u8 shade_alpha = shaded.shade_alpha;
+ 
+-	uint blend_state_index = uint(state_indices.elems[primitive_index].static_depth_tmem.y);
++	uint blend_state_index = uint(instance_static_depth_tmem(primitive_index).y);
+ 	DerivedSetup derived = load_derived_setup(primitive_index);
+ 	DepthBlendState depth_blend = load_depth_blend_state(blend_state_index);
+ 
+--- a/parallel-rdp/shaders/rasterizer.comp
++++ b/parallel-rdp/shaders/rasterizer.comp
+@@ -68,15 +68,10 @@
+ } span_setups;
+ #include "load_span_setup.h"
+ 
+-layout(set = 0, binding = 7, std430) readonly buffer TMEM16
++layout(set = 0, binding = 7, std430) readonly buffer TMEM32
+ {
+-    TMEMInstance16Mem instances[];
+-} tmem16;
+-
+-layout(set = 0, binding = 7, std430) readonly buffer TMEM8
+-{
+-    TMEMInstance8Mem instances[];
+-} tmem8;
++    TMEMInstance32Mem instances[];
++} tmem32;
+ 
+ layout(set = 0, binding = 8, std430) readonly buffer TileInfoBuffer
+ {
+@@ -125,11 +120,6 @@
+ #include "noise.h"
+ #include "shading.h"
+ 
+-layout(set = 0, binding = 9, std430) writeonly buffer ColorBuffer
+-{
+-    mem_u8x4 elems[];
+-} color;
+-
+ layout(set = 0, binding = 9, std430) writeonly buffer ColorBufferRaw
+ {
+     uint elems[];
+@@ -142,12 +132,12 @@
+ 
+ layout(set = 0, binding = 11, std430) writeonly buffer ShadeAlpha
+ {
+-    mem_u8 elems[];
++    uint elems[];
+ } shade_alpha;
+ 
+ layout(set = 0, binding = 12, std430) writeonly buffer Coverage
+ {
+-    mem_i8 elems[];
++    int elems[];
+ } coverage;
+ 
+ layout(set = 1, binding = 0, std430) readonly buffer TileWorkList
+@@ -173,9 +163,9 @@
+ 
+         if (coverage_value <= I8_C(8))
+         {
+-            // Workaround curious bug with glslang, need to cast manually to uvec4 first.
+-            color.elems[index] = mem_u8x4(uvec4(shaded.combined));
+-            shade_alpha.elems[index] = mem_u8(shaded.shade_alpha);
++            uvec4 c = uvec4(shaded.combined) & 0xffu;
++            raw_color.elems[index] = c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
++            shade_alpha.elems[index] = uint(shaded.shade_alpha) & 0xffu;
+             depth.elems[index] = shaded.z_dith;
+         }
+         else if ((coverage_value & COVERAGE_COPY_BIT) != 0)
+@@ -187,5 +177,5 @@
+     else
+         coverage_value = I8_C(-1);
+ 
+-    coverage.elems[index] = mem_i8(coverage_value);
++    coverage.elems[index] = bitfieldExtract(coverage_value, 0, 8);
+ }
+\ No newline at end of file
+--- a/parallel-rdp/shaders/shading.h
++++ b/parallel-rdp/shaders/shading.h
+@@ -41,7 +41,7 @@
+ 	if ((y < (SCALING_FACTOR * span_offsets.ylo)) || (y > (span_offsets.yhi * SCALING_FACTOR + (SCALING_FACTOR - 1))))
+ 		return false;
+ 
+-	uint setup_flags = uint(triangle_setup.elems[primitive_index].flags);
++	uint setup_flags = uint(triangle_setup_flags(primitive_index));
+ 	if (SCALING_FACTOR > 1)
+ 	{
+ 		if ((setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0u)
+@@ -55,10 +55,10 @@
+ 	if (span_setup.valid_line == U16_C(0))
+ 		return false;
+ 
+-	uint setup_tile = uint(triangle_setup.elems[primitive_index].tile);
++	uint setup_tile = uint(triangle_setup_tile(primitive_index));
+ 	AttributeSetup attr = load_attribute_setup(primitive_index);
+ 
+-	uvec4 states = uvec4(state_indices.elems[primitive_index].static_depth_tmem);
++	uvec4 states = uvec4(instance_static_depth_tmem(primitive_index));
+ 	uint static_state_index = states.x;
+ 	uint tmem_instance_index = states.z;
+ 
+@@ -140,7 +140,7 @@
+ 		interpolate_st_copy(span_setup, attr.dstzw_dx, x, perspective, flip, st, s_offset);
+ 
+ 		uint tile0 = uint(setup_tile) & 7u;
+-		uint tile_info_index0 = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
++		uint tile_info_index0 = uint(instance_tile_info(primitive_index, tile0));
+ 		TileInfo tile_info0 = load_tile_info(tile_info_index0);
+ #ifdef RASTERIZER_SPEC_CONSTANT
+ 		if ((STATIC_STATE_FLAGS & RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT) != 0)
+@@ -223,7 +223,7 @@
+ 			// from the next two pixels along the span, with no Y derivative. When a next line exists, near a
+ 			// span's end it looks back one pixel, or at a long span's end it uses the next line's first two pixels.
+ 			int line_index = SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1);
+-			bool valid_line = uint(span_setups.elems[line_index].valid_line) != 0u;
++			bool valid_line = span_setup_valid_line(span_setups.elems[line_index]) != 0u;
+ 			int span_end = flip ? span_setup.end_x : span_setup.start_x;
+ 			bool end_span = x == span_end;
+ 			bool pre_end_span = x + interpolation_direction * SCALING_FACTOR == span_end;
+@@ -270,7 +270,7 @@
+ 
+ 	if (uses_texel0)
+ 	{
+-		uint tile_info_index0 = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
++		uint tile_info_index0 = uint(instance_tile_info(primitive_index, tile0));
+ 		TileInfo tile_info0 = load_tile_info(tile_info_index0);
+ #ifdef RASTERIZER_SPEC_CONSTANT
+ 		if ((STATIC_STATE_FLAGS & RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT) != 0)
+@@ -290,7 +290,7 @@
+ 	if (uses_pipelined_texel1)
+ 	{
+ 		ivec2 current_st = st;
+-		bool valid_line = uint(span_setups.elems[SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1)].valid_line) != 0u;
++		bool valid_line = span_setup_valid_line(span_setups.elems[SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1)]) != 0u;
+ 		bool long_span = span_setup.lodlength >= 8;
+ 		bool end_span = x == (flip ? span_setup.end_x : span_setup.start_x);
+ 
+@@ -310,7 +310,7 @@
+ 
+ 		if (multi_cycle)
+ 		{
+-			uint tile_info_index0 = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
++			uint tile_info_index0 = uint(instance_tile_info(primitive_index, tile0));
+ 			TileInfo tile_info0 = load_tile_info(tile_info_index0);
+ #ifdef RASTERIZER_SPEC_CONSTANT
+ 			if ((STATIC_STATE_FLAGS & RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT) != 0)
+@@ -338,7 +338,7 @@
+ 		}
+ 		else
+ 		{
+-			uint tile_info_index1 = uint(state_indices.elems[primitive_index].tile_infos[tile1]);
++			uint tile_info_index1 = uint(instance_tile_info(primitive_index, tile1));
+ 			TileInfo tile_info1 = load_tile_info(tile_info_index1);
+ #ifdef RASTERIZER_SPEC_CONSTANT
+ 			if ((STATIC_STATE_FLAGS & RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT) != 0)
+--- a/parallel-rdp/shaders/small_types.h
++++ b/parallel-rdp/shaders/small_types.h
+@@ -20,79 +20,40 @@
+  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
+-// Utility header to smooth over the difference between
+-// 8/16-bit integer arithmetic vs. just 8/16-bit storage.
+-
++// Fixed 32-bit storage and arithmetic for Pinch64's Android 1x bank.
++// Both SMALL_TYPES keys select the same code. No 8/16-bit types are required.
++// Packed accesses adapted from Joey64 (cc1ff25b, 2d6568d2, 116f35d2).
+ #ifndef SMALL_INTEGERS_H_
+ #define SMALL_INTEGERS_H_
+ 
+-#extension GL_EXT_shader_16bit_storage : require
+-#extension GL_EXT_shader_8bit_storage : require
+-
+-#if SMALL_TYPES
+-#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+-#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+-
+-#define mem_u8 uint8_t
+-#define mem_u16 uint16_t
+-#define mem_u8x2 u8vec2
+-#define mem_u16x2 u16vec2
+-#define mem_u8x3 u8vec3
+-#define mem_u16x3 u16vec3
+-#define mem_u8x4 u8vec4
+-#define mem_u16x4 u16vec4
+-
+-#define mem_i8 int8_t
+-#define mem_i16 int16_t
+-#define mem_i8x2 i8vec2
+-#define mem_i16x2 i16vec2
+-#define mem_i8x3 i8vec3
+-#define mem_i16x3 i16vec3
+-#define mem_i8x4 i8vec4
+-#define mem_i16x4 i16vec4
+-
+-#define u8 uint8_t
+-#define u16 uint16_t
+-#define u8x2 u8vec2
+-#define u16x2 u16vec2
+-#define u8x3 u8vec3
+-#define u16x3 u16vec3
+-#define u8x4 u8vec4
+-#define u16x4 u16vec4
+-
+-#define i8 int8_t
+-#define i16 int16_t
+-#define i8x2 i8vec2
+-#define i16x2 i16vec2
+-#define i8x3 i8vec3
+-#define i16x3 i16vec3
+-#define i8x4 i8vec4
+-#define i16x4 i16vec4
+-
+-#define U8_C(x) uint8_t(x)
+-#define I8_C(x) int8_t(x)
+-#define U16_C(x) uint16_t(x)
+-#define I16_C(x) int16_t(x)
+-
+-#else
+-
+-#define mem_u8 uint8_t
+-#define mem_u16 uint16_t
+-#define mem_u8x2 u8vec2
+-#define mem_u16x2 u16vec2
+-#define mem_u8x3 u8vec3
+-#define mem_u16x3 u16vec3
+-#define mem_u8x4 u8vec4
+-#define mem_u16x4 u16vec4
+-
+-#define mem_i8 int8_t
+-#define mem_i16 int16_t
+-#define mem_i8x2 i8vec2
+-#define mem_i16x2 i16vec2
+-#define mem_i8x3 i8vec3
+-#define mem_i16x3 i16vec3
+-#define mem_i8x4 i8vec4
+-#define mem_i16x4 i16vec4
++// Lane zero occupies the least significant bits of each little-endian word.
++#define unpack_mem_u8x4(w) ivec4((uvec4(uint(w)) >> uvec4(0u, 8u, 16u, 24u)) & 0xffu)
++#define unpack_mem_u8(w, i) int(bitfieldExtract(uint(w), 8 * int(i), 8))
++#define unpack_mem_u16(w, i) int(bitfieldExtract(uint(w), 16 * int(i), 16))
++#define unpack_mem_i16(w, i) bitfieldExtract(int(w), 16 * int(i), 16)
++
++// Only immutable inputs may use plain reads. Mutable arrays also have atomic
++// loads, even for a different lane of the same word.
++#define load_u8_from_u32(arr, i) bitfieldExtract(arr[uint(i) >> 2u], 8 * (int(i) & 3), 8)
++#define load_u16_from_u32(arr, i) bitfieldExtract(arr[uint(i) >> 1u], 16 * (int(i) & 1), 16)
++#define atomic_load_u8(arr, i) bitfieldExtract(atomicOr(arr[uint(i) >> 2u], 0u), 8 * (int(i) & 3), 8)
++#define atomic_load_u16(arr, i) bitfieldExtract(atomicOr(arr[uint(i) >> 1u], 0u), 16 * (int(i) & 1), 16)
++
++// Replace one lane in a single successful exchange. Retry with the fresh
++// word if a concurrent pixel changed another lane. Keep the SSBO lvalue
++// inside the macro so GLSL atomics operate on storage, never a local copy.
++#define store_lane(dst, offset, width, value) do { \
++	uint seen_ = atomicOr(dst, 0u); \
++	uint old_; \
++	do { \
++		old_ = seen_; \
++		uint next_ = bitfieldInsert(old_, uint(value), offset, width); \
++		seen_ = atomicCompSwap(dst, old_, next_); \
++	} while (seen_ != old_); \
++} while (false)
++#define store_u8_to_u32(arr, i, v) store_lane(arr[uint(i) >> 2u], 8 * (int(i) & 3), 8, v)
++#define store_u16_to_u32(arr, i, v) store_lane(arr[uint(i) >> 1u], 16 * (int(i) & 1), 16, v)
++#define set_u16_in_u32(arr, i) atomicOr(arr[uint(i) >> 1u], 0xffffu << ((uint(i) & 1u) * 16u))
+ 
+ #define u8 int
+ #define u16 int
+@@ -117,5 +78,4 @@
+ #define U16_C(x) int(x)
+ #define I16_C(x) int(x)
+ 
+-#endif
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/store_span_setup.h
++++ b/parallel-rdp/shaders/store_span_setup.h
+@@ -25,19 +25,17 @@
+ 
+ void store_span_setup(uint index, SpanSetup setup)
+ {
+-#if SMALL_TYPES
+-	span_setups.elems[index] = setup;
+-#else
+ 	span_setups.elems[index].rgba = setup.rgba;
+ 	span_setups.elems[index].stzw = setup.stzw;
+-	span_setups.elems[index].xleft = mem_u16x4(uvec4(setup.xleft));
+-	span_setups.elems[index].xright = mem_u16x4(uvec4(setup.xright));
++	uvec4 xl = uvec4(setup.xleft) & 0xffffu;
++	uvec4 xr = uvec4(setup.xright) & 0xffffu;
++	span_setups.elems[index].xleft = uvec2(xl.x | (xl.y << 16u), xl.z | (xl.w << 16u));
++	span_setups.elems[index].xright = uvec2(xr.x | (xr.y << 16u), xr.z | (xr.w << 16u));
+ 	span_setups.elems[index].interpolation_base_x = setup.interpolation_base_x;
+ 	span_setups.elems[index].start_x = setup.start_x;
+ 	span_setups.elems[index].end_x = setup.end_x;
+-	span_setups.elems[index].lodlength = mem_i16(setup.lodlength);
+-	span_setups.elems[index].valid_line = mem_u16(setup.valid_line);
+-#endif
++	span_setups.elems[index].lodlength_valid_line =
++			(uint(setup.lodlength) & 0xffffu) | ((uint(setup.valid_line) & 0xffffu) << 16u);
+ }
+ 
+ #endif
+\ No newline at end of file
+--- a/parallel-rdp/shaders/texture.h
++++ b/parallel-rdp/shaders/texture.h
+@@ -23,6 +23,12 @@
+ #ifndef TEXTURE_H_
+ #define TEXTURE_H_
+ 
++// One byte of a TMEM instance. Without 8-bit storage it is read out of the
++// 16-bit alias of the same memory.
++// The upload dispatch has finished. The instance snapshots are immutable.
++#define tmem_u8(inst, i) load_u8_from_u32(tmem32.instances[inst].elems, i)
++#define tmem16_load(inst, i) load_u16_from_u32(tmem32.instances[inst].elems, i)
++
+ #include "data_structures.h"
+ 
+ const int TEXTURE_FORMAT_RGBA = 0;
+@@ -99,7 +105,7 @@
+ 	index ^= (st.y & 1) << 2;
+ 	index ^= 3;
+ 
+-	uint word = uint(tmem8.instances[tmem_instance].elems[index]);
++	uint word = uint(tmem_u8(tmem_instance, index));
+ 	word = (word >> shift) & 0xf;
+ 	word |= word << 4;
+ 	return i16x4(word);
+@@ -117,7 +123,7 @@
+ 	index ^= (st.y & 1) << 2;
+ 	index ^= 3;
+ 
+-	uint word = uint(tmem8.instances[tmem_instance].elems[index]);
++	uint word = uint(tmem_u8(tmem_instance, index));
+ 	word = (word >> shift) & 0xf;
+ 
+ 	uint intensity = word & 0xe;
+@@ -137,7 +143,7 @@
+ 	index ^= (st.y & 1) << 2;
+ 	index ^= 3;
+ 
+-	uint word = uint(tmem8.instances[tmem_instance].elems[index]);
++	uint word = uint(tmem_u8(tmem_instance, index));
+ 	word = (word >> shift) & 0xf;
+ 	word |= pal << 4;
+ 	return i16x4(word);
+@@ -155,14 +161,14 @@
+ 	index ^= (st.y & 1) << 2;
+ 	index ^= 3;
+ 
+-	uint word = uint(tmem8.instances[tmem_instance].elems[index]);
++	uint word = uint(tmem_u8(tmem_instance, index));
+ 	word = (word >> shift) & 0xf;
+ 	word |= pal << 4;
+ 
+ 	uint lut_entry = (word << 2) + lut_offset;
+ 	lut_entry ^= addr_xor;
+ 
+-	word = uint(tmem16.instances[tmem_instance].elems[0x400 | lut_entry]);
++	word = tmem16_load(tmem_instance, 0x400 | lut_entry);
+ 	return tlut_type ? convert_ia16(word) : convert_rgba16(word);
+ }
+ 
+@@ -176,11 +182,11 @@
+ 	index ^= (st.y & 1) << 2;
+ 	index ^= 3;
+ 
+-	uint word = uint(tmem8.instances[tmem_instance].elems[index]);
++	uint word = uint(tmem_u8(tmem_instance, index));
+ 	uint lut_entry = (word << 2) + lut_offset;
+ 	lut_entry ^= addr_xor;
+ 
+-	word = uint(tmem16.instances[tmem_instance].elems[0x400 | lut_entry]);
++	word = tmem16_load(tmem_instance, 0x400 | lut_entry);
+ 	return tlut_type ? convert_ia16(word) : convert_rgba16(word);
+ }
+ 
+@@ -194,7 +200,7 @@
+ 	index ^= (st.y & 1) << 1;
+ 	index ^= 1;
+ 
+-	uint word = uint(tmem16.instances[tmem_instance].elems[index]);
++	uint word = tmem16_load(tmem_instance, index);
+ 	return i16x2(word >> 8, word & 0xff).xyxy;
+ }
+ 
+@@ -208,10 +214,10 @@
+ 	index ^= (st.y & 1) << 1;
+ 	index ^= 1;
+ 
+-	uint word = uint(tmem16.instances[tmem_instance].elems[index]);
++	uint word = tmem16_load(tmem_instance, index);
+ 	uint lut_entry = ((word >> 6) & ~3) + lut_offset;
+ 	lut_entry ^= addr_xor;
+-	word = uint(tmem16.instances[tmem_instance].elems[0x400 | lut_entry]);
++	word = tmem16_load(tmem_instance, 0x400 | lut_entry);
+ 	return tlut_type ? convert_ia16(word) : convert_rgba16(word);
+ }
+ 
+@@ -225,7 +231,7 @@
+ 	index ^= (st.y & 1) << 2;
+ 	index ^= 3;
+ 
+-	uint word = uint(tmem8.instances[tmem_instance].elems[index]);
++	uint word = uint(tmem_u8(tmem_instance, index));
+ 	return i16x4(word);
+ }
+ 
+@@ -239,7 +245,7 @@
+ 	index ^= (st.y & 1) << 2;
+ 	index ^= 3;
+ 
+-	uint word = uint(tmem8.instances[tmem_instance].elems[index]);
++	uint word = uint(tmem_u8(tmem_instance, index));
+ 	uint intensity = word >> 4;
+ 	uint alpha = word & 0xf;
+ 	alpha |= alpha << 4;
+@@ -264,8 +270,8 @@
+ 	index_chroma ^= (st.y & 1) << 1;
+ 	index_chroma ^= 1;
+ 
+-	u8 luma = u8(tmem8.instances[tmem_instance].elems[index_luma | 0x800]);
+-	u16 chroma = u16(tmem16.instances[tmem_instance].elems[index_chroma]);
++	u8 luma = u8(tmem_u8(tmem_instance, index_luma | 0x800));
++	u16 chroma = u16(tmem16_load(tmem_instance, index_chroma));
+ 	u8 u = u8((chroma >> U16_C(8)) & U16_C(0xff));
+ 	u8 v = u8((chroma >> U16_C(0)) & U16_C(0xff));
+ 	return i16x4(i16(u) - I16_C(0x80), i16(v) - I16_C(0x80), luma, luma);
+@@ -281,7 +287,7 @@
+ 	index ^= (st.y & 1) << 1;
+ 	index ^= 1;
+ 
+-	uint word = uint(tmem16.instances[tmem_instance].elems[index]);
++	uint word = tmem16_load(tmem_instance, index);
+ 	return convert_rgba16(word);
+ }
+ 
+@@ -295,7 +301,7 @@
+ 	index ^= (st.y & 1) << 1;
+ 	index ^= 1;
+ 
+-	uint word = uint(tmem16.instances[tmem_instance].elems[index]);
++	uint word = tmem16_load(tmem_instance, index);
+ 	return convert_ia16(word);
+ }
+ 
+@@ -309,8 +315,8 @@
+ 	index ^= (st.y & 1) << 1;
+ 	index ^= 1;
+ 
+-	uint lower_word = uint(tmem16.instances[tmem_instance].elems[index]);
+-	uint upper_word = uint(tmem16.instances[tmem_instance].elems[index | 0x400]);
++	uint lower_word = tmem16_load(tmem_instance, index);
++	uint upper_word = tmem16_load(tmem_instance, index | 0x400);
+ 	return i16x4(lower_word >> 8, lower_word & 0xff, upper_word >> 8, upper_word & 0xff);
+ }
+ 
+@@ -383,8 +389,8 @@
+ 		uvec2 index = nibble_offset >> 2u;
+ 
+ 		index &= idx_mask;
+-		int samp0 = int(tmem16.instances[tmem_instance].elems[index.x ^ 1]);
+-		int samp1 = int(tmem16.instances[tmem_instance].elems[index.y ^ 1]);
++		int samp0 = int(tmem16_load(tmem_instance, index.x ^ 1));
++		int samp1 = int(tmem16_load(tmem_instance, index.y ^ 1));
+ 
+ 		if (tile.size == 1)
+ 		{
+@@ -420,7 +426,7 @@
+ 
+ 		uint index = nibble_offset >> 2u;
+ 		index &= idx_mask;
+-		samp = int(tmem16.instances[tmem_instance].elems[index ^ 1]);
++		samp = int(tmem16_load(tmem_instance, index ^ 1));
+ 
+ 		if (tlut)
+ 		{
+@@ -439,7 +445,7 @@
+ 				samp <<= 2;
+ 				samp += s_offset;
+ 			}
+-			samp = int(tmem16.instances[tmem_instance].elems[(samp | 0x400) ^ 1]);
++			samp = int(tmem16_load(tmem_instance, (samp | 0x400) ^ 1));
+ 		}
+ 	}
+ 
+--- a/parallel-rdp/shaders/tile_binning_combined.comp
++++ b/parallel-rdp/shaders/tile_binning_combined.comp
+@@ -259,7 +259,7 @@
+ 
+         if ((binned_mask & (1u << bit)) != 0u)
+         {
+-            uint variant_index = uint(state_indices.elems[primitive_index].static_depth_tmem.x);
++            uint variant_index = uint(instance_static_depth_tmem(primitive_index).x);
+             uint work_offset = allocate_work_offset(variant_index);
+             tile_raster_work.elems[work_offset + uint(TILE_INSTANCE_STRIDE) * variant_index] =
+                 uvec4(tile.x, tile.y, instance_offset, primitive_index);
+--- a/parallel-rdp/shaders/tmem_update.comp
++++ b/parallel-rdp/shaders/tmem_update.comp
+@@ -24,35 +24,35 @@
+ #include "small_types.h"
+ layout(local_size_x_id = 0) in;
+ 
+-layout(set = 0, binding = 0, std430) readonly buffer VRAM8Buffer
+-{
+-    mem_u8 data[];
+-} vram8;
+-
+-layout(set = 0, binding = 0, std430) readonly buffer VRAM16Buffer
+-{
+-    mem_u16 data[];
+-} vram16;
+-
+ layout(set = 0, binding = 0, std430) readonly buffer VRAM32Buffer
+ {
+     uint data[];
+ } vram32;
+ 
++// RDRAM bytes out of the 32-bit view (byte_index is the swizzled index).
++#define vram_load_u8(i) load_u8_from_u32(vram32.data, i)
++
++// TMEM and its instances keep their 16-bit layout, written a lane at a time.
+ layout(set = 0, binding = 1, std430) buffer TMEM16Buffer
+ {
+-    mem_u16 data[2048];
++    uint data[1024];
+ } tmem16;
+ 
+ struct TileInstance
+ {
+-    mem_u16 data[2048];
++    uint data[1024];
+ };
+ 
+-layout(set = 0, binding = 2, std430) writeonly buffer TMEMInstances
++layout(set = 0, binding = 2, std430) buffer TMEMInstances
+ {
+     TileInstance instances[];
+ } tile_instances;
++#define vram16_load(i) load_u16_from_u32(vram32.data, i)
++// Read mutable TMEM atomically too. The other lane can be updated
++// concurrently (Joey64 116f35d2, Adreno texture corruption).
++#define tmem_load(i) atomic_load_u16(tmem16.data, i)
++#define tmem_store(i, v) store_u16_to_u32(tmem16.data, i, v)
++#define instance_store(n, i, v) store_u16_to_u32(tile_instances.instances[n].data, i, v)
+ 
+ layout(push_constant, std430) uniform Registers
+ {
+@@ -285,10 +285,12 @@
+     }
+     else
+     {
+-        word = (uint(vram8.data[rdram_addr ^ 3]) << 24) |
+-               (uint(vram8.data[(rdram_addr + 1) ^ 3]) << 16) |
+-               (uint(vram8.data[(rdram_addr + 2) ^ 3]) << 8) |
+-                uint(vram8.data[(rdram_addr + 3) ^ 3]);
++        // Each 32-bit word holds a big-endian RDRAM word, so an unaligned one
++        // is two loads and a funnel shift.
++        uint shift = uint(rdram_addr & 3) * 8u;
++        uint lo = vram32.data[rdram_addr >> 2];
++        uint hi = vram32.data[(rdram_addr >> 2) + 1];
++        word = (lo << shift) | (hi >> (32u - shift));
+     }
+ 
+     if (yuv)
+@@ -450,9 +452,9 @@
+ 
+     uint word;
+     if ((rdram_addr & 1) == 0)
+-        word = uint(vram16.data[(rdram_addr >> 1) ^ 1]);
++        word = vram16_load((rdram_addr >> 1) ^ 1);
+     else
+-        word = (uint(vram8.data[rdram_addr ^ 3]) << 8) | uint(vram8.data[(rdram_addr + 1) ^ 3]);
++        word = (uint(vram_load_u8(rdram_addr ^ 3)) << 8) | uint(vram_load_u8((rdram_addr + 1) ^ 3));
+ 
+     current_tmem_value = word;
+     tmem_dirty = true;
+@@ -535,9 +537,9 @@
+ 
+     uint word;
+     if ((rdram_addr & 1) == 0)
+-        word = uint(vram16.data[(rdram_addr >> 1) ^ 1]);
++        word = vram16_load((rdram_addr >> 1) ^ 1);
+     else
+-        word = (uint(vram8.data[rdram_addr ^ 3]) << 8) | uint(vram8.data[(rdram_addr + 1) ^ 3]);
++        word = (uint(vram_load_u8(rdram_addr ^ 3)) << 8) | uint(vram_load_u8((rdram_addr + 1) ^ 3));
+ 
+     current_tmem_value = word;
+     tmem_dirty = true;
+@@ -546,11 +548,11 @@
+ void main()
+ {
+     tmem_dirty = false;
+-    current_tmem_value = uint(tmem16.data[gl_GlobalInvocationID.x]);
++    current_tmem_value = tmem_load(gl_GlobalInvocationID.x);
+     int tmem16_index = int(gl_GlobalInvocationID.x) ^ 1;
+     bool upper_tmem = tmem16_index >= 0x400;
+ 
+-    tile_instances.instances[0].data[gl_GlobalInvocationID.x] = mem_u16(current_tmem_value);
++    instance_store(0, gl_GlobalInvocationID.x, current_tmem_value);
+ 
+     int num_uploads = registers.num_uploads;
+     for (int i = 0; i < num_uploads; i++)
+@@ -569,9 +571,9 @@
+                 update_tmem_16(info, tmem16_index);
+         }
+ 
+-        tile_instances.instances[i + 1].data[gl_GlobalInvocationID.x] = mem_u16(current_tmem_value);
++        instance_store(i + 1, gl_GlobalInvocationID.x, current_tmem_value);
+     }
+ 
+     if (tmem_dirty)
+-        tmem16.data[gl_GlobalInvocationID.x] = mem_u16(current_tmem_value);
++        tmem_store(gl_GlobalInvocationID.x, current_tmem_value);
+ }
+\ No newline at end of file
+--- a/parallel-rdp/shaders/update_upscaled_domain_post.comp
++++ b/parallel-rdp/shaders/update_upscaled_domain_post.comp
+@@ -39,31 +39,11 @@
+     uint num_pixels, fb_addr, fb_depth_addr;
+ } registers;
+ 
+-layout(set = 0, binding = 0) readonly buffer RDRAMSingleSampled8
+-{
+-    uint8_t elems[];
+-} vram8;
+-
+-layout(set = 0, binding = 0) readonly buffer RDRAMSingleSampled16
+-{
+-    uint16_t elems[];
+-} vram16;
+-
+ layout(set = 0, binding = 0) readonly buffer RDRAMSingleSampled32
+ {
+     uint elems[];
+ } vram32;
+ 
+-layout(set = 0, binding = 2) buffer RDRAMUpscalingReference8
+-{
+-    uint8_t elems[];
+-} vram_reference8;
+-
+-layout(set = 0, binding = 2) buffer RDRAMUpscalingReference16
+-{
+-    uint16_t elems[];
+-} vram_reference16;
+-
+ layout(set = 0, binding = 2) buffer RDRAMUpscalingReference32
+ {
+     uint elems[];
+@@ -72,22 +52,24 @@
+ void copy_rdram_8(uint index)
+ {
+     index &= RDRAM_MASK_8;
+-    uint real_word = uint(vram8.elems[index]);
+-    vram_reference8.elems[index] = uint8_t(real_word);
++    uint real_word = load_u8_from_u32(vram32.elems, index);
++    if (real_word != atomic_load_u8(vram_reference32.elems, index))
++        store_u8_to_u32(vram_reference32.elems, index, real_word);
+ }
+ 
+ void copy_rdram_16(uint index)
+ {
+     index &= RDRAM_MASK_16;
+-    uint real_word = uint(vram16.elems[index]);
+-    vram_reference16.elems[index] = uint16_t(real_word);
++    uint real_word = load_u16_from_u32(vram32.elems, index);
++    if (real_word != atomic_load_u16(vram_reference32.elems, index))
++        store_u16_to_u32(vram_reference32.elems, index, real_word);
+ }
+ 
+ void copy_rdram_32(uint index)
+ {
+     index &= RDRAM_MASK_32;
+     uint real_word = vram32.elems[index];
+-    vram_reference32.elems[index] = real_word;
++    atomicExchange(vram_reference32.elems[index], real_word);
+ }
+ 
+ void main()
+--- a/parallel-rdp/shaders/update_upscaled_domain_pre.comp
++++ b/parallel-rdp/shaders/update_upscaled_domain_pre.comp
+@@ -38,16 +38,6 @@
+     uint num_pixels, fb_addr, fb_depth_addr;
+ } registers;
+ 
+-layout(set = 0, binding = 0) readonly buffer RDRAMSingleSampled8
+-{
+-    uint8_t elems[];
+-} vram8;
+-
+-layout(set = 0, binding = 0) readonly buffer RDRAMSingleSampled16
+-{
+-    uint16_t elems[];
+-} vram16;
+-
+ layout(set = 0, binding = 0) readonly buffer RDRAMSingleSampled32
+ {
+     uint elems[];
+@@ -55,34 +45,14 @@
+ 
+ layout(set = 0, binding = 1) readonly buffer RDRAMHiddenSingleSampled
+ {
+-    uint8_t elems[];
++    uint elems[];
+ } hidden_vram;
+ 
+-layout(set = 0, binding = 2) buffer RDRAMUpscalingReference8
+-{
+-    uint8_t elems[];
+-} vram_reference8;
+-
+-layout(set = 0, binding = 2) buffer RDRAMUpscalingReference16
+-{
+-    uint16_t elems[];
+-} vram_reference16;
+-
+ layout(set = 0, binding = 2) buffer RDRAMUpscalingReference32
+ {
+     uint elems[];
+ } vram_reference32;
+ 
+-layout(set = 0, binding = 3) buffer RDRAMUpscaling8
+-{
+-    uint8_t elems[];
+-} vram_upscaled8;
+-
+-layout(set = 0, binding = 3) buffer RDRAMUpscaling16
+-{
+-    uint16_t elems[];
+-} vram_upscaled16;
+-
+ layout(set = 0, binding = 3) buffer RDRAMUpscaling32
+ {
+     uint elems[];
+@@ -90,15 +60,15 @@
+ 
+ layout(set = 0, binding = 4) buffer RDRAMHiddenUpscaling
+ {
+-    uint8_t elems[];
++    uint elems[];
+ } hidden_vram_upscaled;
+ 
+ void update_rdram_8(uint index)
+ {
+     index &= RDRAM_MASK_8;
+ 
+-    uint real_word = uint(vram8.elems[index]);
+-    uint reference_word = uint(vram_reference8.elems[index]);
++    uint real_word = load_u8_from_u32(vram32.elems, index);
++    uint reference_word = atomic_load_u8(vram_reference32.elems, index);
+ 
+     if (real_word != reference_word)
+     {
+@@ -106,11 +76,11 @@
+         uint real_hidden_word = uint(hidden_vram.elems[mirrored_index >> 1u]);
+         for (int i = 0; i < NUM_SAMPLES; i++)
+         {
+-            vram_upscaled8.elems[index + i * RDRAM_SIZE] = uint8_t(real_word);
++            store_u8_to_u32(vram_upscaled32.elems, index + i * RDRAM_SIZE, real_word);
+             if ((mirrored_index & 1u) != 0u)
+-                hidden_vram_upscaled.elems[(mirrored_index >> 1u) + i * (RDRAM_SIZE >> 1)] = uint8_t(real_hidden_word);
++                hidden_vram_upscaled.elems[(mirrored_index >> 1u) + i * (RDRAM_SIZE >> 1)] = uint(real_hidden_word);
+         }
+-        vram_reference8.elems[index] = uint8_t(real_word);
++        store_u8_to_u32(vram_reference32.elems, index, real_word);
+     }
+ }
+ 
+@@ -118,8 +88,8 @@
+ {
+     index &= RDRAM_MASK_16;
+ 
+-    uint real_word = uint(vram16.elems[index]);
+-    uint reference_word = uint(vram_reference16.elems[index]);
++    uint real_word = load_u16_from_u32(vram32.elems, index);
++    uint reference_word = atomic_load_u16(vram_reference32.elems, index);
+ 
+     if (real_word != reference_word)
+     {
+@@ -127,10 +97,10 @@
+         uint real_hidden_word = uint(hidden_vram.elems[mirrored_index]);
+         for (int i = 0; i < NUM_SAMPLES; i++)
+         {
+-            vram_upscaled16.elems[index + i * (RDRAM_SIZE >> 1)] = uint16_t(real_word);
+-            hidden_vram_upscaled.elems[mirrored_index + i * (RDRAM_SIZE >> 1)] = uint8_t(real_hidden_word);
++            store_u16_to_u32(vram_upscaled32.elems, index + i * (RDRAM_SIZE >> 1), real_word);
++            hidden_vram_upscaled.elems[mirrored_index + i * (RDRAM_SIZE >> 1)] = uint(real_hidden_word);
+         }
+-        vram_reference16.elems[index] = uint16_t(real_word);
++        store_u16_to_u32(vram_reference32.elems, index, real_word);
+     }
+ }
+ 
+@@ -139,7 +109,7 @@
+     index &= RDRAM_MASK_32;
+ 
+     uint real_word = vram32.elems[index];
+-    uint reference_word = vram_reference32.elems[index];
++    uint reference_word = atomicOr(vram_reference32.elems[index], 0u);
+ 
+     if (real_word != reference_word)
+     {
+@@ -148,11 +118,11 @@
+ 
+         for (int i = 0; i < NUM_SAMPLES; i++)
+         {
+-            vram_upscaled32.elems[index + i * (RDRAM_SIZE >> 2)] = real_word;
+-            hidden_vram_upscaled.elems[2u * index + i * (RDRAM_SIZE >> 1)] = uint8_t(real_hidden_word0);
+-            hidden_vram_upscaled.elems[2u * index + 1u + i * (RDRAM_SIZE >> 1)] = uint8_t(real_hidden_word1);
++            atomicExchange(vram_upscaled32.elems[index + i * (RDRAM_SIZE >> 2)], real_word);
++            hidden_vram_upscaled.elems[2u * index + i * (RDRAM_SIZE >> 1)] = uint(real_hidden_word0);
++            hidden_vram_upscaled.elems[2u * index + 1u + i * (RDRAM_SIZE >> 1)] = uint(real_hidden_word1);
+         }
+-        vram_reference32.elems[index] = real_word;
++        atomicExchange(vram_reference32.elems[index], real_word);
+     }
+ }
+ 
+--- a/parallel-rdp/shaders/update_upscaled_domain_resolve.comp
++++ b/parallel-rdp/shaders/update_upscaled_domain_resolve.comp
+@@ -41,45 +41,21 @@
+     uint num_pixels, fb_addr, fb_depth_addr, width, height;
+ } registers;
+ 
+-layout(set = 0, binding = 0) writeonly buffer RDRAMSingleSampled8
+-{
+-    uint8_t elems[];
+-} vram8;
+-
+-layout(set = 0, binding = 0) writeonly buffer RDRAMSingleSampled16
+-{
+-    uint16_t elems[];
+-} vram16;
+-
+-layout(set = 0, binding = 0) writeonly buffer RDRAMSingleSampled32
++// Subword updates use atomic read-modify-write.
++layout(set = 0, binding = 0) buffer RDRAMSingleSampled32
+ {
+     uint elems[];
+ } vram32;
+ 
+-layout(set = 0, binding = 2) writeonly buffer RDRAMUpscalingReference8
+-{
+-    uint8_t elems[];
+-} vram_reference8;
+-
+-layout(set = 0, binding = 2) writeonly buffer RDRAMUpscalingReference16
+-{
+-    uint16_t elems[];
+-} vram_reference16;
+-
+-layout(set = 0, binding = 2) writeonly buffer RDRAMUpscalingReference32
++// Subword updates use atomic read-modify-write.
++layout(set = 0, binding = 2) buffer RDRAMUpscalingReference32
+ {
+     uint elems[];
+ } vram_reference32;
+ 
+-layout(set = 0, binding = 3) readonly buffer RDRAMUpscaling8
+-{
+-    uint8_t elems[];
+-} vram_upscaled8;
+-
+-layout(set = 0, binding = 3) readonly buffer RDRAMUpscaling16
+-{
+-    uint16_t elems[];
+-} vram_upscaled16;
++#define upscaled16_load(i) load_u16_from_u32(vram_upscaled32.elems, i)
++#define single16_store(i, v) do { store_u16_to_u32(vram32.elems, i, v); store_u16_to_u32(vram_reference32.elems, i, v); } while (false)
++#define single16_set_ones(i) set_u16_in_u32(vram32.elems, i)
+ 
+ layout(set = 0, binding = 3) readonly buffer RDRAMUpscaling32
+ {
+@@ -88,7 +64,7 @@
+ 
+ layout(set = 0, binding = 4) readonly buffer RDRAMHiddenUpscaling
+ {
+-    uint8_t elems[];
++    uint elems[];
+ } hidden_vram_upscaled;
+ 
+ void copy_rdram_8(uint index)
+@@ -96,13 +72,13 @@
+     uint r = 0u;
+     for (int i = 0; i < NUM_SAMPLES; i++)
+     {
+-        uint real_word = uint(vram_upscaled8.elems[index]);
++        uint real_word = load_u8_from_u32(vram_upscaled32.elems, index);
+         r += real_word;
+     }
+ 
+     r = (r + (NUM_SAMPLES >> 1)) / NUM_SAMPLES;
+-    vram_reference8.elems[index] = uint8_t(r);
+-    vram8.elems[index] = uint8_t(r);
++    store_u8_to_u32(vram_reference32.elems, index, r);
++    store_u8_to_u32(vram32.elems, index, r);
+ }
+ 
+ uvec4 decode_rgba5551(uint word)
+@@ -126,7 +102,7 @@
+     uvec4 rgba = uvec4(0u);
+     for (int i = 0; i < NUM_SAMPLES; i++)
+     {
+-        uint real_word = uint(vram_upscaled16.elems[index + i * (RDRAM_SIZE >> 1)]);
++        uint real_word = upscaled16_load(index + i * (RDRAM_SIZE >> 1));
+         rgba += decode_rgba5551(real_word);
+     }
+ 
+@@ -141,8 +117,7 @@
+     }
+ 
+     uint encoded = encode_rgba5551(rgba);
+-    vram16.elems[index] = uint16_t(encoded);
+-    vram_reference16.elems[index] = uint16_t(encoded);
++    single16_store(index, encoded);
+ }
+ 
+ void copy_rdram_16_single_sample(uint index)
+@@ -150,9 +125,8 @@
+     // Copies the first sample. We cannot meaningfully filter depth samples.
+     // The first sample should overlap exactly with the single-sampled version.
+     // Coverage clipping might slightly change the result, but shouldn't be different enough to break things.
+-    uint upscaled_word = uint(vram_upscaled16.elems[index]);
+-    vram16.elems[index] = uint16_t(upscaled_word);
+-    vram_reference16.elems[index] = uint16_t(upscaled_word);
++    uint upscaled_word = upscaled16_load(index);
++    single16_store(index, upscaled_word);
+ }
+ 
+ uvec4 decode_rgba8(uint word)
+@@ -176,8 +150,8 @@
+ 
+     rgba = (rgba + (NUM_SAMPLES >> 1)) / NUM_SAMPLES;
+     uint encoded = encode_rgba8(rgba);
+-    vram32.elems[index] = encoded;
+-    vram_reference32.elems[index] = encoded;
++    atomicExchange(vram32.elems[index], encoded);
++    atomicExchange(vram_reference32.elems[index], encoded);
+ }
+ 
+ void main()
+@@ -237,15 +211,15 @@
+             switch (FB_SIZE_LOG2)
+             {
+                 case 0:
+-                    vram8.elems[color_index + RDRAM_SIZE] = mem_u8(0xff);
++                    atomicOr(vram32.elems[(color_index + RDRAM_SIZE) >> 2u], 0xffu << (((color_index + RDRAM_SIZE) & 3u) * 8u));
+                     break;
+ 
+                 case 1:
+-                    vram16.elems[color_index + (RDRAM_SIZE >> 1)] = mem_u16(0xffff);
++                    single16_set_ones(color_index + (RDRAM_SIZE >> 1));
+                     break;
+ 
+                 case 2:
+-                    vram32.elems[color_index + (RDRAM_SIZE >> 2)] = ~0u;
++                    atomicExchange(vram32.elems[color_index + (RDRAM_SIZE >> 2)], ~0u);
+                     break;
+             }
+         }
+@@ -271,7 +245,7 @@
+             // also coherent.
+             memoryBarrierBuffer();
+             if (depth_write_mask)
+-                vram16.elems[depth_index + (RDRAM_SIZE >> 1u)] = mem_u16(0xffff);
++                single16_set_ones(depth_index + (RDRAM_SIZE >> 1u));
+         }
+     }
+ }

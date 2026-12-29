@@ -12,6 +12,10 @@ links = "pinch64_parallel_rdp"
 name = "driver-check"
 test = true
 
+[features]
+# Opt-in, native-scale Android proof. Other targets retain the default bank.
+android-storage32 = []
+
 [dependencies]
 # Bounded device profiles reused by the local diagnostics.
 serde.workspace = true
