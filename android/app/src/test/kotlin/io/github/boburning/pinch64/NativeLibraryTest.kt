@@ -4,11 +4,15 @@ package io.github.boburning.pinch64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.BeforeClass
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 /**
  * The real JNI library on the host JVM: the host build of
@@ -18,6 +22,8 @@ import java.io.File
  * marshalling and handle release; it is not an Android run.
  */
 class NativeLibraryTest {
+    @get:Rule val temporary = TemporaryFolder()
+
     companion object {
         private val library: String? = System.getProperty("pinch64.hostLibrary")
 
@@ -45,6 +51,33 @@ class NativeLibraryTest {
     private fun program(): ByteArray {
         assumeTrue("pinch64.hostLibrary is not set", library != null)
         return File(System.getProperty("pinch64.program")!!).readBytes()
+    }
+
+    @Test
+    fun aRefusedCheckpointRetainsTheOriginalAndRetryPublishesACompleteState() {
+        val session = NativeSession.load(program())
+        try {
+            val base = File(temporary.root, "m1.state")
+            val store = AppStateStore(base)
+            session.runField(SAMPLE_1)
+            val original = session.saveState()
+            assertEquals(StateWrite.Confirmed, store.write(original))
+            assertArrayEquals(original, base.readBytes())
+            session.runField(SAMPLE_2)
+            val next = session.saveState()
+            assertFalse(next.contentEquals(original))
+            // Block staging in the actual shared writer before it can publish.
+            val blocked = temporary.newFolder("m1.state.partial")
+            assertThrows(IOException::class.java) { store.write(next) }
+            assertArrayEquals(original, base.readBytes())
+            assertTrue(blocked.delete())
+            assertEquals(StateWrite.Confirmed, store.write(next))
+            assertArrayEquals(next, store.read())
+            session.restoreState(store.read()!!)
+            assertArrayEquals(next, session.saveState())
+        } finally {
+            session.release()
+        }
     }
 
     @Test

@@ -30,6 +30,11 @@ internal object Native {
 
     @JvmStatic external fun saveState(handle: Long): ByteArray
 
+    /** Only for the app-owned diagnostic slot. Throws before replacement.
+     * False means replacement succeeded but its directory sync did not. */
+    @Throws(java.io.IOException::class)
+    @JvmStatic external fun writeCheckpoint(path: String, state: ByteArray): Boolean
+
     /** Throws IllegalArgumentException, leaving the session unchanged, on rejection. */
     @JvmStatic external fun restoreState(handle: Long, state: ByteArray)
 

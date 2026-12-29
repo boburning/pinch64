@@ -20,7 +20,7 @@ PACKAGE = "io.github.boburning.pinch64"
 LIBRARY = "libpinch64_android.so"
 MACHINES = {"arm64-v8a": "AArch64", "x86_64": "Advanced Micro Devices X86-64"}
 JNI_METHODS = ("load", "runField", "copyFrame", "haltReason", "videoError", "traceLine",
-               "reset", "saveState", "restoreState", "release", "fieldRate")
+               "reset", "saveState", "writeCheckpoint", "restoreState", "release", "fieldRate")
 # Keep the named regressions even if a Gradle filter reports fewer tests and zero skips.
 REQUIRED_TESTS = {
     "AudioFocusTest": {
@@ -46,7 +46,12 @@ REQUIRED_TESTS = {
         "documentReadsReportTheirFailuresThroughTheScreen",
         "statesAreSavedToAndLoadedFromTheStore",
         "storageAndRestoreFailuresAreReportedAndChangeNothing",
+        "aVisibleButUnconfirmedSaveIsReportedUntilRetrySucceeds",
         "theLastChosenDocumentIsTheOneThatOpens",
+        "aLateCandidateCannotDisplaceTheLiveSessionAfterANewerReadFailure",
+        "aLateRefusalCannotDisplaceTheNewerReadError",
+        "theNewerLoadReplacesTheOriginalOnlyAfterTheObsoleteCandidateIsReleased",
+        "clearingDuringLoadDiscardsTheCandidateBeforeReleasingTheOriginal",
         "anAbandonedReadThatFailsLateDoesNotReportOverTheNewerDocument",
     },
     "DocumentChoiceTest": {
@@ -55,11 +60,14 @@ REQUIRED_TESTS = {
         "destroyedActivityCannotPublishAReadOrKeepAnUnreadResult",
     },
     "NativeLibraryTest": {
+        "aRefusedCheckpointRetainsTheOriginalAndRetryPublishesACompleteState",
         "theFixturePresentsItsReadmePictures",
         "aRestoredStateContinuesWithTheSameTrace",
         "rejectionsThrowAndLeaveTheSessionUsable",
     },
     "StorageTest": {
+        "aLegacyBackupWinsOverAnInterruptedBaseAndNewIsNeverPromoted",
+        "anUncertainBackupBlocksReadingAndWritingTheBase",
         "aDocumentUpToTheLimitIsReadWhole",
         "aLargerDocumentIsRefused",
         "aStalledProviderCannotSpinOnAnEmptyRead",

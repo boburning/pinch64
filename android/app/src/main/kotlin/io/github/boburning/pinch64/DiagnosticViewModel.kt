@@ -5,16 +5,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -50,8 +51,11 @@ class DiagnosticViewModel(
 
     private fun status(value: DiagnosticStatus) = screenState.update { it.copy(status = value) }
 
-    /** The document read in progress; a newer choice replaces it. */
-    private var reading: Job? = null
+    // A choice stays current through both the document read and the native
+    // load. Serialize a new choice with publication, never with blocking I/O,
+    // loading or releasing a session.
+    private val choices = Any()
+    private var opening: Job? = null
 
     /**
      * Reads a program document with [read] (at most [MAX_PROGRAM_BYTES], else
@@ -63,52 +67,67 @@ class DiagnosticViewModel(
      * document's provider; a `CancellationException` from the provider ends
      * the read silently, and an `Error` is not caught.
      */
-    fun openDocument(read: () -> ByteArray?) {
-        reading?.cancel()
-        reading = viewModelScope.launch {
+    fun openDocument(read: () -> ByteArray?) = choose { withContext(io) { read() } }
+
+    /** Replaces the loaded program only if this choice is still current and loads. */
+    fun open(program: ByteArray) = choose { program }
+
+    private fun choose(read: suspend () -> ByteArray?) {
+        val next = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val choice = coroutineContext.job
+            fun failed(value: DiagnosticStatus) = synchronized(choices) {
+                if (opening === choice && choice.isActive) status(value)
+            }
             val program = try {
-                withContext(io) { read() }
+                read()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // A blocked read cannot be interrupted: one abandoned for a
-                // newer choice can still end with its own failure. Say nothing.
-                ensureActive()
-                status(DiagnosticStatus.ProgramReadFailed(e.message ?: e.javaClass.simpleName))
+                failed(DiagnosticStatus.ProgramReadFailed(e.message ?: e.javaClass.simpleName))
                 return@launch
             }
             if (program == null) {
-                status(DiagnosticStatus.ProgramTooLarge)
-            } else {
-                open(program)
+                failed(DiagnosticStatus.ProgramTooLarge)
+                return@launch
+            }
+            withContext(native) {
+                val loaded = try {
+                    loader.load(program)
+                } catch (e: IllegalArgumentException) {
+                    failed(DiagnosticStatus.ProgramLoadFailed(e.message))
+                    return@withContext
+                }
+                // A native call can return after cancellation. Dispose of the
+                // losing handle here, before any cancellable dispatcher hop.
+                val discard = synchronized(choices) {
+                    if (opening !== choice || !choice.isActive) {
+                        loaded
+                    } else {
+                        val previous = session
+                        session = loaded
+                        screenState.value = Screen(status = DiagnosticStatus.Running)
+                        previous
+                    }
+                }
+                discard?.release()
             }
         }
+        val old = synchronized(choices) { opening.also { opening = next } }
+        old?.cancel()
+        next.start()
     }
 
     /** Nothing on the device can choose a document; the current program keeps running. */
     fun noDocumentPicker() = status(DiagnosticStatus.NoDocumentPicker)
 
-    /** Replaces the loaded program; a program that does not load keeps the current one. */
-    fun open(program: ByteArray) {
-        viewModelScope.launch(native) {
-            val loaded = try {
-                loader.load(program)
-            } catch (e: IllegalArgumentException) {
-                status(DiagnosticStatus.ProgramLoadFailed(e.message))
-                return@launch
-            }
-            session?.release()
-            session = loaded
-            screenState.value = Screen(status = DiagnosticStatus.Running)
-        }
-    }
-
     fun reset() = withSession { it.reset(); status(DiagnosticStatus.Reset) }
 
     fun saveState() = withSession {
         try {
-            store.write(it.saveState())
-            status(DiagnosticStatus.StateSaved)
+            status(when (store.write(it.saveState())) {
+                StateWrite.Confirmed -> DiagnosticStatus.StateSaved
+                StateWrite.Unconfirmed -> DiagnosticStatus.StateSaveUnconfirmed
+            })
         } catch (e: IOException) {
             status(DiagnosticStatus.StateSaveFailed(e.message))
         }
