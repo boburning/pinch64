@@ -94,7 +94,8 @@ pub(super) struct Turn {
     spent: i64,
     left: i64,
     stalls: u64,
-    /// What [`Burst::repeats`] said of the loop as it was at that time.
+    /// What [`Burst::repeats`] said of the loop as it was at that time. `false`
+    /// stays until another loop runs, to save host time.
     repeats: bool,
 }
 

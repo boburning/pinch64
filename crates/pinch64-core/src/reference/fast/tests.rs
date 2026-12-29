@@ -1245,7 +1245,7 @@ fn code_can_end_at_the_top_of_the_address_space() {
     assert_eq!(bench.burst(&mut probe, 100).0, End::Step);
 }
 
-/// One instruction a burst never comes back to its own branch, so it cannot
+/// A burst of one instruction never comes back to its own branch, so it cannot
 /// pass a lap. Returns why it ends, the instructions run and the time taken.
 fn single_steps(bench: &mut Bench, probe: &mut Probe, time: i64) -> (End, i64, i64) {
     let (mut run, mut taken) = (0, 0);
@@ -1358,17 +1358,38 @@ fn passed_laps_leave_what_running_them_leaves() {
     words.extend([i(LW, 1, 6, 0), jump(6), 0, 0]);
     words.extend([i(ADDIU, 11, 10, 0), jump(6), 0]);
     check_loop(&words, &returns, 1..200);
-    // The loop replaces its own store with a load in a lap of equal length.
-    let mut itself = probe.clone();
-    itself.gpr[4] = (CODE + 0x40) as i32 as u64;
-    itself.gpr[9] = u64::from(i(LW, 1, 5, 0));
-    itself.gpr[5] = 1;
-    write(&mut itself.ram, DATA, &[0, CODE]);
+    // The branch's second register.
     check_loop(
-        &[i(0x2b, 4, 9, 0), i(LW, 1, 4, 4), back(2), 0],
-        &itself,
+        &[
+            i(ADDIU, 0, 1, 0),
+            i(5, 0, 5, -2i32 as u32),
+            i(ADDIU, 1, 5, 0),
+        ],
+        &middle,
         1..200,
     );
+    // The loop's first word replaces itself with a load, in a lap as long as
+    // any. Words 5 to 9 come first and fill the lines.
+    let mut itself = blank(at(5));
+    itself.gpr[1] = (DATA + 0x40) as i32 as u64;
+    itself.gpr[4] = CODE as i32 as u64;
+    itself.gpr[8] = 5;
+    itself.gpr[9] = u64::from(i(LW, 1, 5, 0));
+    write(&mut itself.ram, DATA + 0x40, &[7]);
+    {
+        let mut words = vec![i(0x2b, 4, 9, 0), i(5, 8, 0, -2i32 as u32), 0, 0, 0];
+        words.extend([i(LW, 4, 6, 0), i(LW, 1, 7, 0), jump(1), 0]);
+        check_loop(&words, &itself, 1..300);
+    }
+    // A count in memory.
+    let words = [
+        i(LW, 1, 5, 0),
+        i(ADDIU, 5, 6, 1),
+        i(0x2b, 1, 6, 0),
+        i(5, 8, 0, -4i32 as u32),
+        0,
+    ];
+    check_loop(&words, &probe, 1..300);
     for _ in 0..1500 {
         let length = rng.below(6) as usize + 1;
         let mut words: Vec<u32> = (0..length)
