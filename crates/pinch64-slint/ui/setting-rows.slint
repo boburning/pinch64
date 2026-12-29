@@ -11,6 +11,7 @@ export component PlayRows inherits VerticalLayout {
     in property <bool> enabled;
     // Whether a game is open, which can have its own start.
     in property <bool> scoped: true;
+    in property <bool> compact;
     // The row that gets the focus.
     in property <Intent> preferred;
     in property <ActionViewport> viewport;
@@ -23,6 +24,9 @@ export component PlayRows inherits VerticalLayout {
         : root.screen.game-start == GameStart.unreadable
             ? @tr("Pinch64 couldn’t open this game’s own setting, so it opens like every game. Check the profile folder, then end the game and open it again.")
         : "";
+    // Keep a skipped explanation reachable from either direction.
+    private property <length> skipped: root.scoped && root.screen.game-start == GameStart.unreadable
+        ? reopen.y - shared-start.y - shared-start.height - root.spacing : 0px;
     spacing: 8px;
 
     MenuButton {
@@ -35,7 +39,8 @@ export component PlayRows inherits VerticalLayout {
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.background); }
     }
-    MenuButton {
+    shared-start := MenuButton {
+        read-below: root.skipped;
         caption: @tr("When a game opens");
         value: root.screen.resumes ? @tr("Continue where you left off")
             : @tr("Start from the beginning");
@@ -57,6 +62,12 @@ export component PlayRows inherits VerticalLayout {
     }
     if root.scoped : MenuButton {
         caption: @tr("When this game opens");
+        // Leave the reset verb in view on a small page. The full
+        // caption and the warning remain available to a reader.
+        short-label: root.compact && (root.screen.game-start == GameStart.newer
+            || root.screen.game-start == GameStart.damaged) ? @tr("This game") : "";
+        read-above: root.start-problem == "" ? 0px
+            : self.y - shared-start.y - shared-start.height - root.spacing;
         value: root.screen.game-start == GameStart.like-others ? @tr("Like every game")
             : root.screen.game-start == GameStart.left-off ? @tr("Continue where you left off")
             : root.screen.game-start == GameStart.beginning ? @tr("Start from the beginning")
@@ -70,7 +81,8 @@ export component PlayRows inherits VerticalLayout {
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.game-start); }
     }
-    MenuButton {
+    reopen := MenuButton {
+        read-above: root.skipped;
         caption: @tr("When Pinch64 starts");
         value: root.screen.reopens ? @tr("Continue in your last game")
             : @tr("Show Home");

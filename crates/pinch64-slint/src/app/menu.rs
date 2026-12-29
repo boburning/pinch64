@@ -6,7 +6,7 @@ use slint::platform::{Key, WindowEvent};
 use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::{ComponentHandle, Model, SharedString};
 
-use crate::{AppWindow, ProgressView, SetupPage};
+use crate::{AppWindow, ProgressView, SettingsPage, SetupPage};
 
 /// SDL queues button edges between service ticks. The player guards changes
 /// of session and phase. A local page or keyboard focus change can happen
@@ -125,6 +125,10 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             !progress.details.is_empty()
                 || ui.get_showing_controls()
                 || ui.get_settings().showing
+                || matches!(
+                    progress.settings,
+                    SettingsPage::Starting | SettingsPage::Speed | SettingsPage::Picture
+                )
                 // The list of games takes the arrows, and its page the rest.
                 || ui.get_library().showing
                 || ui.get_folders().showing

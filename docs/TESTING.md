@@ -4716,11 +4716,14 @@ Check both ends of the focused row, including the last line of its value.
 
 Try a window switch during the save, as in
 `surface_tests::a_return_during_a_save_keeps_the_same_home_setting_ready`.
-Only a fresh press should activate the row when it is ready. On Home,
-try a larger desktop font too. In Settings, use Page Up and Page Down
-to read without moving focus. If a row is taller than the list, check that
-Up and Down on the keyboard and D-pad reveal the rest of that row before
-moving on. Left and right on the D-pad change rows directly.
+Only a fresh press should activate the row when it is ready. Try a larger
+desktop font too. In Home Settings and Pause → Starting and pausing,
+use Page Up and Page Down to read without moving focus. Check a tall
+launch setting and the explanation above a per-game reset. Up and Down
+on the keyboard and D-pad should reveal the rest before moving on.
+Try an unreadable setting too. Its explanation should stay reachable
+from either side, and the disabled action should still be skipped.
+Tab and the horizontal D-pad still change rows directly.
 
 In Pause, try a list that fits, then shrink it. Check the cues at rest at the top,
 in the middle and at the bottom. Drag the thumb and use the wheel over a

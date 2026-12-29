@@ -6,6 +6,10 @@ import { Theme } from "theme.slint";
 
 export component MenuButton inherits WrappedButton {
     in property <bool> preferred;
+    // A warning can precede a reset, or sit between two actions when
+    // the setting it explains is disabled and has no keyboard stop.
+    in property <length> read-above;
+    in property <length> read-below;
     horizontal-stretch: 1;
 
     init => { if (preferred && self.enabled) { self.focus(); } }
@@ -15,12 +19,14 @@ export component MenuButton inherits WrappedButton {
     // Tab and the horizontal D-pad move between actions throughout.
     key-pressed(event) => {
         let page = root.viewport.height;
-        if (!root.viewport.read-tall-rows || !root.enabled || page <= 0px || root.height <= page
+        let extent = root.height + root.read-above + root.read-below;
+        if (!root.viewport.read-tall-rows || !root.enabled || page <= 0px
+                || (extent == root.height && extent <= page)
                 || event.modifiers.control || event.modifiers.alt || event.modifiers.shift
                 || event.modifiers.meta) { return reject; }
-        let top = root.absolute-position.y;
+        let top = root.absolute-position.y - root.read-above;
         let here = root.viewport.top;
-        let last = top + root.height - page;
+        let last = top + extent - page;
         if (event.text == Key.DownArrow && last > here + 1px && top < here + page) {
             // Reveal one viewport's worth of this row, including its last pixel.
             root.reveal(min(last, here + page / 2), page);

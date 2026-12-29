@@ -1265,6 +1265,7 @@ export component RoomPicture inherits PanelSurface {
     out property <length> content-height: rows.preferred-height;
 
     scroll := ActionList {
+        read-tall-rows: true;
         edge-padding: rows.padding;
         content-height: rows.preferred-height;
         rows := VerticalLayout {

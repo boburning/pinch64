@@ -4,7 +4,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { PanelSurface, Theme } from "theme.slint";
-import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -91,7 +91,11 @@ export component SessionPanel inherits FocusScope {
     private property <length> picture-width: root.pictured ? (root.picture-height - 2px) * 4 / 3 + 2px : 0px;
     // With enlarged text a temporary slot can take three lines. The
     // preview adds its own height and must not take it back from the list.
-    private property <bool> compact-progress: root.progress.showing && min(root.room, root.page-height) < 14rem;
+    // On the settings pages a wrapped Back button can leave only one
+    // line of a setting visible. Keep its destination in the spoken name.
+    private property <bool> settings-page: root.picture-page || root.speed-page || root.starting-page;
+    private property <bool> compact-page: (root.progress.showing || root.settings-page)
+        && min(root.room, root.page-height) < 14rem;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
@@ -225,10 +229,18 @@ export component SessionPanel inherits FocusScope {
             scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -next * line));
             return accept;
         }
-        if (root.menu && root.idle && scroll.has-notice && !event.modifiers.control
+        // If neither launch preference is readable, only the first
+        // setting and Back can take focus. Read the disabled section
+        // between them and keep navigation at either end.
+        let skipped = root.starting-page && !root.screen.launch-editable
+            && root.screen.game-start == GameStart.unreadable;
+        if (root.idle && (scroll.has-notice || root.settings-page) && !event.modifiers.control
                 && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
                 && (event.text == Key.PageUp || event.text == Key.PageDown
-                    || (scroll.notice-overflow && (event.text == Key.UpArrow || event.text == Key.DownArrow)))) {
+                    || (scroll.notice-overflow && (event.text == Key.UpArrow || event.text == Key.DownArrow))
+                    || (skipped && event.text == Key.UpArrow && scroll.content-y < -1px)
+                    || (skipped && event.text == Key.DownArrow
+                        && scroll.content-y + scroll.content-height > scroll.visible-height + 1px))) {
             scroll.read-page(event.text == Key.PageDown || event.text == Key.DownArrow);
             return accept;
         }
@@ -276,11 +288,11 @@ export component SessionPanel inherits FocusScope {
         // Give up vertical padding before scrolling. Keep the full
         // warnings and action targets.
         padding-top: root.pause-menu ? clamp((root.room - root.menu-height) / 2, 10px, self.padding)
-            : root.compact-question || root.compact-progress ? 8px : self.padding;
+            : root.compact-question || root.compact-page ? 8px : self.padding;
         padding-bottom: self.padding-top;
         // Count the font’s extra line height toward the gaps in a tight
         // menu. Leave room for a three-line date and its result together.
-        spacing: root.compact-question ? 6px : root.pause-menu || root.compact-progress
+        spacing: root.compact-question ? 6px : root.pause-menu || root.compact-page
             ? max(4px, root.title-size + 12px - heading.preferred-height) : 12px;
         HorizontalLayout {
             padding-right: root.pictured ? root.picture-width + 12px : 0px;
@@ -329,6 +341,7 @@ export component SessionPanel inherits FocusScope {
             edge-padding: items.padding-top;
             content-height: items.preferred-height;
             has-notice: root.menu && root.main-notices;
+            read-tall-rows: root.settings-page;
             // Saving can insert a result and wrap the slot date above the
             // focused button without changing focus.
             follow: root.progress.showing && !root.asking ? items.preferred-height : 0px;
@@ -661,6 +674,7 @@ export component SessionPanel inherits FocusScope {
                     request(intent) => { root.request(intent); }
                 }
                 if root.starting-page : PlayRows {
+                    compact: root.compact-page;
                     screen: root.screen;
                     enabled: root.idle;
                     preferred: root.progress.focus;
@@ -777,6 +791,7 @@ export component SessionPanel inherits FocusScope {
             MenuButton {
                 width: 320px;
                 caption: @tr("Back to pause menu");
+                short-label: root.compact-page && root.settings-page ? @tr("Back") : "";
                 enabled: root.idle;
                 preferred: root.progress.focus == Intent.back;
                 property <bool> wanted: root.focus-back;
