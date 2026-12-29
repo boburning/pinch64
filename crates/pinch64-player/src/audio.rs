@@ -548,7 +548,8 @@ impl Alsa {
         std::ptr::NonNull::new(library).map(Self)
     }
 
-    /// Free libasound's cached configuration. It loads again on next use.
+    /// Free libasound's cached configuration and unused plugins. Both load
+    /// again on next use.
     fn free_configuration(&self) {
         // SAFETY: The library stays loaded while `self` lives.
         let function = unsafe {

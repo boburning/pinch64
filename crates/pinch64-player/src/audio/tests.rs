@@ -422,8 +422,12 @@ impl DeviceOutput {
     #[cfg(target_os = "linux")]
     pub(crate) fn check_alsa_release(&mut self, sdl: &Sdl) {
         assert!(self.subsystem.is_none());
-        let Some(alsa) = Alsa::load() else {
-            println!("libasound is not installed; skipped its release check");
+        let alsa = sdl3::audio::drivers()
+            .any(|driver| driver == "alsa")
+            .then(Alsa::load)
+            .flatten();
+        let Some(alsa) = alsa else {
+            println!("SDL or this system has no ALSA; skipped its release check");
             return;
         };
         // `alsa` keeps the library loaded, so its state stays readable.
@@ -441,11 +445,15 @@ impl DeviceOutput {
         // `snd_config` is a pointer variable, not a function.
         let config = symbol(c"snd_config") as *const *const std::ffi::c_void;
         let configured = || !unsafe { *config }.is_null();
-        assert!(sdl3::hint::set_with_priority(
-            "SDL_AUDIO_DRIVER",
-            "alsa",
-            &sdl3::hint::Hint::Override
-        ));
+        let select = |driver| {
+            assert!(sdl3::hint::set_with_priority(
+                "SDL_AUDIO_DRIVER",
+                driver,
+                &sdl3::hint::Hint::Override
+            ));
+        };
+        let selected = sdl3::hint::get("SDL_AUDIO_DRIVER").unwrap();
+        select("alsa");
         for _ in 0..2 {
             self.subsystem = Some(sdl.audio().unwrap());
             assert_eq!(
@@ -457,6 +465,7 @@ impl DeviceOutput {
             self.quit_subsystem();
             assert!(!configured());
         }
+        select(&selected);
     }
 
     pub(crate) fn check_migration_deadline(&mut self, sdl: &Sdl) {
