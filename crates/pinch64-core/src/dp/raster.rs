@@ -47,7 +47,7 @@ const TRIANGLE_LINE: [[[u64; 2]; 3]; 2] = [
 const RCP_CLOCK: u64 = 24;
 
 /// RCP clocks for a triangle's line wholly beside the scissor, at any width.
-/// N64Research ac4def44 `hw/v48_ntsc_001.txt`: 10.95 to 10.97.
+/// N64Research ac4def44 `hw/v48_ntsc_001.txt`: 10.95 to 11.12.
 const HIDDEN_LINE: u64 = 11;
 
 /// RCP clocks for each line of a triangle above the scissor, at any width.
@@ -62,7 +62,7 @@ const ABOVE_OVERLAP: [[u64; 2]; 2] = [[7, 36], [45, 45]];
 /// What the start of a line saves of the pixels it walks in front of the
 /// scissor, in pixels. Indexed the same way. The values are the study's. In
 /// N64Research ac4def44 `hw/v47_ntsc_001.txt` and `hw/v48_ntsc_001.txt` the
-/// saving depends on where the line lies: 0 to 17 for the first, 14 to 37
+/// saving depends on where the line lies: 0 to 17 for the first, 14 to 47
 /// for the second and up to 34 for the last, in two cycles. Depth without
 /// image read was not measured.
 const WALK_OVERLAP: [[u64; 2]; 2] = [[0, 15], [6, 21]];
@@ -82,14 +82,16 @@ pub(super) fn plain_triangle(modes: [u32; 2]) -> bool {
     light_triangle(modes) && modes[1] & 0x40 == 0
 }
 
-/// Time after issue for a triangle or rectangle. `edges` holds a triangle's
-/// first four doublewords and only the first is used for a rectangle.
+/// Time after issue for a triangle or rectangle: what it draws, and what the
+/// scissor hides of a triangle. The hidden part does not use RDRAM. `edges`
+/// holds a triangle's first four doublewords and only the first is used for a
+/// rectangle.
 pub(super) fn extra_ticks(
     edges: &[[u32; 2]; 4],
     color: [u32; 2],
     modes: [u32; 2],
     scissor: [u32; 2],
-) -> u64 {
+) -> (u64, u64) {
     let depth = usize::from(modes[1] & 0x30 != 0);
     let read = usize::from(modes[1] & 0x40 != 0);
     // Smaller color images were not measured. Charge them as 16-bit.
@@ -98,12 +100,12 @@ pub(super) fn extra_ticks(
     let cost = match cycle {
         0..=1 => ROWS[cycle][wide][depth][read],
         2 => COPY,
-        _ => return 0,
+        _ => return (0, 0),
     };
     let clip = Clip::new(scissor);
     if edges[0][0] >> 24 & 0x30 != 0 {
         let (rows, pixels) = rectangle(edges[0], cycle == 2, &clip);
-        return (rows * cost.0 + pixels * cost.1 + 8) / 16;
+        return ((rows * cost.0 + pixels * cost.1 + 8) / 16, 0);
     }
     let line = if cycle < 2 && wide == 0 {
         let depth = match modes[1] >> 4 & 3 {
@@ -117,6 +119,7 @@ pub(super) fn extra_ticks(
     };
     let drawn = triangle(edges, &clip, WALK_OVERLAP[depth][read]);
     // The pipeline takes a pixel in each RCP clock, or in two in two cycles.
+    // One a clock in copy cycle is assumed.
     let rate = if cycle == 1 { 2 } else { 1 };
     let above = if drawn.rows > 0 {
         (drawn.above * LINE_ABOVE).saturating_sub(ABOVE_OVERLAP[depth][read])
@@ -125,7 +128,7 @@ pub(super) fn extra_ticks(
     };
     let hidden = drawn.walked * rate + drawn.hidden * HIDDEN_LINE + above;
     let shown = drawn.rows * cost.0 + drawn.pixels * cost.1 + drawn.covered * line;
-    (shown + hidden * RCP_CLOCK + 8) / 16
+    ((shown + 8) / 16, (hidden * RCP_CLOCK + 8) / 16)
 }
 
 /// The scissor in whole pixels, ends exclusive.
@@ -257,28 +260,28 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip, overlap: u64) -> Triangle {
         let [left, right] = span.map(|x| x.clamp(bounds[0], bounds[1]));
         let pixels = ((right - left + 0x8000) >> 16) as u64;
         let start = at(edges[2], top, row * 4 + outer);
+        let [first, last, start] = [left, right, start].map(|x| x >> 16);
         let length = if from_left {
-            (right >> 16) - (start >> 16)
+            last - start
         } else {
-            (start >> 16) - (left >> 16)
+            start - first
         };
         // The RDP counts these pixels in 12 bits. Where the edges cross just
         // outside the scissor, a line can end behind its start, and the count
         // goes all the way round. N64Research ac4def44 found it so
-        // (`hw/task_timing_v48_ntsc_001.txt`, patch 0038): 9 lines among
+        // (`REPORT_en.md`, `hw/task_timing_v48_ntsc_001.txt`): 9 lines among
         // 1,634 triangles take 8,106 to 8,289 RCP clocks more in two cycles.
         let walk = length.rem_euclid(1 << 12) as u64;
         total.rows += 1;
         total.pixels += pixels;
         total.covered += u64::from(pixels > 0);
-        total.walked += walk.saturating_sub(pixels + overlap);
+        total.walked += walk.saturating_sub((last - first) as u64 + overlap);
     }
     total
 }
 
 #[cfg(test)]
 mod tests {
-    use super::extra_ticks;
     use crate::dp::texture::COMMAND_TICKS;
     use crate::dp::{Dpc, GuestTime, OutputStage, RdpOutput, Submitter};
 
@@ -287,6 +290,16 @@ mod tests {
     const OPAQUE: [u32; 2] = [0xef00_0000, 0];
     const COPY: [u32; 2] = [0xef20_0000, 0];
     const DEPTH: [u32; 2] = [0xef00_0000, 0x30];
+
+    fn extra_ticks(
+        edges: &[[u32; 2]; 4],
+        color: [u32; 2],
+        modes: [u32; 2],
+        scissor: [u32; 2],
+    ) -> u64 {
+        let (drawn, hidden) = super::extra_ticks(edges, color, modes, scissor);
+        drawn + hidden
+    }
 
     /// N64Research's right triangle: legs of `size` pixels from the origin.
     fn right_triangle(size: u32) -> [[u32; 2]; 4] {
@@ -632,21 +645,31 @@ mod tests {
         }
     }
 
-    /// Eight lines from line 64 on between two upright edges, with the major
-    /// edge on the left or on the right.
-    fn block(left: i32, right: i32, from_left: bool, scissor: [u32; 2], modes: [u32; 2]) -> u64 {
+    /// Eight lines from line 64 on between two edges that move `slope` pixels
+    /// a line, with the major edge on the left or on the right.
+    fn parts(
+        [left, right, slope]: [i32; 3],
+        from_left: bool,
+        scissor: [u32; 2],
+        modes: [u32; 2],
+    ) -> (u64, u64) {
         let first = [
             0x0800_0000 | u32::from(from_left) << 23 | (72 * 4),
             ((72 * 4) << 16) | (64 * 4),
         ];
-        let [left, right] = [left, right].map(|x| [(x << 16) as u32, 0]);
+        let [left, right] = [left, right].map(|x| [(x << 16) as u32, (slope << 16) as u32]);
         let (major, minor) = if from_left {
             (left, right)
         } else {
             (right, left)
         };
         let color = [0xff10_027f, 0];
-        extra_ticks(&[first, minor, major, minor], color, modes, scissor)
+        super::extra_ticks(&[first, minor, major, minor], color, modes, scissor)
+    }
+
+    fn block(edges: [i32; 3], from_left: bool, scissor: [u32; 2], modes: [u32; 2]) -> u64 {
+        let (drawn, hidden) = parts(edges, from_left, scissor, modes);
+        drawn + hidden
     }
 
     const BLENDED: [u32; 2] = [OPAQUE[0], 0x40];
@@ -667,7 +690,7 @@ mod tests {
                 [2_447_367, 2_381_499],
             ),
         ] {
-            let cost = |left, right, from_left| block(left, right, from_left, scissor, modes);
+            let cost = |left, right, from_left| block([left, right, 0], from_left, scissor, modes);
             for (hidden, clocks) in [(64, near), (256, far)] {
                 // Hidden in front of the scissor.
                 let service = cost(128 - hidden, 144, true);
@@ -689,19 +712,93 @@ mod tests {
     }
 
     #[test]
+    fn edges_on_the_scissor_and_slanted_ones_take_console_time() {
+        // The same log. Its cases outleft64_touch and outright64_touch, then
+        // slant_cutleft64, slantneg_cutleft64 and slant_cutright64: RCP clocks
+        // with the major edge on the left and on the right.
+        let scissor = [0xed00_0000 | (128 << 14), (512 << 14) | (480 << 2)];
+        for (modes, percent, clocks) in [
+            (
+                OPAQUE,
+                18,
+                [
+                    [277_671, 48_423],
+                    [44_871, 44_871],
+                    [368_331, 125_715],
+                    [374_811, 123_543],
+                    [146_523, 364_143],
+                ],
+            ),
+            (
+                BLENDED,
+                30,
+                [
+                    [308_595, 122_727],
+                    [44_907, 44_895],
+                    [444_843, 235_899],
+                    [436_275, 246_315],
+                    [329_331, 418_215],
+                ],
+            ),
+            (
+                TWO_CYCLE_DEPTH,
+                40,
+                [
+                    [678_063, 238_611],
+                    [45_471, 45_507],
+                    [861_831, 361_311],
+                    [869_991, 368_512],
+                    [507_531, 852_327],
+                ],
+            ),
+        ] {
+            for (edges, clocks) in [
+                [64, 128, 0],
+                [512, 576, 0],
+                [56, 136, 2],
+                [72, 152, -2],
+                [488, 568, 2],
+            ]
+            .into_iter()
+            .zip(clocks)
+            {
+                for (from_left, clocks) in [true, false].into_iter().zip(clocks) {
+                    let service = block(edges, from_left, scissor, modes);
+                    within(service, clocks * 3 / 2 / 512, percent);
+                }
+            }
+        }
+        // The start of a line is the outer end of the major edge. With 8 pixels
+        // a line that is 6 beyond its first quarter line, or on it.
+        for ([left, right, slope], pixels) in [
+            // 228 pixels in front of the scissor in the first line.
+            ([-100, 200, 8], 8 * 228 - 8 * 28),
+            // 128 + 36 + 6 there.
+            ([-36, 264, -8], 8 * 170 + 8 * 28),
+        ] {
+            let mirrored = [640 - right, 640 - left, -slope];
+            for (edges, from_left) in [([left, right, slope], true), (mirrored, false)] {
+                let (_, hidden) = parts(edges, from_left, scissor, OPAQUE);
+                assert_eq!(hidden, pixels * 3 / 2, "{edges:?}");
+            }
+        }
+    }
+
+    #[test]
     fn lines_above_the_scissor_take_console_time() {
         // N64Research rdp_timing v50, VI off: RCP clocks for 256 triangles of
         // 16 pixels a line, 8 lines of them inside and 0, 16 or 64 above.
-        for (modes, clocks) in [
-            (OPAQUE, [68_812, 104_055, 213_948]),
-            (BLENDED, [155_535, 178_212, 286_684]),
+        for (modes, percent, clocks) in [
+            (OPAQUE, 13, [68_812, 104_055, 213_948]),
+            (BLENDED, 13, [155_535, 178_212, 286_684]),
+            (TWO_CYCLE_DEPTH, 20, [228_099, 251_956, 358_236]),
         ] {
             let cost = |rows, top: u32| {
                 let scissor = [0xed00_0000 | (top << 2), SCREEN[1]];
                 extra_ticks(&upright(rows, 16, 0), RGBA16, modes, scissor)
             };
             for (above, clocks) in [0, 16, 64].into_iter().zip(clocks) {
-                within(cost(8 + above, 16 + above), clocks * 3 / 2 / 256, 13);
+                within(cost(8 + above, 16 + above), clocks * 3 / 2 / 256, percent);
             }
             // None inside.
             for (above, clocks) in [(16, 40_875), (64, 151_467)] {
@@ -733,6 +830,16 @@ mod tests {
         assert!((8_106..=8_289).contains(&sliver(-8)), "{}", sliver(-8));
         // Beside the scissor on all four quarter lines, it is not drawn.
         assert_eq!(sliver(0), 11);
+        // The same at the left limit, from the right.
+        let scissor = [0xed00_0000 | (16 << 14), SCREEN[1]];
+        let mirrored = [
+            [0x0800_0000 | (64 * 4 + 1), ((68 * 4) << 16) | (64 * 4)],
+            [0; 2],
+            [(15 << 16) - 1, 0],
+            [(14 << 16) - 1, 8 << 16],
+        ];
+        let clocks = extra_ticks(&mirrored, RGBA16, TWO_CYCLE_DEPTH, scissor) * 2 / 3;
+        assert!((8_106..=8_289).contains(&clocks), "{clocks}");
     }
 
     #[test]

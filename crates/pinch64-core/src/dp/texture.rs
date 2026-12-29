@@ -237,11 +237,11 @@ impl Dpc {
                     for (edge, word) in edges.iter_mut().zip(command) {
                         *edge = *word;
                     }
-                    let cost = raster::extra_ticks(&edges, color, modes, scissor);
+                    let (cost, hidden) = raster::extra_ticks(&edges, color, modes, scissor);
                     let light = opcode < 0x10 && raster::light_triangle(modes);
                     let cost = drawn(cost, plan.through, color[1], light);
                     let start = plan.through;
-                    plan.through = plan.through.checked_add(cost)?;
+                    plan.through = plan.through.checked_add(cost + hidden)?;
                     if opcode < 0x10 && raster::plain_triangle(modes) {
                         super::contention::plan_plain(&mut plan.plain, start..plan.through);
                     }
@@ -258,6 +258,7 @@ impl Dpc {
                             modes,
                             scissor,
                         )
+                        .0
                     };
                     let cost = drawn(cost, plan.through, color[1], false);
                     plan.through = plan.through.checked_add(cost)?;

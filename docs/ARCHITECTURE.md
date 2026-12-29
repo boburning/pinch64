@@ -4619,24 +4619,33 @@ and image read, all taken from the state at the command.
   | Hidden part | Console | Pinch64 |
   | --- | ---: | ---: |
   | Each pixel between the major edge and the scissor, one cycle and two ([v47](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v47_ntsc_001.txt), [v48](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v48_ntsc_001.txt)) | 1.0 and 2.0 | 1 and 2 |
-  | Saved on such a line: opaque in one cycle, image read in one, depth too in two | 0 to 17, 14 to 37, 1 to 69 | 0, 15, 42 |
+  | Saved on such a line: opaque in one cycle, image read in one, depth too in two | 0 to 17, 14 to 47, 1 to 69 | 0, 15, 42 |
   | Pixels beyond the scissor's other side | 0 | 0 |
-  | A line wholly beside the scissor, at any width (v48) | 11.0 | 11 |
+  | A line wholly beside the scissor, at any width (v48) | 10.95 to 11.12 | 11 |
   | Each line above the scissor ([v50](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v50_ntsc_001.txt)) | 9.0 | 9 |
-  | Saved by the first line drawn after those: opaque, image read, depth too | 4 to 9, 37 to 64, 18 to 71 | 7, 36, 45 |
+  | Saved by the first line drawn after those, against the same lines without any above: opaque, image read, depth too | 6 to 9, 42 to 64, 8 to 71 | 7, 36, 45 |
   | Lines below it | 0 | 0 |
 
   What is saved depends on where the triangle lies. The values are those of the
-  study's model. Depth without image read was not measured. Large triangles of a background or a sky often reach
-  far outside the screen, and in one frame of
+  study's model. Depth without image read was not measured, nor were copy cycle,
+  charged a clock for each pixel, and interlaced scissors. There the lines above
+  count for both fields. Large triangles of a background or a sky often reach far
+  outside the screen. In one frame of
   [#2364](https://github.com/boburning/pinch64/issues/2364) the hidden parts take
   an eighth of all command work.
+- The hidden part takes no longer while the VI reads a picture. The study's model
+  does the same, because no RDRAM is used. That was not measured apart.
+- A line starts where the major edge is farthest out on its four quarter lines,
+  also on the first and last line of a triangle, which may have fewer. So steep
+  small triangles on the screen take a few clocks more too.
 - The RDP counts a line's pixels from the major edge in 12 bits. Where the edges
   cross just outside the scissor, a line can end behind its start, and the RDP
-  walks 4,096 pixels without drawing one.
-  [task_timing v48](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v48_ntsc_001.txt) has 9 such lines in 1,634
-  game triangles, at 8,106 to 8,289 clocks each in two cycles. The
-  model takes about 8,200.
+  walks 4,096 pixels without drawing one. The study's
+  [report](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)
+  finds 9 such lines among 1,634 game triangles in
+  [task_timing v48](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v48_ntsc_001.txt).
+  In two cycles each takes 8,106 to 8,289 clocks more than its model without
+  them. The model here takes about 8,200.
 
 Without the pixels, the model cannot tell which depth tests fail and charges
 each as a pass. Of the modeled time, the cases that fail all of them mostly
@@ -4648,7 +4657,7 @@ much for small triangles in v24. In one cycle, for rectangles and without
 image read, compare-only depth is too. 4- and 8-bit color images are charged as
 16-bit. Lines whose edges cross by a quarter pixel or more on all their quarter
 lines are charged nothing, which was not measured. A triangle wholly below
-the scissor takes 76 clocks in v50 and is charged nothing. In fill cycle,
+the scissor takes 67 to 76 clocks in v50 and is charged nothing. In fill cycle,
 triangles and texture rectangles still take only issue time. What the
 picture and other RDRAM traffic take is added separately (below).
 
