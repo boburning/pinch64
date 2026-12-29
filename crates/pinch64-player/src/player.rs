@@ -4710,7 +4710,6 @@ impl Active {
         {
             return None;
         }
-        self.session.finish_drawing();
         Some(State {
             snapshot: self.session.snapshot()?,
             mounted: Mounted::new(&self.session, &self.progress),

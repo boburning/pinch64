@@ -1467,6 +1467,15 @@ impl CartridgeSession {
             return crate::cheats::Applied::default();
         }
         let first = !std::mem::replace(&mut self.cheats_started, true);
+        if self.cheats.is_none() {
+            return crate::cheats::Applied::default();
+        }
+        // The cheats read and write RDRAM.
+        #[cfg(feature = "rdp")]
+        self.finish_drawing();
+        if self.halted.is_some() {
+            return crate::cheats::Applied::default();
+        }
         let Some(cheats) = &self.cheats else {
             return crate::cheats::Applied::default();
         };
@@ -2037,8 +2046,9 @@ impl CartridgeSession {
     }
 
     /// Wait until the machine's RDRAM holds everything drawn so far. Only
-    /// needed after a request with [`Self::set_pending_pictures`], before
-    /// [`Self::snapshot`] or another look at RDRAM or the machine's digest.
+    /// needed after a request with [`Self::set_pending_pictures`], before the
+    /// host looks at the machine's RDRAM or digest. [`Self::snapshot`] and
+    /// [`Self::apply_cheats`] do it themselves.
     /// If the renderer fails, the session halts.
     #[cfg(feature = "rdp")]
     pub fn finish_drawing(&mut self) {
@@ -2313,9 +2323,10 @@ impl CartridgeSession {
 
     /// In-memory state for this session. `None` while RDP output is pending,
     /// after a render halt, or if the renderer cannot supply its continuation.
+    /// Finishes the drawing of a field first, as [`Self::finish_drawing`] does.
     /// While the renderer is detached, the continuation kept for its rebuild
     /// stands in for it.
-    pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
+    pub fn snapshot(&mut self) -> Option<CartridgeSnapshot> {
         let header = self.snapshot_header()?;
         Some(CartridgeSnapshot {
             cartridge_sha256: self.cartridge_sha256(),
@@ -2328,13 +2339,17 @@ impl CartridgeSession {
     /// with its own destination buffer. Together they match
     /// [`CartridgeSnapshot::to_bytes`] for the same checkpoint. Refuses at
     /// the same boundaries as [`Self::snapshot`].
-    pub fn encoded_snapshot_parts(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+    pub fn encoded_snapshot_parts(&mut self) -> Option<(Vec<u8>, Vec<u8>)> {
         let header = self.snapshot_header()?;
         let machine = self.machine.snapshot_bytes();
         Some((header.encode(&machine), machine))
     }
 
-    fn snapshot_header(&self) -> Option<SnapshotHeader> {
+    fn snapshot_header(&mut self) -> Option<SnapshotHeader> {
+        #[cfg(feature = "rdp")]
+        if self.machine.rdp_output_sent() {
+            self.finish_drawing();
+        }
         if self.machine.rdp_output_pending() || self.machine.rdp_output_deferred() {
             return None;
         }
@@ -2820,10 +2835,9 @@ impl CartridgeSession {
     /// the same either way.
     ///
     /// The guest then also runs on while the renderer draws the field's last
-    /// commands. Between requests RDRAM can lack them, and
-    /// [`Self::snapshot`] refuses, until [`Self::finish_drawing`]. A
-    /// frontend's device never waits for a picture, so there this changes
-    /// nothing.
+    /// commands. Between requests RDRAM can lack them until
+    /// [`Self::finish_drawing`]. A frontend's device never waits for a
+    /// picture, so there this changes nothing.
     pub fn set_pending_pictures(&mut self, on: bool) {
         self.pending_pictures = on;
         if let Some(renderer) = self.renderer.as_mut() {
@@ -3441,7 +3455,7 @@ mod tests {
         let (pairs, tail) = raw.as_chunks::<2>();
         assert!(tail.is_empty());
         let swapped: Vec<_> = pairs.iter().flat_map(|&[high, low]| [low, high]).collect();
-        let donor = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut donor = CartridgeSession::boot(raw.to_vec(), None).unwrap();
         let mut target = CartridgeSession::boot(swapped, None).unwrap();
         let old_image = Arc::downgrade(target.image());
         let restored_image = Arc::downgrade(donor.image());

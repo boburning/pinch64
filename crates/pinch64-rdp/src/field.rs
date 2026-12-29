@@ -59,9 +59,9 @@ impl CommandList {
         self.0.push(Step::Seal);
     }
 
-    /// A list that the native renderer refuses.
-    #[cfg(test)]
-    pub(crate) fn refused() -> Self {
+    /// A list that the native renderer refuses. For tests.
+    #[doc(hidden)]
+    pub fn refused() -> Self {
         Self(vec![Step::Commands(vec![1])])
     }
 
@@ -219,10 +219,6 @@ impl Sender {
     /// Whether every field since the last rebuild was sent.
     pub(crate) fn result(&self) -> Result<(), RdpError> {
         self.failure.get().map_or(Ok(()), Err)
-    }
-
-    pub(crate) fn forget_failure(&mut self) {
-        self.failure.set(None);
     }
 }
 

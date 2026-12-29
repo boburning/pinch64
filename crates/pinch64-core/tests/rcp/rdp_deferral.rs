@@ -11,8 +11,8 @@
 //! in order, as a real renderer's do.
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCapture, RdpOutput, RdpWrite,
-    RunReport, RunRequest, VirtualAddress,
+    CartridgeImage, Engine, ExecutionExit, Machine, PhysicalAddress, RdpCapture, RdpOutput,
+    RdpWrite, RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -711,16 +711,71 @@ fn sent_output_guards_only_what_it_writes() {
     assert_eq!(drawn + report.retired, reread);
     assert_eq!(reg(&ready, color), 1);
 
-    // Not yet: the read stops, and both are published in order.
+    // Not yet: the read stops for what was sent alone. The later draw stays
+    // deferred until the guest reads its own image.
     let report = run_once(&mut machine, p.here() - drawn);
     assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
     assert_eq!(drawn + report.retired, read);
     publish(&mut machine, &sent);
-    assert!(machine.rdp_output_pending() && !machine.rdp_output_sent());
+    assert!(machine.rdp_output_deferred() && !machine.rdp_output_sent());
+    let report = run_once(&mut machine, p.here() - read);
+    assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(read + report.retired, reread);
     renderer.complete(&mut machine);
     assert_eq!(
-        run_once(&mut machine, p.here() - read).exit,
+        run_once(&mut machine, p.here() - reread).exit,
         ExecutionExit::BudgetExhausted
     );
     assert_eq!((reg(&machine, color), reg(&machine, later)), (1, 0));
+}
+
+/// Every kind of guest access that sent output holds back, on both engines.
+/// Later output is deferred at that time and stays so.
+#[test]
+fn every_access_to_sent_output_waits_for_it_alone() {
+    const LATER: u32 = COLOR_IMAGE + 0x10_0000 + 0x8000;
+    let load = |p: &mut Program| p.lw(COLOR, 4).0;
+    let store = |p: &mut Program| p.store(COLOR, 8, 9);
+    let dma = |register: u16| {
+        move |p: &mut Program| {
+            p.store(SP, 0x00, 0);
+            p.store(SP, 0x04, COLOR_IMAGE);
+            p.store(SP, register, 7)
+        }
+    };
+    let fetch = |p: &mut Program| {
+        p.store(T1, 0x00, COLOR_IMAGE);
+        p.store(T1, 0x04, COLOR_IMAGE + 8)
+    };
+    let accesses: [(&str, &dyn Fn(&mut Program) -> u64); 5] = [
+        ("load", &load),
+        ("store", &store),
+        ("DMA read", &dma(0x08)),
+        ("DMA write", &dma(0x0c)),
+        ("command fetch", &fetch),
+    ];
+    for engine in [Engine::Exact, Engine::Fast] {
+        for (name, access) in accesses {
+            let mut p = Program::new();
+            let mut commands = IMAGES.to_vec();
+            commands.push(FILL_RECTANGLE);
+            let taken = p.submit(&commands) + 1;
+            p.submit(&[[0x3f10_000f, LATER], FILL_RECTANGLE]);
+            let at = access(&mut p);
+
+            let mut machine = p.machine(true);
+            machine.set_engine(engine);
+            assert_eq!(run_once(&mut machine, taken).retired, taken);
+            machine.send_rdp_output().unwrap();
+            let report = run_once(&mut machine, p.here() - taken);
+            let case = format!("{name}, {engine:?}");
+            assert_eq!(report.exit, ExecutionExit::RdpOutputPending, "{case}");
+            assert_eq!(taken + report.retired, at, "{case}");
+            // A renderer that wrote SyncPipe commands.
+            publish(&mut machine, &[(COLOR_IMAGE, [0x27, 0, 0, 0])]);
+            assert!(machine.rdp_output_deferred(), "{case}");
+            let report = run_once(&mut machine, 1);
+            assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{case}");
+        }
+    }
 }

@@ -1080,7 +1080,7 @@ fn restore_clears_a_halt_and_refuses_another_cartridge() {
     assert!(matches!(halted, CartridgeField::Halted(_)));
     let at = session_ticks(&session);
 
-    let other = Guest::default().video().idle().boot();
+    let mut other = Guest::default().video().idle().boot();
     let digest = session.machine().state_digest();
     assert_eq!(
         session.restore(&other.snapshot().unwrap()),

@@ -122,9 +122,11 @@ pub struct Renderer {
     pending: Option<PendingScanout>,
     pend_pictures: bool,
     /// The write targets of the commands that the renderer draws while the
-    /// guest runs ([`Machine::send_rdp_output`]), and whether the read mirror
-    /// differed from raw storage when they were sent.
-    sent: Option<(Vec<Range<usize>>, bool)>,
+    /// guest runs ([`Machine::send_rdp_output`]).
+    sent: Option<Vec<Range<usize>>>,
+    /// Make the renderer's thread fail at the next field it gets.
+    #[cfg(test)]
+    refuse_field: bool,
     readback: readback::Readback,
     /// Where this renderer runs, so a replacement can run there too. On a
     /// frontend's device each field start is scanned out to an image there
@@ -206,6 +208,8 @@ impl Renderer {
             pending: None,
             pend_pictures: false,
             sent: None,
+            #[cfg(test)]
+            refuse_field: false,
             readback: readback::Readback::default(),
             device,
             image: None,
@@ -583,8 +587,8 @@ impl Renderer {
 
     /// Publish what [`Self::scan_out`] sent, after waiting for its drawing.
     pub(crate) fn publish_sent(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
-        if let Some((targets, filtered)) = self.sent.take() {
-            self.publish(machine, targets, filtered)?;
+        if let Some(targets) = self.sent.take() {
+            self.publish(machine, targets, false)?;
         }
         Ok(())
     }
@@ -889,7 +893,8 @@ impl Renderer {
             // The mirrors lack the new drawing, so no field can repeat this
             // one or an earlier one.
             self.readback.submitted();
-            return self.send_field(&capture, filtered, registers);
+            debug_assert!(!filtered, "output is deferred only over plain storage");
+            return self.send_field(&capture, registers);
         }
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp
@@ -930,7 +935,6 @@ impl Renderer {
     fn send_field(
         &mut self,
         capture: &RdpCapture,
-        filtered: bool,
         registers: [u32; 14],
     ) -> Result<(), RenderError> {
         if capture.incomplete {
@@ -939,13 +943,19 @@ impl Renderer {
         self.frame = None;
         self.pending = None;
         let (commands, targets) = self.prepare_capture(capture)?;
+        #[cfg(test)]
+        let commands = if self.refuse_field {
+            CommandList::refused()
+        } else {
+            commands
+        };
         let registers = VI_REGISTERS.into_iter().zip(registers).collect();
         self.pending = Some(
             self.rdp
                 .send_field(commands, registers)
                 .map_err(RenderError::Renderer)?,
         );
-        self.sent = Some((targets, filtered));
+        self.sent = Some(targets);
         self.publications_in_context = 0;
         Ok(())
     }
@@ -2917,6 +2927,9 @@ mod tests {
             let rom = multi_submission_rom(read);
             let run = |pending: bool| {
                 let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+                // Changes a pixel of the drawing before each request.
+                let cheat = crate::cheats::Cheats::parse("81100108 1234", RDRAM);
+                session.set_cheats(Some(cheat.unwrap()));
                 session.set_pending_pictures(pending);
                 let mut renderer = Renderer::new().unwrap();
                 renderer.defer = true;
@@ -2924,7 +2937,9 @@ mod tests {
                 let mut fields = Vec::new();
                 let mut pictures = Vec::new();
                 let mut drawing = 0;
+                let mut kept = None;
                 for index in 0..8 {
+                    assert!(session.apply_cheats().stores <= 1);
                     fields.push((
                         session.run_field(ControllerState::default()),
                         session.machine().observe_cpu().time,
@@ -2932,14 +2947,14 @@ mod tests {
                     // Turning pictures off for a field must not disturb the next.
                     session.set_pictures(index != 4);
                     pictures.push(session.take_pending_frame());
-                    if session.machine().rdp_output_sent() {
-                        drawing += 1;
-                        // Once only: the other fields run on without waiting.
-                        if index == 3 {
-                            assert!(session.snapshot().is_none());
-                            session.finish_drawing();
-                            assert!(session.snapshot().is_some());
-                        }
+                    drawing += u32::from(session.machine().rdp_output_sent());
+                    if index == 3 {
+                        kept = session.snapshot();
+                        assert!(kept.is_some());
+                    }
+                    if index == 6 {
+                        // Restored over drawing that is still in progress.
+                        session.restore(kept.as_ref().unwrap()).unwrap();
                     }
                 }
                 assert!(pending || drawing == 0);
@@ -2961,6 +2976,32 @@ mod tests {
             assert!(waited.2.iter().flatten().count() >= 4);
             assert!(run(true) == waited, "read: {read}");
         }
+    }
+
+    #[test]
+    fn a_field_that_fails_on_its_thread_halts_the_session() {
+        use crate::{CartridgeField, CartridgeSession, Halt};
+        use pinch64_core::ControllerState;
+
+        let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
+        session.set_pending_pictures(true);
+        let mut renderer = Renderer::new().unwrap();
+        renderer.defer = true;
+        renderer.refuse_field = true;
+        assert!(session.attach_renderer(renderer));
+        let mut fields = 0;
+        while !session.machine().rdp_output_sent() {
+            let field = session.run_field(ControllerState::default());
+            assert_eq!(field, CartridgeField::Field);
+            fields += 1;
+            assert!(fields < 8, "no field was sent");
+        }
+        assert!(session.take_pending_frame().unwrap().finish().is_err());
+        assert!(matches!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Halted(Halt::Render(_))
+        ));
+        assert!(session.snapshot().is_none());
     }
 
     #[test]

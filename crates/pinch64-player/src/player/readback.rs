@@ -305,6 +305,35 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_turns_out_dark_clears_the_window_in_its_turn() {
+        let mut test = HeldPictures::new();
+        test.player.exchange.observation().phase = Phase::Paused;
+        test.submit(1, 10);
+        test.started.recv_timeout(TIMEOUT).unwrap();
+        {
+            let exchange = &test.player.exchange;
+            let dark = pinch64_host::Scanout {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+            };
+            exchange
+                .observation()
+                .pictures
+                .submit(exchange, 2, Some(dark.into()));
+        }
+        test.release.send(()).unwrap();
+        let FrameUpdate::Replace(frame) = test.notified().frame else {
+            panic!("the first picture is missing");
+        };
+        assert_eq!(frame.field, 1);
+        test.started.recv_timeout(TIMEOUT).unwrap();
+        test.release.send(()).unwrap();
+        assert!(matches!(test.notified().frame, FrameUpdate::Clear));
+        test.player.finish().unwrap();
+    }
+
+    #[test]
     fn shutdown_joins_a_held_read_even_without_another_observation() {
         let test = HeldPictures::new();
         test.submit(1, 10);

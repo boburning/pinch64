@@ -1175,7 +1175,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         // Before anything of this request changes the session. Do not
         // consume input or count a request without its state file.
-        if !state_outs.write_before(&session, index) {
+        if !state_outs.write_before(&mut session, index) {
             break;
         }
         // The record is not machine state: a --state or --roundtrip-after

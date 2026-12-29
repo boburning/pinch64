@@ -647,6 +647,10 @@ pub(crate) struct Dpc {
     /// published.
     #[serde(skip)]
     sent: Option<RdpFootprint>,
+    /// Whether an access waits only for [`Self::sent`], so that later output
+    /// goes on being deferred.
+    #[serde(skip)]
+    sent_only: bool,
     #[serde(skip)]
     buffers: Option<Box<WriteBuffers>>,
     /// A deferred submission must be published before a refused access retries.
@@ -947,6 +951,7 @@ impl Dpc {
                 let range = address as usize..address as usize + 8;
                 if deferred && !xbus && self.blocks(&range, Access::Read) {
                     self.publish_requested = true;
+                    self.sent_only = !self.footprint.blocks(&range, Access::Read);
                     return false;
                 }
                 let Some(bytes) = fetch(address, xbus) else {
@@ -963,6 +968,7 @@ impl Dpc {
         if deferred && capture_size > CAPTURE_DOUBLEWORDS {
             // The earlier capture must drain before this write commits.
             self.publish_requested = true;
+            self.sent_only = false;
             return false;
         }
         let starts = self.cursor.start_pending && !cursor.start_pending;
@@ -1237,6 +1243,7 @@ impl Dpc {
         let blocks = self.output_blocks(range, access);
         if blocks {
             self.stage = OutputStage::Pending { tail_owed: false };
+            self.sent_only = !self.footprint.blocks(range, access);
         }
         blocks
     }
@@ -1277,8 +1284,14 @@ impl Dpc {
         let deferred = self.stage == OutputStage::Deferred;
         if deferred {
             self.stage = OutputStage::Pending { tail_owed: false };
+            self.sent_only = false;
         }
         deferred
+    }
+
+    /// Whether output is unpublished with the guest between instructions.
+    pub(crate) fn output_unpublished(&self) -> bool {
+        self.stage == OutputStage::Deferred || self.sent.is_some()
     }
 
     /// Hand the deferred commands to the host, which publishes them later.
@@ -1293,18 +1306,24 @@ impl Dpc {
 
     /// A refused DPC write or RSP DMA start needs the deferred output first.
     pub(crate) fn take_publish_request(&mut self) -> bool {
-        std::mem::take(&mut self.publish_requested) && self.publish_deferred()
+        let sent_only = self.sent_only;
+        let published = std::mem::take(&mut self.publish_requested) && self.publish_deferred();
+        self.sent_only = published && sent_only;
+        published
     }
 
     /// Whether a device transfer of `bytes` from `start` would observe or
     /// change deferred commands. If so, the start is refused until the host
     /// publishes them.
     pub(crate) fn refuse_dma(&mut self, (start, bytes, access): DmaSpan) -> bool {
+        let blocks = |footprint: &RdpFootprint| footprint.blocks_span(start, bytes, access);
+        let later = blocks(&self.footprint);
         let refuse = self.stage == OutputStage::Deferred
-            && std::iter::once(&self.footprint)
-                .chain(&self.sent)
-                .any(|footprint| footprint.blocks_span(start, bytes, access));
-        self.publish_requested |= refuse;
+            && (later || self.sent.as_ref().is_some_and(blocks));
+        if refuse {
+            self.publish_requested = true;
+            self.sent_only = !later;
+        }
         refuse
     }
 
@@ -1696,10 +1715,14 @@ impl crate::Machine {
         }
         if dp.sent.take().is_some() && dp.unsent {
             // Only the commands sent earlier are published. Later ones stay
-            // as they are.
+            // as they are, unless they are pending because of the former.
+            if std::mem::take(&mut dp.sent_only) {
+                dp.stage = OutputStage::Deferred;
+            }
             return Ok(());
         }
         dp.unsent = false;
+        dp.sent_only = false;
         dp.footprint = RdpFootprint::default();
         dp.publish_requested = false;
         dp.stage = match dp.stage {

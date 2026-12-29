@@ -930,7 +930,8 @@ impl Rdp {
         self.device = info.into();
         self.device.refused = refused;
         self.undelivered = false;
-        self.sender.forget_failure();
+        // Also replaces a thread that panicked.
+        self.sender = field::Sender::default();
         self.forget_picture();
         Ok(self)
     }
