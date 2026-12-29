@@ -3601,7 +3601,9 @@ mod tests {
         until(&|| host.app.borrow().view.phase == Phase::Paused);
         assert!(asks());
         host.tap(Key::Escape);
-        assert!(!asks() && host.ui.get_room().menu);
+        let room = host.ui.get_room();
+        let phase = host.app.borrow().view.phase;
+        assert!(!asks() && room.menu, "{phase:?} {room:?}");
         close();
         assert!(asks() && !host.app.borrow().closing);
         // Not by a double click.

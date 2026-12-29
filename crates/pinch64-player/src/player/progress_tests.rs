@@ -1358,7 +1358,37 @@ fn running_player(label: &str, code: Vec<u32>) -> (Scratch, Player) {
     (scratch, player)
 }
 
-const ADVANCE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Only ends a test that stops getting anywhere. A guest boots for seconds
+/// on a busy runner.
+const ADVANCE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Late fields that a paced schedule may repay at once, which a stalled
+/// runner causes, and a few for the two ends of a measurement.
+const FIELD_SLACK: f64 = 16.0 + 4.0;
+
+/// Let play run for a second at a time until a field came, and return the
+/// views around it. No second may bring more fields than `most` allows. The
+/// clock starts before the first view and stops after the last, so a stall of
+/// this thread can only make the time longer. How fast play gets depends on
+/// the runner, so the exact schedule has a test of its own.
+fn play_at_most(player: &mut Player, most: impl Fn(f64) -> f64) -> (Observation, Observation) {
+    let end = Instant::now() + ADVANCE_TIMEOUT;
+    let mut start = None;
+    loop {
+        let since = Instant::now();
+        let first = player.observe(false);
+        thread::sleep(Duration::from_secs(1));
+        let later = player.observe(false);
+        let fields = (later.revision.field - first.revision.field) as f64;
+        let bound = most(since.elapsed().as_secs_f64());
+        assert!(fields <= bound, "{fields} fields, expected at most {bound}");
+        start.get_or_insert(first);
+        if fields > 0.0 {
+            return (start.unwrap(), later);
+        }
+        assert!(Instant::now() < end, "no field came");
+    }
+}
 
 fn wait_for(player: &mut Player, done: &dyn Fn(&Observation) -> bool) -> Observation {
     let end = Instant::now() + ADVANCE_TIMEOUT;
@@ -1512,38 +1542,31 @@ fn fast_forward_runs_uncapped_outside_paced_health_and_returns_to_1x() {
 
     player.set_fast_forward(true);
     let start = wait_for(&mut player, &|view| view.fast_forward.is_some());
-    // The first speed arrives after a complete measurement window.
-    let fast = wait_for(&mut player, &|view| {
+    // A speed appears once a measurement window ends.
+    wait_for(&mut player, &|view| {
         view.fast_forward.is_some_and(|fast| fast.speed.is_some())
     });
-    let speed = fast.fast_forward.unwrap().speed.unwrap();
-    let fields = (fast.revision.field - start.revision.field) as f64;
+    let (first, fast) = play_at_most(&mut player, |_| f64::INFINITY);
+    let fields = (fast.revision.field - first.revision.field) as f64;
     let guest =
-        (fast.guest_ticks - start.guest_ticks) as f64 / pinch64_host::GUEST_TICKS_PER_SECOND as f64;
-    // This idle guest costs far less than its guest time. One window takes
-    // at least 250 ms of host time, which 1x would fill with 15 fields.
-    assert!(speed > 1.5, "speed {speed}");
-    assert!(fields > 30.0 && guest > 0.5, "{fields} fields, {guest} s");
+        (fast.guest_ticks - first.guest_ticks) as f64 / pinch64_host::GUEST_TICKS_PER_SECOND as f64;
+    // The guest runs near 60 fields a second.
+    assert!(
+        (guest * 60.0 - fields).abs() < 2.0 + fields * 0.01,
+        "{fields} fields, {guest} s"
+    );
     // Uncapped requests never wait, so paced health excludes them.
     assert_eq!(fast.pacing_health.requests, start.pacing_health.requests);
     assert!(fast.pacing_health.uncapped_requests > start.pacing_health.uncapped_requests);
     assert_eq!(paced.pacing_health.uncapped_requests, 0);
     assert_eq!(fast.worker_run.requests, 0);
 
-    // Release returns to the 1x schedule from now, without a catch-up burst.
+    // Release returns to the 1x schedule.
     player.set_fast_forward(false);
-    let normal = wait_for(&mut player, &|view| {
+    wait_for(&mut player, &|view| {
         view.fast_forward.is_none() && view.pacing_health.requests > fast.pacing_health.requests
     });
-    let since = Instant::now();
-    thread::sleep(Duration::from_millis(500));
-    let later = player.observe(false);
-    let fields = later.revision.field - normal.revision.field;
-    let bound = since.elapsed().as_secs_f64() * 60.0 + 4.0;
-    assert!(
-        fields as f64 <= bound,
-        "{fields} fields at 1x, bound {bound}"
-    );
+    let (normal, later) = play_at_most(&mut player, |elapsed| elapsed * 60.0 + FIELD_SLACK);
     assert!(later.pacing_health.requests > normal.pacing_health.requests);
 
     // Frame advance ends it even while the request is still on.
@@ -1634,18 +1657,11 @@ fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forwar
     assert!(!paced.slow_motion);
 
     player.set_slow_motion(true);
-    let slow = wait_for(&mut player, &|view| {
+    wait_for(&mut player, &|view| {
         view.slow_motion && view.pacing_health.slow_requests > 0
     });
-    let since = Instant::now();
-    thread::sleep(Duration::from_millis(600));
-    let later = player.observe(false);
-    let fields = later.revision.field - slow.revision.field;
-    let bound = since.elapsed().as_secs_f64() * 30.0 + 4.0;
-    assert!(
-        fields >= 1 && fields as f64 <= bound,
-        "{fields} fields, bound {bound}"
-    );
+    // Late slow fields are repaid only up to 267 ms, which is 8 of them.
+    let (slow, later) = play_at_most(&mut player, |elapsed| elapsed * 30.0 + 8.0 + 4.0);
     assert_eq!(later.pacing_health.requests, slow.pacing_health.requests);
     assert!(later.pacing_health.slow_requests > slow.pacing_health.slow_requests);
     // Slow waits stay out of the 1x wait totals.
@@ -1686,6 +1702,90 @@ fn slow_motion_runs_at_half_speed_outside_paced_health_and_yields_to_fast_forwar
     player.finish().unwrap();
 }
 
+/// Check the deadline that each step sets, without waiting for it. Late steps
+/// only delay this: a few that end before their deadlines are enough.
+#[test]
+fn each_speed_spaces_its_steps_by_its_share_of_the_guest_time() {
+    let scratch = Scratch::new("speed-steps");
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let mut active = boot(&scratch.0, "idle.z64", guest::rom(code));
+    let exchange = Exchange::default();
+    exchange.observation().phase = Phase::Playing;
+    let ticks = |active: &Active| active.session.machine().observe_cpu().time.ticks();
+    let mut step = || {
+        let before = ticks(&active);
+        let deadline = active.step(&exchange, &|| {}, true);
+        let end = Instant::now();
+        let elapsed =
+            (ticks(&active) - before) as f64 / pinch64_host::GUEST_TICKS_PER_SECOND as f64;
+        (deadline, end, elapsed)
+    };
+    let choose = |fast, slow, fast_limit, slow_speed| {
+        *exchange.speed.lock().unwrap() = SpeedSettings {
+            fast_limit,
+            slow_speed,
+            ..SpeedSettings::default()
+        };
+        exchange.fast_forward.store(fast, Ordering::Relaxed);
+        exchange.slow_motion.store(slow, Ordering::Relaxed);
+    };
+
+    // A limit scales the wait alike at any value. These leave a slow runner
+    // time to end a step early.
+    for (fast, slow, speed) in [
+        (false, false, 1.0),
+        (true, false, 0.5),
+        (true, false, 0.25),
+        (false, true, 0.5),
+        (false, true, 0.25),
+        (false, false, 1.0),
+    ] {
+        // One 1x step first, so fast-forward starts afresh each time. These
+        // steps do not wait, so its last deadline can still lie ahead.
+        choose(false, false, 0, 50);
+        step();
+        // Uncapped play never waits.
+        choose(true, false, 0, 50);
+        for _ in 0..20 {
+            let (deadline, end, _) = step();
+            assert!(deadline <= end, "uncapped play waits");
+        }
+        let percent = (speed * 100.0) as u8;
+        choose(fast, slow, percent.into(), percent);
+        // Two steps which end before their deadlines are not late, so the
+        // deadlines are exactly one share of the guest time apart.
+        let give_up = Instant::now() + ADVANCE_TIMEOUT;
+        let mut last = None;
+        let mut exact = 0;
+        while exact < 5 {
+            assert!(Instant::now() < give_up, "{speed}x: every step was late");
+            let begun = Instant::now();
+            let (deadline, end, elapsed) = step();
+            let share = elapsed / speed;
+            let early = deadline > end;
+            if last.is_none() {
+                let wait = deadline.saturating_duration_since(end).as_secs_f64();
+                assert!(wait <= share + 1e-6, "{speed}x starts {wait} s ahead");
+                // Leaving fast-forward starts a new schedule, so the time
+                // before is not repaid. A limit's began with fast-forward.
+                let after = deadline.duration_since(begun).as_secs_f64();
+                assert!(fast || after >= share - 1e-6, "{speed}x repays old time");
+            } else if let Some(Some(last)) = last
+                && early
+            {
+                let apart = deadline.duration_since(last).as_secs_f64();
+                assert!(
+                    (apart - share).abs() < 1e-6,
+                    "{speed}x: {apart} s, {share} s"
+                );
+                exact += 1;
+            }
+            last = Some(early.then_some(deadline));
+        }
+    }
+}
+
 #[test]
 fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
     let (_scratch, mut player) = advancing_player("speed-settings", true);
@@ -1695,15 +1795,6 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
             view.pacing_health.requested_wait_ns,
             view.pacing_health.elapsed_wait_ns,
         )
-    };
-    // Each run counts fields over at least one second of host time.
-    let measure = |player: &mut Player| {
-        let first = player.observe(false);
-        let since = Instant::now();
-        thread::sleep(Duration::from_secs(1));
-        let later = player.observe(false);
-        let fields = later.revision.field - first.revision.field;
-        (fields, since.elapsed().as_secs_f64(), first, later)
     };
 
     // A 150% limit: at most 90 fields a second, and its waits stay out of
@@ -1717,13 +1808,7 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
     wait_for(&mut player, &|view| {
         view.fast_forward.is_some() && view.pacing_health.uncapped_requests > 0
     });
-    let (fields, elapsed, first, later) = measure(&mut player);
-    // More than normal speed can deliver, and at most 1.5x.
-    let (low, high) = (elapsed * 60.0 + 4.0, elapsed * 90.0 + 4.0);
-    assert!(
-        (low..=high).contains(&(fields as f64)),
-        "{fields} fields, expected {low}..={high}"
-    );
+    let (first, later) = play_at_most(&mut player, |elapsed| elapsed * 90.0 + FIELD_SLACK);
     assert_eq!(waits(&later), waits(&first));
     assert_eq!(later.pacing_health.requests, first.pacing_health.requests);
 
@@ -1733,12 +1818,8 @@ fn speed_settings_limit_fast_forward_and_set_the_slow_motion_speed() {
     wait_for(&mut player, &|view| {
         view.slow_motion && view.fast_forward.is_none()
     });
-    let (fields, elapsed, first, later) = measure(&mut player);
-    let (low, high) = (elapsed * 7.5 - 2.0, elapsed * 15.0 + 3.0);
-    assert!(
-        (low..=high).contains(&(fields as f64)),
-        "{fields} fields, expected {low}..={high}"
-    );
+    // As above, 267 ms of these are 4 fields.
+    let (first, later) = play_at_most(&mut player, |elapsed| elapsed * 15.0 + 4.0 + 3.0);
     assert_eq!(waits(&later), waits(&first));
     player.finish().unwrap();
 }
