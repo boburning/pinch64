@@ -1123,6 +1123,25 @@ unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
     frames
 }
 
+/// What the core passed on each run so far, `None` for a field of silence.
+fn played(core: &Core) -> Vec<Option<Vec<[i16; 2]>>> {
+    let av = core.av_info();
+    let field = av.sample_rate / av.fps;
+    let pcm = AUDIO.lock().unwrap();
+    let mut rest = pcm.as_slice();
+    let batches = AUDIO_BATCHES.lock().unwrap();
+    let runs = batches.iter().map(|&frames| {
+        let (run, after) = rest.split_at(frames);
+        rest = after;
+        let silent = run.iter().all(|frame| *frame == [0, 0]);
+        // The run can just have measured another field rate.
+        let whole = (frames as f64 - field).abs() <= 1.5;
+        assert!(!silent || whole, "{frames} silent frames for {field}");
+        (!silent).then(|| run.to_vec())
+    });
+    runs.collect()
+}
+
 static INPUT_POLLS: Mutex<usize> = Mutex::new(0);
 
 unsafe extern "C" fn poll() {
@@ -2272,6 +2291,8 @@ fn check_halt_notice(start_erase: bool) {
                 core.save_ram() == committed,
                 "halted runs preserve the save"
             );
+            // The frontend still paces them.
+            assert_eq!(played(&core), vec![None; (halt + 1) * 2 * RUNS]);
         }
     }
 }
@@ -4386,8 +4407,11 @@ fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     *RESTARTED_FRAMES.lock().unwrap() = 0;
     let nominal = core.av_info();
     assert_eq!((nominal.fps, nominal.sample_rate), (50.0, 48_000.0));
+    // The guest plays nothing, so each run passes a field of silence.
+    let silence = || *AUDIO_BATCHES.lock().unwrap().last().unwrap();
 
     core.run(9);
+    assert_eq!(silence(), 960);
     assert!(take_av_announcements().is_empty());
     core.reset();
     core.run(9);
@@ -4407,6 +4431,7 @@ fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     assert_eq!(core.av_info(), expected);
     core.run(10);
     assert!(take_av_announcements().is_empty());
+    assert_eq!(silence(), 785); // 48,000 / 61.14
 
     // SAFETY: this test holds the core's turn and content is loaded.
     unsafe { retro_unload_game() };
@@ -4525,7 +4550,11 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
         assert_eq!(core.av_info().sample_rate, 48_000.0);
         core.run(RUNS);
         assert!(take_av_announcements().is_empty());
-        let pcm = AUDIO.lock().unwrap().clone();
+        let runs = played(&core);
+        // A frontend paces runs by their audio, so silent ones have some too.
+        assert_eq!(runs.len(), RUNS);
+        assert!(runs.contains(&None));
+        let pcm: Vec<_> = runs.into_iter().flatten().flatten().collect();
         // Both batches share one 48 kHz clock starting at sample zero.
         let clocks = u64::from(frames) * (1523 + 2208);
         assert_eq!(pcm.len() as u64, (clocks * 48_000).div_ceil(48_681_818));
@@ -4547,30 +4576,21 @@ fn audio_after_a_guest_gap_starts_afresh() {
         replay: true,
     });
     let core = Core::load(&rom).unwrap();
-    // Whether each run passed audio.
-    let sounded: Vec<bool> = (0..10)
-        .map(|_| {
-            let before = AUDIO_BATCHES.lock().unwrap().len();
-            core.run(1);
-            AUDIO_BATCHES.lock().unwrap().len() > before
-        })
-        .collect();
-    let start = sounded.iter().position(|&s| s).unwrap();
-    let end = sounded.iter().rposition(|&s| s).unwrap();
+    core.run(10);
+    let runs = played(&core);
+    assert_eq!(runs.len(), 10);
+    let start = runs.iter().position(Option::is_some).unwrap();
+    let end = runs.iter().rposition(Option::is_some).unwrap();
     assert!(
-        sounded[start..end].iter().any(|&s| !s),
-        "no silent field between the plays: {sounded:?}"
+        runs[start..end].contains(&None),
+        "no silent field between the plays: {runs:?}"
     );
-    let batches = AUDIO_BATCHES.lock().unwrap().clone();
-    let pcm = AUDIO.lock().unwrap().clone();
     // The two-rate play (it may span requests), a silent field, then the
     // replay in the last batch.
-    let (&last, before) = batches.split_last().unwrap();
-    let first: usize = before.iter().sum();
+    let replay = runs[end].as_deref().unwrap();
+    let pcm: Vec<_> = runs[..end].iter().flatten().flatten().copied().collect();
     let two_rates = 64.0 * 48_000.0 * (1523.0 + 2208.0) / 48_681_818.0;
-    assert!((first as f64 - two_rates).abs() <= 2.0, "{batches:?}");
-    let replay = &pcm[first..];
-    assert_eq!(replay.len(), last);
+    assert!((pcm.len() as f64 - two_rates).abs() <= 2.0, "{runs:?}");
     // 64 frames at 48,681,818 / 1523 Hz scaled to 48 kHz: 96.1 frames.
     let expected = 64.0 * 48_000.0 * 1523.0 / 48_681_818.0;
     assert!(
@@ -4619,7 +4639,10 @@ fn declined_audio_drops_only_that_runs_pcm() {
     // Mute a field between two points on the uninterrupted guest stream.
     let muted = reference
         .windows(3)
-        .position(|runs| runs.iter().all(|pcm| !pcm.is_empty()))
+        .position(|runs| {
+            runs.iter()
+                .all(|pcm| pcm.iter().any(|frame| *frame != [0, 0]))
+        })
         .expect("the guest plays across three consecutive runs")
         + 1;
     let core = Core::load(&rom).unwrap();
@@ -4687,7 +4710,7 @@ fn declined_audio_and_video_keep_input_and_save_progress() {
     *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
     core.run(1);
     assert_eq!(FRAMES.lock().unwrap().len(), 1);
-    assert!(AUDIO_BATCHES.lock().unwrap().is_empty());
+    assert_eq!(played(&core), [None]);
 }
 
 // The Transfer Pak subsystem.

@@ -1380,24 +1380,28 @@ impl Cartridge {
     /// A field in which the guest changed its rate yields one batch per
     /// rate; they are resampled in order into one continuous stream. A field
     /// without guest PCM resets the resampler, so the input it still holds
-    /// from before a guest gap is not played after it.
-    fn audio(&mut self) -> Option<AudioBatch> {
+    /// from before a guest gap is not played after it. It delivers silence
+    /// of a field's length, because frontends pace runs by their audio.
+    fn audio(&mut self) -> AudioBatch {
         let batches = self.session.take_audio();
+        let mut samples = Vec::new();
         if batches.is_empty() {
             self.resampler.reset();
-            return None;
+            let field = f64::from(CARTRIDGE_SAMPLE_RATE.0)
+                / f64::from(CARTRIDGE_SAMPLE_RATE.1)
+                / announced_fps();
+            samples.resize(field.round() as usize, [0; 2]);
         }
-        let mut samples = Vec::new();
         for batch in &batches {
             self.resampler.process(batch, 1.0, &mut samples);
         }
         let (clock_hz, clocks_per_sample) = CARTRIDGE_SAMPLE_RATE;
-        Some(AudioBatch {
+        AudioBatch {
             clock_hz,
             clocks_per_sample,
             samples,
             incomplete: batches.iter().any(|batch| batch.incomplete),
-        })
+        }
     }
 
     /// The accessory for `choice` in controller `port + 1`; a Controller Pak
@@ -2650,7 +2654,7 @@ pub unsafe extern "C" fn retro_run() {
                         })
                         .flatten()
                 };
-                (halt, cartridge.audio(), fresh)
+                (halt, Some(cartridge.audio()), fresh)
             }
         };
         state.reported_halt |= halt.is_some();
