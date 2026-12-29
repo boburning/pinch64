@@ -132,14 +132,60 @@ there is no immediate-notification guarantee for a runner that has not checked.
 
 ## Research and effectiveness
 
-Ready research names the consequential question, the decision it informs,
-a credible baseline/comparison, observable outcomes, and a checkpoint or stop
-condition for this experiment. Choose the smallest test that can change that
-decision. A negative result can complete an investigation. Distinguish an invalid
-measurement, a failed implementation, and evidence against an approach under stated
-conditions; none alone changes the strategic objective. Link earlier findings and
-name new evidence or changed constraints before revisiting a stopped approach.
-Existing D33/D34 approvals govern further experiments and product adoption.
+Use this guidance for uncertain architecture, performance, compatibility and
+platform questions. Routine fixes and implementation need no research phase.
+Ready research names the consequential question, intended user benefit, decision
+it informs, protected behavior, credible comparison, observable outcomes, and
+approved scope, resource budget and checkpoint. Delegate the question with those
+boundaries rather than freezing an implementation plan.
+
+Within that authorization, the research owner chooses the smallest test that can
+change the decision and may revise reversible methods, prototypes and experimental
+order without repeated approval. Consider competing explanations and prior results
+before committing to one approach. Parallel agents can investigate distinct
+hypotheses or challenge assumptions when useful; one owner coordinates shared
+measurement resources and accounts for their combined effort. Do not impose a
+default candidate count or exhaustive search. Explicit task limits, priorities,
+pauses, existing claims and D33/D34 approvals still apply.
+
+Keep exploration, verification of consequential claims, and product adoption
+distinct; these are evidence needs, not additional approval stages. Provisional
+behavior is permitted only within the experiment's authorized contract. Report
+modelled estimates separately from measurements and compare equivalent useful work
+under the stated conditions. Record changes to the question, metric or comparison
+before relying on the revised result, retaining earlier outcomes and discrepancies.
+Apply [validation integrity](TESTING.md#validation-integrity): an exploratory
+revision cannot retrospectively turn a failed confirmation into a pass.
+
+At a consequential investment or adoption decision, use the existing
+[independent review](DEVELOPMENT.md#independent-review) to challenge the evaluator,
+baseline, relevant underlying measurements and scope of both positive and negative
+conclusions. Use [independent expectations](TESTING.md#evidence-and-independent-expectations);
+agreement between agents inheriting the same assumptions is insufficient.
+Seek a fresh measurement, independent method or previously unused workload when
+needed to resolve selection bias or substantiate transfer. A workload used to
+revise the candidate becomes development evidence. This adds no review gate for
+every throwaway variant or universal benchmark matrix.
+
+At a checkpoint, identify what was learned, what distinct uncertainty the next
+experiment would resolve, and whether that learning or useful capability justifies
+its cost against remaining resources and current priorities. Distinguish an invalid
+measurement, a failed implementation, evidence against an approach under stated
+conditions, and a pause for exhausted budget or higher-value work. None alone
+changes the strategic objective. Pause further experiments when the approved budget
+is exhausted unless the owner extends it; a pivot does not reset the budget. Pause
+earlier when no identified next test justifies further investment. Repeated cosmetic
+variants without new information do not justify continuation.
+
+Preserve useful partial results, limitations and negative findings in the owning
+issue and linked evidence. For promising work, identify the smallest realistic
+consumer and its integration and maintenance costs before recommending adoption.
+State what new evidence or changed constraint would justify revisiting parked work;
+any revisit must fit current authorization. Keep the current question, alternatives,
+evidence, next decision and resource use in existing checkpoints, proportionate to
+the task. A supported negative result can complete the investigation. A recommendation
+to continue or adopt is not authorization; apply the existing
+[decision authority](DEVELOPMENT.md#resolving-tradeoffs).
 
 Use selection counters and existing issue/PR evidence for a bounded evaluation:
 selection time/reads, agreement on identical inputs, reprioritization adoption,

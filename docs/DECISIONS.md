@@ -751,29 +751,41 @@ choice.
 
 The owner authorized one bounded research experiment on December 29, 2026,
 [#2394](https://github.com/boburning/pinch64/issues/2394): RSP sound and graphics tasks run as whole
-native services, optionally on a second host thread, under a separately named research profile. In
-that profile a task reads RDRAM as it stood when the task started, its output becomes visible at the
-task's modelled end, and the CPU's memory traffic during a task is charged to drawing after it. The
-CPU's own timing rules and the rules for a task's length are the base runtime's.
+native services, optionally on a second host thread, under a separately named research profile.
+The [starting proposal](https://github.com/boburning/pinch64/issues/2394#issuecomment-8194471665)
+and [corrected first check](https://github.com/boburning/pinch64/issues/2394#issuecomment-8198504275)
+record the initial timing rules and their limitations; they are experimental hypotheses.
 
 The scope, budget and success measures are those [approved on the
 issue](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199193423), with the owner's
 [later change](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823) of the
-order and the stop rule. The profile is experimental, so the rules above for what a task sees and
-when its effects appear may change during the experiment, and a task also keeps the video registers
-of its start. The CPU's timing rules and the rules for a task's length don't change, and no rule is
-specific to one game. Each version is recorded on the issue. Threaded execution must equal
-single-thread execution under the same rules. Differences from current gameplay are reported
-separately, and a speed result with unresolved changes in behavior is not qualified for adoption.
-The experiment stops when the architecture proves unpromising or the approved budget of 24 agent
-session hours is used. It ends with the measured result and a recommendation to adopt, continue
-narrowly, defer or stop.
+order and stop rule. Apply the shared [research guidance](WORK_SELECTION.md#research-and-effectiveness)
+within these boundaries. Timing work and threaded execution may proceed in the order that gives
+useful evidence, including a minimal service before fidelity questions are settled. What a task
+reads and when its effects appear may change within this experiment; record each profile version
+on the issue before its comparisons. A task keeps the video registers of its start. The CPU's
+timing rules and the rules for a task's length remain the base runtime's, and no rule is specific
+to one game.
+
+Threaded execution must equal single-thread execution under the same rules; measure its speed
+there. Report differences from current gameplay separately, including time to equal progress,
+routes, pictures, sound and saves. The earlier 2% timing reference remains in reports, not as an
+automatic stop. A speed result with unresolved changes in behavior is not qualified for adoption.
+
+Pause further experiments when the approved total of 24 agent session hours, including Deck runs,
+is used, or when no identified next experiment justifies its cost within the remaining scope and
+budget. A changed approach does not restart that budget. Distinguish failed candidates and
+unresolved measurements from evidence against the approach under its tested conditions; budget
+exhaustion alone does not reject the architecture. End with independently reviewed results,
+useful partial findings, remaining uncertainty and a recommendation to adopt, continue narrowly,
+defer or stop. Continuing beyond the approved scope or budget needs the owner's authorization.
 
 The experiment is off by default, outside the player and not part of `main`'s runtime. It changes no
 production runtime, default, timing or publication. A pass authorizes no adoption. The conditions
-for wider rollout, including a real speed gain from a native build, are unchanged. The result of
+for wider rollout, including a real speed gain from a native build, are unchanged; a shared gain
+that also benefits interpreted games does not establish that native-build advantage. The result of
 [#2384](https://github.com/boburning/pinch64/issues/2384#issuecomment-8190022479) stands. No other
-library service, display-list renderer, game patch or timing profile is authorized.
+library service, display-list renderer, game patch or unrelated timing profile is authorized.
 
 ## D34 delivery boundaries
 
