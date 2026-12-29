@@ -19,7 +19,7 @@ class Reports(unittest.TestCase):
         self.xml = self.build / "test-results/testDebugUnitTest"
         self.xml.mkdir(parents=True)
         for suite in ("ControllerInputTest", "DiagnosticViewModelTest", "StorageTest"):
-            self.suite(suite)
+            self.suite(suite, check.REQUIRED_TESTS[suite])
         self.jni = self.suite("NativeLibraryTest", (
             "theFixturePresentsItsReadmePictures", "aRestoredStateContinuesWithTheSameTrace",
             "rejectionsThrowAndLeaveTheSessionUsable",
@@ -28,7 +28,7 @@ class Reports(unittest.TestCase):
         self.lint.parent.mkdir()
         self.lint.write_text('<issues><issue severity="Warning"/></issues>')
 
-    def suite(self, name, methods=("sample",)):
+    def suite(self, name, methods):
         full = "io.github.boburning.pinch64." + name
         path = self.xml / f"TEST-{full}.xml"
         suite = ET.Element("testsuite", name=full, tests=str(len(methods)),
@@ -41,13 +41,13 @@ class Reports(unittest.TestCase):
     def test_separate_configurations(self):
         result = check.reports(self.build, False)
         self.assertEqual((result["jvm_passed"], len(result["jni_passed"]), result["lint_warnings"]),
-                         (6, 3, 1))
-        with self.assertRaisesRegex(ValueError, "DocumentChoice"):
+                         (26, 3, 1))
+        with self.assertRaisesRegex(ValueError, "AudioFocus"):
             check.reports(self.build, True)
-        self.suite("DocumentChoiceTest")
-        self.suite("AudioFocusTest")
-        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 8)
-        with self.assertRaisesRegex(ValueError, "DocumentChoice"):
+        for suite in ("DocumentChoiceTest", "AudioFocusTest"):
+            self.suite(suite, check.REQUIRED_TESTS[suite])
+        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 30)
+        with self.assertRaisesRegex(ValueError, "AudioFocus"):
             check.reports(self.build, False)
 
     def test_gradle_success_with_skipped_jni_is_not_a_pass(self):
@@ -60,17 +60,24 @@ class Reports(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check.reports(self.build, False)
 
+    def test_filtered_storage_case_with_consistent_counts(self):
+        # Three genuine successes but no aCanceledReadStopsBetweenChunks.
+        self.suite("StorageTest", ("aDocumentUpToTheLimitIsReadWhole", "aLargerDocumentIsRefused",
+                                   "aStalledProviderCannotSpinOnAnEmptyRead"))
+        with self.assertRaisesRegex(ValueError, "aCanceledReadStopsBetweenChunks"):
+            check.reports(self.build, False)
+
     def test_jni_names_matter_even_when_the_total_matches(self):
         self.suite("NativeLibraryTest", ("unrelated", "tests", "passed"))
-        with self.assertRaisesRegex(ValueError, "missing JNI"):
+        with self.assertRaisesRegex(ValueError, "missing NativeLibraryTest"):
             check.reports(self.build, False)
         self.jni.unlink()
-        with self.assertRaisesRegex(ValueError, "missing JNI"):
+        with self.assertRaisesRegex(ValueError, "missing NativeLibraryTest"):
             check.reports(self.build, False)
 
     def test_stale_outputs_are_ignored_if_tasks_produce_nothing(self):
         with patch.object(check, "BUILD", self.build), patch.object(check, "run") as run:
-            with self.assertRaisesRegex(ValueError, "missing JNI"):
+            with self.assertRaisesRegex(ValueError, "missing ControllerInputTest"):
                 check.configuration(self.build, self.build / "host.so", False)
         self.assertIn("--no-build-cache", run.call_args.args)
         self.assertIn("--dependency-verification=strict", run.call_args.args)

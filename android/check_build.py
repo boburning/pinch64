@@ -21,11 +21,52 @@ LIBRARY = "libpinch64_android.so"
 MACHINES = {"arm64-v8a": "AArch64", "x86_64": "Advanced Micro Devices X86-64"}
 JNI_METHODS = ("load", "runField", "copyFrame", "haltReason", "videoError", "traceLine",
                "reset", "saveState", "restoreState", "release", "fieldRate")
-JNI_TESTS = {
-    "theFixturePresentsItsReadmePictures",
-    "aRestoredStateContinuesWithTheSameTrace",
-    "rejectionsThrowAndLeaveTheSessionUsable",
+# Keep the named regressions even if a Gradle filter reports fewer tests and zero skips.
+REQUIRED_TESTS = {
+    "AudioFocusTest": {
+        "everyFailedRequestReleasesItsListenerAndAGrantLastsUntilStop",
+    },
+    "ControllerInputTest": {
+        "fixtureButtonsComeFromTheDesktopKeys",
+        "everyButtonBitHasOneGamepadButtonOrRightStickDirection",
+        "theStickIsUpPositiveAndSaturates",
+        "hatAxesPressTheDPadAndTheTriggerPressesZ",
+        "clearingReleasesHeldKeysAndCentresTheAxes",
+        "otherKeysAreNotTaken",
+    },
+    "DiagnosticViewModelTest": {
+        "clearingReleasesTheLiveSessionOnce",
+        "aProgramThatDoesNotLoadKeepsTheCurrentSession",
+        "fieldsRunOnlyWhileRequestedAtTheNominalRate",
+        "overdueFieldsLetQueuedStateCommandsFinishInOrderBeforeTheNextField",
+        "aHaltIsReportedAndFieldsContinueToBeRequested",
+        "aScanoutThatIsNotShownIsReportedUntilAFrameIsShownAgain",
+        "anUnrelatedErrorWithScanoutWordingSurvivesTheNextFrame",
+        "aMissingDocumentPickerLeavesTheCurrentProgramRunning",
+        "documentReadsReportTheirFailuresThroughTheScreen",
+        "statesAreSavedToAndLoadedFromTheStore",
+        "storageAndRestoreFailuresAreReportedAndChangeNothing",
+        "theLastChosenDocumentIsTheOneThatOpens",
+        "anAbandonedReadThatFailsLateDoesNotReportOverTheNewerDocument",
+    },
+    "DocumentChoiceTest": {
+        "aProviderPipeWithAnIdleWriterIsRejectedBeforeReadingAndRetryWorks",
+        "rejectedLaunchAndObsoleteResultsCannotReplaceTheNextDocument",
+        "destroyedActivityCannotPublishAReadOrKeepAnUnreadResult",
+    },
+    "NativeLibraryTest": {
+        "theFixturePresentsItsReadmePictures",
+        "aRestoredStateContinuesWithTheSameTrace",
+        "rejectionsThrowAndLeaveTheSessionUsable",
+    },
+    "StorageTest": {
+        "aDocumentUpToTheLimitIsReadWhole",
+        "aLargerDocumentIsRefused",
+        "aStalledProviderCannotSpinOnAnEmptyRead",
+        "aCanceledReadStopsBetweenChunks",
+    },
 }
+GAME_ONLY = {"AudioFocusTest", "DocumentChoiceTest"}
 
 
 def require(condition, reason):
@@ -63,12 +104,14 @@ def reports(build, game):
             ), f"unsuccessful test in {name}")
         suites[name] = methods
 
-    jni = suites.get(PACKAGE + ".NativeLibraryTest", set())
-    require(JNI_TESTS <= jni, f"missing JNI tests: {sorted(JNI_TESTS - jni)}")
-    for name in ("ControllerInputTest", "DiagnosticViewModelTest", "StorageTest"):
-        require(PACKAGE + "." + name in suites, f"missing {name}")
-    for name in ("DocumentChoiceTest", "AudioFocusTest"):
-        require((PACKAGE + "." + name in suites) == game, f"wrong configuration for {name}")
+    for name, expected in REQUIRED_TESTS.items():
+        suite = PACKAGE + "." + name
+        if name in GAME_ONLY and not game:
+            require(suite not in suites, f"unexpected game suite {name}")
+            continue
+        missing = expected - suites.get(suite, set())
+        require(not missing, f"missing {name} tests: {sorted(missing)}")
+    jni = suites[PACKAGE + ".NativeLibraryTest"]
 
     lint = ET.parse(build / "reports/lint-results-debug.xml").getroot()
     require(lint.tag == "issues", "missing lint results")

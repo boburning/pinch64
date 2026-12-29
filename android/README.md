@@ -266,7 +266,10 @@ The second command checks the revision before and after the run. It builds
 the Linux JNI library, then runs strict offline Gradle builds with output
 caching disabled in fresh temporary directories under `android/app/build`.
 It leaves the normal APK outputs alone. For each debug configuration,
-it runs lint and the JVM suite including the named JNI tests below.
+it runs lint and the JVM suite including the host JNI tests below.
+It checks the recorded test names so filtered reports cannot silently
+lose coverage. Review changes to `REQUIRED_TESTS` in [the checker](check_build.py)
+when adding, renaming or retiring cases.
 It checks the diagnostic debug and unsigned release APKs and the game
 debug APK for the expected launchers, ARM64 and x86-64 libraries and
 exports, and [16 KiB ZIP and ELF alignment](https://developer.android.com/guide/practices/page-sizes).
