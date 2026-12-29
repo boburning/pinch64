@@ -3806,7 +3806,7 @@ fn desktop_controls_on_the_semantic_backend() {
     };
     ui.set_progress(saving.clone());
     assert!(shown(
-        "Another window changed slot 2, so nothing was undone yet. Check the slot, then choose again."
+        "Another window changed slot 2, so nothing was changed yet. Check the slot, then choose again."
     ));
     assert!(!undo("Redo save state"));
     button(&ui, "Undo save state").invoke_accessible_default_action();
@@ -3825,6 +3825,42 @@ fn desktop_controls_on_the_semantic_backend() {
         redo_save: false,
         ..saving
     });
+    // Protection says why saving has to go elsewhere, and how to change that.
+    let open = ProgressView {
+        saved: "2026-12-22 17:05".into(),
+        has_state: true,
+        slot: 2,
+        slots: 5,
+        ..ui.get_progress()
+    };
+    ui.set_progress(open.clone());
+    button(&ui, "Protect this state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Protect);
+    let mut protected = ProgressView {
+        protected: true,
+        status: PointStatus::Protected,
+        ..open.clone()
+    };
+    ui.set_progress(protected.clone());
+    button(
+        &ui,
+        "State slot 2 of 5 · Saved 2026-12-22 17:05 · Protected",
+    );
+    assert!(shown("Saving won’t replace the state in slot 2 now."));
+    assert!(shown(
+        "To save, choose another slot or stop protecting this state."
+    ));
+    let replace = button(&ui, "Replace state…");
+    assert_eq!(replace.accessible_enabled(), Some(false));
+    requested.set(Intent::Quit);
+    button(&ui, "Stop protecting this state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Protect);
+    protected.protection_unknown = true;
+    ui.set_progress(protected);
+    assert!(shown(
+        "Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it."
+    ));
+    ui.set_progress(open);
     let progress = ui.get_progress();
     ui.set_progress(ProgressView {
         slot: 1,

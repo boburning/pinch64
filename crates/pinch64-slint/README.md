@@ -1476,6 +1476,17 @@ in its file, and the slot has it the next time you open the game. Replacing a
 state that couldn't be written loses it. The game opens at the slot with the
 newest date, which can be another one after an undo.
 
+To keep a state, pause and choose **Protect this state** in **Game progress…**.
+The slot then shows **Protected**, and nothing replaces its state: **Replace
+state…** is off, a quick save says that the slot is protected, and undoing a
+save there isn't offered. This also holds in other windows and after a restart.
+To use the slot again, choose **Stop protecting this state**. Protection
+belongs to that state, not to the slot, and doesn't make it load where it
+otherwise couldn't. The choices are in a small text file beside the states. If
+Pinch64 can't read that file, it protects every state of the game until you
+stop protecting one, and then the others stay protected. Pinch64 versions
+before this one don't know about protection.
+
 Save in the game too for progress you want to keep, because a state [may not
 load after an update](#states-from-another-version). A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a

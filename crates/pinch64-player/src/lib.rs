@@ -24,6 +24,7 @@ mod audio;
 pub mod internet;
 mod player;
 mod progress;
+mod protection;
 mod reopen;
 pub mod screenshot;
 mod settings;
@@ -70,6 +71,7 @@ pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,
     game_card_title,
 };
+pub use protection::Protection;
 pub use reopen::ReopenMark;
 pub use settings::{EditResult, SettingsStatus};
 pub use state_picture::StatePicture;

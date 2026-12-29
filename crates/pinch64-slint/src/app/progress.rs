@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, CardRisk, EditResult, Observation, PORTS, PakChoice, Pending, Phase, Revision,
-    StateResult, UndoLoad, UndoSave, Unusable,
+    Action, CardRisk, EditResult, Observation, PORTS, PakChoice, Pending, Phase, Protection,
+    Revision, StateResult, UndoLoad, UndoSave, Unusable,
 };
 
 use super::copies;
@@ -513,6 +513,12 @@ impl Progress {
             {
                 Intent::Back
             }
+            Intent::Protect
+                if view.phase != Phase::Paused || !view.has_state || view.slot_unkept =>
+            {
+                Intent::Back
+            }
+            Intent::Capture if view.protection != Protection::Off => Intent::Back,
             Intent::Capture | Intent::StateSlot if view.phase != Phase::Paused => Intent::Back,
             Intent::Load
                 if (view.phase != Phase::Paused || !view.has_state)
@@ -550,6 +556,8 @@ impl Progress {
             // is open. Its hidden row must not interrupt a press on Cancel.
             undo_save: review.is_none() && view.undo_save != UndoSave::Nothing,
             redo_save: review.is_none() && view.undo_save == UndoSave::Redo,
+            protected: view.protection != Protection::Off,
+            protection_unknown: view.protection == Protection::Unknown,
             unkept: view.slot_unkept,
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
@@ -598,6 +606,9 @@ impl Progress {
                     StateResult::SlotChanged => PointStatus::SlotChanged,
                     StateResult::EarlierUnreadable => PointStatus::EarlierUnreadable,
                     StateResult::SlotFailed => PointStatus::SlotFailed,
+                    StateResult::SlotProtected => PointStatus::SlotProtected,
+                    StateResult::Protected => PointStatus::Protected,
+                    StateResult::Unprotected => PointStatus::Unprotected,
                     StateResult::OtherGame => PointStatus::OtherGame,
                     StateResult::Restarted => PointStatus::Restarted,
                     StateResult::RestartPakBusy => PointStatus::RestartPakBusy,

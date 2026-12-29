@@ -36,6 +36,7 @@ use pinch64_sdl::gamepad::PORTS;
 use crate::{
     PakChoice, StateResult,
     progress::{self, Progress},
+    protection::{Digest, Protected, Protection},
     screenshot::local_time,
     state_picture::{self, Pictures, StatePicture},
 };
@@ -240,6 +241,7 @@ pub(crate) struct StateFiles {
     paths: [PathBuf; STATE_SLOTS],
     /// The state that each slot's newest one replaced.
     replaced: [PathBuf; STATE_SLOTS],
+    protected: Protected,
     kept: Arc<Kept>,
     /// Where the game ended last.
     end: PathBuf,
@@ -273,6 +275,7 @@ struct Files {
     /// The [`head`] of the slot's file, which tells two states apart.
     head: Option<Vec<u8>>,
     undo: UndoSave,
+    protection: Protection,
 }
 
 impl Kept {
@@ -280,23 +283,40 @@ impl Kept {
         self.0[slot].lock().unwrap().undo
     }
 
-    fn look(&self, slot: usize, path: &Path, replaced: &Path) {
+    pub(crate) fn protection(&self, slot: usize) -> Protection {
+        self.0[slot].lock().unwrap().protection
+    }
+
+    fn look(&self, slot: usize, path: &Path, replaced: &Path, protected: &Protected) {
         let head = head(path).unwrap_or_else(|error| {
             report_error!("look at a save state: {error}");
             None
         });
-        self.set(slot, head, path, replaced);
+        self.set(slot, head, path, replaced, protected);
     }
 
     /// After this window gave the slot a state with this head. Another one
     /// may have saved there since, which [`StateFiles::undo_save`] must see.
-    fn set(&self, slot: usize, head: Option<Vec<u8>>, path: &Path, replaced: &Path) {
+    fn set(
+        &self,
+        slot: usize,
+        head: Option<Vec<u8>>,
+        path: &Path,
+        replaced: &Path,
+        protected: &Protected,
+    ) {
+        let protection = protected.of(slot, head.as_deref().and_then(named));
         let undo = match (written(replaced), written(path)) {
+            _ if protection != Protection::Off => UndoSave::Nothing,
             (None, _) => UndoSave::Nothing,
             (Some(before), Some(now)) if before > now => UndoSave::Redo,
             _ => UndoSave::Undo,
         };
-        *self.0[slot].lock().unwrap() = Files { head, undo };
+        *self.0[slot].lock().unwrap() = Files {
+            head,
+            undo,
+            protection,
+        };
     }
 }
 
@@ -358,9 +378,10 @@ impl StateFiles {
         let newest = (0..STATE_SLOTS).rev().max_by_key(|&slot| times[slot]);
         let pictures = Pictures::default();
         let kept = Kept::default();
+        let protected = Protected(folder.join(format!("{name}.protected")));
         for (slot, path) in paths.iter().enumerate() {
             pictures.read(slot, path);
-            kept.look(slot, path, &replaced[slot]);
+            kept.look(slot, path, &replaced[slot], &protected);
         }
         let end = folder.join(format!("{name}{END}"));
         // Here and not as a game ends, which could forget the point of the
@@ -377,6 +398,7 @@ impl StateFiles {
             pictures: Arc::new(pictures),
             paths,
             replaced,
+            protected,
             kept: Arc::new(kept),
             queue: Arc::default(),
             writer: None,
@@ -399,6 +421,50 @@ impl StateFiles {
     /// When the state in this slot's file was saved.
     pub(crate) fn saved(&self, slot: usize) -> Option<Arc<str>> {
         written(&self.paths[slot]).map(saved_at)
+    }
+
+    /// Whether the slot has a state that a save must not replace.
+    pub(crate) fn protects(&self, slot: usize) -> bool {
+        // Another window may have protected it since.
+        self.look(slot);
+        self.kept.protection(slot) != Protection::Off
+    }
+
+    /// Protect the slot's state from replacement, or stop that.
+    pub(crate) fn protect(&mut self, slot: usize, on: bool) -> StateResult {
+        self.finish();
+        if self.failed[slot].load(Ordering::Relaxed) != 0 {
+            return StateResult::SlotFailed;
+        }
+        let known = self.kept.0[slot].lock().unwrap().head.clone();
+        let changed = self.protected.set(slot, on, || {
+            if head(&self.paths[slot])? != known {
+                return Ok(None);
+            }
+            let mut states = [None; STATE_SLOTS];
+            for (state, path) in states.iter_mut().zip(&self.paths) {
+                *state = head(path)?.as_deref().and_then(named).copied();
+            }
+            if on && states[slot].is_none() {
+                return Err(io::Error::other("the state has no digest"));
+            }
+            Ok(Some(states))
+        });
+        self.look(slot);
+        match changed {
+            Ok(true) if on => StateResult::Protected,
+            Ok(true) => StateResult::Unprotected,
+            Ok(false) => StateResult::SlotChanged,
+            Err(error) => {
+                report_error!("protect save state: {error}");
+                StateResult::SlotFailed
+            }
+        }
+    }
+
+    fn look(&self, slot: usize) {
+        let (path, replaced) = (&self.paths[slot], &self.replaced[slot]);
+        self.kept.look(slot, path, replaced, &self.protected);
     }
 
     /// Exchange the slot's state with the one before it. What this version
@@ -425,16 +491,19 @@ impl StateFiles {
             (files.head.clone(), files.undo)
         };
         let swapped = swap_owned_states(path, replaced, || {
-            Ok(head(path)? == known
+            let now = head(path)?;
+            let protection = self.protected.of(slot, now.as_deref().and_then(named));
+            Ok(now == known
+                && protection == Protection::Off
                 && head(replaced)?.is_some_and(|head| before.starts_with(&head)))
         });
         if let Ok(true) = swapped {
             align_pictures(path, replaced);
             self.pictures.read(slot, path);
-            self.kept
-                .set(slot, Some(head_of(&before).to_vec()), path, replaced);
+            let head = Some(head_of(&before).to_vec());
+            self.kept.set(slot, head, path, replaced, &self.protected);
         } else {
-            self.kept.look(slot, path, replaced);
+            self.kept.look(slot, path, replaced, &self.protected);
         }
         match swapped {
             Ok(true) if undo == UndoSave::Redo => StateResult::SaveRedone,
@@ -457,8 +526,7 @@ impl StateFiles {
         let state = read(&self.paths[slot], session, mounted, false)?;
         // Another window may have replaced both since the game was opened.
         self.pictures.read(slot, &self.paths[slot]);
-        self.kept
-            .look(slot, &self.paths[slot], &self.replaced[slot]);
+        self.look(slot);
         Ok(state)
     }
 
@@ -546,6 +614,7 @@ impl StateFiles {
         let (paths, shared) = (self.paths.clone(), self.queue.clone());
         let (failed, pictures) = (self.failed.clone(), self.pictures.clone());
         let (replaced, kept) = (self.replaced.clone(), self.kept.clone());
+        let protected = self.protected.clone();
         let started = std::thread::Builder::new()
             .name("save state".into())
             .spawn(move || {
@@ -569,12 +638,15 @@ impl StateFiles {
                         }
                     }
                     let bytes = state.encode();
-                    let written = replace(&paths[slot], &replaced[slot], &bytes);
+                    let (path, replaced) = (&paths[slot], &replaced[slot]);
+                    let written = replace(path, replaced, &bytes, |head| {
+                        protected.of(slot, head) != Protection::Off
+                    });
                     match &written {
                         Ok(()) => {
-                            store_picture(&paths[slot], &bytes, picture.as_deref());
+                            store_picture(path, &bytes, picture.as_deref());
                             let head = Some(head_of(&bytes).to_vec());
-                            kept.set(slot, head, &paths[slot], &replaced[slot]);
+                            kept.set(slot, head, path, replaced, &protected);
                         }
                         Err(error) => report_error!("write save state: {error}"),
                     }
@@ -849,8 +921,13 @@ fn store_picture(state: &Path, bytes: &[u8], picture: Option<&StatePicture>) {
     }
 }
 
-/// Write a slot's state and keep the one before it.
-fn replace(path: &Path, replaced: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Write a slot's state and keep the one before it, unless that is protected.
+fn replace(
+    path: &Path,
+    replaced: &Path,
+    bytes: &[u8],
+    protected: impl FnOnce(Option<&Digest>) -> bool,
+) -> io::Result<()> {
     prepare(path)?;
     // A damaged state must not cost the good one before it either.
     let damaged = if replaced.is_file() {
@@ -860,9 +937,13 @@ fn replace(path: &Path, replaced: &Path, bytes: &[u8]) -> io::Result<()> {
         None
     };
     let written = replace_owned_state(path, replaced, bytes, || {
+        let head = head(path)?;
+        if protected(head.as_deref().and_then(named)) {
+            return Err(io::Error::other("another window protected the slot"));
+        }
         // Nor must saving the same point again.
         let spare = [Some(bytes), damaged.as_deref()].map(|bytes| bytes.map(head_of));
-        Ok(head(path)?.is_some_and(|head| !spare.contains(&Some(&head))))
+        Ok(head.is_some_and(|head| !spare.contains(&Some(&head))))
     });
     align_pictures(path, replaced);
     written.map_err(io::Error::other)
@@ -900,6 +981,13 @@ fn head(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// The same of a file with these bytes.
 fn head_of(bytes: &[u8]) -> &[u8] {
     &bytes[..bytes.len().min(TAG.len() + DIGEST)]
+}
+
+/// The digest in the start of a state's file, also of another version's.
+fn named(head: &[u8]) -> Option<&Digest> {
+    let (tag, digest) = head.split_at_checked(TAG.len())?;
+    let digest = digest.first_chunk()?;
+    (tag.starts_with(KIND) && digest.iter().all(u8::is_ascii_hexdigit)).then_some(digest)
 }
 
 /// Whether a state's file is whole, as far as this version can tell.

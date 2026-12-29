@@ -335,6 +335,22 @@ pub fn replace_owned_state(
     })
 }
 
+/// Publish what `edit` makes of a small file about the states beside it, once
+/// no other window can replace any of them. False if it makes nothing. The
+/// file at `path` stays until the new one is complete on disk.
+pub fn edit_owned_state(
+    path: &Path,
+    edit: impl FnOnce() -> io::Result<Option<Vec<u8>>>,
+) -> Result<bool, WriteStateError> {
+    let _directory = lock_state_directory(path)?;
+    let Some(bytes) = edit()? else {
+        return Ok(false);
+    };
+    let permissions = owned_permissions(path)?;
+    publish_state_file(path, &bytes, permissions, |stage| rename(stage, path))?;
+    Ok(true)
+}
+
 /// Exchange a state with the one that [`replace_owned_state`] kept, if
 /// `unchanged` still says so once no other window can replace either. Nothing
 /// is copied, so a full disk doesn't matter. `path` may be missing. If the

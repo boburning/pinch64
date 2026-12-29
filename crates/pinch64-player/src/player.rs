@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::{
     EditResult,
+    protection::Protection,
     settings::{Change, SettingsWrite},
     state_picture::{Pictures, StatePicture},
     states::{
@@ -185,13 +186,19 @@ pub enum StateResult {
     /// The slot has its newest state again.
     SaveRedone,
     /// Another window saved in the slot since this one last looked, so
-    /// nothing moved.
+    /// nothing changed.
     SlotChanged,
     /// The state that the slot's newest one replaced can't be read, or is
     /// damaged.
     EarlierUnreadable,
-    /// The slot's files couldn't change places.
+    /// The slot's files couldn't change.
     SlotFailed,
+    /// Nothing was saved, because the slot has a protected state.
+    SlotProtected,
+    /// Saving can't replace the slot's state from now on.
+    Protected,
+    /// Saving can replace the slot's state again.
+    Unprotected,
     Restarted,
     /// Still paused so the game can finish writing its Controller Pak on resume.
     RestartPakBusy,
@@ -666,6 +673,8 @@ pub struct Observation {
     pub undo_load: UndoLoad,
     /// Whether the current slot's last save can be undone or redone.
     pub undo_save: UndoSave,
+    /// Whether saving can replace the current slot's state.
+    pub protection: Protection,
     /// When the game ended last, if [`Action::Continue`] can go on from
     /// there. Decided at the open and at each pause.
     pub left_off: Option<Arc<str>>,
@@ -851,6 +860,9 @@ pub enum Action {
     /// Give the current slot back the state that its newest one replaced, or
     /// the newest one again. The game stays where it is.
     UndoSave,
+    /// Protect the current slot's state from replacement, or stop that. The
+    /// game stays where it is.
+    ProtectState(bool),
     /// Go on from where this game ended last.
     Continue,
     /// While playing, hold timed play, or run one guest request if already
@@ -1424,6 +1436,10 @@ impl Output {
             return UndoSave::Nothing;
         }
         self.states_kept.undo(self.state_slot)
+    }
+
+    fn protection(&self) -> Protection {
+        self.states_kept.protection(self.state_slot)
     }
 
     fn finish_state_action(&mut self, result: StateResult, halted: bool) {
@@ -2603,6 +2619,11 @@ impl Player {
             {
                 Pending::CapturingState
             }
+            (Action::ProtectState(_), Phase::Paused, Pending::None)
+                if output.states[output.state_slot].is_some() =>
+            {
+                Pending::CapturingState
+            }
             (Action::Continue, Phase::Paused, Pending::None) if output.left_off.is_some() => {
                 Pending::LoadingState
             }
@@ -3169,6 +3190,7 @@ impl Player {
                     slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
                         != 0,
                     undo_save: output.undo_save(),
+                    protection: output.protection(),
                     state_picture: output.state_pictures.get(output.state_slot),
                     state_result: output.state_result,
                     pak_result: output.pak_result,
@@ -4734,6 +4756,9 @@ impl Active {
     }
 
     fn capture_state(&mut self, slot: usize) -> StateResult {
+        if self.state_files.protects(slot) {
+            return StateResult::SlotProtected;
+        }
         let Some(state) = self.point() else {
             return StateResult::CaptureUnavailable;
         };
@@ -5936,6 +5961,16 @@ fn run(
                     if result.slot_moved() {
                         output.states[slot] = active.state_files.saved(slot);
                     }
+                    output.finish_state_action(result, false);
+                    output.pending = Pending::None;
+                }
+            }
+            Action::ProtectState(on) => {
+                if let Some(active) = &mut active {
+                    // The slot can't change while the request is pending.
+                    let slot = exchange.output.lock().unwrap().state_slot;
+                    let result = active.state_files.protect(slot, on);
+                    let mut output = exchange.output.lock().unwrap();
                     output.finish_state_action(result, false);
                     output.pending = Pending::None;
                 }
