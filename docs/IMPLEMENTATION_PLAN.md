@@ -1103,15 +1103,19 @@ then qualifies the release with it.
    Done on December 28: at the pinned revision the native build used more
    emulation-thread time than the interpreted base runtime in three games of
    five.
-   The first speed item follows in
-   [#2299](https://github.com/boburning/pinch64/issues/2299): make compiled
-   game code cheaper than interpreting it, with guest-visible results
-   unchanged. No speed claim is made for native builds before its gate passes.
+   The first speed item,
+   [#2299](https://github.com/boburning/pinch64/issues/2299), tried to make
+   compiled game code cheaper than interpreting it, with guest-visible results
+   unchanged. It
+   [stopped by its own rule](https://github.com/boburning/pinch64/issues/2299#issuecomment-8183422876)
+   on December 29 without reaching its gate. No speed claim is made for native
+   builds.
    [Enhancements for built games](ENHANCEMENTS.md#native-builds) remain open
    under D33.
-   Before any rewrite of the code generator, the base runtime is checked for
-   full speed on the target device, the owner's Steam Deck
-   ([December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)).
+   The base runtime was checked for full speed on the target device, the
+   owner's Steam Deck, before any rewrite of the code generator
+   ([result](https://github.com/boburning/pinch64/issues/2299#issuecomment-8178082225),
+   [December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)).
 2. [#2127](https://github.com/boburning/pinch64/issues/2127): land the runtime
    in `main` with a trial in CI on a public test cartridge, before more
    catalogue games are brought up.
