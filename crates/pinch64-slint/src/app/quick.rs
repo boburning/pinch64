@@ -433,6 +433,7 @@ impl super::Desktop {
             self.state_slot(),
             STATE_SLOTS as i32,
             self.view.state_saved.as_ref().into(),
+            self.view.state_name.as_ref().into(),
             self.view.slot_unkept,
             self.view.protection != Protection::Off,
         );

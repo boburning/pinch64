@@ -76,9 +76,18 @@ fn live_slot_and_last_installed_page_survive_the_wire() {
     let bytes = Arc::try_unwrap(output).unwrap().into_inner().unwrap();
     assert_eq!(id.sha256, <[u8; 32]>::from(Sha256::digest(&bytes)));
     let mut input = &bytes[TAG.len() + 32..];
-    let (p, Entry::Start { state, ram }) = next(&mut input) else {
+    let (
+        p,
+        Entry::Start {
+            contract,
+            state,
+            ram,
+        },
+    ) = next(&mut input)
+    else {
         panic!()
     };
+    assert_eq!(contract, id.contract);
     assert_eq!(p, at);
     assert_eq!(ram.as_slice(), m.ram.as_ref());
     assert_eq!(state.cpu, cpu);

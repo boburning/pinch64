@@ -5,6 +5,7 @@
 
 mod archive_tests;
 mod library_tests;
+mod naming_tests;
 mod pseudolocale_tests;
 mod visibility_tests;
 

@@ -712,6 +712,8 @@ static BIO_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static DEBUG_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The GameShark button option, or `None` for its default.
 static GAMESHARK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_engine`, or none for an unset option.
+static ENGINE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -933,6 +935,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *DEBUG_OPTION.lock().unwrap()
             } else if key == c"pinch64_gameshark_button" {
                 *GAMESHARK_OPTION.lock().unwrap()
+            } else if key == c"pinch64_engine" {
+                *ENGINE_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1119,6 +1123,25 @@ unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
     frames
 }
 
+/// What the core passed on each run so far, `None` for a field of silence.
+fn played(core: &Core) -> Vec<Option<Vec<[i16; 2]>>> {
+    let av = core.av_info();
+    let field = av.sample_rate / av.fps;
+    let pcm = AUDIO.lock().unwrap();
+    let mut rest = pcm.as_slice();
+    let batches = AUDIO_BATCHES.lock().unwrap();
+    let runs = batches.iter().map(|&frames| {
+        let (run, after) = rest.split_at(frames);
+        rest = after;
+        let silent = run.iter().all(|frame| *frame == [0, 0]);
+        // The run can just have measured another field rate.
+        let whole = (frames as f64 - field).abs() <= 1.5;
+        assert!(!silent || whole, "{frames} silent frames for {field}");
+        (!silent).then(|| run.to_vec())
+    });
+    runs.collect()
+}
+
 static INPUT_POLLS: Mutex<usize> = Mutex::new(0);
 
 unsafe extern "C" fn poll() {
@@ -1187,6 +1210,7 @@ impl Core {
         *BIO_OPTION.lock().unwrap() = None;
         *DEBUG_OPTION.lock().unwrap() = None;
         *GAMESHARK_OPTION.lock().unwrap() = None;
+        *ENGINE_OPTION.lock().unwrap() = None;
         *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2267,6 +2291,8 @@ fn check_halt_notice(start_erase: bool) {
                 core.save_ram() == committed,
                 "halted runs preserve the save"
             );
+            // The frontend still paces them.
+            assert_eq!(played(&core), vec![None; (halt + 1) * 2 * RUNS]);
         }
     }
 }
@@ -2785,6 +2811,83 @@ fn a_cartridge_state_replays_the_same_fields_and_save() {
     assert!(!unserialize(&state));
 }
 
+/// Counts in RDRAM, as fast as its engine runs it, and once in SRAM.
+#[cfg(target_arch = "x86_64")]
+fn pace_probe() -> Vec<u8> {
+    let mut code = vec![
+        0x3c08_a460, // lui t0, PI
+        0x3c0e_8020, // lui t6, 0x8020: the counter
+    ];
+    configure_ntsc_vi(&mut code);
+    code.extend([
+        0x8dcf_0000, // loop: lw t7, 0(t6)
+        0x25ef_0001, // addiu t7, t7, 1
+        0x1000_fffd, // b loop
+        0xadcf_0000, // sw t7, 0(t6)
+    ]);
+    compatibility_rom(code, true)
+}
+
+/// The engines take different times for the same code, so a guest's count in
+/// one field tells which of them ran it.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn only_an_explicit_choice_at_load_leaves_the_accurate_engine() {
+    let rom = pace_probe();
+    let load = |choice| {
+        Core::load_with(&rom, || {
+            allow_rollback();
+            *ENGINE_OPTION.lock().unwrap() = choice;
+        })
+        .unwrap()
+    };
+    let field = |core: &mut Core| {
+        let before = system_word(core.system_ram(), 0x20_0000);
+        core.run(1);
+        system_word(core.system_ram(), 0x20_0000) - before
+    };
+    let play = |core: &mut Core| {
+        core.run(RUNS);
+        field(core)
+    };
+    let accurate = play(&mut load(Some(c"accurate")));
+    let fast = play(&mut load(Some(c"fast")));
+    let near = |pace: u32, engine: u32| pace.abs_diff(engine) < engine / 500;
+    assert!(
+        accurate > 1000 && !near(fast, accurate),
+        "{fast} {accurate}"
+    );
+    for other in [None, Some(c"exact"), Some(c"Fast"), Some(c"")] {
+        assert_eq!(play(&mut load(other)), accurate, "{other:?}");
+    }
+
+    // The choice lasts from load to unload, over a reset and a state load.
+    for (choice, own, other, others) in [
+        (c"accurate", accurate, c"fast", fast),
+        (c"fast", fast, c"accurate", accurate),
+    ] {
+        let mut core = load(Some(choice));
+        *ENGINE_OPTION.lock().unwrap() = Some(other);
+        *OPTION_UPDATE.lock().unwrap() = Some(true);
+        assert_eq!(play(&mut core), own, "{choice:?} after an update");
+        *OPTION_UPDATE.lock().unwrap() = None;
+        core.reset();
+        assert_eq!(play(&mut core), own, "{choice:?} after a reset");
+        let state = serialize();
+        let ahead = [field(&mut core), field(&mut core)];
+        assert!(unserialize(&state));
+        assert_eq!([field(&mut core), field(&mut core)], ahead, "{choice:?}");
+        drop(core);
+
+        // The other engine goes on from the state at its own pace.
+        let mut core = load(Some(other));
+        assert!(unserialize(&state));
+        core.run(1);
+        let pace = field(&mut core);
+        assert!(near(pace, others), "{pace} {others} from {choice:?}");
+    }
+}
+
 #[test]
 fn a_direct_load_program_still_offers_states_and_no_save_memory() {
     let program = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
@@ -3168,6 +3271,12 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             (
                 "pinch64_gameshark_button".to_owned(),
                 "GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on".to_owned()
+            ),
+            // The fast engine is qualified on x86-64 only.
+            #[cfg(target_arch = "x86_64")]
+            (
+                "pinch64_engine".to_owned(),
+                "Engine (reload game, fast needs less CPU but times games less exactly); accurate|fast".to_owned()
             ),
         ]
     );
@@ -4298,8 +4407,11 @@ fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     *RESTARTED_FRAMES.lock().unwrap() = 0;
     let nominal = core.av_info();
     assert_eq!((nominal.fps, nominal.sample_rate), (50.0, 48_000.0));
+    // The guest plays nothing, so each run passes a field of silence.
+    let silence = || *AUDIO_BATCHES.lock().unwrap().last().unwrap();
 
     core.run(9);
+    assert_eq!(silence(), 960);
     assert!(take_av_announcements().is_empty());
     core.reset();
     core.run(9);
@@ -4319,6 +4431,7 @@ fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     assert_eq!(core.av_info(), expected);
     core.run(10);
     assert!(take_av_announcements().is_empty());
+    assert_eq!(silence(), 785); // 48,000 / 61.14
 
     // SAFETY: this test holds the core's turn and content is loaded.
     unsafe { retro_unload_game() };
@@ -4437,7 +4550,11 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
         assert_eq!(core.av_info().sample_rate, 48_000.0);
         core.run(RUNS);
         assert!(take_av_announcements().is_empty());
-        let pcm = AUDIO.lock().unwrap().clone();
+        let runs = played(&core);
+        // A frontend paces runs by their audio, so silent ones have some too.
+        assert_eq!(runs.len(), RUNS);
+        assert!(runs.contains(&None));
+        let pcm: Vec<_> = runs.into_iter().flatten().flatten().collect();
         // Both batches share one 48 kHz clock starting at sample zero.
         let clocks = u64::from(frames) * (1523 + 2208);
         assert_eq!(pcm.len() as u64, (clocks * 48_000).div_ceil(48_681_818));
@@ -4459,30 +4576,21 @@ fn audio_after_a_guest_gap_starts_afresh() {
         replay: true,
     });
     let core = Core::load(&rom).unwrap();
-    // Whether each run passed audio.
-    let sounded: Vec<bool> = (0..10)
-        .map(|_| {
-            let before = AUDIO_BATCHES.lock().unwrap().len();
-            core.run(1);
-            AUDIO_BATCHES.lock().unwrap().len() > before
-        })
-        .collect();
-    let start = sounded.iter().position(|&s| s).unwrap();
-    let end = sounded.iter().rposition(|&s| s).unwrap();
+    core.run(10);
+    let runs = played(&core);
+    assert_eq!(runs.len(), 10);
+    let start = runs.iter().position(Option::is_some).unwrap();
+    let end = runs.iter().rposition(Option::is_some).unwrap();
     assert!(
-        sounded[start..end].iter().any(|&s| !s),
-        "no silent field between the plays: {sounded:?}"
+        runs[start..end].contains(&None),
+        "no silent field between the plays: {runs:?}"
     );
-    let batches = AUDIO_BATCHES.lock().unwrap().clone();
-    let pcm = AUDIO.lock().unwrap().clone();
     // The two-rate play (it may span requests), a silent field, then the
     // replay in the last batch.
-    let (&last, before) = batches.split_last().unwrap();
-    let first: usize = before.iter().sum();
+    let replay = runs[end].as_deref().unwrap();
+    let pcm: Vec<_> = runs[..end].iter().flatten().flatten().copied().collect();
     let two_rates = 64.0 * 48_000.0 * (1523.0 + 2208.0) / 48_681_818.0;
-    assert!((first as f64 - two_rates).abs() <= 2.0, "{batches:?}");
-    let replay = &pcm[first..];
-    assert_eq!(replay.len(), last);
+    assert!((pcm.len() as f64 - two_rates).abs() <= 2.0, "{runs:?}");
     // 64 frames at 48,681,818 / 1523 Hz scaled to 48 kHz: 96.1 frames.
     let expected = 64.0 * 48_000.0 * 1523.0 / 48_681_818.0;
     assert!(
@@ -4531,7 +4639,10 @@ fn declined_audio_drops_only_that_runs_pcm() {
     // Mute a field between two points on the uninterrupted guest stream.
     let muted = reference
         .windows(3)
-        .position(|runs| runs.iter().all(|pcm| !pcm.is_empty()))
+        .position(|runs| {
+            runs.iter()
+                .all(|pcm| pcm.iter().any(|frame| *frame != [0, 0]))
+        })
         .expect("the guest plays across three consecutive runs")
         + 1;
     let core = Core::load(&rom).unwrap();
@@ -4599,7 +4710,7 @@ fn declined_audio_and_video_keep_input_and_save_progress() {
     *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
     core.run(1);
     assert_eq!(FRAMES.lock().unwrap().len(), 1);
-    assert!(AUDIO_BATCHES.lock().unwrap().is_empty());
+    assert_eq!(played(&core), [None]);
 }
 
 // The Transfer Pak subsystem.

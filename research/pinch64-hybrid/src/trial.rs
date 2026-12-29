@@ -9,7 +9,7 @@ use super::{Cartridge, Fallback, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
 use pinch64_hybrid::{rsp, thread_cpu_time};
 use pinch64_hybrid_machine::{
-    BusIdentity, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, Engine, ExecutionExit,
+    BusIdentity, BusTiming, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, ExecutionExit,
     Machine,
 };
 use serde_json::{Value, json};
@@ -48,8 +48,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             identity,
             plan,
         } => {
-            let receipt: BusIdentity =
-                serde_json::from_reader(BufReader::new(File::open(identity)?))?;
+            let receipt = read_identity(&identity)?;
             let input = BufReader::new(File::open(log)?);
             let result = match plan {
                 Some(path) => receipt.replay_with_functions(input, prepare(&path)?),
@@ -61,9 +60,31 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
                     e.segment, e.at, e.pc, e.matched_checkpoints, e.failure
                 )
             })?;
-            Ok(json!(counts))
+            let mut result = json!(counts);
+            result["execution"] = json!("untimed");
+            result["recording"] = json!(receipt);
+            Ok(result)
         }
     }
+}
+
+fn read_identity(path: &Path) -> Result<BusIdentity, Error> {
+    // A v2 receipt has fixed fields and fits in 1 KiB. Allow indentation.
+    const LIMIT: u64 = 4096;
+    const INVALID: &str = "invalid bus identity or recording timing";
+    let mut bytes = Vec::new();
+    File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(INVALID.into());
+    }
+    // The typed reader catches duplicate fields and checks each cost.
+    // Serde also accepts positional arrays for structs. Require the same
+    // named JSON receipt the recorder writes and the trial checks.
+    let id: BusIdentity = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    if serde_json::from_slice::<Value>(&bytes).map_err(|_| INVALID)? != json!(id) {
+        return Err(INVALID.into());
+    }
+    Ok(id)
 }
 
 fn prepare(path: &Path) -> Result<Arc<compile::Prepared>, Error> {
@@ -165,8 +186,8 @@ fn run(
     let mut result = json!({
         "report": {
             "rom_sha256": hex(digest),
-            "timing": Engine::Fast.timing_profile(),
-            "drawing_percent": 100,
+            "timing": BusTiming.profile(),
+            "drawing_percent": BusTiming::DRAWING_PERCENT,
             "takeover_ticks": takeover.ticks(),
             "fields": stops,
             "cpu": cpu.observe_cpu(),

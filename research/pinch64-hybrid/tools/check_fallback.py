@@ -122,7 +122,7 @@ class Fallback(unittest.TestCase):
             self.assertTrue((first / name).read_bytes() == (other / name).read_bytes())
         data, pairs = self.record(observed)
         with (first / "bus.log").open("rb") as stream:
-            tag = b"pinch64/hybrid-bus/v1\0"
+            tag = b"pinch64/hybrid-bus/v2\0"
             self.assertEqual(stream.read(len(tag)), tag)
             self.assertEqual(data["inputs"]["runtime_sha256"], stream.read(32).hex())
         self.assertTrue(data["observations_complete"])

@@ -14,13 +14,11 @@ use std::{
 
 use pinch64_host::{WriteStateError, edit_owned_state};
 
-use crate::states::{DIGEST, STATE_SLOTS};
+use crate::states::{Digest, STATE_SLOTS};
 
 const TITLE: &str = "Pinch64 protected states 1";
 /// More than five lines need.
 const LIMIT: u64 = 4096;
-
-pub(crate) type Digest = [u8; DIGEST];
 
 /// Whether a save can replace a slot's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +125,7 @@ fn decode(text: &str) -> Option<Slots> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::states::DIGEST;
 
     #[test]
     fn only_a_whole_file_says_which_states_are_protected() {

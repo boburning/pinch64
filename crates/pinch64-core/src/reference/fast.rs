@@ -344,6 +344,9 @@ fn mapped_entry(cop0: &Cop0, guarded: &[(u64, u64)], address: u32) -> u32 {
     }
 }
 
+/// Where code in RDRAM starts for a handover, above the exception vectors.
+const RAM_CODE: u64 = 0xffff_ffff_8000_0400;
+
 /// What [`Machine::burst_fast`] did.
 enum Progress {
     /// How much of the request's budget it used: the retired instructions, or
@@ -360,8 +363,9 @@ impl Machine {
     /// a few instructions. The first time, the fast engine waits for code in
     /// RDRAM, which the boot code reaches within a second. The exact engine
     /// keeps the guest while a code record or replay observes it, and runs any
-    /// machine that is no whole console. While it waits, it takes every
-    /// instruction by itself, so a guest that never runs from RDRAM is slow.
+    /// machine that is no whole console. While the fast engine waits, only code
+    /// in the exception vectors runs in batches, so a guest that never runs
+    /// from other RDRAM is slow.
     ///
     /// On the fast engine a [`RunRequest`] ends less exactly: an event is
     /// reported at the end of its slice, `stop_at` does not stop at a delay
@@ -396,7 +400,8 @@ impl Machine {
     }
 
     /// Whether the fast engine waits to take over. It does so at a fixed place
-    /// in the guest program, which batched instructions could pass.
+    /// in the guest program, which batched instructions could pass. So only
+    /// code that [`Self::precedes_fast`] covers runs in batches meanwhile.
     pub(super) fn awaits_fast(&self) -> bool {
         self.fast.is_none() && self.wants_fast() && self.hidden_rdram.is_some()
     }
@@ -459,12 +464,20 @@ impl Machine {
         true
     }
 
+    /// Whether `pc` is in the exception vectors, where [`Self::runs_ram`]
+    /// answers alike for every word because they share a page. IPL3 checks the
+    /// game's first megabyte with code there. An instruction cache line holds
+    /// only such words or none.
+    pub(super) fn precedes_fast(pc: VirtualAddress) -> bool {
+        (0xffff_ffff_8000_0000..RAM_CODE).contains(&pc.0)
+    }
+
     /// Whether the PC is in RDRAM. Some games run everything from pages that
     /// the TLB maps, their exception handler included.
-    fn runs_ram(&self) -> bool {
+    pub(super) fn runs_ram(&self) -> bool {
         let pc = self.cpu.pc;
         let end = 0xffff_ffff_8000_0000 + self.ram.len() as u64;
-        (0xffff_ffff_8000_0400..end).contains(&pc.0)
+        (RAM_CODE..end).contains(&pc.0)
             || self.cop0.as_ref().is_some_and(|cop0| {
                 matches!(
                     cop0.tlb.translate(pc, Access::Load),

@@ -88,26 +88,33 @@ def unsigned(value, limit, what):
     return value
 
 
-def read_bytes(path):
+def read_bytes(path, limit=None):
     """Bound each report or companion log without quoting a private path."""
+    if limit is None:
+        limit = LIMIT
     try:
         if not path.is_file():
             raise Refusal("expected a regular file")
         with path.open("rb") as source:
-            data = source.read(LIMIT + 1)
+            data = source.read(limit + 1)
     except Refusal:
         raise
     except MemoryError:
         raise Refusal("too large to read into memory") from None
     except (OSError, ValueError):
         raise Refusal("could not read the file") from None
-    if len(data) > LIMIT:
-        raise Refusal(f"larger than {LIMIT} bytes")
+    if len(data) > limit:
+        raise Refusal(f"larger than {limit} bytes")
     return data
 
 
 def load(path):
     """Read one bounded JSON document without duplicate members."""
+    return parse(read_bytes(path))
+
+
+def parse(data):
+    """Parse the same bytes that a caller has read and checked."""
     def unique(pairs):
         members = dict(pairs)
         if len(members) != len(pairs):
@@ -117,7 +124,6 @@ def load(path):
     def constant(_):
         raise Refusal("a number is not finite")
 
-    data = read_bytes(path)
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
     except Refusal:

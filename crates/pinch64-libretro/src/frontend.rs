@@ -109,10 +109,16 @@ const DEBUG_BOARDS: &CStr = c"pinch64_debug_boards";
 
 const GAMESHARK_BUTTON: &CStr = c"pinch64_gameshark_button";
 
+const ENGINE: &CStr = c"pinch64_engine";
+
+/// The fast engine is qualified on x86-64 only (decision D34). Other hosts
+/// don't offer the choice.
+const FAST_ENGINE: bool = cfg!(target_arch = "x86_64");
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 9] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 9 + FAST_ENGINE as usize] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer",
@@ -162,7 +168,34 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 9] = [
         GAMESHARK_BUTTON,
         c"GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on",
     ),
+    #[cfg(target_arch = "x86_64")]
+    (
+        ENGINE,
+        c"Engine (reload game, fast needs less CPU but times games less exactly); accurate|fast",
+    ),
 ];
+
+/// The timing that the log names: the chosen engine's, and the running one's
+/// where that is another, as before the fast engine takes over.
+#[cfg(feature = "rdp")]
+fn timing_report(chosen: pinch64_core::Engine, running: pinch64_core::Engine) -> String {
+    let [chosen, running] = [chosen, running].map(|engine| engine.timing_profile().name);
+    if chosen == running {
+        chosen.to_owned()
+    } else {
+        format!("{chosen} (now {running})")
+    }
+}
+
+/// The engine that the option asks for, read at load. Only an explicit
+/// `fast` leaves the accurate one.
+fn engine() -> pinch64_core::Engine {
+    if FAST_ENGINE && option(ENGINE, |value| value == b"fast").unwrap_or(false) {
+        pinch64_core::Engine::Fast
+    } else {
+        pinch64_core::Engine::Exact
+    }
+}
 
 /// Whether the debug boards option is on, read at load.
 fn debug_boards() -> bool {
@@ -1347,24 +1380,28 @@ impl Cartridge {
     /// A field in which the guest changed its rate yields one batch per
     /// rate; they are resampled in order into one continuous stream. A field
     /// without guest PCM resets the resampler, so the input it still holds
-    /// from before a guest gap is not played after it.
-    fn audio(&mut self) -> Option<AudioBatch> {
+    /// from before a guest gap is not played after it. It delivers silence
+    /// of a field's length, because frontends pace runs by their audio.
+    fn audio(&mut self) -> AudioBatch {
         let batches = self.session.take_audio();
+        let mut samples = Vec::new();
         if batches.is_empty() {
             self.resampler.reset();
-            return None;
+            let field = f64::from(CARTRIDGE_SAMPLE_RATE.0)
+                / f64::from(CARTRIDGE_SAMPLE_RATE.1)
+                / announced_fps();
+            samples.resize(field.round() as usize, [0; 2]);
         }
-        let mut samples = Vec::new();
         for batch in &batches {
             self.resampler.process(batch, 1.0, &mut samples);
         }
         let (clock_hz, clocks_per_sample) = CARTRIDGE_SAMPLE_RATE;
-        Some(AudioBatch {
+        AudioBatch {
             clock_hz,
             clocks_per_sample,
             samples,
             incomplete: batches.iter().any(|batch| batch.incomplete),
-        })
+        }
     }
 
     /// The accessory for `choice` in controller `port + 1`; a Controller Pak
@@ -2617,7 +2654,7 @@ pub unsafe extern "C" fn retro_run() {
                         })
                         .flatten()
                 };
-                (halt, cartridge.audio(), fresh)
+                (halt, Some(cartridge.audio()), fresh)
             }
         };
         state.reported_halt |= halt.is_some();
@@ -2935,9 +2972,10 @@ impl Cartridge {
         } else {
             "reference"
         };
+        let timing = timing_report(self.session.requested_engine(), self.session.engine());
         let describe = |action: &str, info: &host::RdpDeviceInfo| {
             format!(
-                "Pinch64: {action} on {place} ({info}), {}, timing exact, CPU reference, RSP {rsp}\n",
+                "Pinch64: {action} on {place} ({info}), {}, timing {timing}, CPU reference, RSP {rsp}\n",
                 info.profile
             )
         };
@@ -3963,6 +4001,7 @@ fn load(
                         "a booted drive holds the disk its saved writes were read for"
                     );
                 }
+                session.set_engine(engine());
                 // A frontend can persist the old default of "disabled" without
                 // the player ever choosing it. Require an explicit opt-in before
                 // a state load can replace progress, even on an upgrade.
@@ -4032,7 +4071,11 @@ fn load(
                     cart.session.machine().uses_pal_video_clock(),
                     Some(CARTRIDGE_SAMPLE_RATE),
                     cart.save_memory.has_extended_sram(),
-                    Some((cart.stick_deadzone, cart.protect_saves)),
+                    Some((
+                        cart.stick_deadzone,
+                        cart.protect_saves,
+                        cart.session.requested_engine(),
+                    )),
                 ),
                 Content::Program(_) => (false, None, false, None),
             };
@@ -4063,12 +4106,18 @@ fn load(
             if let Some(report) = save_board_report {
                 info_text(&report);
             }
-            if let Some((stick_deadzone, protect_saves)) = cartridge_options {
+            if let Some((stick_deadzone, protect_saves, engine)) = cartridge_options {
                 stick_deadzone.report();
                 info_text(if protect_saves {
                     "Pinch64: state loads protect saves\n"
                 } else {
                     "Pinch64: state loads can roll back saves\n"
+                });
+                info_text(match engine {
+                    pinch64_core::Engine::Exact => "Pinch64: accurate engine\n",
+                    pinch64_core::Engine::Fast => {
+                        "Pinch64: fast engine, which takes over once the game's code runs\n"
+                    }
                 });
             }
             // Both the launch logs and the warning can replace or clear
@@ -4384,6 +4433,17 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[cfg(feature = "rdp")]
+    #[test]
+    fn the_log_names_the_timing_that_runs_the_game() {
+        use pinch64_core::Engine::{Exact, Fast};
+        assert_eq!(timing_report(Exact, Exact), "exact");
+        assert_eq!(timing_report(Fast, Exact), "fast (now exact)");
+        assert_eq!(timing_report(Fast, Fast), "fast");
+        // A state of the other engine, before the next run.
+        assert_eq!(timing_report(Exact, Fast), "exact (now fast)");
+    }
 
     fn saving_game(sha256: [u8; 32]) -> host::AutoPakGame {
         host::AutoPakGame {

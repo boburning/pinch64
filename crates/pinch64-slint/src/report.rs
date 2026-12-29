@@ -244,6 +244,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::SlotProtected => "SlotProtected",
         StateResult::Protected => "Protected",
         StateResult::Unprotected => "Unprotected",
+        StateResult::Renamed => "Renamed",
         StateResult::Restarted => "Restarted",
         StateResult::RestartPakBusy => "RestartPakBusy",
         StateResult::RestartFailed => "RestartFailed",

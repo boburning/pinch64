@@ -23,8 +23,7 @@ CONDITIONS = {
 }
 
 
-def fixture(root, full):
-    words = GUEST["guest"]()
+def cartridge(root, words):
     code = struct.pack(f">{len(words)}I", *words)
     # Same big-endian MIPS ELF layout as src/cartridge_tests.rs. One
     # executable segment with the cartridge entry at its first word.
@@ -38,19 +37,25 @@ def fixture(root, full):
     rom = root / "public.z64"
     rom.write_bytes(data + bytes(-len(data) % 4096))
 
+    return rom, offset, len(code)
+
+
+def fixture(root, full):
+    words = GUEST["guest"]()
+    rom, offset, size = cartridge(root, words)
     # Map the authored runs of CPU instructions. Leave the general
     # exception vector in RAM to the interpreter in both trials.
     bench = GUEST["ROM"]
-    compute = ENTRY + len(code) - 4 * len(bench["compute"]())
+    compute = ENTRY + size - 4 * len(bench["compute"]())
     launch = compute - 4 * len(bench["start_rsp"]())
     functions = [("install", ENTRY, launch), ("start", launch, compute)]
     if full:
-        functions.append(("compute", compute, ENTRY + len(code)))
+        functions.append(("compute", compute, ENTRY + size))
     entries = [f'{{ name = "{name}", vram = {pc:#x}, size = {end - pc} }}'
                for name, pc, end in functions]
     symbols = root / "public.toml"
     symbols.write_text(f'[[section]]\nname = ".text"\nrom = {offset}\nvram = {ENTRY:#x}\n'
-                       f'size = {len(code)}\nfunctions = [{", ".join(entries)}]\n')
+                       f'size = {size}\nfunctions = [{", ".join(entries)}]\n')
     return rom, symbols
 
 
@@ -107,6 +112,7 @@ class PublicTrial(unittest.TestCase):
             receipt = read("recording/identity")
             self.assertEqual(receipt, outcome["recording"])
             self.assertEqual(receipt["at"], last["at"])
+            self.assertEqual(receipt["contract"], outcome["contract"])
             self.assertEqual((receipt["starts"], receipt["checkpoints"]), (1, 2))
             log = work / "recording/bus.log"
             self.assertEqual(log.exists(), full)
@@ -114,6 +120,8 @@ class PublicTrial(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(log.read_bytes()).digest(), bytes(receipt["sha256"]))
             replay = read("replay")
             self.assertEqual(outcome["replay_ran"], replay)
+            self.assertEqual(replay["execution"], "untimed")
+            self.assertEqual(replay["recording"], receipt)
             self.assertEqual((replay["faults"], replay["checkpoints"]), (4, 2))
             self.assertEqual(sum(replay[k] for k in ("compiled", "interpreted", "stepped")), retired)
             self.assertEqual(replay["compiled"] > replay["interpreted"], full)

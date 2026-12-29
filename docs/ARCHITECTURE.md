@@ -6954,7 +6954,8 @@ persisted snapshots retain D31's current compatibility boundary.
 `Machine::set_engine` lets a host run the same guest on the
 [fast engine](../crates/pinch64-core/src/reference/fast.rs). It is off unless
 a host asks for it. The [player](../crates/pinch64-player/README.md) does for
-games played alone on x86-64, and the headless tool with `--fast`
+games played alone on x86-64, the headless tool with `--fast`, and the
+[libretro core](../crates/pinch64-libretro/README.md#engine) if its option says so
 ([D34](DECISIONS.md#d34-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states
@@ -7171,7 +7172,8 @@ Windows/Linux beta.
 
 A port-like profile would add replaced library services, a display-list
 renderer, game patches and looser timing to a native build, one game at a time.
-None of it is built or authorized. The owner agreed on December 28, 2026 to keep
+None of it is built or authorized, apart from the one
+[December 29 experiment](DECISIONS.md#december-29-one-replaced-service-experiment). The owner agreed on December 28, 2026 to keep
 the way open ([#2338](https://github.com/boburning/pinch64/issues/2338)), so work
 on native builds follows these rules:
 

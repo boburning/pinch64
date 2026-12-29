@@ -6,11 +6,13 @@
 
 mod replay;
 mod stream;
+mod timing;
 
 pub(crate) use replay::Inputs;
 pub use replay::{ReplayCounts, ReplayDivergence, ReplayFailure};
 pub use stream::BusIdentity;
 pub(crate) use stream::{CpuState, Recorder};
+pub use timing::BusTiming;
 
 use crate::{Machine, Position, checkpoint::INPUT_LINES};
 use serde::{Deserialize, Serialize};
