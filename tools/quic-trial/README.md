@@ -672,7 +672,7 @@ Seats were 1 / 2,3,4 for two peers, 1 / 2 / 3,4 for three and
 | --- | --- |
 | guest-key | The first peer rejects the client certificate: "the peer's certificate is not a pinned one". |
 | host-key | The faulty peer rejects the first peer's server certificate with the same reason. |
-| other-contract | "another CPU engine: here `cpu reference`, the peer `cpu native`" |
+| other-contract | "another CPU engine: here `cpu reference`, the peer `cpu native`" (contract 3; contract 4 has a `timing` line there instead, and the case changes that) |
 | other-delay | "another input timeline (prediction, or the input delay): here `timeline delay 2`, the peer `timeline delay 3`" and "another input delay: here 2, the peer 3" |
 | port-overlap | "the peer seats this peer on ports 4, not 1" (four peers; "ports 3,4" with three, "ports 2,3,4" with two) |
 | seat-swap | "the peer's key holds ports 3, not 4" and "the peer's key holds ports 4, not 3" (four peers); "ports 2, not 3,4" and "ports 3,4, not 2" (three peers) |

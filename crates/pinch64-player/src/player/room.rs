@@ -427,6 +427,7 @@ impl Machine {
                 None => Render::Off,
             },
             renderer: renderer.as_ref(),
+            timing: &self.session.requested_engine().timing_profile(),
             native_rsp: self.session.native_rsp(),
             cartridge: self.cartridge,
             program: &hex(self.session.cartridge_sha256()),
@@ -1576,6 +1577,8 @@ mod tests {
             machine.run(Default::default(), 0);
             assert_eq!(machine.session.engine(), pinch64_core::Engine::Exact);
         }
+        let contract = machine.contract([true; gamepad::PORTS], 0).to_text();
+        assert!(contract.contains("\ntiming exact 1\n"), "{contract}");
     }
 
     /// A pause that this player took back too late, and asks for again before

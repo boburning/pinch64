@@ -166,6 +166,7 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
         )?;
     }
     let native_rsp = session.native_rsp();
+    let timing = session.requested_engine().timing_profile();
     let cartridge = cartridge.expect("the image booted");
     let parts = move |connected, delay| {
         Contract::new(&ContractParts {
@@ -176,6 +177,7 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
                 None => Render::Off,
             },
             renderer: renderer.as_ref(),
+            timing: &timing,
             native_rsp,
             cartridge,
             program: &program,

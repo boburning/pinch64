@@ -1357,6 +1357,11 @@ impl CartridgeSession {
         self.engine = engine;
     }
 
+    /// The engine asked for with [`Self::set_engine`].
+    pub fn requested_engine(&self) -> pinch64_core::Engine {
+        self.engine
+    }
+
     /// The engine that runs the guest now. A snapshot carries it, and either
     /// choice can go on from the snapshot of the other.
     pub fn engine(&self) -> pinch64_core::Engine {

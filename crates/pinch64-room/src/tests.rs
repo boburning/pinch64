@@ -21,8 +21,8 @@ const GUEST: [bool; 4] = [false, true, false, false];
 fn contract(program: &str, ports: &str, timeline: &str) -> Contract {
     let digest = "ab".repeat(32);
     Contract::parse(&format!(
-        "pinch64-session-contract 3\ncore {digest}\nhost {digest}\nrender off\nrenderer none\n\
-         cpu reference\nrsp reference\ncartridge save none television ntsc clock no\n\
+        "pinch64-session-contract 4\ncore {digest}\nhost {digest}\nrender off\nrenderer none\n\
+         timing exact 1\nrsp reference\ncartridge save none television ntsc clock no\n\
          program {}\npatches none\ncheats none\nstart boot\nports {ports}\ntimeline {timeline}\n",
         program.repeat(32)
     ))
