@@ -778,8 +778,8 @@ describe; publish only cleared aggregates such as fields/s.
 
 ### Read paired rounds with their interval
 
-A timed comparison supports a claim or a stop only with its interval. Put
-the per-round measurements of both sides, in one unit, in a JSON file:
+Report a timed comparison with its interval. Put the per-round measurements
+of both sides, in one unit, in a JSON file:
 
 ```json
 {"rounds": [{"baseline": 5.51, "candidate": 5.84}, {"baseline": 5.90, "candidate": 5.60}]}
@@ -794,28 +794,34 @@ The ratio is baseline over candidate, so above 1 means the candidate is
 cheaper. The reader gives the geometric mean of the per-round ratios with a
 two-sided 95% t interval, the method of the
 [base runtime gate](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime).
-It needs three to 10,000 rounds. Rounds are taken as independent pairs; the
-reader cannot check their order, their host or that both sides did equal work.
+It needs three to 10,000 rounds. Rounds are taken as independent pairs. The
+reader cannot check their order, their host, that both sides did equal work
+or that the rounds were planned before the run. An independent recomputation
+uses its own code, not this reader.
 
-`--threshold` reads the interval against a ratio declared before the run:
+`--threshold` describes where the interval lies against a ratio:
 
 - `reached`: the whole interval is at or above it.
 - `not_reached`: the whole interval is below it.
-- `undecided`: the interval contains it. These rounds cannot tell a miss from
-  a pass. Report that, and take more rounds or a quieter host before either is
-  claimed. `estimate_needed_to_reach` shows how large the estimate would have
-  to be for this spread and round count to reach the threshold.
+- `undecided`: the interval contains it. `estimate_needed_to_reach` shows how
+  large the estimate would have to be for this spread and round count to
+  reach the threshold.
+
+These words describe the interval. The rule declared for the experiment
+decides what follows from them. D33 reads a threshold
+"[on the estimate with its interval, not only on the interval's lower end](../../docs/DECISIONS.md#december-28-speed-direction-for-native-builds)".
+Decide the number of rounds before the run. Adding rounds after seeing a
+result needs its own declaration, and the first result stays.
 
 `--control` reads a second file in which both sides ran the same build. If
 its interval does not contain 1, the host or the order of runs biases the
-comparison, and the result needs another design. `--resolve 1.03` reports
-how many rounds this spread needs for an interval no wider than a factor of
-1.03 each way. State that number before choosing the round count.
+comparison. `--resolve 1.03` reports how many rounds this spread needs for an
+interval no wider than a factor of 1.03 each way, which helps to choose the
+round count for a later declaration.
 
 Exit 0 means the rounds were read and says nothing about the threshold.
 Exit 2 means they could not be used. The reading is for the host and
-workload that were measured. A screen on another host can rank what to run
-on the device a question names; it does not answer that question.
+workload that were measured.
 
 ### Classify where fetched code came from
 

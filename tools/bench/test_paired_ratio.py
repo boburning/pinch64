@@ -47,6 +47,33 @@ class Interval(unittest.TestCase):
         self.assertAlmostEqual(summary["low"], math.exp(-half), places=6)
         self.assertEqual(summary["rounds"], 3)
 
+    def test_reproduces_published_seven_round_intervals(self):
+        # Per-round ratios and their published intervals from the time split of #2128.
+        published = (
+            ([1.135, 1.088, 1.207, 1.146, 1.188, 1.168, 1.145], (1.153, 1.118, 1.190)),
+            ([0.830, 0.899, 0.847, 0.815, 0.781, 0.790, 0.821], (0.825, 0.791, 0.862)),
+        )
+        for ratios, (ratio, low, high) in published:
+            summary = summarize(pairs(ratios))
+            self.assertAlmostEqual(summary["ratio"], ratio, delta=0.0011)
+            self.assertAlmostEqual(summary["low"], low, delta=0.0011)
+            self.assertAlmostEqual(summary["high"], high, delta=0.0011)
+
+    def test_critical_values_match_the_published_table(self):
+        table = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
+                 8: 2.306, 9: 2.262, 10: 2.228, 12: 2.179, 15: 2.131, 20: 2.086,
+                 25: 2.060, 29: 2.045, 30: 2.042}
+        for freedom, value in table.items():
+            self.assertAlmostEqual(tool["t_critical"](freedom), value, delta=0.0006, msg=freedom)
+        values = [tool["t_critical"](freedom) for freedom in range(1, 200)]
+        self.assertEqual(values, sorted(values, reverse=True))
+
+    def test_the_half_width_is_the_upper_end_over_the_estimate(self):
+        summary = summarize(pairs([1.04, 1.10, 0.99, 1.07, 1.05]))
+        self.assertAlmostEqual(summary["half_width"], summary["high"] / summary["ratio"], places=12)
+        self.assertAlmostEqual(summary["half_width"], summary["ratio"] / summary["low"], places=12)
+        self.assertGreater(summary["half_width"], 1.0)
+
     def test_is_geometric_and_symmetric_in_direction(self):
         forward = summarize(pairs([1.2, 1.3, 1.25, 1.22]))
         backward = summarize([(c, b) for b, c in pairs([1.2, 1.3, 1.25, 1.22])])
@@ -69,6 +96,12 @@ class Reading(unittest.TestCase):
         noisy = summarize(pairs([0.90, 1.10, 0.95, 1.08]))
         self.assertEqual(read_threshold(noisy, 1.02)["reading"], "undecided")
 
+    def test_both_ends_belong_to_the_interval(self):
+        interval = {"low": 1.0, "high": 1.05, "half_width": 1.025}
+        self.assertEqual(read_threshold(interval, 1.0)["reading"], "reached")
+        self.assertEqual(read_threshold(interval, 1.05)["reading"], "undecided")
+        self.assertEqual(read_threshold(interval, 1.0500001)["reading"], "not_reached")
+
     def test_an_interval_that_contains_the_threshold_is_never_a_miss(self):
         # The screen of #2384: an estimate below the mark whose interval still spans it.
         noisy = summarize(pairs([0.93, 1.09, 0.95, 0.98]))
@@ -81,6 +114,16 @@ class Reading(unittest.TestCase):
         just_above = summary["low"] + 1e-9
         self.assertEqual(read_threshold(summary, just_above)["reading"], "undecided")
         self.assertEqual(round(just_above, 4), round(summary["low"], 4))
+
+    def test_rounds_needed_use_the_t_value_of_each_count(self):
+        summary = summarize(pairs([0.97, 1.03, 1.00, 0.98, 1.02]))
+        needed = tool["rounds_for"](summary, 1.03)
+        spread = summary["log_sd"]
+        fits = lambda count: tool["t_critical"](count - 1) * spread / math.sqrt(count) <= math.log(1.03)
+        self.assertTrue(fits(needed))
+        self.assertFalse(fits(needed - 1))
+        normal_only = next(n for n in range(3, 100) if 1.959964 * spread / math.sqrt(n) <= math.log(1.03))
+        self.assertGreater(needed, normal_only)
 
     def test_reports_the_estimate_this_design_needs(self):
         summary = summarize(pairs([0.90, 1.10, 0.95, 1.08]))
@@ -101,6 +144,41 @@ class Command(unittest.TestCase):
         self.assertTrue(result["control"]["contains_one"])
         self.assertGreater(result["resolve"]["rounds_at_this_spread"], 7)
         self.assertNotIn("log_sd", result["comparison"])
+
+    def test_the_command_reads_the_threshold_before_rounding(self):
+        document = rounds([1.10, 1.11, 1.10, 1.12, 1.11])
+        low = summarize(pairs([1.10, 1.11, 1.10, 1.12, 1.11]))["low"]
+        shown = round(low, 4)
+        above = shown if shown > low else shown + 0.0001
+        self.assertGreater(above, low)
+        result = json.loads(run(document, "--threshold", repr(above)).stdout)
+        self.assertEqual(result["threshold"]["reading"], "undecided")
+        below = json.loads(run(document, "--threshold", repr(low - 1e-9)).stdout)
+        self.assertEqual(below["threshold"]["reading"], "reached")
+
+    def test_refuses_values_a_ratio_cannot_express(self):
+        huge = '{"rounds": [' + ",".join(['{"baseline": 1' + "0" * 400 + ', "candidate": 1}'] * 3) + "]}"
+        for document in (
+            huge,
+            '{"rounds": [{"baseline": NaN, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
+            '{"rounds": [{"baseline": Infinity, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
+            '{"rounds": [{"baseline": 1, "baseline": 2, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
+            '{"rounds": [], "rounds": [{"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
+            {"rounds": [{"baseline": 1e300, "candidate": 1e-300}] * 3},
+            {"rounds": [{"baseline": 1e-300, "candidate": 1e300}] * 3},
+        ):
+            done = run(document, "--threshold", "1.02")
+            self.assertEqual(done.returncode, 2, str(document)[:60])
+            self.assertEqual(done.stdout, "")
+            self.assertIn("paired_ratio:", done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+
+    def test_bounds_the_rounds_and_the_file(self):
+        one = {"baseline": 1.0, "candidate": 1.0}
+        self.assertEqual(run({"rounds": [one] * 10_000}).returncode, 0)
+        self.assertEqual(run({"rounds": [one] * 10_001}).returncode, 2)
+        padded = json.dumps({"rounds": [one] * 3}) + " " * (4 * 1024 * 1024)
+        self.assertEqual(run(padded).returncode, 2)
 
     def test_a_biased_control_is_shown(self):
         done = run(rounds([1.1, 1.1, 1.1]), control=rounds([1.20, 1.21, 1.19, 1.20]))

@@ -13,9 +13,9 @@ ratios with a two-sided 95% t interval, the method of the base runtime gate.
 
 With --threshold the reading is one of three words. "reached" means the whole
 interval is at or above the threshold. "not_reached" means the whole interval
-is below it. "undecided" means the interval contains the threshold: these
-rounds cannot tell a miss from a pass, and more rounds or a quieter host are
-needed before either is claimed.
+is below it. "undecided" means the interval contains the threshold. The words
+describe the interval; the rule declared for the experiment decides what
+follows from them.
 
 With --control, a second file of rounds in which both sides ran the same
 build shows what the host does to an unchanged comparison.
@@ -66,9 +66,24 @@ def t_critical(freedom):
 def positive(value, where):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise Unusable(f"{where} is not a number")
-    if not math.isfinite(value) or value <= 0:
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise Unusable(f"{where} is too large") from error
+    if not math.isfinite(number) or number <= 0:
         raise Unusable(f"{where} is not a positive finite number")
-    return float(value)
+    return number
+
+
+def unique_keys(pairs):
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise Unusable("an object repeats a key")
+    return dict(pairs)
+
+
+def no_constant(name):
+    raise Unusable(f"{name} is not a finite number")
 
 
 def load_rounds(path):
@@ -80,7 +95,9 @@ def load_rounds(path):
     if len(data) > MAX_BYTES:
         raise Unusable(f"{path}: larger than {MAX_BYTES} bytes")
     try:
-        document = json.loads(data)
+        document = json.loads(data, object_pairs_hook=unique_keys, parse_constant=no_constant)
+    except Unusable as error:
+        raise Unusable(f"{path}: {error}") from error
     except (ValueError, RecursionError) as error:
         raise Unusable(f"{path}: not JSON") from error
     if not isinstance(document, dict) or not isinstance(document.get("rounds"), list):
@@ -103,18 +120,25 @@ def load_rounds(path):
 
 def summarize(pairs):
     """Geometric mean of baseline/candidate with its 95% t interval."""
-    logs = [math.log(baseline / candidate) for baseline, candidate in pairs]
+    # Subtracting logarithms keeps an extreme pair finite where a quotient would not be.
+    logs = [math.log(baseline) - math.log(candidate) for baseline, candidate in pairs]
     count = len(logs)
     mean = math.fsum(logs) / count
     variance = math.fsum((value - mean) ** 2 for value in logs) / (count - 1)
     half = t_critical(count - 1) * math.sqrt(variance / count)
-    ratios = [math.exp(value) for value in logs]
+    try:
+        ratios = [math.exp(value) for value in logs]
+        bounds = math.exp(mean - half), math.exp(mean + half), math.exp(half)
+    except OverflowError as error:
+        raise Unusable("the rounds differ by more than a ratio can express") from error
+    if min(ratios) == 0.0 or bounds[0] == 0.0:
+        raise Unusable("the rounds differ by more than a ratio can express")
     return {
         "rounds": count,
         "ratio": math.exp(mean),
-        "low": math.exp(mean - half),
-        "high": math.exp(mean + half),
-        "half_width": math.exp(half),
+        "low": bounds[0],
+        "high": bounds[1],
+        "half_width": bounds[2],
         "round_min": min(ratios),
         "round_max": max(ratios),
         "log_sd": math.sqrt(variance),
@@ -206,7 +230,7 @@ def main(argv=None):
     except Unusable as error:
         print(f"paired_ratio: {error}", file=sys.stderr)
         return 2
-    json.dump(result, sys.stdout, indent=2)
+    json.dump(result, sys.stdout, indent=2, allow_nan=False)
     sys.stdout.write("\n")
     return 0
 

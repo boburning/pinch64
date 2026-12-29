@@ -12,7 +12,7 @@ body:
     id: dependencies
     attributes:
       label: What must hold
-      description: List the behavior, contracts and limits that must not change, each with its reason. Include prerequisites, host or release scope, and any budget. Say which of these only the owner can change. Leave out how to build it.
+      description: List the behavior, contracts and limits that must not change, each with its source or reason. Include prerequisites, host or release scope and any optional or experiment status. For research, add the scope, the budget, when to report and what adoption would need. Say which of these only the owner can change. Leave out how to build it.
     validations:
       required: true
   - type: textarea
@@ -26,6 +26,6 @@ body:
     id: starting-points
     attributes:
       label: Starting points
-      description: Optional. Suggested approaches, earlier results and references. These are not requirements, and the implementer may choose another way to the outcome. For research, add targets with where each number comes from, when to report, what adoption would need and when to revisit a stop.
+      description: Optional. Suggested implementation methods, earlier results and references. These are not requirements, and the implementer may choose another way to the outcome. For research, add targets with where each number comes from.
     validations:
       required: false

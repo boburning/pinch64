@@ -170,22 +170,20 @@ investigation. Link earlier findings and name new evidence or changed
 constraints before revisiting a stopped approach. When parking work, keep useful
 partial results and the condition for revisiting it in the issue.
 
-When work stops or is parked, say which of these the evidence shows, and no
-more:
-
-- **The measurement could not decide.** The interval contains the target, the
-  host or workload doesn't suit the question, or a control failed.
-- **This implementation fell short**, on the workload and host tested.
-- **There is evidence against the approach** under the conditions tested.
-
-Only the last argues against a direction, and only for those conditions. A
-screen on another host or workload can rank what to verify. It does not answer
-a question that names a device. Record what was not tried and a condition for
-revisiting that an agent can check. Close a finished experiment as completed,
-with its result; `not planned` is for scope the project chose not to pursue.
-The [recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
-list earlier stops and what they left open. Add a row when execution research
-stops or parks.
+When work stops or is parked, record which of those three the evidence shows,
+and no more. A measurement is also invalid for this purpose when its interval
+contains the target or its host or workload does not suit the question. Only
+evidence against the approach argues against a direction, and only for the
+conditions tested. A screen on another host or workload can rank what to
+verify. It does not answer a question that names a device. Record what was not
+tried and a condition for revisiting that an agent can check. This says what
+the evidence shows. Adopt, narrow, defer or reject is still the decision taken
+on it, and an issue's close reason follows
+[the claimed outcome](DEVELOPMENT.md#finish-the-claimed-outcome), not the fate
+of the approach. The
+[recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
+list earlier stops of execution research. Add a row when such work stops or
+parks.
 
 A missed target or a used-up budget is a checkpoint. Report what was learned,
 the remaining discrepancy and its cause where known, the measured benefit, the
@@ -204,11 +202,15 @@ fails.
 When declaring an experiment, keep three things apart. What makes a run count:
 the comparison, inputs and measures, fixed before a run that supports a claim.
 What would be worthwhile: targets, each with where its number comes from. When
-to report: the budget and checkpoints. A target is not a stop rule. Declare an
-automatic stop only where going on would cost something that can't be
-recovered, and say what. For a timed comparison, use the
+to report: the budget and checkpoints. A target is not a stop rule. Declare a
+stop rule where a decision asks for one, as
+[D34's amendment](DECISIONS.md#d34-delivery-boundaries) does for work on the
+accurate machine, or where going on could do harm that cannot be undone, and
+say which. For a timed comparison, report the paired interval beside the
+declared measure and state beforehand the rounds planned and the smallest
+difference they can show. The
 [paired reader](../tools/bench/README.md#read-paired-rounds-with-their-interval)
-and state beforehand the smallest difference the planned rounds can show.
+computes both.
 
 Use selection counters and existing issue/PR evidence for a bounded evaluation:
 selection time/reads, agreement on identical inputs, reprioritization adoption,
