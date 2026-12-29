@@ -243,6 +243,41 @@ RadeonDefaults radeon_defaults(const p64_rdp_device_info &info)
 #endif
 }
 
+// On this build the generic rasterizer can still be compiling when the
+// first draw arrives. Use the existing cold specialization path until ready.
+constexpr bool adreno_fallback(bool android_arm64_storage32, const p64_rdp_device_info &info)
+{
+	return android_arm64_storage32 && info.vendor_id == 0x5143 && info.device_id == 0x06040001 &&
+	       info.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && info.driver_version == 0x801f6000 &&
+	       info.api_version == VK_MAKE_API_VERSION(0, 1, 1, 128) &&
+	       std::string_view(info.device_name) == "Adreno (TM) 640" &&
+	       std::string_view(info.driver_info) ==
+	           "Driver Build: 83a0eede45, If3f4a1ab82, 1637303585\nDate: 11/18/21\n"
+	           "Compiler Version: EV031.32.02.15\nDriver Branch: \n";
+}
+
+static_assert([] {
+	constexpr p64_rdp_device_info phone = {
+		VK_MAKE_API_VERSION(0, 1, 1, 128), 0x801f6000, 0x5143, 0x06040001, 1, VK_DRIVER_ID_QUALCOMM_PROPRIETARY,
+		0, 0, 0, "Adreno (TM) 640", "Qualcomm Technologies Inc. Adreno Vulkan Driver",
+		"Driver Build: 83a0eede45, If3f4a1ab82, 1637303585\nDate: 11/18/21\n"
+		"Compiler Version: EV031.32.02.15\nDriver Branch: \n"};
+	auto other = phone;
+	other.device_id++;
+	auto newer = phone;
+	newer.driver_version++;
+	auto rebuilt = phone;
+	rebuilt.driver_info[14] = '7';
+	return adreno_fallback(true, phone) && !adreno_fallback(false, phone) && !adreno_fallback(true, other) &&
+	       !adreno_fallback(true, newer) && !adreno_fallback(true, rebuilt);
+}(), "Cold specialization requires the qualified Android build, GPU and driver.");
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+constexpr bool android_arm64_storage32 = Profile::storage32;
+#else
+constexpr bool android_arm64_storage32 = false;
+#endif
+
 // Volk uses a global vkGetDeviceProcAddr while loading a device table.
 // Serialize creation from loader initialization through table loading.
 std::mutex creation_lock;
@@ -298,7 +333,7 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_REQUIRE_HOST_IMPORT_BIT;
 
 	const auto defaults = radeon_defaults(*info);
-	if (rdp->owned_context && defaults.async_fallback)
+	if (rdp->owned_context && (defaults.async_fallback || adreno_fallback(android_arm64_storage32, *info)))
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT;
 	// Upstream still renders every pass at native scale for RDRAM, so
 	// guest-visible memory does not depend on the scale.

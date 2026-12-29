@@ -256,10 +256,12 @@ In a private, process-filtered log, record the exact revision, APK digest,
 ABI, page size, OS, driver and renderer profile at open. The Android window
 uses Slint and Skia. The guest uses the host renderer on the system Vulkan
 driver, including the [32-bit storage fallback](../crates/pinch64-rdp/generated/README.md#android-storage32)
-where selected. This path uses the exact machine. Like the desktop player,
-it asks the renderer to [prepare common pipelines](../docs/DEPENDENCIES.md#parallel-rdp-integration)
-while the game boots. A draw can still wait for compilation. Include startup
-and closing the game early when measuring controls.
+where selected. This path uses the exact machine. On the [qualified Adreno
+driver](../docs/DEPENDENCIES.md#parallel-rdp-integration), check for
+`async_fallback`. The player prepares common pipelines while the game boots.
+The first draw can use a specialization while the generic rasterizer compiles.
+Measure controls during startup and early End. A draw can still wait for
+specialization, and closing waits for any compilation already running.
 
 For consecutive uninterrupted `Pinch64` reports, check that tick ranges
 join. Divide their total tick delta by 93,750,000 and by the sum of
