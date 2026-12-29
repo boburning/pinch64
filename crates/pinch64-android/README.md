@@ -51,9 +51,11 @@ The normalized cartridge digest selects the app-private `.sav` file.
 This shares `SaveHistory` and the stable-write rule with the desktop
 player. The worker checks the mounted bytes against disk before replacing
 them and at End, including after confirmation. Errors retain the session
-for retry. A game with no file can start with an empty board. Recovery
-generations without a primary require attention. This path never opens
-the diagnostic `m1.state`.
+for retry. A game can start with an empty board only if both the save
+and its recovery history are absent. The worker checks again before
+the first write and on both End decisions. If history appears without
+a primary, it leaves the copies untouched. This path never opens the
+diagnostic `m1.state`.
 
 After a confirmed End the worker tells Android whether this game produced
 a field and stayed runnable. Only then can the user opt into a

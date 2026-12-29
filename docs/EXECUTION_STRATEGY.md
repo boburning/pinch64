@@ -213,10 +213,23 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   their batching path so short windows do not compile many overlapping
   suffixes. A vector run charges each word's vector-register wait and
   stops before a word that would pair with the scalar word after it.
-  COP0 cannot start a block. Inside one, including its delay slot, a
-  canonical MFC0 from SP_STATUS reads a scalar input to generated
-  code. A block stops before other COP0 moves, BREAK, a refused word or a
-  branch whose delay slot it cannot carry. The interpreter runs that word.
+  COP0 moves that only the RSP can notice run inside a block, also as its
+  first word or in its delay slot. A canonical MFC0 from SP_STATUS,
+  SP_DMA_FULL or SP_DMA_BUSY reads a scalar input to generated code, and
+  the other DMA registers and the semaphore are calls to the core. A block
+  stops before a DMA start, a status write, a DPC move, BREAK, a refused
+  word or a branch whose delay slot it cannot carry. The interpreter runs
+  that word. No block runs while an SP DMA is active.
+- **Segments on the fast engine.** That engine has no pipeline, so a block
+  can go on past a branch that isn't taken and past a direct jump to words
+  it doesn't hold yet, up to 64 words and a last delay slot. The code leaves at a taken branch, or
+  before a segment that no longer fits in the slice, with the registers and
+  counts of exactly the words it ran. Code starts with the first segment
+  and gets the others when it is promoted (hot vector work, below):
+  compiling every block's segments at once took three times as long and
+  delayed single fields. Together with the COP0 moves this
+  took 37 to 46% off the block runs in three retail scenes
+  ([#1264](https://github.com/boburning/pinch64/issues/1264)).
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
   where the CPU and devices cannot observe intermediate changes. The
   [local window](../crates/pinch64-core/src/reference/rsp_lead.rs) excludes

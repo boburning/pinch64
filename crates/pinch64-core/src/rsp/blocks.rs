@@ -11,9 +11,11 @@
 //! VMOV, VSAR, contiguous vector transfers, LRV, LPV, LUV, MFC2, MTC2 and CFC2.
 //! The generated code calls the vector unit for the remaining COP2 moves,
 //! vector arithmetic and transfers in program order, with the same precomputed
-//! timing in both plans. Within a block, MFC0 from SP_STATUS reads the
-//! local chain's status input. Other COP0 operations, BREAK and refused
-//! words stay in the interpreter. The block keeps the IMEM words it was built
+//! timing in both plans. COP0 moves that only the RSP can notice run in a
+//! block too: MFC0 of SP_STATUS, SP_DMA_FULL and SP_DMA_BUSY reads the local
+//! chain's status input, and the DMA registers and the semaphore are calls.
+//! Other COP0 operations, BREAK and refused words stay in the interpreter.
+//! The block keeps the IMEM words it was built
 //! from and runs only while IMEM still holds them, so microcode swaps keep
 //! each program's blocks.
 //!
@@ -22,12 +24,16 @@
 //! it knows how many RSP clocks it takes and the exit pipeline for each
 //! branch outcome. It never ends inside a pair. A block runs only
 //! when all its clocks fit in the local window. Its effects reach only the
-//! RSP's scalar and vector state and DMEM, which nothing else observes inside
-//! the window.
+//! RSP's own state and DMEM, which nothing else observes inside the window.
+//!
+//! The fast engine has no pipeline, so its blocks can go on past a branch that
+//! isn't taken and past a direct jump. Each such piece is a segment. Frequently
+//! reused code holds all of them, other code only the first.
 
 use super::Rsp;
 use crate::rsp_pipeline::{Pipeline, PipelineKey, vector_compute};
 use crate::rsp_vector::VectorUnit;
+use crate::sp_dma::SpDma;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::CompileError;
 use pinch64_native::rsp::{
@@ -38,6 +44,8 @@ use pinch64_native::rsp::{
 /// Words a block may hold before it ends at the next word. A branch or
 /// jump found at this bound still takes its delay slot along.
 const MAX_WORDS: usize = 48;
+/// The same bound on the fast engine once a block goes on past a branch.
+const MAX_UNTIMED_WORDS: usize = 64;
 /// Shorter runs stay in the interpreter, where a call would cost more.
 /// Also the minimum window to bother looking up a block. A two-word
 /// block can take just one clock when the words pair.
@@ -45,8 +53,9 @@ const MIN_WORDS: usize = 2;
 /// Before each build, discard every entry and all code once entries plus
 /// compiled code reach this many, to bound host memory.
 const MAX_ENTRIES: usize = 4096;
-/// Compile the larger vector plan only on the 2,048th actual run of the
-/// same code. A fit check that fails or a new timing entry alone costs none.
+/// Compile the larger plan, with generated vector work and every segment,
+/// only on the 2,048th actual run of the same code. A fit check that fails or
+/// a new timing entry alone costs none.
 const PROMOTION_RUNS: u16 = 2048;
 
 /// Cumulative host work in local RSP windows, including any run-ahead.
@@ -83,7 +92,8 @@ pub struct RspBlockStats {
     pub move_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
-    /// Words blocks ran through core handlers: vector work and COP2 moves.
+    /// Words blocks ran through core handlers: vector work, COP2 moves and
+    /// local COP0 moves.
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
     pub flushes: u64,
@@ -135,7 +145,7 @@ fn links(word: u32) -> bool {
     }
 }
 
-/// Whether `words` has the shape of a block's covered words: each one
+/// Whether `words` has the shape of a block's first segment: each one
 /// compiles, and only the word before the last may be a branch or jump.
 fn covered(words: &[u32]) -> bool {
     let mut operations = Vec::new();
@@ -149,6 +159,20 @@ fn covered(words: &[u32]) -> bool {
         })
 }
 
+/// The addresses of a block's words from `pc`. A jump leads to its target,
+/// and a branch to the word after its slot.
+fn addresses(pc: u16, words: &[u32]) -> impl Iterator<Item = (u16, u32)> {
+    let (mut pc, mut jump) = (pc, None);
+    words.iter().map(move |&word| {
+        let at = pc;
+        pc = jump.take().unwrap_or(sequential(at));
+        if matches!(word >> 26, 2 | 3) {
+            jump = Some((word << 2) as u16 & Rsp::PC_MASK);
+        }
+        (at, word)
+    })
+}
+
 /// Successfully issued words on the CPU clock while tracking is enabled.
 /// The four categories partition guest work. Pipeline waits, failed issues
 /// and discarded run-ahead do not contribute to any of them. Neither do the
@@ -157,7 +181,8 @@ fn covered(words: &[u32]) -> bool {
 pub struct RspIssueStats {
     /// Words lowered into generated segments, once per guest word.
     pub generated: u64,
-    /// Vector instructions and COP2 moves run by ordinary handlers inside blocks.
+    /// Vector instructions, COP2 moves and local COP0 moves run by ordinary
+    /// handlers inside blocks.
     pub helpers: u64,
     /// Direct jumps resolved by a block's exit without generated operations.
     pub jumps: u64,
@@ -178,8 +203,6 @@ struct IssueTracking {
 
 #[derive(Clone, Copy)]
 enum Exit {
-    /// Continue at the next word.
-    Sequential,
     /// A conditional branch to this PC.
     Branch(u16),
     /// An unconditional jump to this PC.
@@ -194,11 +217,25 @@ enum Exit {
 /// The fast engine has no pipeline. There a word takes one clock, and
 /// blocks are compiled for entry and exit with an empty one.
 struct Timed {
-    /// Leading entry words the code covers.
-    covered: usize,
+    /// RSP clocks of the first segment, which must fit for the block to run.
+    clocks: u64,
+    /// The block's segments. Timed blocks have one, and code that has not run
+    /// often holds only the first.
+    segments: Box<[Segment]>,
+    /// The position of its code in the PC slot's [`Blocks::code`], once
+    /// compiled. Valid until [`Blocks::clear`], which drops this entry too.
+    code: Option<usize>,
+}
+
+/// Where the block can end: after a branch or jump and its slot, or after its
+/// last word. The code goes on to the next segment by itself while the branch
+/// isn't taken and the window has room.
+struct Segment {
+    /// Leading entry words up to here.
+    words: usize,
     /// RSP clocks from entry through the last issue, the same on both paths.
     clocks: u64,
-    /// Complete pairs in the covered prefix, independent of promotion.
+    /// Complete pairs up to here, independent of promotion.
     pairs: u64,
     /// Indexed by the generated condition. Only conditional branches
     /// distinguish the outcomes. Register jumps supply their PC at run time.
@@ -206,9 +243,6 @@ struct Timed {
     /// Compare each exit directly with the next block's entry. Both
     /// exits of an unconditional jump include the taken-slot wait.
     exits: [PipelineKey; 2],
-    /// The position of its code in the PC slot's [`Blocks::code`], once
-    /// compiled. Valid until [`Blocks::clear`], which drops this entry too.
-    code: Option<usize>,
 }
 
 struct Entry {
@@ -251,12 +285,17 @@ enum Call {
     Transfer(u32),
     /// A COP2 move with RT's value.
     Move(u32),
+    /// A local COP0 move with RT's value.
+    Control(u32),
 }
 
-/// What a block's calls reach: the vector unit and SP memory.
+/// What a block's calls reach: the vector unit, SP memory and the SP registers
+/// that only the RSP can notice.
 struct BlockHost<'a> {
     vector: &'a mut VectorUnit,
     memory: &'a mut SpLocalMemory,
+    dma: &'a mut SpDma,
+    semaphore: &'a mut bool,
     calls: &'a [Call],
 }
 
@@ -282,6 +321,23 @@ impl Host for BlockHost<'_> {
                 debug_assert!(moved.is_some(), "a COP2 move");
                 moved.flatten().unwrap_or(0)
             }
+            Call::Control(word) => {
+                let register = (word >> 11) & 31;
+                let writes = word & 0x0080_0000 != 0;
+                match (register, writes) {
+                    (7, false) => u32::from(std::mem::replace(self.semaphore, true)),
+                    (7, true) => {
+                        *self.semaphore = false;
+                        0
+                    }
+                    (_, false) => self.dma.read(4 * register).expect("a DMA register"),
+                    (_, true) => {
+                        let written = self.dma.write(4 * register, operand);
+                        debug_assert!(written, "no transfer is queued");
+                        0
+                    }
+                }
+            }
         }
     }
 }
@@ -291,10 +347,18 @@ impl Host for BlockHost<'_> {
 struct Plan {
     code: CompiledBlock,
     calls: Vec<Call>,
+    /// What the code has done by the end of each segment.
+    segments: Vec<Work>,
+}
+
+/// The words from a block's entry to the end of one segment.
+#[derive(Clone, Copy, Default)]
+struct Work {
     runs: u64,
+    words: u8,
     // One guest word can emit several operations, or none.
-    has_scalar: bool,
-    generated: usize,
+    scalar: u8,
+    calls: u8,
     products: u8,
     sums: u8,
     selections: u8,
@@ -303,8 +367,26 @@ struct Plan {
     transfers: u8,
 }
 
+impl Work {
+    /// Guest words the generated code runs without a call.
+    fn generated(&self) -> u64 {
+        [
+            self.scalar,
+            self.products,
+            self.sums,
+            self.selections,
+            self.logic,
+            self.moves,
+            self.transfers,
+        ]
+        .map(u64::from)
+        .iter()
+        .sum()
+    }
+}
+
 // Each counter covers disjoint words in one block, including a possible slot.
-const _: () = assert!(MAX_WORDS < u8::MAX as usize);
+const _: () = assert!(MAX_UNTIMED_WORDS < u8::MAX as usize && MAX_WORDS <= MAX_UNTIMED_WORDS);
 
 // Publication can fail for the entire host even for a valid plan.
 // Keep the first refusal with this machine, outside the evictable cache.
@@ -348,22 +430,21 @@ impl Code {
         pc: u16,
         stats: &mut RspBlockStats,
         compilation: &mut Compilation,
-    ) -> &Plan {
+    ) -> &mut Plan {
         if self.until_promotion != 0 {
             self.until_promotion -= 1;
             if self.until_promotion == 0 {
                 self.promote(pc, stats, compilation);
             }
         }
-        self.plan.runs += 1;
-        &self.plan
+        &mut self.plan
     }
 
     // Try just once. A refusal keeps the original callable plan.
     #[cold]
     fn promote(&mut self, pc: u16, stats: &mut RspBlockStats, compilation: &mut Compilation) {
         if let Some(plan) = compilation.attempt(|| Plan::compile(pc, &self.words, true)) {
-            self.plan.add_work(stats, self.words.len());
+            self.plan.add_work(stats);
             self.plan = plan;
             stats.compiled += 1;
             stats.promotions += 1;
@@ -517,7 +598,7 @@ impl Blocks {
         let mut stats = self.totals;
         stats.compilation_ns = self.compilation.nanos;
         for code in self.code.iter().flatten() {
-            code.plan.add_work(&mut stats, code.words.len());
+            code.plan.add_work(&mut stats);
         }
         stats
     }
@@ -544,34 +625,38 @@ impl Blocks {
 
     /// The position in `code[index]` of the shared plan for `words` at PC
     /// slot `index`, compiled on first use. Positions last until [`Self::clear`].
-    fn plan(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<usize> {
+    /// The plan starts with only the `first` words, the first segment.
+    fn plan(&mut self, index: usize, pc: u16, words: &[u32], first: usize) -> Option<usize> {
         if let Some(found) = self.code[index]
             .iter()
             .position(|code| *code.words == *words)
         {
             return Some(found);
         }
-        let plan = if let Some(plan) = self.prepared.remove(words) {
+        let segment = &words[..first];
+        let plan = if let Some(plan) = self.prepared.remove(segment) {
             self.prepared_counts.used += 1;
             plan
         } else {
             let plan = self
                 .compilation
-                .attempt(|| Plan::compile(pc, words, false))?;
+                .attempt(|| Plan::compile(pc, segment, false))?;
             self.totals.compiled += 1;
             if let Some(record) = &mut self.recorded
-                && !words.iter().any(|&word| links(word))
-                && record.seen.insert(words.into())
+                && !segment.iter().any(|&word| links(word))
+                && record.seen.insert(segment.into())
             {
-                record.spans.push(words.into());
+                record.spans.push(segment.into());
             }
             plan
         };
-        let until_promotion = if plan.calls.iter().any(|&call| match call {
+        let improves = |&call: &Call| match call {
             Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
             Call::Move(word) => scalar_move(word).is_some(),
-        }) {
+            Call::Control(_) => false,
+        };
+        let until_promotion = if first < words.len() || plan.calls.iter().any(improves) {
             PROMOTION_RUNS
         } else {
             0
@@ -695,66 +780,70 @@ fn scalar_move(word: u32) -> Option<Operation> {
 }
 
 impl Plan {
-    // Every run executes all covered words. Count it once, then expand
-    // host work on inspection or before losing the plan. Committed issues
-    // still need to follow lead rollback in execution order.
-    fn add_work(&self, stats: &mut RspBlockStats, words: usize) {
-        stats.runs += self.runs;
-        stats.block_words += self.runs * words as u64;
-        if self.has_scalar {
-            stats.segment_calls += self.runs;
+    // A run executes every word up to the end of its last segment. Count it
+    // there once, then expand host work on inspection or before losing the
+    // plan. Committed issues still need to follow lead rollback in execution
+    // order.
+    fn add_work(&self, stats: &mut RspBlockStats) {
+        for work in &self.segments {
+            let words = |count: u8| work.runs * u64::from(count);
+            stats.runs += work.runs;
+            stats.block_words += words(work.words);
+            if work.scalar != 0 {
+                stats.segment_calls += work.runs;
+            }
+            stats.product_words += words(work.products);
+            stats.sum_words += words(work.sums);
+            stats.select_words += words(work.selections);
+            stats.logic_words += words(work.logic);
+            stats.move_words += words(work.moves);
+            stats.transfer_words += words(work.transfers);
+            stats.interpreted += words(work.calls);
         }
-        stats.product_words += self.runs * u64::from(self.products);
-        stats.sum_words += self.runs * u64::from(self.sums);
-        stats.select_words += self.runs * u64::from(self.selections);
-        stats.logic_words += self.runs * u64::from(self.logic);
-        stats.move_words += self.runs * u64::from(self.moves);
-        stats.transfer_words += self.runs * u64::from(self.transfers);
-        stats.interpreted += self.runs * self.calls.len() as u64;
     }
 
     fn compile(pc: u16, words: &[u32], promote: bool) -> Result<Self, CompileError> {
         let mut calls = Vec::new();
         let mut operations = Vec::new();
-        let mut scalar = 0;
-        let mut products = 0;
-        let mut sums = 0;
-        let mut selections = 0;
-        let mut logic = 0;
-        let mut moves = 0;
-        let mut transfers = 0;
-        let mut word_pc = pc;
-        for &word in words {
+        let mut work = Work::default();
+        let mut segments = Vec::new();
+        // The end of the segment, once its branch or jump has been seen.
+        let mut end = words.len();
+        for (index, (word_pc, word)) in addresses(pc, words).enumerate() {
             let before = operations.len();
             match decode(word, word_pc, &mut operations) {
                 Word::Plain | Word::Control(_) => {
                     debug_assert!(operations.len() > before || word >> 26 == 2);
-                    scalar += usize::from(operations.len() > before);
+                    work.scalar += u8::from(operations.len() > before);
+                    if matches!(word >> 26, 1..=7) || word >> 26 == 0 && matches!(word & 63, 8 | 9)
+                    {
+                        end = index + 2;
+                    }
                 }
                 Word::Interpreted if promote && let Some(vector) = arithmetic(word) => {
                     match vector.op {
-                        VectorOp::Product { .. } => products += 1,
+                        VectorOp::Product { .. } => work.products += 1,
                         VectorOp::Add
                         | VectorOp::Subtract
                         | VectorOp::AddCarry
-                        | VectorOp::SubtractCarry => sums += 1,
+                        | VectorOp::SubtractCarry => work.sums += 1,
                         VectorOp::Compare(_)
                         | VectorOp::ClipLow
                         | VectorOp::ClipHigh
                         | VectorOp::ClipReverse
-                        | VectorOp::Merge => selections += 1,
-                        VectorOp::Logic(_) => logic += 1,
-                        VectorOp::Move | VectorOp::ReadAccumulator => moves += 1,
+                        | VectorOp::Merge => work.selections += 1,
+                        VectorOp::Logic(_) => work.logic += 1,
+                        VectorOp::Move | VectorOp::ReadAccumulator => work.moves += 1,
                     }
                     operations.push(Operation::Vector(vector));
                 }
                 Word::Interpreted if promote && let Some(op) = transfer(word) => {
                     operations.push(Operation::Transfer(op));
-                    transfers += 1;
+                    work.transfers += 1;
                 }
                 Word::Interpreted if promote && let Some(op) = scalar_move(word) => {
                     operations.push(op);
-                    moves += 1;
+                    work.moves += 1;
                 }
                 Word::Interpreted => {
                     let rs = ((word >> 21) & 31) as u8;
@@ -763,11 +852,18 @@ impl Plan {
                         (Call::Compute(VectorUnit::function(word), word), 0, 0)
                     } else if matches!(word >> 26, 0x32 | 0x3a) {
                         (Call::Transfer(word), rs, 0)
-                    } else if rs & 4 == 0 {
-                        // MFC2 and CFC2 write RT.
-                        (Call::Move(word), 0, rt)
                     } else {
-                        (Call::Move(word), rt, 0)
+                        let call = if word >> 26 == 0x10 {
+                            Call::Control(word)
+                        } else {
+                            Call::Move(word)
+                        };
+                        // MFC0, MFC2 and CFC2 write RT.
+                        if rs & 4 == 0 {
+                            (call, 0, rt)
+                        } else {
+                            (call, rt, 0)
+                        }
                     };
                     operations.push(Operation::Call {
                         index: calls.len() as u32,
@@ -775,27 +871,34 @@ impl Plan {
                         output,
                     });
                     calls.push(call);
+                    work.calls += 1;
                 }
                 Word::Stop => unreachable!("a covered word"),
             }
-            word_pc = sequential(word_pc);
+            work.words += 1;
+            if index + 1 == end {
+                segments.push(work);
+                if end < words.len() {
+                    operations.push(Operation::Boundary { needs: 0 });
+                }
+                end = words.len();
+            }
         }
         // A block holds at least two words, and only J emits no operation.
         debug_assert!(!operations.is_empty());
+        debug_assert_eq!(work.words as usize, words.len());
+        // Each segment goes on only if the next one fits as a whole.
+        let mut ends = segments.iter().skip(1).map(|work| work.words);
+        for operation in &mut operations {
+            if let Operation::Boundary { needs } = operation {
+                *needs = ends.next().expect("a segment follows").into();
+            }
+        }
         let code = CompiledBlock::compile(&operations)?;
         Ok(Self {
             code,
             calls,
-            runs: 0,
-            has_scalar: scalar > 0,
-            generated: scalar
-                + usize::from(products + sums + selections + logic + moves + transfers),
-            products,
-            sums,
-            selections,
-            logic,
-            moves,
-            transfers,
+            segments,
         })
     }
 }
@@ -812,10 +915,12 @@ enum Word {
 }
 
 /// Whether [`Rsp::step`] runs `word` without refusal when it is local and
-/// not single-stepped: COP2 moves and vector work, LWC2 and SWC2.
+/// not single-stepped: COP2 moves and vector work, LWC2 and SWC2, and the
+/// COP0 moves in [`Rsp::local_word`].
 fn interpreted(word: u32) -> bool {
     let rs = (word >> 21) & 31;
     match word >> 26 {
+        0x10 => Rsp::local_word(word),
         0x12 => rs & 16 != 0 || (word & 0x7f == 0 && matches!(rs, 0 | 2 | 4 | 6)),
         0x32 | 0x3a => (word >> 11) & 31 <= 11,
         _ => false,
@@ -956,8 +1061,19 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
         0x0d => alu(rt, Alu::Or, register(rs), immediate_operand(immediate)),
         0x0e => alu(rt, Alu::Xor, register(rs), immediate_operand(immediate)),
         0x0f if rs == 0 => alu(rt, Alu::Or, register(0), immediate_operand(immediate << 16)),
-        // Canonical MFC0 from SP_STATUS only.
-        0x10 if rs == 0 && rd == 4 && word & 0x7ff == 0 => Operation::ReadStatus { output: rt },
+        // MFC0 of SP_STATUS, and of the two of its bits that SP_DMA_FULL and
+        // SP_DMA_BUSY repeat.
+        0x10 if rs == 0 && matches!(rd, 4..=6) && word & 0x7ff == 0 => {
+            let read = Operation::ReadStatus { output: rt };
+            if rd == 4 {
+                read
+            } else {
+                let bit = immediate_operand(if rd == 5 { 3 } else { 2 });
+                let shift = alu(rt, Alu::ShiftRightLogical, register(rt), bit);
+                operations.extend([read, shift]);
+                alu(rt, Alu::And, register(rt), immediate_operand(1))
+            }
+        }
         0x20 => load(Width::Byte, true),
         0x21 => load(Width::Halfword, true),
         0x23 | 0x27 => load(Width::Word, false),
@@ -973,12 +1089,12 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
     Word::Plain
 }
 
-/// Keep COP0 starts and BREAK away from the cache lookup. A status
-/// read can still be part of a block or its slot. The local driver
-/// also limits vector-compute starts to immediate block successors.
+/// Keep BREAK and the COP0 moves that others could notice away from the
+/// cache lookup. The local driver also limits vector-compute starts to
+/// immediate block successors.
 #[inline]
 pub(super) fn may_start(word: u32) -> bool {
-    word >> 26 != 0x10 && Rsp::local_word(word)
+    Rsp::local_word(word)
 }
 
 /// Issue `word` at `pc` from `pipeline` as the CPU-retirement clock would,
@@ -1002,104 +1118,133 @@ fn issue(pipeline: &mut Pipeline, word: u32, pc: u16, next: Option<u32>, taken_s
 
 fn build(rsp: &Rsp, pipeline: &Pipeline, untimed: bool) -> Entry {
     let mut words = Vec::new();
-    let mut pc = rsp.pc;
-    let mut exit = Exit::Sequential;
     // Trailing words that stopped the block, kept so that a later program
     // that compiles further gets its own entry. They include the word after
     // a sequential exit, which decides whether the last word pairs.
-    let mut stop_words = 0;
+    let mut covered = 0;
+    // The covered words up to each segment's end, its targets and whether
+    // it always jumps.
+    let mut ends: Vec<(usize, [Option<u16>; 2], bool)> = Vec::new();
+    let mut pc = rsp.pc;
+    let mut seen = [false; Rsp::PC_MASK as usize / 4 + 1];
     let mut operations = Vec::new();
-    while words.len() < MAX_WORDS {
+    loop {
         let word = rsp.memory.instruction(pc);
+        let most = if ends.is_empty() {
+            MAX_WORDS
+        } else {
+            MAX_UNTIMED_WORDS
+        };
+        if words.len() >= most {
+            words.push(word);
+            break;
+        }
+        seen[usize::from(pc >> 2)] = true;
         match decode(word, pc, &mut operations) {
             Word::Plain | Word::Interpreted => {
                 words.push(word);
+                covered = words.len();
                 pc = sequential(pc);
             }
-            Word::Control(control) => {
+            Word::Control(exit) => {
                 let slot_pc = sequential(pc);
                 let slot = rsp.memory.instruction(slot_pc);
                 words.extend([word, slot]);
-                if matches!(
+                if !matches!(
                     decode(slot, slot_pc, &mut operations),
                     Word::Plain | Word::Interpreted
                 ) {
-                    pc = sequential(slot_pc);
-                    exit = control;
-                } else {
                     // Leave the branch, its uncovered slot, and the
                     // interpreter's refusal of a branch in a slot alone.
-                    stop_words = 2;
+                    break;
                 }
-                break;
+                seen[usize::from(slot_pc >> 2)] = true;
+                covered = words.len();
+                let after = sequential(slot_pc);
+                let (targets, next) = match exit {
+                    Exit::Branch(target) => ([Some(after), Some(target)], Some(after)),
+                    Exit::Jump(target) => ([Some(target); 2], Some(target)),
+                    Exit::Register => ([None; 2], None),
+                };
+                ends.push((covered, targets, !matches!(exit, Exit::Branch(_))));
+                match next {
+                    // Don't unroll a loop.
+                    Some(next) if untimed && !seen[usize::from(next >> 2)] => pc = next,
+                    _ => break,
+                }
             }
             Word::Stop => {
                 words.push(word);
-                stop_words = 1;
                 break;
             }
         }
     }
-    if words.len() == MAX_WORDS && matches!(exit, Exit::Sequential) && stop_words == 0 {
-        words.push(rsp.memory.instruction(pc));
-        stop_words = 1;
+    let controlled = ends.last().is_some_and(|end| end.0 == covered);
+    if !controlled && covered != 0 {
+        ends.push((covered, [Some(pc); 2], false));
     }
-    let mut covered = words.len() - stop_words;
-    let has_slot = !matches!(exit, Exit::Sequential);
-    let body = covered - usize::from(has_slot);
-    let mut exit_pipeline = *pipeline;
-    let mut clocks = 0;
-    let mut pairs = 0;
-    let mut word_pc = rsp.pc;
-    if untimed {
-        clocks = covered as u64;
-    }
-    for index in 0..if untimed { 0 } else { body } {
-        let before = exit_pipeline;
-        let next = words.get(index + 1).copied();
-        let cost = issue(&mut exit_pipeline, words[index], word_pc, next, false);
-        if exit_pipeline.owes_second() && index + 1 == body {
-            // The last word pairs with one the block leaves out. Leave both
-            // to the interpreter, which issues them in one clock.
-            exit_pipeline = before;
-            covered = index;
-            pc = word_pc;
-            break;
-        }
-        clocks += cost;
-        pairs += u64::from(cost == 0);
-        word_pc = sequential(word_pc);
-    }
-    let block = if covered < MIN_WORDS {
-        None
-    } else {
-        let (targets, unconditional) = match exit {
-            Exit::Sequential => ([Some(pc); 2], false),
-            Exit::Branch(target) => ([Some(pc), Some(target)], false),
-            Exit::Jump(target) => ([Some(target); 2], true),
-            Exit::Register => ([None; 2], true),
-        };
-        let mut pipelines = [exit_pipeline; 2];
-        if has_slot && !untimed {
-            let [otherwise, taken] = &mut pipelines;
-            let slot = words[body];
-            let slot_clocks = issue(otherwise, slot, word_pc, None, unconditional);
-            debug_assert!(slot_clocks > 0);
-            // The taken-slot idle advances history and affects pairing
-            // at the target, but does not change the slot's own cost.
-            let taken_clocks = issue(taken, slot, word_pc, None, true);
-            debug_assert_eq!(slot_clocks, taken_clocks);
-            clocks += slot_clocks;
-        }
-        Some(Timed {
-            covered,
-            clocks,
-            pairs,
+    let segments: Vec<Segment> = if untimed {
+        let segment = |(words, targets, _)| Segment {
+            words,
+            clocks: words as u64,
+            pairs: 0,
             targets,
-            exits: pipelines.map(|pipeline| pipeline.key()),
-            code: None,
-        })
+            exits: [pipeline.key(); 2],
+        };
+        ends.into_iter().map(segment).collect()
+    } else {
+        ends.first_mut()
+            .map(|(end, targets, unconditional)| {
+                let mut exit_pipeline = *pipeline;
+                let mut clocks = 0;
+                let mut pairs = 0;
+                let mut word_pc = rsp.pc;
+                let body = covered - usize::from(controlled);
+                for index in 0..body {
+                    let before = exit_pipeline;
+                    let next = words.get(index + 1).copied();
+                    let cost = issue(&mut exit_pipeline, words[index], word_pc, next, false);
+                    if exit_pipeline.owes_second() && index + 1 == body {
+                        // The last word pairs with one the block leaves out.
+                        // Leave both to the interpreter, which issues them in
+                        // one clock.
+                        exit_pipeline = before;
+                        covered = index;
+                        (*end, *targets) = (index, [Some(word_pc); 2]);
+                        break;
+                    }
+                    clocks += cost;
+                    pairs += u64::from(cost == 0);
+                    word_pc = sequential(word_pc);
+                }
+                let mut pipelines = [exit_pipeline; 2];
+                if controlled {
+                    let [otherwise, taken] = &mut pipelines;
+                    let slot = words[body];
+                    let slot_clocks = issue(otherwise, slot, word_pc, None, *unconditional);
+                    debug_assert!(slot_clocks > 0);
+                    // The taken-slot idle advances history and affects pairing
+                    // at the target, but does not change the slot's own cost.
+                    let taken_clocks = issue(taken, slot, word_pc, None, true);
+                    debug_assert_eq!(slot_clocks, taken_clocks);
+                    clocks += slot_clocks;
+                }
+                Segment {
+                    words: *end,
+                    clocks,
+                    pairs,
+                    targets: *targets,
+                    exits: pipelines.map(|pipeline| pipeline.key()),
+                }
+            })
+            .into_iter()
+            .collect()
     };
+    let block = (covered >= MIN_WORDS).then(|| Timed {
+        clocks: segments[0].clocks,
+        segments: segments.into(),
+        code: None,
+    });
     Entry {
         pipeline_key: pipeline.key(),
         words: words.into_boxed_slice(),
@@ -1110,12 +1255,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline, untimed: bool) -> Entry {
 
 impl Rsp {
     fn holds(&self, words: &[u32]) -> bool {
-        let mut pc = self.pc;
-        words.iter().all(|&word| {
-            let held = self.memory.instruction(pc) == word;
-            pc = sequential(pc);
-            held
-        })
+        addresses(self.pc, words).all(|(pc, word)| self.memory.instruction(pc) == word)
     }
 
     /// Run the block at the PC and any ready successors that fit in
@@ -1140,7 +1280,8 @@ impl Rsp {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
         debug_assert!(!self.pipeline.owes_second());
         debug_assert!(may_start(self.memory.instruction(self.pc)));
-        if !blocks.totals.enabled || available < MIN_WORDS as u64 {
+        // Blocks take the DMA registers as idle.
+        if !blocks.totals.enabled || available < MIN_WORDS as u64 || self.dma_active() {
             return None;
         }
         if blocks.untimed != UNTIMED {
@@ -1187,8 +1328,10 @@ impl Rsp {
         let mut code = match block.code {
             Some(code) => code,
             None => {
-                let words = entry.words[..block.covered].to_vec();
-                let code = blocks.plan(index, self.pc, &words);
+                let first = block.segments[0].words;
+                let last = &block.segments[block.segments.len() - 1];
+                let words = entry.words[..last.words].to_vec();
+                let code = blocks.plan(index, self.pc, &words, first);
                 let block = blocks.entries[index][0].block.as_mut()?;
                 match code {
                     Some(code) => {
@@ -1217,20 +1360,27 @@ impl Rsp {
             let mut host = BlockHost {
                 vector: &mut self.vector,
                 memory: &mut self.memory,
+                dma: &mut self.dma,
+                semaphore: &mut self.semaphore,
                 calls: &plan.calls,
             };
-            let outcome = plan.code.run(&mut self.registers, &mut host, status);
+            let limit = u32::try_from(available - elapsed).unwrap_or(u32::MAX);
+            let outcome = plan.code.run(&mut self.registers, &mut host, status, limit);
+            let work = &mut plan.segments[outcome.segment as usize];
+            work.runs += 1;
+            let segment = &block.segments[outcome.segment as usize];
             let path = usize::from(outcome.taken);
-            pc = block.targets[path].unwrap_or(outcome.target as u16 & Self::PC_MASK);
+            pc = segment.targets[path].unwrap_or(outcome.target as u16 & Self::PC_MASK);
             if let Some(tracking) = &mut blocks.tracking {
                 let issued = &mut tracking.counts;
-                issued.generated += plan.generated as u64;
-                issued.helpers += plan.calls.len() as u64;
-                issued.jumps += (block.covered - plan.generated - plan.calls.len()) as u64;
-                issued.pairs += block.pairs;
+                let (generated, calls) = (work.generated(), u64::from(work.calls));
+                issued.generated += generated;
+                issued.helpers += calls;
+                issued.jumps += u64::from(work.words) - generated - calls;
+                issued.pairs += segment.pairs;
             }
-            elapsed += block.clocks;
-            let exit = block.exits[path];
+            elapsed += segment.clocks;
+            let exit = segment.exits[path];
             let remaining = available - elapsed;
             if remaining < MIN_WORDS as u64 {
                 break exit;

@@ -281,7 +281,7 @@ fn a_cpu_signal_replaces_the_status_in_a_discarded_block() {
         0,
         1,
         &[
-            0x4000_2000, // mfc0 zero, SP_STATUS, outside the block
+            0x4000_2000, // mfc0 zero, SP_STATUS
             0x2408_ffff, // addiu t0, zero, -1
             0x4008_2000, // mfc0 t0, SP_STATUS
             0xac08_0000, // sw t0, 0(zero)
@@ -334,7 +334,8 @@ fn a_cpu_signal_replaces_the_status_in_a_discarded_block() {
             guest.rsp_block_stats().compiled,
             guest.rsp_block_stats().runs
         ),
-        (1, 2)
+        // The replay enters after the read to r0.
+        (2, 2)
     );
 }
 

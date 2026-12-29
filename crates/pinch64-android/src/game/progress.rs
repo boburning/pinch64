@@ -21,7 +21,15 @@ pub(super) struct Progress {
 
 fn existing(path: &Path, size: usize) -> io::Result<Option<Box<[u8]>>> {
     match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // History can appear after a blank mount. Publishing a first
+            // save over it would let later writes prune a recovery copy.
+            return match fs::symlink_metadata(path.with_added_extension("previous")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            };
+        }
         Ok(info) if !info.is_file() => return Err(io::ErrorKind::InvalidData.into()),
         result => result?,
     };
@@ -49,11 +57,6 @@ impl Progress {
         let history = if let Some(bytes) = &confirmed {
             SaveHistory::for_mounted_media(&path, bytes)
         } else {
-            // Never guess which recovery generation to mount or prune.
-            match fs::symlink_metadata(path.with_added_extension("previous")) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                _ => return Err(io::ErrorKind::InvalidData.into()),
-            }
             SaveHistory::default()
         };
         Ok(Self {
@@ -157,6 +160,32 @@ mod tests {
         fs::write(&save.path, [2; 512]).unwrap();
         save.commit(&[2; 512], true).unwrap();
         assert!(!save.retry);
+    }
+
+    #[test]
+    fn history_appearing_before_the_first_write_cannot_be_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = || Progress::open(dir.path(), [0; 32], 512);
+        let mut save = mount().unwrap();
+        save.baseline(&[0xff; 512]);
+        let history = save.path.with_added_extension("previous");
+        let recovered = [9; 512];
+        let copy = history.join(pinch64_host::previous_save_name(&recovered));
+        fs::create_dir(&history).unwrap();
+        fs::write(&copy, recovered).unwrap();
+
+        // Enough distinct publications to rotate an unprotected copy out.
+        let writes = [1, 2, 3].map(|n| save.commit(&[n; 512], false));
+        assert_eq!(fs::read(copy).unwrap(), recovered);
+        assert!(writes.iter().all(Result::is_err));
+        assert!(!save.path.exists());
+        assert_eq!(save.mounted().unwrap().as_ref(), &[0xff; 512]);
+
+        fs::rename(history, dir.path().join("rescued")).unwrap();
+        assert!(mount().is_err());
+        save.commit(&[3; 512], false).unwrap();
+        drop(save);
+        assert_eq!(mount().unwrap().mounted().unwrap().as_ref(), &[3; 512]);
     }
 
     #[test]
