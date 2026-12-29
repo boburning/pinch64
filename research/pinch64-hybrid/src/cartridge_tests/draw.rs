@@ -324,7 +324,7 @@ fn an_rsp_draw_and_a_cpu_draw_get_distinct_captures() {
     for (c, prior) in [(&mut immediate, 2), (&mut late, 4)] {
         assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
         assert_eq!(c.rsp_retired(), Some(prior));
-        draw_fill(c, OLD, COLOR);
+        checkpoint_fill(c);
         assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
         assert_eq!(c.rsp_retired(), Some(4));
         draw_fill(c, COLOR, OLD);
@@ -379,6 +379,47 @@ fn a_texture_load_allows_a_read_but_blocks_an_overwrite() {
     }
     assert_eq!(immediate.stats(), late.stats());
     assert_eq!(immediate.state_digest(), late.state_digest());
+}
+
+// A host drawing writes pixels but cannot retire another CPU instruction.
+// Check this also at the RSP submission above, which owes no CPU tick.
+fn checkpoint_fill(c: &mut CartridgeCpu) {
+    let before = c.replay_checkpoint().unwrap();
+    draw_fill(c, OLD, COLOR);
+    let changes = before.compare(&c.replay_checkpoint().unwrap()).unwrap_err();
+    assert_eq!(changes.rdram_page_offsets, [FB]);
+    assert_eq!(changes.expected_position, changes.observed_position);
+    assert!(changes.registers.is_empty(), "{changes:?}");
+}
+
+#[test]
+fn the_cpu_store_counts_once_on_both_sides_of_a_drawing() {
+    let mut cpu = vec![];
+    submit(&mut cpu);
+    let end = cpu.len() as u64;
+    cpu.extend([0x8df0_0000, STOP]);
+    let mut now = guest(&cpu, false);
+    let mut later = guest(&cpu, true);
+    assert_eq!(now.run_to_field(1000).exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(later.run(budget(end)).exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(now.position(), super::position::at(end, 0));
+    let state = now.state_digest();
+    let before = now.replay_checkpoint().unwrap();
+    assert_eq!(now.state_digest(), state);
+    before.compare(&later.replay_checkpoint().unwrap()).unwrap();
+    assert!(later.publish_rdp_output());
+    before.compare(&later.replay_checkpoint().unwrap()).unwrap();
+    checkpoint_fill(&mut now);
+    checkpoint_fill(&mut later);
+    let after = later.replay_checkpoint().unwrap();
+    after.compare(&now.replay_checkpoint().unwrap()).unwrap();
+    assert_eq!(now.run(budget(0)).retired, 0);
+    after.compare(&now.replay_checkpoint().unwrap()).unwrap();
+    for c in [&mut now, &mut later] {
+        assert_eq!(c.run_to_field(10), stopped(1));
+        assert_eq!(c.observe_cpu().register(16), Some(u64::from(COLOR)));
+    }
+    assert_eq!(now.state_digest(), later.state_digest());
 }
 
 #[test]
