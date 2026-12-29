@@ -1,6 +1,6 @@
 # Bring-up guide and symptom index
 
-December 26, 2026, updated December 28. A working procedure for phase A of the
+December 26, 2026, updated December 29. A working procedure for phase A of the
 [native builds proposal](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test).
 It is written from the first round of five games and updated after the second.
 It authorizes nothing and changes no gate. Where it differs from the proposal or
@@ -517,7 +517,9 @@ and getting the same digests. It costs the explorations' time again.
 Done: the recipe rebuilds the same map in a new work directory.
 Record: commit, Python version, every script, options, every manifest, record
 order, what was reached and not reached, image
-layout, map digest, manual facts (count and each one), cost. If the builder
+layout, map digest, manual facts (count and each one), the identity of the
+game's graphics microcode (its version text or a digest, and which of the two;
+no tool on `main` prints it yet, so write "unknown" if you don't have it), cost. If the builder
 adds a manual fact, keep a copy of the map from before the first one.
 
 ### 4.4 Native build trial

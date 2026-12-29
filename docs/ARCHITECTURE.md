@@ -7099,6 +7099,46 @@ their own evidence. Design state ownership early; these complete feature
 implementations are not gates for the first gameplay proof or the ordinary
 Windows/Linux beta.
 
+#### Keep a port-like profile possible
+
+A port-like profile would add replaced library services, a display-list
+renderer, game patches and looser timing to a native build, one game at a time.
+None of it is built or authorized. The owner agreed on December 28, 2026 to keep
+the way open ([#2338](https://github.com/boburning/pinch64/issues/2338)), so work
+on native builds follows these rules:
+
+1. Generated code keeps time accounting, cache-line records and stale-code checks
+   behind one helper interface, so that a profile can leave them out.
+2. Every build, save state and route result names its timing profile
+   ([#2230](https://github.com/boburning/pinch64/issues/2230)).
+3. The engines share one source of instruction behavior, or the same
+   [instruction cases](../tools/bench/README.md#compare-cpu-instructions-across-engines)
+   check each of them against the exact machine
+   ([#2231](https://github.com/boburning/pinch64/issues/2231)).
+4. A code map may name library routines, each name marked observed, inferred or
+   validated. A native build needs none of them. A name found by comparing bytes
+   is inferred.
+5. Keep one clean boundary where graphics tasks leave the CPU side. Add no coupling
+   across it.
+6. A game's kit records the identity of its graphics microcode.
+7. The generator and its helpers take on no new x86-only assumptions. Compile
+   their output for ARM64 when they change.
+8. The exact machine and the interpreter stay, as reference and fallback.
+
+A library name does not permit a replacement. In the
+[first measurement](https://github.com/boburning/pinch64/issues/2338#issuecomment-8176726035),
+names found by comparing bytes and carried between the two games with named
+answer keys were right for 79 of 82 and 64 of 64 scored labels. Over all functions
+of the first game's key, not only the mapped ones, that falls to about 91%. About
+half of the library routines in those maps got no name, and a third game got almost
+none. Some contradictions were only naming differences. Those that matter, over all
+the forms tried, were a routine taken for its twin, which differs only in an address
+that the comparison ignores, a game's own changed version of a library routine, and
+an unchanged wrapper around that version. From this, marking a name *validated*
+takes at least comparing the ignored addresses and checking the routines it calls in
+the same way. A replacement must still meet the
+[native specialization contract](#native-specialization-and-services).
+
 ## Graphics, restore and persistence
 
 Reuse [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) and its existing shaders initially. Qualify memory visibility, completion, auxiliary state, VI, resource ownership and snapshots as integration work. Its existence alone does not prove those Pinch64 contracts.

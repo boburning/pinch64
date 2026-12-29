@@ -689,10 +689,15 @@ The owner decided on December 28, 2026, as recorded on
 - **Order.** The base runtime is checked for full speed on the target device before any rewrite of
   the code generator.
 - **Port-like profile.** The way to one is kept open, and none is built or authorized:
-  [#2338](https://github.com/boburning/pinch64/issues/2338). Its first slice only measures how well
-  library routines are recognized by name, and changes no build. A native build still needs nothing
-  recognized. #2338 also holds a design question that the owner agreed to look at now: where a
-  native build is made, and with what compiler. Nothing is built for it.
+  [#2338](https://github.com/boburning/pinch64/issues/2338). The
+  [architecture guide](ARCHITECTURE.md#keep-a-port-like-profile-possible) holds the rules for work in
+  progress and what the first measurement of library names showed. A native build still needs
+  nothing recognized. The design question that the owner agreed to look at, where a native build is
+  made and with what compiler, has a
+  [paper comparison](https://github.com/boburning/pinch64/issues/2338#issuecomment-8176784191). It
+  recommends making the build on the player's own machine with Cranelift, after one bounded research
+  test, and starting neither before the Steam Deck check. That is a recommendation and not a
+  decision, and nothing is built for it.
 - **Catalogue cost**
   ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8166048833)).
   Bring-up cost for catalogue games is reported and is not a gate. The comparison of the last ten
