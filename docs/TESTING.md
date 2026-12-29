@@ -3960,7 +3960,12 @@ halt, or when the renderer cannot give its continuation), and the encoded
 size of the latest checkpoint, and gives p50, p95 and maximum host times for
 checkpoint capture, restore, first executions and replays. Each capture
 allocates a new checkpoint; retained memory, allocations and GPU waits are
-not yet measured separately. It runs the reference CPU engine.
+not yet measured separately.
+
+The session runs on the exact engine. `--fast` asks for the fast one, as for
+`cartridge run`, and a complete session then reports the trace of
+`cartridge run --fast`. `timing.requested` gives the profile, and `engine` is
+`fast` if that engine ran the guest at the end, else `reference`.
 
 The session holds each request's audio and the save bytes after it until
 that request and every earlier one are confirmed, then publishes them once,
@@ -4009,7 +4014,8 @@ contract (`pinch64_host::session`): the core's snapshot schema, the host
 build (`pinch64-host`'s sources and features, with the renderer boundary's
 Rust sources in `rdp` builds), the render setting, the renderer build
 (`none`, or the SHA-256 of the native sources the renderer was compiled
-from after the pinned patches), the CPU and RSP engines, what the core
+from after the pinned patches), the requested timing profile, the RSP
+engine, what the core
 resolved from the image, the canonical SHA-256 of the image that boots,
 each `--patch` file's SHA-256 in order, the cheat codes (always `none`
 here), the script's `start boot` line

@@ -420,6 +420,11 @@ enum CartridgeAction {
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
+        /// Run the guest on the fast engine, as for `cartridge run`. The
+        /// session contract names its timing profile, so a peer without
+        /// this option is refused.
+        #[arg(long)]
+        fast: bool,
         /// Apply this BPS patch to the cartridge image before boot, as for
         /// `cartridge run`. Repeat to apply several in order.
         #[arg(long = "patch", value_name = "FILE")]
@@ -905,6 +910,7 @@ fn main() -> ExitCode {
                     pak_out,
                     delay,
                     expansion_pak,
+                    fast,
                     patches,
                     contract_out,
                     join,
@@ -935,6 +941,7 @@ fn main() -> ExitCode {
                     pak_out: &pak_out,
                     delay,
                     expansion_pak,
+                    fast,
                     patches: &patches,
                     contract_out: contract_out.as_deref(),
                     join: join.as_deref(),

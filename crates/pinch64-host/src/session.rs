@@ -4,12 +4,12 @@
 //! on before any of them boots.
 //!
 //! ```text
-//! pinch64-session-contract 3
+//! pinch64-session-contract 4
 //! core SHA256
 //! host SHA256
 //! render off|1|2
 //! renderer none|SHA256
-//! cpu reference
+//! timing NAME VERSION
 //! rsp reference|native
 //! cartridge save KIND television ntsc|pal clock no|yes
 //! program SHA256
@@ -36,9 +36,10 @@
 //! - `render` and `cartridge` are a [movie](crate::movie)'s lines: whether
 //!   RDP work is rendered and at which launch scale, since rendering writes
 //!   guest memory, and what the core resolved from the image's header and
-//!   tables. `cpu` and `rsp` are the engines the session runs: they are meant
-//!   to run the same machine, but peers use the same ones until that is
-//!   qualified across peers.
+//!   tables. `timing` names the [timing profile](TimingProfile) that the
+//!   session asks for: another one, or another version of it, gives the guest
+//!   other timing. `rsp` is what runs the RSP: both are meant to run the same
+//!   machine, but peers use the same one until that is qualified across peers.
 //! - `program` is the SHA-256 of the canonical image that boots, after any
 //!   patches, and `patches` the SHA-256 of each applied patch file in order.
 //!   Two patch sets that give the same bytes still differ: initially, peers
@@ -63,10 +64,12 @@
 
 use std::fmt::Write as _;
 
-use crate::movie::{Cartridge, Render};
+use pinch64_core::TimingProfile;
+
+use crate::movie::{Cartridge, Render, Timing};
 use crate::script::Start;
 
-const MAGIC: &str = "pinch64-session-contract 3";
+const MAGIC: &str = "pinch64-session-contract 4";
 
 const HOST_BUILD: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/host_build.rs"));
 
@@ -96,7 +99,7 @@ const LINES: [(&str, &str); 13] = [
     ),
     ("render", "another rendering setting"),
     ("renderer", "another renderer build"),
-    ("cpu", "another CPU engine"),
+    ("timing", "another guest timing"),
     ("rsp", "another RSP engine"),
     (
         "cartridge",
@@ -148,6 +151,8 @@ pub struct ContractParts<'a> {
     pub render: Render,
     /// Normally [`renderer_build`] when rendering, else `None`.
     pub renderer: Option<&'a [u8; 32]>,
+    /// Of the engine the session asks for.
+    pub timing: &'a TimingProfile,
     pub native_rsp: bool,
     pub cartridge: Cartridge,
     /// The canonical SHA-256 of the image that boots, in lower-case hex.
@@ -201,7 +206,7 @@ impl Contract {
                     || String::from("renderer none"),
                     |bytes| hex("renderer", bytes),
                 ),
-                String::from("cpu reference"),
+                format!("timing {}", Timing::of(parts.timing)),
                 format!(
                     "rsp {}",
                     if parts.native_rsp {
@@ -390,6 +395,7 @@ mod tests {
             host: &[0x12; 32],
             render: Render::Off,
             renderer: None,
+            timing: &pinch64_core::Engine::Exact.timing_profile(),
             native_rsp: false,
             cartridge: Cartridge {
                 save: None,
@@ -413,8 +419,8 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "pinch64-session-contract 3\ncore {}\nhost {}\nrender off\nrenderer none\n\
-                 cpu reference\nrsp reference\n\
+                "pinch64-session-contract 4\ncore {}\nhost {}\nrender off\nrenderer none\n\
+                 timing exact 1\nrsp reference\n\
                  cartridge save none television ntsc clock no\nprogram {}\n\
                  patches {}\ncheats 81001000 0063, D0001000 0001\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
                  timeline delay 3\n",
@@ -516,7 +522,7 @@ mod tests {
         let text = contract(&start(false, None), &[], [true; 4]).to_text();
         let lines: Vec<&str> = text.lines().collect();
         let refused = |text: String| Contract::parse(&text).unwrap_err();
-        assert!(refused(text.replacen("contract 3", "contract 2", 1)).contains("first line"));
+        assert!(refused(text.replacen("contract 4", "contract 3", 1)).contains("first line"));
         // A line missing, two swapped, one repeated, one extra.
         assert!(
             refused(lines[..13].join("\n") + "\n").contains("line 14: expected a `timeline` line")

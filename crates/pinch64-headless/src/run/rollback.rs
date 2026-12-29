@@ -35,7 +35,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use pinch64_core::ControllerState;
+use pinch64_core::{ControllerState, Engine};
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{
     Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, CartridgeSnapshot,
@@ -75,6 +75,8 @@ pub struct RollbackOptions<'a> {
     /// Delay every port by the greatest lateness instead of predicting.
     pub delay: bool,
     pub expansion_pak: bool,
+    /// Ask for the fast engine and its timing profile.
+    pub fast: bool,
     /// BPS patches applied in order to the image before boot.
     pub patches: &'a [std::path::PathBuf],
     /// Write this peer's session contract here before the session.
@@ -764,6 +766,9 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
+    if options.fast {
+        session.set_engine(Engine::Fast);
+    }
     let (script, _) =
         super::load_script(options.input, false).inspect_err(|_| fail(StartupStage::Input))?;
     let mut start = booted(&session, hardware, save_id);
@@ -829,6 +834,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             Render::Off
         },
         renderer: renderer.as_ref(),
+        timing: &session.requested_engine().timing_profile(),
         native_rsp: session.native_rsp(),
         cartridge: cartridge.expect("the image booted"),
         program: &lower_hex(&session.cartridge_sha256()),
@@ -1024,7 +1030,11 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         "version": 1,
         "cartridge_sha256": lower_hex(&rollback.session.cartridge_sha256()),
         "renderer": renderer,
-        "engine": "reference",
+        "engine": match rollback.session.engine() {
+            Engine::Exact => "reference",
+            Engine::Fast => "fast",
+        },
+        "timing": {"requested": rollback.session.requested_engine().timing_profile()},
         "requested_fields": options.fields,
         "mode": if options.delay { "delay" } else { "rollback" },
         "input_delay": rollback.delay,
