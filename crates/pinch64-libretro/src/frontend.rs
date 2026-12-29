@@ -175,6 +175,18 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 9 + FAST_ENGINE as usize] = [
     ),
 ];
 
+/// The timing that the log names: the chosen engine's, and the running one's
+/// where that is another, as before the fast engine takes over.
+#[cfg(feature = "rdp")]
+fn timing_report(chosen: pinch64_core::Engine, running: pinch64_core::Engine) -> String {
+    let [chosen, running] = [chosen, running].map(|engine| engine.timing_profile().name);
+    if chosen == running {
+        chosen.to_owned()
+    } else {
+        format!("{chosen} (now {running})")
+    }
+}
+
 /// The engine that the option asks for, read at load. Only an explicit
 /// `fast` leaves the accurate one.
 fn engine() -> pinch64_core::Engine {
@@ -2956,9 +2968,10 @@ impl Cartridge {
         } else {
             "reference"
         };
+        let timing = timing_report(self.session.requested_engine(), self.session.engine());
         let describe = |action: &str, info: &host::RdpDeviceInfo| {
             format!(
-                "Pinch64: {action} on {place} ({info}), {}, timing exact, CPU reference, RSP {rsp}\n",
+                "Pinch64: {action} on {place} ({info}), {}, timing {timing}, CPU reference, RSP {rsp}\n",
                 info.profile
             )
         };
@@ -4416,6 +4429,17 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[cfg(feature = "rdp")]
+    #[test]
+    fn the_log_names_the_timing_that_runs_the_game() {
+        use pinch64_core::Engine::{Exact, Fast};
+        assert_eq!(timing_report(Exact, Exact), "exact");
+        assert_eq!(timing_report(Fast, Exact), "fast (now exact)");
+        assert_eq!(timing_report(Fast, Fast), "fast");
+        // A state of the other engine, before the next run.
+        assert_eq!(timing_report(Exact, Fast), "exact (now fast)");
+    }
 
     fn saving_game(sha256: [u8; 32]) -> host::AutoPakGame {
         host::AutoPakGame {

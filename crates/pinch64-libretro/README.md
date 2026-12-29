@@ -76,7 +76,7 @@ and its states together. Ordinary save files keep their [layout](#save-file-layo
 ### Engine
 
 **Engine** (`pinch64_engine`) defaults to **accurate**. If a game does not
-hold its speed on your PC, choose **fast**: it needs much less CPU but times
+hold its speed on your PC, choose **fast**: it needs less CPU but times
 the game less exactly, so some games may behave differently. The standalone
 player already uses it. Close and reload the game to apply a change. Missing
 or unknown values select the accurate engine, and only x86-64 builds offer the
@@ -85,8 +85,10 @@ choice.
 The fast engine takes over once the game's own code runs, so every game starts
 on the accurate one. The log names the chosen engine at load. Ordinary saves
 work with both. A state loads whichever engine made it, and the chosen engine
-goes on from there. Other timing can still lead a game a slightly different
-way, so compare both engines from the same state before reporting a fault.
+goes on from there, except across [versions](#states-from-another-version)
+with other timing. Use the accurate engine for input recordings and forced
+netplay. Other timing can still lead a game a slightly different way, so
+compare both engines from the same state before reporting a fault.
 
 ### Keep ZIP games and their saves together
 
@@ -459,14 +461,14 @@ happens without a refusal before it or a load succeeds.
 
 ### States from another version
 
-A state holds the whole console. An ordinary load accepts a state from
-another version of Pinch64 only if both store the console in the same way,
-which many updates leave alone. The screen then shows **State from another
-version**. The emulated console may have changed in between, so if the game
-goes wrong, reset it and go on from the game's own save. If the versions
-store the console differently, the state is refused and the running game
-stays as it is. No version promises to load older states, so save in the
-game too before you update.
+A state holds the whole console. An ordinary load accepts a state from another
+version of Pinch64 only if both store the console in the same way, which many
+updates leave alone. The screen then shows **State from another version**. The
+emulated console may have changed in between, so if the game goes wrong, reset
+it and go on from the game's own save. If the versions store the console
+differently, or the state comes from the fast engine with other timing rules,
+the state is refused and the running game stays as it is. No version promises
+to load older states, so save in the game too before you update.
 
 Through Preview 17, loading a cartridge state required the same core
 sources and features. Preview 18 added support for ordinary loads across
@@ -484,12 +486,13 @@ frontends that don't answer it need the same core sources and features,
 because their two sides must run the same machine.
 
 RetroArch reports the states inside its input recordings as ordinary
-loads. Play a recording back with the core that made it: another version
-can start it and then go a different way.
+loads. Play a recording back with the core and the [engine](#engine) that
+made it: another can start it and then go a different way.
 
-If you force netplay on, use the same core on every side. When the host
-loads a state from another version, RetroArch passes that state on and
-the others refuse it and go out of sync.
+If you force netplay on, use the same core on every side, with **Engine**
+at **accurate**. Sides on different engines go out of sync without a notice.
+When the host loads a state from another version, RetroArch passes that
+state on and the others refuse it and go out of sync.
 
 ### Controller Pak checks
 
@@ -626,12 +629,13 @@ removing every cheat does not undo values already written: reset, or turn
 every cheat off and load a state saved without cheats, for a clean game. A cheat can change saved
 progress; keep a backup save.
 
-A code that patches game code reaches it only when the game next loads
-that code into the CPU's instruction cache. Code still in the cache runs
-unchanged, and an 80/81 patch that lands in a data-cache line waits until
-the game writes that line back, so such a patch may never take effect.
-With the supplied info file, netplay and run-ahead stay unavailable,
-because it does not declare deterministic states.
+On the accurate engine, a code that patches game code reaches it only when the
+game next loads that code into the CPU's instruction cache. Code still in the
+cache runs unchanged, and an 80/81 patch that lands in a data-cache line waits
+until the game writes that line back, so such a patch may never take effect.
+The fast engine keeps no such copies, so there the patch takes effect at once.
+With the supplied info file, netplay and run-ahead stay unavailable, because
+it does not declare deterministic states.
 
 ### Protect saves from state loads
 
