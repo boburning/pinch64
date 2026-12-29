@@ -47,7 +47,7 @@ class CartridgeActivity : NativeActivity() {
         super.onResume()
     }
 
-    override fun onPause() {
+    override fun onPause() = traceControl("Pinch64.onPause") {
         resumed = false
         dialog?.dismiss()
         sound.stop()
@@ -71,7 +71,7 @@ class CartridgeActivity : NativeActivity() {
             }
             var accepted = false
             try {
-                dialog = AlertDialog.Builder(this)
+                val prompt = AlertDialog.Builder(this)
                     .setTitle("End game?")
                     .setMessage(warning)
                     .setPositiveButton(if (unfinished) "Discard unfinished write" else "End game") { _, _ ->
@@ -79,10 +79,12 @@ class CartridgeActivity : NativeActivity() {
                     }
                     .setNegativeButton(android.R.string.cancel, null)
                     .setOnDismissListener {
-                        dialog = null
-                        decision = if (accepted && resumed) 1 else -1
+                        traceControl("Pinch64.dismiss") {
+                            dialog = null
+                            decision = if (accepted && resumed) 1 else -1
+                        }
                     }
-                    .show()
+                dialog = traceControl("Pinch64.prompt") { prompt.show() }
             } catch (_: WindowManager.BadTokenException) {
                 decision = -1
             }
@@ -91,7 +93,7 @@ class CartridgeActivity : NativeActivity() {
 
     fun endDecision(): Int = decision
 
-    fun startSound(): Boolean = synchronized(sound) { resumed && sound.start() }
+    fun startSound(): Boolean = sound.start { resumed }
     fun playSound(samples: ShortArray): Int = sound.write(samples)
     fun stopSound() = sound.stop()
 

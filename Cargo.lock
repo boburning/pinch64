@@ -4052,6 +4052,7 @@ name = "pinch64-android"
 version = "0.1.0"
 dependencies = [
  "jni 0.22.5",
+ "ndk 0.9.0",
  "pinch64-core",
  "pinch64-host",
  "skia-bindings",
