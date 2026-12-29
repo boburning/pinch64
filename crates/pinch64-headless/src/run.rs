@@ -536,9 +536,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
+    let requested_engine = if options.fast {
+        pinch64_core::Engine::Fast
+    } else {
+        pinch64_core::Engine::Exact
+    };
     let movie = options
         .movie
-        .map(|path| read_movie(path, options.render.then_some(options.render_scale)))
+        .map(|path| {
+            let render = options.render.then_some(options.render_scale);
+            read_movie(path, render, requested_engine)
+        })
         .transpose()
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     let requests = match (options.fields, &movie) {
@@ -846,11 +854,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
     }
-    let requested_engine = if options.fast {
-        pinch64_core::Engine::Fast
-    } else {
-        pinch64_core::Engine::Exact
-    };
     session.set_engine(requested_engine);
     let mut timing = timing::Timing::new(requested_engine);
     // A movie's presses replace the options, which clap refuses with it.
@@ -1716,6 +1719,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 rows: movie_rows,
             }),
             options.render.then_some(options.render_scale),
+            requested_engine,
             cartridge,
             &mut problems,
         )
@@ -2773,10 +2777,11 @@ fn write_movie(
     recorder: Recorder,
     complete: Result<Recorded, String>,
     render: Option<u32>,
+    engine: pinch64_core::Engine,
     cartridge: pinch64_host::movie::Cartridge,
     problems: &mut Vec<String>,
 ) -> Option<MovieOut> {
-    use pinch64_host::movie::{CheatParts, DriveParts, Movie, Render};
+    use pinch64_host::movie::{CheatParts, DriveParts, Movie, Render, Timing};
     let Recorded {
         drive,
         disks,
@@ -2800,6 +2805,7 @@ fn write_movie(
         &pinch64_core::snapshot_schema(),
         render.map_or(Render::Off, Render::Scale),
         cartridge,
+        &Timing::of(&engine.timing_profile()),
         &script,
         DriveParts {
             drive: drive.as_ref(),
@@ -2941,13 +2947,15 @@ fn read_cheats(
 const MOVIE_READ_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// Read and parse a movie before boot, and refuse one recorded with other
-/// rendering: `render` is this run's launch scale, or `None` without
-/// rendering. Returns the movie and the file's SHA-256.
+/// rendering or for another timing profile than `engine`'s: `render` is this
+/// run's launch scale, or `None` without rendering. Returns the movie and the
+/// file's SHA-256.
 fn read_movie(
     path: &Path,
     render: Option<u32>,
+    engine: pinch64_core::Engine,
 ) -> Result<(pinch64_host::movie::Movie, String), String> {
-    use pinch64_host::movie::{Movie, Render};
+    use pinch64_host::movie::{Movie, Render, Timing};
     let bytes = crate::case::read_bounded(path, MOVIE_READ_LIMIT, "--movie")
         .map_err(|error| error.to_string())?;
     let sha256 = sha256_hex(&bytes);
@@ -2965,6 +2973,13 @@ fn read_movie(
             "{label}: the movie was recorded with {}, but this run has {}",
             flags(movie.render()),
             flags(wanted)
+        ));
+    }
+    let wanted = Timing::of(&engine.timing_profile());
+    if *movie.timing() != wanted {
+        return Err(format!(
+            "{label}: the movie was recorded for the timing profile `{}`, but this run asks for `{wanted}`; `--fast` asks for the fast one, and no option for the exact one",
+            movie.timing()
         ));
     }
     Ok((movie, sha256))

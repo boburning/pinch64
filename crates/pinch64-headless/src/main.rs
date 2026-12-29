@@ -169,7 +169,7 @@ struct InputArgs {
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller
     /// script and trace rows. Supply the same image, save, controller
-    /// accessories, memory choices and rendering, a --pak-change for each
+    /// accessories, memory choices, timing and rendering, a --pak-change for each
     /// of the movie's `pak` lines at its request, the same 64DD IPL and
     /// boot --disk, and a --disk-change for each `disk` line at its request.
     /// The movie supplies its mouse and Bio Sensors, so no option may put a
@@ -182,7 +182,8 @@ struct InputArgs {
     movie: Option<PathBuf>,
     /// After a run that performs every requested field, or that a guest-side
     /// halt ends, write a new movie file: the core build, rendering, the
-    /// resolved cartridge hardware, the controller script with the boot media
+    /// resolved cartridge hardware, a requested timing profile other than
+    /// the exact one, the controller script with the boot media
     /// identities, each Pak change at the request it took effect, any halt,
     /// and each request's trace row.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["poll_input", "movie", "verify_trace", "roundtrip_after", "until_memory", "until_output", "sd_card", "is_viewer"])]
@@ -544,8 +545,9 @@ enum CartridgeAction {
         /// run without it. The timing report names the requested profile
         /// and each effective profile with its first request and guest tick.
         /// JSON reports `"engine": "fast"` if it ran the guest at the end.
-        /// Movies and code records are of the exact engine.
-        #[arg(long, conflicts_with_all = ["movie", "movie_out", "code_record", "retire_record"])]
+        /// A movie names the profile it was recorded for, and its replay
+        /// needs the same choice. Code records are of the exact engine.
+        #[arg(long, conflicts_with_all = ["code_record", "retire_record"])]
         fast: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).

@@ -64,6 +64,7 @@ Feature: Reproduce, inspect and automate guest behavior
       When I run the same image with "--movie" and the same starting save, Paks, memory and rendering options
       Then the recorded cheats and input are used
       And adding "--cheats" is refused, because the movie has its own
+      And a movie recorded with "--fast" is refused without it, and any other movie with it
 
     @headless @implemented
     Scenario: Apply several patches in order
