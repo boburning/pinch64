@@ -757,15 +757,15 @@ it transfer to other games?
 
 The boundaries are:
 
-- **Budget.** 24 agent session hours, Steam Deck runs included.
+- **Budget.** 24 agent session hours in total from the approval, Steam Deck runs included.
 - **Isolation.** The work is off by default, outside the player and not part of `main`'s runtime. It
   uses a separately named, experimental timing profile. No production runtime, default, timing or
   publication changes.
-- **Scope.** Only RSP sound and graphics tasks and when their effects and the memory traffic around
-  them become visible. The CPU's own timing rules and the rules for a task's length are the base
+- **Scope.** Only RSP sound and graphics tasks: what such a task sees of the machine, when its
+  effects appear, and when the CPU's memory traffic during it is charged to drawing. The CPU's own timing rules and the rules for a task's length are the base
   runtime's. No other library service, display-list renderer, game patch or timing profile is
   authorized.
-- **No game-specific rule.** Nothing in the service or its profile depends on which game runs.
+- **No game-specific rule.** No rule, setting or exception is for one game.
 - **Separate adoption.** No result authorizes adoption, which needs its own decision. A speed result
   with unresolved changes in behavior is not qualified for it.
 - **Two kinds of benefit.** A gain from the service also helps interpreted CPU code, so it is a
@@ -774,9 +774,18 @@ The boundaries are:
   condition is unchanged, and the result of
   [#2384](https://github.com/boburning/pinch64/issues/2384#issuecomment-8190022479) stands.
 
-Within them the [research rules](WORK_SELECTION.md#research-and-effectiveness) apply. The issue holds
+The owner [approved the experiment](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199193423)
+in stages, then
+[freed the order and replaced the automatic stop](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823)
+with an evidence-based checkpoint. Later that day the owner
+[asked for this statement by question and boundaries](https://github.com/boburning/pinch64/issues/2394#issuecomment-8200225693).
+It replaces the earlier condition that the experiment stops when the architecture proves unpromising
+with the recommendation below, and leaves the provisional rules of the profile to the issue.
+
+Within the boundaries the [research rules](WORK_SELECTION.md#research-and-effectiveness) apply. The issue holds
 the experiment record: the profile's current rules, comparison requirements, targets, changes and
-results.
+results. Threaded execution must equal single-thread execution under the same rules, and differences
+from current gameplay are reported separately.
 
 The experiment ends with the measured result and an evidence-based recommendation to adopt, continue
 narrowly, defer or stop. The recommendation says whether further investment in this design is

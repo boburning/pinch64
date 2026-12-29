@@ -71,7 +71,7 @@ The result is a candidate list, not a reservation or proof of readiness. For the
 leading candidate, use [task context](DEVELOPMENT.md#task-context-and-updates) and
 read the current acceptance and relevant parent decision. Establish:
 
-1. The authorized next action, observable completion, and checkpoint or escalation condition.
+1. The authorized next action, observable completion, and checkpoint, stop or escalation condition.
 2. Current claims, PRs, dependencies and any overlapping files or interfaces.
 3. Actual host, hardware, inputs, permissions and tools for that action, including
    the independent review and verification it needs.
@@ -134,14 +134,16 @@ there is no immediate-notification guarantee for a runner that has not checked.
 
 Ready research names the consequential question, the decision it informs,
 a credible baseline/comparison, observable outcomes, a scope, a resource budget
-and a checkpoint. Choose the smallest test that can change that decision. The
+and a checkpoint or stop condition. Choose the smallest test that can change that decision. The
 approval that authorized the work sets its scope and budget. Existing D33/D34
 approvals govern further experiments and product adoption.
 
 Within an approved scope and budget, the working agent owns the research
 question. It may change the implementation, the order of experiments and
 exploratory methods without another approval when the change can be undone, and
-records changes that affect how a result is read. Return to the owner to change
+records changes that affect how a result is read. Anything that lands in `main`
+still follows [Specify the change](DEVELOPMENT.md#specify-the-change) and
+independent review. Return to the owner to change
 the question, scope, budget or an explicit boundary, for a step that cannot be
 undone, and for adoption.
 
@@ -167,8 +169,9 @@ before revisiting a stopped approach.
 A missed target or a used-up budget is a checkpoint. Report what was learned, the
 remaining discrepancy and its cause where known, the measured benefit, the likely
 cost of resolving what is open, and whether further investment is worthwhile.
-After a missed target, work may continue within the remaining budget when the
-evidence supports it. A used-up budget ends spending until the owner decides; it
+A stop rule set by an approval or decision still binds until whoever set it
+changes it. Otherwise, after a missed target, work may continue within the
+remaining budget when the evidence supports it. A used-up budget ends spending until the owner decides; it
 does not show that the approach fails.
 
 Use selection counters and existing issue/PR evidence for a bounded evaluation:
