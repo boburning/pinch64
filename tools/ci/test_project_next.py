@@ -394,6 +394,41 @@ class Uncertainty(SelectionTest):
         self.assertEqual({row["issue"] for row in result["unknown"]}, {2127, 2230, 2232})
         self.assertEqual(result["result"], "unconfirmed")
 
+    def test_external_prerequisite_consistency_preserves_repository_identity(self):
+        for change in ("none", "foreign_priority", "disposition", "reopened", "state", "identity"):
+            with self.subTest(change=change):
+                api = ReadOnlyAPI([issue(2127, "next"), issue(2230, "now"), issue(2232, "next")])
+                external = issue(2127, "later", state="closed", reason="completed")
+                external.update(url="https://api.github.com/repos/example/upstream/issues/2127",
+                                html_url="https://github.com/example/upstream/issues/2127")
+                for consumer in (2230, 2232):
+                    api.items[consumer]["issue_dependencies_summary"].update(total_blocked_by=1)
+                    api.extra[f"{choose.API}/issues/{consumer}/dependencies/blocked_by?per_page=100"] = [external]
+                later = copy.deepcopy(external)
+                if change == "foreign_priority":
+                    later["labels"] = [{"name": "priority:now"}]
+                elif change == "disposition":
+                    later["state_reason"] = "not_planned"
+                elif change == "reopened":
+                    later["state"], later["state_reason"] = "open", None
+                elif change == "state":
+                    later["state"] = None
+                elif change == "identity":
+                    later["number"] = None
+                api.extra[f"{choose.API}/issues/2232/dependencies/blocked_by?per_page=100"] = [later]
+                result = self.run_query(api)
+                if change in ("none", "foreign_priority"):
+                    self.assertTrue(result["complete"])
+                    self.assertEqual(selected(result), [2230, 2127, 2232])
+                else:
+                    self.assertEqual(result["result"], "unconfirmed")
+                    self.assertEqual(selected(result), [2127])
+                    self.assertEqual({row["issue"] for row in result["unknown"]}, {2230, 2232})
+                    self.assertIn("Reconcile unknown", result["next_action"])
+                local = next(row for row in result["candidates"] if row["issue"] == 2127)
+                self.assertEqual(local["priority"], "next")
+                self.assertEqual(local["priority_source"]["url"], f"{choose.WEB}/issues/2127")
+
     def test_limits_and_skips_are_validated_before_reading(self):
         api = ReadOnlyAPI([])
         for limit in (0, 51, True):

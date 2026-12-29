@@ -129,6 +129,7 @@ def candidates(api, limit=5, skips=()):
 
     open_numbers = set(items)
     metas, resolved, errors, blockers, dependency_sources = {}, {}, {}, {}, {}
+    dependency_states, dependency_consumers = {}, {}
 
     def fail(number, reason):
         errors.setdefault(number, set()).add(str(reason))
@@ -164,13 +165,23 @@ def candidates(api, limit=5, skips=()):
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
             fail(number, error)
 
-    def check_blocker(dependency):
-        known = dependency.get("number") if isinstance(dependency, dict) else None
-        if (not status.positive_id(known) or
-                dependency.get("url") != f"https://api.github.com/{API}/issues/{known}"):
-            known = None
+    def check_blocker(dependency, consumer):
+        url = dependency.get("url") if isinstance(dependency, dict) else None
+        identity = re.fullmatch(
+            r"https://api\.github\.com/repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)",
+            url) if isinstance(url, str) else None
+        source = url if identity else None
+        known = int(identity[2]) if identity and identity[1] == REPO else None
+        if source:
+            dependency_consumers.setdefault(source, set()).add(consumer)
         try:
-            checked_issue(dependency, local=known is not None)
+            checked_issue(dependency, expected=known, local=known is not None)
+            if (not identity or int(identity[2]) != dependency["number"]
+                    or dependency.get("html_url") != f"https://github.com/{identity[1]}/issues/{identity[2]}"):
+                raise ValueError("Incomplete blocker identity")
+            observed = (dependency["state"], dependency.get("state_reason"))
+            if source in dependency_states and observed != dependency_states[source]:
+                raise ValueError("Blocker state or disposition changed during task selection")
             if known is not None:
                 current = metadata(dependency)
                 if known in items and any(dependency.get(key) != items[known].get(key)
@@ -180,9 +191,12 @@ def candidates(api, limit=5, skips=()):
                     raise ValueError("Blocker metadata changed during task selection")
                 items.setdefault(known, dependency)
                 metas.setdefault(known, current)
+            dependency_states.setdefault(source, observed)
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
             if known is not None:
                 fail(known, f"Later dependency observation is unconfirmed: {error}")
+            for affected in dependency_consumers.get(source, set()):
+                fail(affected, f"Unconfirmed prerequisite observation at {source}: {error}")
             raise
         return known
 
@@ -201,16 +215,10 @@ def candidates(api, limit=5, skips=()):
                 raise ValueError("Blocker list differs from its summary; refresh task selection")
             seen, active = set(), 0
             for dependency in related:
-                known = check_blocker(dependency)
+                known = check_blocker(dependency, number)
                 if known is not None:
                     dependency_sources[number].add(known)
                 url = dependency.get("url")
-                identity = re.fullmatch(
-                    r"https://api\.github\.com/repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)",
-                    url or "")
-                if (not identity or int(identity[2]) != dependency["number"]
-                        or dependency.get("html_url") != f"https://github.com/{identity[1]}/issues/{identity[2]}"):
-                    raise ValueError("Incomplete blocker identity")
                 if url in seen:
                     raise ValueError("Duplicate native blocker")
                 seen.add(url)
