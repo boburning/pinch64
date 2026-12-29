@@ -49,9 +49,15 @@ export component SettingsPanel inherits FocusScope {
     focus-on-click: false;
     key-pressed(event) => {
         if (!root.enabled || event.modifiers.control || event.modifiers.alt
-                || event.modifiers.shift || event.modifiers.meta
-                || (event.text != Key.PageUp && event.text != Key.PageDown)) { return reject; }
-        scroll.read-page(event.text == Key.PageDown);
+                || event.modifiers.shift || event.modifiers.meta) { return reject; }
+        // A controller has no Page keys. Read a long error before moving
+        // away. Up from the first row can bring it back after a reveal.
+        let end = scroll.notice-bottom + scroll.content-y;
+        let up = event.text == Key.UpArrow && scroll.content-y < -1px && (end > 0px || volume.has-focus);
+        let down = event.text == Key.DownArrow && end > scroll.visible-height + 1px;
+        if (event.text != Key.PageUp && event.text != Key.PageDown
+                && !(scroll.notice-overflow && (up || down))) { return reject; }
+        scroll.read-page(event.text == Key.PageDown || down);
         return accept;
     }
     PanelSurface { }
@@ -78,6 +84,8 @@ export component SettingsPanel inherits FocusScope {
         scroll := ActionList {
             retain-focus: true;
             read-tall-rows: true;
+            has-notice: (!root.roomy && root.problem != "") || root.warning != "";
+            notice-bottom: scope-line.y - rows.spacing;
             edge-padding: rows.padding;
             vertical-stretch: 1;
             // A message in the list comes first.
@@ -96,10 +104,10 @@ export component SettingsPanel inherits FocusScope {
                 if root.warning != "" : Problem {
                     text: root.warning;
                 }
-                Line {
+                scope-line := Line {
                     text: @tr("For every game in this profile.");
                 }
-                MenuButton {
+                volume := MenuButton {
                     caption: VolumeText.name;
                     value: VolumeText.value(root.screen.volume, root.screen.muted);
                     enabled: root.enabled;

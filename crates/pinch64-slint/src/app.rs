@@ -1690,6 +1690,9 @@ impl Desktop {
                         messages.get_display_not_deleted()
                     } else if row == Intent::GameStart && next.game_start_problem.is_some() {
                         messages.get_start_not_reset()
+                    } else if row == Intent::Appearance {
+                        // Another window may already have changed the profile.
+                        messages.get_appearance_not_saved()
                     } else if picture {
                         messages.get_display_not_saved()
                     } else {

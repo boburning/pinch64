@@ -224,7 +224,7 @@ fn the_settings_for_every_game_change_on_home() {
     System.save(&profile, TrueBlack).unwrap();
     press(&ui, "Appearance · True black");
     saved();
-    assert_eq!(ui.get_screen().status, messages.get_speed_not_saved());
+    assert_eq!(ui.get_screen().status, messages.get_appearance_not_saved());
     assert!(ui.global::<crate::Theme>().get_true_black());
     assert_eq!(Appearance::load(&profile).unwrap(), System);
     TrueBlack.save(&profile, System).unwrap();

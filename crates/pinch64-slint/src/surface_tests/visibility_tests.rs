@@ -5821,6 +5821,92 @@ fn read_a_setting_taller_than_the_list_without_changing_it() {
 }
 
 #[test]
+fn a_controller_can_read_an_appearance_error_before_retrying() {
+    use MenuCommand::{Activate, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let home = Screen {
+        home: true,
+        text_size_editable: true,
+        text_size: 200,
+        appearance_readable: true,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    route(ScrollDown);
+    route(ScrollDown);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::Appearance]);
+    let issue = ui
+        .global::<crate::PlayerMessages>()
+        .get_appearance_not_saved();
+    ui.set_screen(Screen {
+        status: issue.clone(),
+        ..home.clone()
+    });
+    draw(&ui);
+    draw(&ui);
+    let message = ElementHandle::find_by_accessible_label(&ui, &issue)
+        .find(|item| item.size().height > 0.)
+        .unwrap();
+    let list = ElementHandle::find_by_element_id(&ui, "SettingsPanel::scroll")
+        .next()
+        .unwrap();
+    let top = || message.absolute_position().y - list.absolute_position().y;
+    let page = list.size().height;
+    let height = message.size().height;
+    assert!(top() >= -1. && height > page);
+    for command in [ScrollDown, ScrollUp] {
+        for _ in 0..12 {
+            let before = top();
+            if command == ScrollDown && before + height <= page + 1.
+                || command == ScrollUp && before >= -1.
+            {
+                break;
+            }
+            route(command);
+            let step = (top() - before).abs();
+            assert!(step > 0. && step <= page / 2. + 1.);
+        }
+        if command == ScrollDown {
+            assert!(top() + height <= page + 1.);
+        } else {
+            assert!(top() >= -1.);
+        }
+    }
+    // Reading leaves the same action focused. A press must reveal it first.
+    route(Activate);
+    assert!(requests.borrow().is_empty());
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::Appearance]);
+    // A short notice must leave ordinary vertical navigation alone.
+    ui.set_screen(Screen {
+        status: "Try again.".into(),
+        ..home
+    });
+    draw(&ui);
+    route(ScrollUp);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::TextSize]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_keyboard_reaches_every_setting_on_home() {
     use crate::SettingsView;
     testing_backend();
