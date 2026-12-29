@@ -1650,7 +1650,9 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. Then come the
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 1`,
+the name and version of the [timing profile](#headless-cartridge-field-runs) it
+asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
 (without a cartridge, the boot disk's SHA-256, or the IPL's without a disk)
 and `start boot` (memory choices, save, clock and Pak identities at boot)
@@ -1691,7 +1693,8 @@ pinch64 cartridge run --movie run.movie --save start.sav --render \
 `--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
 matching `--fields` is accepted). Supply the same image, starting save and
 Paks (the movie supplies its mouse and Bio Sensors, so no option may put a
-Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
+Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`), rendering
+and `--fast` if the movie was recorded with it,
 and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name
@@ -1725,10 +1728,12 @@ before the requests that its `gameshark` lines name, and so refuses
 A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.
-A damaged file, a version 1 file (which has no `cartridge` line) or another
-`render` value is refused before boot. So is a `cartridge` line that differs
-from what this build resolves for the image: a core update that resolves
-the image's save board (which can come from the header-hint table),
+A damaged file, a version 1 file (which has no `cartridge` line), another
+`render` value or another timing profile or version is refused before boot.
+Other timing takes the guest elsewhere, so such a replay would only diverge.
+The message names both profiles. A replay is also refused before boot if its
+`cartridge` line differs from what this build resolves for the image: a core
+update that resolves the image's save board (which can come from the header-hint table),
 television or clock differently would run another machine. The message
 names both lines, even when the save supplied would no longer fit the
 board, and no save, Pak or SD card output is written. Record the run again

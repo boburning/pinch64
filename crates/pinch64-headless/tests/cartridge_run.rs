@@ -833,19 +833,77 @@ fn the_fast_engine_draws_the_same_framebuffer_and_is_reported() {
     assert_eq!(fast["timing"]["requested"], fast_profile());
     assert_eq!(fast["timing"]["effective"][1]["profile"], fast_profile());
     assert_eq!(fast["memory"], exact["memory"]);
+}
 
-    // A movie is a record of the exact engine.
-    let movie = scratch.0.join("run.movie");
-    let output = pinch64(&[
-        "cartridge",
-        "run",
-        "--fast",
-        "--movie-out",
-        movie.to_str().unwrap(),
-        rom.to_str().unwrap(),
-    ]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(!movie.exists());
+/// A movie names the timing profile it was recorded for. Its replay repeats
+/// the run on that profile, and refuses any other before the guest runs.
+#[test]
+fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
+    let scratch = Scratch::new("fast-movie");
+    let rom = scratch.file("poll.z64", &controller_image());
+    let input = scratch.file("play.script", b"0 0x1000 0 0\n2 0x8000 -2 9\n3 none\n");
+    let path = |name: &str| scratch.0.join(name).to_str().unwrap().to_owned();
+    let (exact, fast) = (path("exact.movie"), path("fast.movie"));
+    let record = ["--fields", "4", "--input", input.to_str().unwrap()];
+    let (output, json) = run_json(&rom, &[&record[..], &["--movie-out", &exact]].concat());
+    assert!(output.status.success(), "{json}");
+    let run = [&record[..], &["--fast", "--movie-out", &fast]].concat();
+    let (output, json) = run_json(&rom, &run);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["engine"], "fast");
+    let recorded = &json["timing"];
+    assert_eq!(recorded["effective"][1]["profile"], fast_profile());
+
+    let exact_text = std::fs::read_to_string(&exact).unwrap();
+    let text = std::fs::read_to_string(&fast).unwrap();
+    assert!(!exact_text.contains("timing"));
+    assert_eq!(text.lines().nth(4), Some("timing fast 1"));
+
+    for extra in [&[][..], &["--roundtrip-after", "2"]] {
+        let run = [&["--fast", "--movie", fast.as_str()], extra].concat();
+        let (output, json) = run_json(&rom, &run);
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["movie"]["result"], "complete");
+        assert_eq!(json["movie"]["matched"], 4);
+        assert_eq!(json["timing"], *recorded);
+    }
+
+    // Other input still diverges at its own request.
+    let changed = text.replacen("2 0x8000 -2 9", "2 0x4000 -2 9", 1);
+    assert_ne!(changed, text);
+    let changed = scratch.file("changed.movie", changed.as_bytes());
+    let (output, json) = run_json(&rom, &["--fast", "--movie", changed.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["movie"]["divergence"]["request"], 2);
+
+    let later = text.replacen("timing fast 1", "timing fast 2", 1);
+    let later = scratch.file("later.movie", later.as_bytes());
+    for (movie, options, recorded, wanted) in [
+        (fast.as_str(), &[][..], "fast 1", "exact 1"),
+        (&exact, &["--fast"], "exact 1", "fast 1"),
+        (later.to_str().unwrap(), &["--fast"], "fast 2", "fast 1"),
+        (later.to_str().unwrap(), &[], "fast 2", "exact 1"),
+    ] {
+        let saved = path("refused.state");
+        let state_out = format!("4={saved}");
+        let run = [&["cartridge", "run", "--movie", movie], options].concat();
+        let run = [
+            &run[..],
+            &["--state-out", &state_out, rom.to_str().unwrap()],
+        ]
+        .concat();
+        let output = pinch64(&run);
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(&format!(
+                "recorded for the timing profile `{recorded}`, but this run asks for `{wanted}`"
+            )),
+            "{error}"
+        );
+        assert!(output.stdout.is_empty());
+        assert!(!Path::new(&saved).exists());
+    }
 }
 
 /// `--memory-out` writes the bytes that the `--memory` digest covers. The
