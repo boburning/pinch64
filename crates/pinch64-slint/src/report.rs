@@ -123,15 +123,16 @@ impl Snapshot {
         }))
     }
 
-    /// Hash the running binary and read its package's commit once, on the
-    /// first preview. What can't be read stays null even if an update later
-    /// replaces the executable path.
+    /// Hash the running binary once, on the first preview, and look whether
+    /// its package names it. What can't be read stays null even if an update
+    /// later replaces the executable path.
     pub fn render(mut self) -> String {
         static EXECUTABLE: OnceLock<Option<String>> = OnceLock::new();
         let hash = EXECUTABLE.get_or_init(|| executable_sha256().ok());
         self.0["build"]["executable_sha256"] = json!(hash);
         static COMMIT: OnceLock<Option<String>> = OnceLock::new();
-        let commit = COMMIT.get_or_init(|| updates::commit(&std::env::current_exe().ok()?));
+        let commit = COMMIT
+            .get_or_init(|| updates::commit_of(&std::env::current_exe().ok()?, hash.as_deref()?));
         self.0["build"]["commit"] = json!(commit);
         format!("{:#}\n", self.0)
     }
