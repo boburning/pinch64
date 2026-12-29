@@ -1162,10 +1162,11 @@ checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 The Linux x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
-core's CPU and generated RSP code comparisons, their long ignored sweeps, and
-the native backend's tests on GitHub's standard `ubuntu-24.04-arm` runner,
-which is free for public repositories; it needs no system packages. This is unit-level execution of AArch64 generated code on a
-cloud server CPU, not Arm64 or Android qualification. The long-sweep step fails
+core's CPU and generated RSP code comparisons, their long ignored sweeps,
+the native backend's tests and the generated CPU function comparison on
+GitHub's standard `ubuntu-24.04-arm` runner. This runner is free for public
+repositories and includes Clang. These checks exercise AArch64 generated
+code on a cloud server CPU. Arm64 and Android qualification remain separate. The long-sweep step fails
 unless both sweeps run, and it keeps their reach counts in the log. The Windows
 job runs the whole interface suite, because a change to any screen can fail
 with the Windows fonts alone. Each other native job keeps its own dependency
@@ -1232,6 +1233,10 @@ plan with Clang and checks the output without loading it. A separate
 executes freshly built functions from authored words. Require the named
 comparisons with the exact CPU for the base interpreter, loaded code and
 Rust fast burst, including rejection of a deliberately wrong shift.
+Both Linux architectures require the named [whole-function retirement
+comparison](../tools/bench/README.md#check-retirement-in-generated-cpu-functions).
+The Arm64 job builds just the CPU emitter and its tests with the pinned
+Rust toolchain. This keeps the x86-specific research RSP out of the check.
 The [cartridge CPU handoff](../tools/bench/README.md#check-the-cartridge-cpu-handoff)
 uses public guests in the same headless tests. Require the named results for
 boot, entry and refusal, C retirements across reference steps and request cuts,
