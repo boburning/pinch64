@@ -2357,6 +2357,46 @@ mod tests {
 mod capture_capacity_witness {
     use super::*;
 
+    /// The fast engine asks for an access's exact check only on the pages
+    /// marked here, so none that sent or later output holds back may lack it.
+    #[test]
+    fn the_marked_pages_hold_every_access_to_sent_and_later_output() {
+        const IMAGES: [u32; 2] = [0x10_0000, 0x30_0000];
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let deferral = Deferral {
+            ram_bytes: 4 << 20,
+            dma: [None; 6],
+        };
+        for image in IMAGES {
+            let list = [
+                0x3f10_000f_0000_0000 | u64::from(image),
+                0x2d00_0000_0000_0010,
+                0x2f30_0000_0000_0000,
+                0x3605_0028_0000_0000,
+            ];
+            let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+            for (register, value) in [(0, 0), (4, 8 * list.len() as u32)] {
+                let now = GuestTime::from_ticks(10);
+                let source = Submitter::Rsp.into();
+                assert!(dp.write(register, value, now, fetch, source, Some(&deferral)));
+            }
+            if image == IMAGES[0] {
+                assert!(dp.send_deferred().is_some());
+            }
+        }
+        for image in IMAGES {
+            let page = image as usize >> 12;
+            let (read, write) = dp.guarded_page_words(page / 64);
+            for (access, marked) in [(Access::Read, read), (Access::Write, write)] {
+                assert!(dp.output_blocks(&(image as usize..image as usize + 4), access));
+                assert_ne!(marked & 1 << (page % 64), 0, "{image:#x} {access:?}");
+            }
+        }
+    }
+
     #[test]
     fn two_independently_admissible_transfers_fit_the_publication_boundary() {
         // Both command lists reuse the same base. Their one texture load only

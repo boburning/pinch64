@@ -2979,6 +2979,41 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_restore_keeps_a_drawing_in_progress() {
+        use crate::{CartridgeSession, RestoreError};
+        use pinch64_core::ControllerState;
+
+        let run = |pending: bool| {
+            let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
+            session.set_pending_pictures(pending);
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = true;
+            assert!(session.attach_renderer(renderer));
+            for _ in 0..3 {
+                session.run_field(ControllerState::default());
+            }
+            let snapshot = session.snapshot().unwrap();
+            session.run_field(ControllerState::default());
+            assert_eq!(session.machine().rdp_output_sent(), pending);
+            let mut attempts = 0;
+            let failed = session.prepare_restore_with(&snapshot, |retired, bytes, state, at| {
+                attempts += 1;
+                if attempts == 1 {
+                    return Err(RenderError::Detached);
+                }
+                let (device, scale) = (&RdpDevice::Own, RenderScale::Native);
+                Renderer::rebuild_after(retired, device, bytes, scale, state, at)
+            });
+            assert!(matches!(failed, Err(RestoreError::Renderer { .. })));
+            let digest = session.machine().state_digest();
+            session.run_field(ControllerState::default());
+            session.finish_drawing();
+            (digest, session.machine().state_digest())
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
     fn a_field_that_fails_on_its_thread_halts_the_session() {
         use crate::{CartridgeField, CartridgeSession, Halt};
         use pinch64_core::ControllerState;

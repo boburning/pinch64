@@ -2405,9 +2405,6 @@ impl CartridgeSession {
     // Finish all fallible work, including replacing the renderer. On success
     // the caller must immediately install the corresponding machine state.
     fn prepare_restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
-        // The current machine stays if the restore fails.
-        #[cfg(feature = "rdp")]
-        self.finish_drawing();
         #[cfg(feature = "rdp")]
         let device = self.render_device.clone();
         #[cfg(feature = "rdp")]
@@ -2430,7 +2427,7 @@ impl CartridgeSession {
         )
     }
 
-    fn prepare_restore_with(
+    pub(crate) fn prepare_restore_with(
         &mut self,
         snapshot: &CartridgeSnapshot,
         #[cfg(feature = "rdp")] mut rebuild: impl FnMut(
@@ -2468,6 +2465,8 @@ impl CartridgeSession {
                 .machine
                 .rdp_state()
                 .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+            // The current machine goes on with another renderer if this fails.
+            self.finish_drawing();
             let retired = self.retire_renderer()?;
             match rebuild(retired, self.renderer_rdram_bytes(), state, continuation) {
                 Ok(renderer) => {

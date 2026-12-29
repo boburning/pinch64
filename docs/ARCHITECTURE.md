@@ -6623,9 +6623,11 @@ In solo play the session worker submits the scanout and leaves the wait
 and copy to one [picture reader](../crates/pinch64-player/src/player/readback.rs)
 (`CartridgeSession::set_pending_pictures`). The session frame then stays empty
 and `take_pending_frame` hands the picture over. The reader waits outside the
-observation lock. It can wake the UI even after play pauses. A dark field,
-rewind to an earlier point, timeline change or session end invalidates
-unfinished delivery. The UI takes only completed pixels. Room play still
+observation lock. It can wake the UI even after play pauses. A field known to
+be dark, a rewind to an earlier point, timeline change or session end
+invalidates unfinished delivery. The renderer's thread (below) can also find
+a field dark: it then finishes as an empty picture, which clears the screen
+in its turn. The UI takes only completed pixels. Room play still
 publishes already rendered pixels from the session worker.
 
 Such a session also doesn't wait for the field's last drawing. At the field
@@ -6638,11 +6640,13 @@ textures from the renderer's own RDRAM, which guest writes reach only at the
 next upload, so the machine now guards only the pages and ranges that they
 write. The host publishes them before any other use of the renderer: at the
 first conflicting guest access, before output that the machine deferred after
-them, or at the next field start. The guest and every picture are the same as
-when the field start waits. Because a request can return with drawing still
-in progress, a session snapshot needs `CartridgeSession::finish_drawing`
-first. An error on the renderer's thread halts the session at that
-publication. The drawing reaches the GPU no earlier than before. Frontend
+them, or at the next field start. An access that conflicts only with the sent
+commands leaves the later output deferred. The guest and every picture are
+the same as when the field start waits, and drawing reaches the GPU at the
+same points of the guest's run. Because a request can return with drawing
+still in progress, a snapshot, a restore and cheats first wait for it, and
+another host access to RDRAM needs `CartridgeSession::finish_drawing`. An
+error on the renderer's thread halts the session at the publication. Frontend
 devices, skipped pictures, rooms and sessions without a picture reader
 publish at the field start.
 
