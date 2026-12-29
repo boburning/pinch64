@@ -722,28 +722,39 @@ class CheckSweep(unittest.TestCase):
     """Main calls `called` leaves, and `swept` functions after them are
     named by nothing."""
 
-    LEAF = [addiu(V0, ZERO, 1), JR_RA, NOP]
+    LEAF = (addiu(V0, ZERO, 1), JR_RA, NOP)
 
-    def checked(self, called, swept):
+    def program(self, called, swept, base=BASE):
+        """The words, the length of main and where each swept function is."""
         # main: one call a leaf, then its return.
         main = [addiu(SP, SP, -24), sw(RA, 20, SP)]
         first = 2 + 2 * called + 4
         for n in range(called):
-            main += [jal(at(first + 3 * n)), NOP]
+            main += [jal(at(first + 3 * n, base)), NOP]
         main += [lw(RA, 20, SP), JR_RA, addiu(SP, SP, 24), NOP]
-        words = main + self.LEAF * called
+        words = main + [*self.LEAF] * called
         places = []
         for function in swept:
             places.append(len(words))
-            words = words + function
+            words = [*words, *function]
+        return words, first, places
+
+    def checked(self, called, swept):
+        words, first, places = self.program(called, swept)
         image = image_of((ROM, words))
-        run = record(image, ran(words, range(first - 1)))
+        # The calls of the first half of the leaves ran, those of the rest
+        # are only in main's code.
+        half = range(first, first + 3 * (called // 2))
+        run = record(image, ran(words, [*range(first - 1), *half]),
+                     [(at(leaf), words[leaf]) for leaf in half[::3]])
         whole, before = build([run], image)
         kept, after = build([run], image, check=True)
         (_, _, everything), = functions(whole)
         (_, _, listed), = functions(kept)
         self.assertEqual([first for first, _, _, basis in everything
                           if basis == "after_function"], places)
+        self.assertEqual((before["functions"]["call"], before["functions"]["call_in_code"]),
+                         (called // 2, called - called // 2))
         # What the check drops is swept, and nothing else changes.
         self.assertEqual(listed, [function for function in everything if function in listed])
         self.assertEqual([function for function in everything if function not in listed],
@@ -779,6 +790,20 @@ class CheckSweep(unittest.TestCase):
         # main, 20 called and 59 swept functions are 80.
         self.assertEqual(self.checked(20, [framed] * 59), list(range(59)))
         self.assertEqual(self.checked(20, [framed] * 60), [])
+
+    def test_each_section_stands_on_its_own_calls(self):
+        framed = [addiu(SP, SP, -16), JR_RA, addiu(SP, SP, 16)]
+        far = 0x8010_0000
+        words, first, places = self.program(20, [framed])
+        fewer, second, others = self.program(19, [framed], far)
+        image = image_of((ROM, words), (0x3000, fewer))
+        run = record(image, ran(words, range(first - 1)) + ran(fewer, range(second - 1), far))
+        swept = [[start for start, _, _, basis in listed if basis == "after_function"]
+                 for _, _, listed in functions(build([run], image)[0])]
+        self.assertEqual(swept, [places, others])
+        kept = [[start for start, _, _, basis in listed if basis == "after_function"]
+                for _, _, listed in functions(build([run], image, check=True)[0])]
+        self.assertEqual(kept, [places, []])
 
 
 class CommandLine(unittest.TestCase):

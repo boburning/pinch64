@@ -1632,15 +1632,19 @@ unless a call in mapped code names it.
 `--check-sweep` runs the sweep and then lists a swept start only where two
 signs of code agree. The first is in the section: calls (`call` and
 `call_in_code`) gave at least 20 of its starts, and at least a quarter of
-all its starts, swept ones included. The second is in the function: an
-`addiu sp, sp, -N` is among its first eight words, before any `jr ra`. Use
+all its starts, swept ones included. The second is at the start: an
+`addiu sp, sp, -N` is among the eight words from there, before any `jr ra`,
+even where the function is shorter. The check drops swept starts alone. A
+`call_in_code` start that only a dropped function's code names stays, so the
+map can hold some that `--no-sweep` does not list. Use
 it to find functions that no recorded run reached. Each such start is still
 `inferred`, and a map that must hold nothing doubtful still needs
 `--no-sweep`. The check was measured on five games with a public list of
 their functions, on two of them with the rule fixed beforehand. Of the
 swept starts that it kept, at most 1.37% in any game were not on the list,
 against 6.93% to 77.45% without the check. The limit is 5%. The maps held
-25% to 92% of the listed functions, against 17% to 83% without the sweep
+25% to 92% of the listed functions with a fixed address, against 17% to 83%
+without the sweep
 ([first three games](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177296591),
 [two more](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177930285)).
 The two options exclude each other.

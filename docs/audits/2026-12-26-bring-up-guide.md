@@ -416,7 +416,8 @@ nohup sh -c 'python3 -I tools/bench/explore.py run --binary "$EXACT" \
 ```
 
 Add the start options it needs. No status file and no process means it was
-killed: run it again into a new directory. Several can run side by side. With
+killed: repeat the command with `--resume`. Only a run that stopped before it
+wrote `recipe.json` needs a new directory. Several can run side by side. With
 software Vulkan, `LP_NUM_THREADS=1` each.
 
 **More than one exploration.** A game with several modes may need a start
