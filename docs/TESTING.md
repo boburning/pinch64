@@ -4715,6 +4715,12 @@ in the middle and at the bottom. Drag the thumb and use the wheel over a
 row. Compare Reset all keys with Done and Close report with Save report
 as focus moves, including system contrast and fractional display scale.
 
+For the archive and folder lists, capture
+`surface_tests::archive_tests::the_selected_game_stays_visible_when_focus_and_hover_move_away`.
+In `archive-selection.png`, distinguish the selected second game, pointer
+over the first and keyboard focus on Cancel. Try Tab to a folder action
+and back with two similar filenames and check which one would open.
+
 For keyboard edits, use the same capture command with just
 `surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`
 and
