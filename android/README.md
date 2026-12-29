@@ -213,9 +213,12 @@ the temporary filename. A confirmed failure survives a cleanup error.
 
 The neutral check above stops the app without touching the save slot.
 To check state commands separately, hold the same device lease throughout.
-Back up the app's private `files/m1.state` with `run-as` and verify its digest
-before replacing it. After the test stop the app, restore the original file
-and confirm the digest, or remove only the test save if the slot was empty.
+Stop the app before inspecting its private `files/` directory with `run-as`.
+Skip the test if `m1.state.bak` or `m1.state.new` exists or the slot is
+uncertain. Keep a private backup of any `m1.state` and verify its digest
+before replacing it. After the test, stop the app, restore the original
+and verify its digest, or remove only the test save if the slot was empty.
+If cleanup is interrupted, retain the backup until recovery is verified.
 
 1. Open the public M1 program with neutral input. Keep the activity in the
    foreground. Save a fresh state and retain a copy. Check each command's
@@ -226,11 +229,13 @@ and confirm the digest, or remove only the test save if the slot was empty.
    with the same program. Read the [fixture's first response](../cases/m1-input-video-audio/README.md)
    at RDRAM `0x2000` with `machine().read_rdram_for_host`. Its big-endian
    word changes from `01040100` to `01040180` and stays latched after release.
-3. Put the first copy back in the slot and tap Load state. Save again.
-   Check that the first response returned to `01040100` and guest time
-   advanced beyond the loaded snapshot. Repeat before testing rotation
-   and Home/return separately. A status change or static picture alone
-   cannot demonstrate restored execution.
+3. Put the first copy back in the slot. Hold X through Load state and
+   the next field, then release it and save again. An ignored Load or a
+   fresh reset would leave `01040180`. Check that the first response
+   returned to `01040100` and guest time advanced beyond the loaded
+   snapshot. Repeat before testing rotation and Home/return separately.
+   A status change or static picture alone cannot demonstrate restored
+   execution.
 
 ## Android evidence and limits
 
