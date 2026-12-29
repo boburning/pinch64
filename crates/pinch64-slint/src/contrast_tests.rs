@@ -612,3 +612,44 @@ fn true_black_preserves_system_contrast_and_returns_to_the_live_desktop() {
     assert_eq!(theme.get_background(), light);
     ui.hide().unwrap();
 }
+
+#[test]
+fn true_black_changes_the_bars_without_tinting_or_moving_the_game() {
+    use slint::Rgba8Pixel;
+    let ui = software_window();
+    ui.window().set_size(LogicalSize::new(800., 480.));
+    // Fit an opaque 4:3 picture between two 80-pixel bars. Include dark
+    // and bright pixels right up to the boundary on each side.
+    let mut picture = slint::SharedPixelBuffer::new(640, 480);
+    for (y, row) in picture.make_mut_slice().chunks_exact_mut(640).enumerate() {
+        row[..320].fill(Rgba8Pixel::new(1, 2, (y % 256) as u8, 255));
+        row[320..].fill(Rgba8Pixel::new(231, 255, 197, 255));
+    }
+    ui.set_game_image(slint::Image::from_rgba8(picture.clone()));
+    ui.set_screen(Screen {
+        full: true,
+        playing: true,
+        picture_size: PictureSize::Fit,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    for enabled in [false, true, false] {
+        ui.global::<Theme>().set_true_black(enabled);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+        let image = ui.window().take_snapshot().unwrap();
+        assert_eq!((image.width(), image.height()), (800, 480));
+        let bar = if enabled {
+            Rgba8Pixel::new(0, 0, 0, 255)
+        } else {
+            Rgba8Pixel::new(11, 10, 14, 255)
+        };
+        for (row, source) in image
+            .as_slice()
+            .chunks_exact(800)
+            .zip(picture.as_slice().chunks_exact(640))
+        {
+            assert!(row[..80].iter().chain(&row[720..]).all(|p| *p == bar));
+            assert_eq!(&row[80..720], source);
+        }
+    }
+}
