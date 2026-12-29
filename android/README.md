@@ -17,8 +17,10 @@ early portability check, not the Android product UI.
 
 Pacing is one field per nominal field period; if the schedule falls more than
 four fields behind, it restarts instead of running a burst. This is the app's
-own loop, not the host `Pacer`, which allows sixteen fields. Guest time never
-depends on host time.
+own loop, not the host `Pacer`, which allows sixteen fields. When less than
+a millisecond remains, the loop yields the serial dispatcher between fields
+so queued state commands can finish even under sustained load. Guest time
+never depends on host time.
 
 - **Programs** are opened with the Storage Access Framework
   (`ACTION_OPEN_DOCUMENT`) and read through `ContentResolver`, so a document
@@ -207,14 +209,43 @@ after an interrupted
 transfer or cleanup error before running again. A pending cleanup record lists
 the temporary filename. A confirmed failure survives a cleanup error.
 
+### Foreground state controls
+
+The neutral check above stops the app without touching the save slot.
+To check state commands separately, hold the same device lease throughout.
+Stop the app before inspecting its private `files/` directory with `run-as`.
+Skip the test if `m1.state.bak` or `m1.state.new` exists or the slot is
+uncertain. Keep a private backup of any `m1.state` and verify its digest
+before replacing it. After the test, stop the app, restore the original
+and verify its digest, or remove only the test save if the slot was empty.
+If cleanup is interrupted, retain the backup until recovery is verified.
+
+1. Open the public M1 program with neutral input. Keep the activity in the
+   foreground. Save a fresh state and retain a copy. Check each command's
+   status and completion within a bounded interval, for example six seconds
+   including UI observation.
+2. Hold X (controller A) across Reset and the first new field. Release it
+   and save again. Decode each copy using `pinch64_host::Session::restore_state`
+   with the same program. Read the [fixture's first response](../cases/m1-input-video-audio/README.md)
+   at RDRAM `0x2000` with `machine().read_rdram_for_host`. Its big-endian
+   word changes from `01040100` to `01040180` and stays latched after release.
+3. Put the first copy back in the slot. Hold X through Load state and
+   the next field, then release it and save again. An ignored Load or a
+   fresh reset would leave `01040180`. Check that the first response
+   returned to `01040100` and guest time advanced beyond the loaded
+   snapshot. Repeat before testing rotation and Home/return separately.
+   A status change or static picture alone cannot demonstrate restored
+   execution.
+
 ## Android evidence and limits
 
 - On a physical ARM64 phone running Android 17 (API 37, 4 KB pages), the
   debug build at `d217580841d0637070fd8c32c2042ad0b56b6d90` loaded the
   ARM64 library and displayed the expected neutral M1 picture through
   the document picker. Rotation and background return retained the picture.
-  Save, Reset and Load showed their results only after backgrounding in this
-  run. See [M4-05](https://github.com/boburning/pinch64/issues/12).
+  That run showed new Save, Reset and Load statuses only after
+  backgrounding. See [M4-05](https://github.com/boburning/pinch64/issues/12)
+  for the subsequent foreground checks.
 - On an x86_64 emulator (Automated Test Device, API 37, 4 KB pages,
   SwiftShader, QEMU TCG), the library loaded and Open reported the missing
   picker. See [M1-04](https://github.com/boburning/pinch64/issues/24).

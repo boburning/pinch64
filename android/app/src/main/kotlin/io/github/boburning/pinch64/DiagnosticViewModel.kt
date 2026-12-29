@@ -18,6 +18,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.IOException
 
 /** What the screen shows: the last frame and a status line. */
@@ -150,7 +151,10 @@ class DiagnosticViewModel(
             next += fieldPeriodNanos
             val now = clock()
             if (now - next > 4 * fieldPeriodNanos) next = now
-            delay(((next - now) / 1_000_000).coerceAtLeast(0))
+            // delay(0) never suspends. Even when every field runs late, let
+            // queued session commands run on this dispatcher between fields.
+            val waitMillis = (next - now) / 1_000_000
+            if (waitMillis > 0) delay(waitMillis) else yield()
         }
     }
 

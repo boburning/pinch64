@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -64,7 +65,7 @@ class DiagnosticViewModelTest {
         override fun videoError() = videoError
         override fun traceLine(field: Long) = ""
         override fun reset() { log += "$name reset" }
-        override fun saveState() = state
+        override fun saveState() = state.also { log += "$name save" }
         override fun restoreState(state: ByteArray) {
             if (state.isEmpty()) throw IllegalArgumentException("invalid state")
             log += "$name restore ${state.toList()}"
@@ -136,6 +137,39 @@ class DiagnosticViewModelTest {
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(10, sessions[0].fields)
+    }
+
+    @Test
+    fun overdueFieldsLetQueuedStateCommandsFinishInOrderBeforeTheNextField() = runTest(dispatcher) {
+        val serial = StandardTestDispatcher(testScheduler)
+        lateinit var model: DiagnosticViewModel
+        lateinit var running: Job
+        var now = 0L
+        model = DiagnosticViewModel(loader, store, fieldPeriodNanos = 16_000_000, native = serial) {
+            // The clock is read at startup and after each complete field.
+            // Every field misses even the four-field catch-up window.
+            when (sessions.single().fields) {
+                1 -> {
+                    model.saveState()
+                    model.reset()
+                    model.loadState()
+                }
+                2 -> running.cancel() // Bound the old non-suspending loop too.
+            }
+            now += 100_000_000
+            now
+        }
+        model.open(byteArrayOf(1))
+        runCurrent()
+        running = launch { model.runFields(ControllerInput()) }
+        runCurrent()
+
+        assertEquals(
+            listOf("s0 run 0", "s0 save", "s0 reset", "s0 restore [1]", "s0 run 0"),
+            log,
+        )
+        assertEquals(DiagnosticStatus.StateLoaded, model.screen.value.status)
+        assertTrue(running.isCancelled)
     }
 
     @Test
