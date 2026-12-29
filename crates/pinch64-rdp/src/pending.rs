@@ -6,29 +6,64 @@ use crate::{RdpError, Scanout, check, ffi};
 use std::{
     fmt, mem,
     ptr::NonNull,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
 };
 
-/// A visible VI scanout that the GPU may still be finishing.
+/// A VI scanout that the renderer or the GPU may still be working on.
 ///
 /// Any thread can [`finish`](Self::finish) it while the renderer continues.
 /// Dropping it unfinished discards the picture without waiting. It can outlive
 /// its renderer, which reads the pixels of every one in use before it goes.
 #[derive(Clone)]
-pub struct PendingScanout {
-    width: u32,
-    height: u32,
-    slot: Arc<Mutex<Slot>>,
+pub struct PendingScanout(Arc<Shared>);
+
+struct Shared {
+    slot: Mutex<Slot>,
+    // Signaled when the slot stops being `Promised`.
+    kept: Condvar,
 }
 
 enum Slot {
+    // The renderer's thread has yet to submit it.
+    Promised,
     Submitted(Submitted),
     // Kept for a repeat of the same picture.
-    Read(Vec<[u8; 4]>),
+    Read(Scanout),
     Failed(RdpError),
 }
 
-struct Submitted(NonNull<ffi::PendingScanout>);
+/// A native scanout and its size.
+pub(crate) struct Submitted {
+    raw: NonNull<ffi::PendingScanout>,
+    width: u32,
+    height: u32,
+}
+
+impl Submitted {
+    /// # Safety
+    ///
+    /// `raw` is a new pending scanout of this size, and its renderer's
+    /// [`Outstanding`] gets it.
+    pub(crate) unsafe fn new(raw: NonNull<ffi::PendingScanout>, width: u32, height: u32) -> Self {
+        Self { raw, width, height }
+    }
+
+    fn read(&self) -> Result<Scanout, RdpError> {
+        let (width, height) = (self.width, self.height);
+        let mut rgba = vec![[0; 4]; width as usize * height as usize];
+        let bytes = rgba.as_flattened_mut();
+        // SAFETY: the scanout is live, its slot is locked and `bytes` is
+        // writable for its whole length.
+        check(unsafe {
+            ffi::p64_rdp_read_pending_scanout(self.raw.as_ptr(), bytes.as_mut_ptr(), bytes.len())
+        })?;
+        Ok(Scanout {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
 
 // SAFETY: the shim lets any thread read or free a pending scanout while
 // another uses the renderer. The slot's mutex admits one call at a time.
@@ -39,7 +74,35 @@ impl Drop for Submitted {
         // SAFETY: the pointer came from the shim and is freed once. The
         // renderer is live: `Outstanding` shares every slot until it has
         // settled them, so none frees its scanout later than that.
-        unsafe { ffi::p64_rdp_free_pending_scanout(self.0.as_ptr()) }
+        unsafe { ffi::p64_rdp_free_pending_scanout(self.raw.as_ptr()) }
+    }
+}
+
+impl Shared {
+    fn new(slot: Slot) -> Arc<Self> {
+        Arc::new(Self {
+            slot: Mutex::new(slot),
+            kept: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for the renderer and the GPU, and keep the picture in the slot.
+    fn read(&self) -> MutexGuard<'_, Slot> {
+        let mut slot = self
+            .kept
+            .wait_while(self.lock(), |slot| matches!(slot, Slot::Promised))
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Slot::Submitted(submitted) = &*slot {
+            *slot = match submitted.read() {
+                Ok(scanout) => Slot::Read(scanout),
+                Err(error) => Slot::Failed(error),
+            };
+        }
+        slot
     }
 }
 
@@ -47,48 +110,40 @@ impl PendingScanout {
     /// The error of a read that has already failed.
     pub(crate) fn failure(&self) -> Option<RdpError> {
         // A slot in use is still being read, so nothing has failed yet.
-        match *self.slot.try_lock().ok()? {
+        match *self.0.slot.try_lock().ok()? {
             Slot::Failed(error) => Some(error),
             _ => None,
         }
     }
 
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-
-    /// Wait for the GPU if needed and return the picture.
+    /// Wait for the picture if needed and return it. It is empty when VI
+    /// shows nothing.
     pub fn finish(self) -> Result<Scanout, RdpError> {
-        let (width, height) = (self.width, self.height);
-        lock(&self.slot).read(width, height);
-        let rgba = match Arc::try_unwrap(self.slot) {
+        drop(self.0.read());
+        match Arc::try_unwrap(self.0) {
             // Nothing can repeat the picture any more.
-            Ok(slot) => slot
+            Ok(shared) => match shared
+                .slot
                 .into_inner()
                 .unwrap_or_else(PoisonError::into_inner)
-                .into_pixels()?,
-            Err(slot) => lock(&slot).pixels()?.clone(),
-        };
-        Ok(Scanout {
-            width,
-            height,
-            rgba,
-        })
+            {
+                Slot::Read(scanout) => Ok(scanout),
+                Slot::Failed(error) => Err(error),
+                _ => unreachable!("the slot was read"),
+            },
+            Err(shared) => match &*shared.lock() {
+                Slot::Read(scanout) => Ok(scanout.clone()),
+                Slot::Failed(error) => Err(*error),
+                _ => unreachable!("the slot was read"),
+            },
+        }
     }
 }
 
 impl From<Scanout> for PendingScanout {
     /// A picture that is already in host memory.
     fn from(scanout: Scanout) -> Self {
-        Self {
-            width: scanout.width,
-            height: scanout.height,
-            slot: Arc::new(Mutex::new(Slot::Read(scanout.rgba))),
-        }
+        Self(Shared::new(Slot::Read(scanout)))
     }
 }
 
@@ -96,49 +151,36 @@ impl fmt::Debug for PendingScanout {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("PendingScanout")
-            .field("width", &self.width)
-            .field("height", &self.height)
             .finish_non_exhaustive()
     }
 }
 
-impl Slot {
-    fn pixels(&self) -> Result<&Vec<[u8; 4]>, RdpError> {
-        match self {
-            Self::Read(rgba) => Ok(rgba),
-            Self::Failed(error) => Err(*error),
-            Self::Submitted(_) => unreachable!("the slot was read"),
-        }
-    }
+/// The renderer's side of a picture that is not submitted yet.
+pub(crate) struct Promise(Arc<Shared>);
 
-    fn into_pixels(self) -> Result<Vec<[u8; 4]>, RdpError> {
-        self.pixels()?;
-        let Self::Read(rgba) = self else {
-            unreachable!("the slot has pixels")
-        };
-        Ok(rgba)
-    }
-
-    fn read(&mut self, width: u32, height: u32) {
-        let Self::Submitted(submitted) = self else {
-            return;
-        };
-        let mut rgba = vec![[0; 4]; width as usize * height as usize];
-        let bytes = rgba.as_flattened_mut();
-        // SAFETY: the scanout is live, the slot is locked and `bytes` is
-        // writable for its whole length.
-        let result = check(unsafe {
-            ffi::p64_rdp_read_pending_scanout(submitted.0.as_ptr(), bytes.as_mut_ptr(), bytes.len())
-        });
-        *self = match result {
-            Ok(()) => Self::Read(rgba),
-            Err(error) => Self::Failed(error),
+impl Promise {
+    pub(crate) fn keep(self, result: Result<Option<Submitted>, RdpError>) {
+        *self.0.lock() = match result {
+            Ok(Some(submitted)) => Slot::Submitted(submitted),
+            Ok(None) => Slot::Read(Scanout {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+            }),
+            Err(error) => Slot::Failed(error),
         };
     }
 }
 
-fn lock(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner)
+impl Drop for Promise {
+    /// Release whoever waits, also after a panic that left it unkept.
+    fn drop(&mut self) {
+        let mut slot = self.0.lock();
+        if matches!(*slot, Slot::Promised) {
+            *slot = Slot::Failed(RdpError::Internal);
+        }
+        self.0.kept.notify_all();
+    }
 }
 
 /// The scanouts a renderer has handed out and must settle before it goes.
@@ -154,24 +196,21 @@ pub(crate) struct Outstanding {
 }
 
 impl Outstanding {
-    /// # Safety
-    ///
-    /// `raw` is a new pending scanout of this size, whose renderer calls
-    /// [`Self::settle`] before it is destroyed.
-    pub(crate) unsafe fn submit(
-        &mut self,
-        raw: NonNull<ffi::PendingScanout>,
-        width: u32,
-        height: u32,
-    ) -> PendingScanout {
-        let pending = PendingScanout {
-            width,
-            height,
-            slot: Arc::new(Mutex::new(Slot::Submitted(Submitted(raw)))),
-        };
+    pub(crate) fn submit(&mut self, submitted: Submitted) -> PendingScanout {
+        let pending = PendingScanout(Shared::new(Slot::Submitted(submitted)));
         self.forget_latest();
         self.latest = Some(pending.clone());
         pending
+    }
+
+    /// A picture that the renderer's thread is about to submit. No later field
+    /// can repeat it.
+    pub(crate) fn promise(&mut self) -> (PendingScanout, Promise) {
+        self.forget_latest();
+        let pending = PendingScanout(Shared::new(Slot::Promised));
+        self.earlier.push(pending.clone());
+        let promise = Promise(Arc::clone(&pending.0));
+        (pending, promise)
     }
 
     pub(crate) fn latest(&self) -> Option<PendingScanout> {
@@ -183,7 +222,7 @@ impl Outstanding {
         self.earlier.extend(self.latest.take());
         // Nobody else can take a new share of one that only this holds.
         self.earlier
-            .retain(|pending| Arc::strong_count(&pending.slot) > 1);
+            .retain(|pending| Arc::strong_count(&pending.0) > 1);
     }
 
     /// Read back every scanout in use and free the rest, so that none refers
@@ -191,7 +230,7 @@ impl Outstanding {
     pub(crate) fn settle(&mut self) {
         self.forget_latest();
         for pending in mem::take(&mut self.earlier) {
-            lock(&pending.slot).read(pending.width, pending.height);
+            drop(pending.0.read());
         }
     }
 }

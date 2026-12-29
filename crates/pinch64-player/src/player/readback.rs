@@ -63,6 +63,11 @@ impl Pictures {
     }
 
     pub(super) fn publish(&mut self, field: u64, scanout: Scanout) {
+        if scanout.rgba.is_empty() {
+            // A dark field.
+            self.update = FrameUpdate::Clear;
+            return;
+        }
         self.update = FrameUpdate::Replace(Frame {
             field,
             width: scanout.width,

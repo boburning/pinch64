@@ -18,6 +18,7 @@ use std::{
 };
 
 mod ffi;
+mod field;
 mod pending;
 mod profile;
 
@@ -26,6 +27,7 @@ pub use profile::{
 };
 
 pub use ffi::FrontendDevice;
+pub use field::CommandList;
 pub use pending::PendingScanout;
 
 /// SHA-256 of the native sources the renderer was compiled from, after the
@@ -623,7 +625,9 @@ impl Drop for RetainedImage {
 
 /// A paraLLEl-RDP renderer over its own RDRAM.
 pub struct Rdp {
+    // Use it through `Self::raw`, which waits for a field that is being sent.
     raw: NonNull<ffi::Rdp>,
+    sender: field::Sender,
     // Declared after `raw`; `Drop` destroys the renderer explicitly before this frees.
     rdram: Rc<Rdram>,
     device: DeviceInfo,
@@ -874,6 +878,7 @@ impl Rdp {
         device_info.refused = Vec::from(&*refusals);
         Ok(Self {
             raw,
+            sender: field::Sender::default(),
             rdram,
             device: device_info,
             frontend: match device {
@@ -910,7 +915,7 @@ impl Rdp {
         // without exposing a partially reconstructed command processor.
         let status = unsafe {
             ffi::p64_rdp_rebuild(
-                self.raw.as_ptr(),
+                self.raw(),
                 self.rdram.ptr.as_ptr().cast(),
                 size,
                 self.rdram.layout.align(),
@@ -925,6 +930,7 @@ impl Rdp {
         self.device = info.into();
         self.device.refused = refused;
         self.undelivered = false;
+        self.sender.forget_failure();
         self.forget_picture();
         Ok(self)
     }
@@ -949,7 +955,7 @@ impl Rdp {
         }
         let count = u32::try_from(words.len()).expect("at most 44 words");
         // SAFETY: `raw` is live; `words` is valid for `count` reads during the call.
-        check(unsafe { ffi::p64_rdp_enqueue(self.raw.as_ptr(), words.as_ptr(), count) })
+        check(unsafe { ffi::p64_rdp_enqueue(self.raw(), words.as_ptr(), count) })
             .map_err(CommandError::Renderer)
     }
 
@@ -982,21 +988,56 @@ impl Rdp {
     }
 
     fn enqueue_batch(&mut self, batch: &[u32]) -> Result<(), CommandError> {
-        if batch.is_empty() {
-            return Ok(());
+        // SAFETY: `raw` is live and not in use elsewhere.
+        unsafe { field::enqueue_batch(self.raw(), batch) }.map_err(CommandError::Renderer)
+    }
+
+    /// Submits `commands` as [`Rdp::commands`] and [`Rdp::seal_render_pass`]
+    /// do.
+    pub fn submit(&mut self, commands: &CommandList) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and not in use elsewhere.
+        unsafe { commands.enqueue(self.raw()) }
+    }
+
+    /// Submits `commands` and `registers`, then scans out as
+    /// [`Self::scanout_pending`] does, all on a thread of this renderer, and
+    /// returns at once. Every other use of the renderer waits for that thread.
+    /// An error is reported by the picture and by each [`Self::rdram`] until a
+    /// rebuild. The picture is empty when VI shows nothing. Needs the
+    /// renderer's own device.
+    pub fn send_field(
+        &mut self,
+        commands: CommandList,
+        registers: Vec<(ViRegister, u32)>,
+    ) -> Result<PendingScanout, RdpError> {
+        if self.frontend.is_some() {
+            return Err(RdpError::InvalidArgument);
         }
-        let count = u32::try_from(batch.len()).expect("a bounded batch");
-        // SAFETY: `raw` is live; `batch` is valid for `count` reads during the call.
-        check(unsafe { ffi::p64_rdp_enqueue_batch(self.raw.as_ptr(), batch.as_ptr(), count) })
-            .map_err(CommandError::Renderer)
+        // Waits for the field before this one.
+        let raw = self.raw();
+        self.sender.result()?;
+        self.forget_picture();
+        let (picture, promise) = self.outstanding.promise();
+        // SAFETY: `raw` is live, and until the thread is done with it every
+        // use of it here, `Drop` included, waits in `Self::raw`.
+        unsafe { self.sender.send(raw, commands, registers, promise) }?;
+        Ok(picture)
+    }
+
+    /// The native renderer, once no thread uses it for [`Self::send_field`].
+    fn raw(&self) -> *mut ffi::Rdp {
+        self.sender.wait();
+        self.raw.as_ptr()
     }
 
     /// Retires all submitted work, then grants host access to RDRAM in guest byte
     /// order. Use [`RdramAccess::finish`] to publish host writes and check the
     /// result. Dropping the guard also attempts to publish the writes.
     pub fn rdram(&mut self) -> Result<RdramAccess<'_>, RdpError> {
+        let raw = self.raw();
+        self.sender.result()?;
         // SAFETY: `raw` is live.
-        check(unsafe { ffi::p64_rdp_begin_host_access(self.raw.as_ptr()) })?;
+        check(unsafe { ffi::p64_rdp_begin_host_access(raw) })?;
         // SAFETY: all renderer and coherency writes are retired, no command can be
         // submitted while `&mut self` is borrowed, and the allocation is live.
         let words = unsafe {
@@ -1039,7 +1080,7 @@ impl Rdp {
         // SAFETY: `raw` is live and `out` is valid for `out.len()` writes; the
         // shim checks the range against its own size too.
         check(unsafe {
-            ffi::p64_rdp_read_hidden_rdram(self.raw.as_ptr(), offset, out.as_mut_ptr(), out.len())
+            ffi::p64_rdp_read_hidden_rdram(self.raw(), offset, out.as_mut_ptr(), out.len())
         })
     }
 
@@ -1049,12 +1090,7 @@ impl Rdp {
         self.check_hidden_range(offset, values.len())?;
         // SAFETY: `raw` is live and `values` is valid for `values.len()` reads.
         check(unsafe {
-            ffi::p64_rdp_write_hidden_rdram(
-                self.raw.as_ptr(),
-                offset,
-                values.as_ptr(),
-                values.len(),
-            )
+            ffi::p64_rdp_write_hidden_rdram(self.raw(), offset, values.as_ptr(), values.len())
         })
     }
 
@@ -1074,9 +1110,7 @@ impl Rdp {
     pub fn tmem(&mut self) -> Result<Vec<u8>, RdpError> {
         let mut words = vec![0; TMEM_BYTES];
         // SAFETY: `raw` is live and `words` has exactly the TMEM size.
-        check(unsafe {
-            ffi::p64_rdp_read_tmem(self.raw.as_ptr(), words.as_mut_ptr(), words.len())
-        })?;
+        check(unsafe { ffi::p64_rdp_read_tmem(self.raw(), words.as_mut_ptr(), words.len()) })?;
         // Upstream keeps TMEM, like RDRAM, as little-endian 32-bit words.
         Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
     }
@@ -1086,9 +1120,7 @@ impl Rdp {
     pub fn host_block_probe_stats(&self) -> Result<(bool, u64), RdpError> {
         let (mut capable, mut copied) = (0, 0);
         // SAFETY: raw and both output pointers remain live throughout the call.
-        check(unsafe {
-            ffi::p64_rdp_host_block_stats(self.raw.as_ptr(), &mut capable, &mut copied)
-        })?;
+        check(unsafe { ffi::p64_rdp_host_block_stats(self.raw(), &mut capable, &mut copied) })?;
         Ok((capable != 0, copied))
     }
 
@@ -1097,9 +1129,7 @@ impl Rdp {
     pub fn host_tile_probe_stats(&self) -> Result<(bool, u64), RdpError> {
         let (mut capable, mut copied) = (0, 0);
         // SAFETY: raw and both output pointers remain live throughout the call.
-        check(unsafe {
-            ffi::p64_rdp_host_tile_stats(self.raw.as_ptr(), &mut capable, &mut copied)
-        })?;
+        check(unsafe { ffi::p64_rdp_host_tile_stats(self.raw(), &mut capable, &mut copied) })?;
         Ok((capable != 0, copied))
     }
 
@@ -1109,7 +1139,7 @@ impl Rdp {
     pub fn reused_scratch_buffers(&self) -> Result<u32, RdpError> {
         let mut reused = 0;
         // SAFETY: raw and the output pointer remain live throughout the call.
-        check(unsafe { ffi::p64_rdp_reused_scratch_buffers(self.raw.as_ptr(), &mut reused) })?;
+        check(unsafe { ffi::p64_rdp_reused_scratch_buffers(self.raw(), &mut reused) })?;
         Ok(reused)
     }
 
@@ -1118,7 +1148,7 @@ impl Rdp {
     #[doc(hidden)]
     pub fn set_render_pass_budget(&mut self, passes: u64) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes other calls.
-        check(unsafe { ffi::p64_rdp_set_pass_budget(self.raw.as_ptr(), passes) })
+        check(unsafe { ffi::p64_rdp_set_pass_budget(self.raw(), passes) })
     }
 
     /// Report submitted render passes and the rotations the pass budget
@@ -1127,9 +1157,7 @@ impl Rdp {
     pub fn render_pass_stats(&self) -> Result<(u64, u64), RdpError> {
         let (mut passes, mut rotations) = (0, 0);
         // SAFETY: raw and both output pointers remain live throughout the call.
-        check(unsafe {
-            ffi::p64_rdp_pass_budget_stats(self.raw.as_ptr(), &mut passes, &mut rotations)
-        })?;
+        check(unsafe { ffi::p64_rdp_pass_budget_stats(self.raw(), &mut passes, &mut rotations) })?;
         Ok((passes, rotations))
     }
 
@@ -1146,8 +1174,8 @@ impl Rdp {
     }
 
     fn queue_pass_boundary(&mut self, submit: bool) -> Result<(), RdpError> {
-        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe { ffi::p64_rdp_flush_commands(self.raw.as_ptr(), u8::from(submit)) })
+        // SAFETY: `raw` is live and not in use elsewhere.
+        unsafe { field::queue_pass_boundary(self.raw(), submit) }
     }
 
     /// Read continuation after the current commands have been published.
@@ -1155,7 +1183,7 @@ impl Rdp {
         let mut state = Continuation::default();
         // SAFETY: `raw` is an unshared opaque processor with no active mapping.
         // The shim drains its ring and locks access to the renderer's counters.
-        check(unsafe { ffi::p64_rdp_read_continuation(self.raw.as_ptr(), &mut state) })?;
+        check(unsafe { ffi::p64_rdp_read_continuation(self.raw(), &mut state) })?;
         Ok(state)
     }
 
@@ -1163,15 +1191,13 @@ impl Rdp {
     /// before accepting new drawing commands or scanning out another field.
     pub fn set_continuation(&mut self, state: Continuation) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and `state` matches the C representation.
-        check(unsafe { ffi::p64_rdp_set_continuation(self.raw.as_ptr(), &state) })
+        check(unsafe { ffi::p64_rdp_set_continuation(self.raw(), &state) })
     }
 
     /// Sets the frame-global value of a VI register used by the next scanout.
     pub fn set_vi_register(&mut self, register: ViRegister, value: u32) -> Result<(), RdpError> {
-        // SAFETY: `raw` is live; the index is below upstream's register count.
-        check(unsafe {
-            ffi::p64_rdp_set_vi_register(self.raw.as_ptr(), register as u32 / 4, value)
-        })
+        // SAFETY: `raw` is live and not in use elsewhere.
+        unsafe { field::set_vi_register(self.raw(), register, value) }
     }
 
     /// Whether later scanouts add the VI's gamma dither noise where the
@@ -1186,7 +1212,7 @@ impl Rdp {
     /// the setting.
     pub fn set_vi_gamma_dither(&mut self, enabled: bool) {
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        unsafe { ffi::p64_rdp_set_vi_gamma_dither(self.raw.as_ptr(), i32::from(enabled)) };
+        unsafe { ffi::p64_rdp_set_vi_gamma_dither(self.raw(), i32::from(enabled)) };
         self.vi_gamma_dither = enabled;
     }
 
@@ -1202,13 +1228,13 @@ impl Rdp {
     /// worker, it does nothing.
     pub fn prepare_pipelines(&mut self) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe { ffi::p64_rdp_prepare_pipelines(self.raw.as_ptr()) })
+        check(unsafe { ffi::p64_rdp_prepare_pipelines(self.raw()) })
     }
 
     /// Rotate the native frame context after publishing work without a VI field.
     pub fn rotate_frame_context(&mut self) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe { ffi::p64_rdp_rotate_frame_context(self.raw.as_ptr()) })
+        check(unsafe { ffi::p64_rdp_rotate_frame_context(self.raw()) })
     }
 
     /// Repeat the last visible synchronous scanout under the options of
@@ -1220,7 +1246,7 @@ impl Rdp {
     pub fn repeat_scanout(&mut self) -> Result<Scanout, RdpError> {
         let (width, height) = self.scanout_size.take().ok_or(RdpError::InvalidArgument)?;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) })?;
+        check(unsafe { ffi::p64_rdp_repeat_scanout(self.raw()) })?;
         Ok(self.copy_scanout(width, height))
     }
 
@@ -1231,6 +1257,7 @@ impl Rdp {
     /// call returns the finished image.
     pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
         self.forget_picture();
+        let raw = self.raw();
         let bytes = &mut self.scanout_bytes;
         let factor = self.scale.factor() as usize;
         bytes.resize(SCANOUT_CAPACITY * factor * factor, 0);
@@ -1238,7 +1265,7 @@ impl Rdp {
         // SAFETY: `raw` is live and `bytes` is writable for its whole length.
         check(unsafe {
             ffi::p64_rdp_scanout(
-                self.raw.as_ptr(),
+                raw,
                 bytes.as_mut_ptr(),
                 bytes.len(),
                 &mut width,
@@ -1254,15 +1281,10 @@ impl Rdp {
     /// device that was lost under it.
     pub fn scanout_pending(&mut self) -> Result<Option<PendingScanout>, RdpError> {
         self.forget_picture();
-        let mut raw = std::ptr::null_mut();
-        let (mut width, mut height) = (0, 0);
-        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe {
-            ffi::p64_rdp_scanout_pending(self.raw.as_ptr(), &mut raw, &mut width, &mut height)
-        })?;
-        // SAFETY: the shim returned this new scanout with its size, and `Drop`
-        // settles it before the renderer goes.
-        Ok(NonNull::new(raw).map(|raw| unsafe { self.outstanding.submit(raw, width, height) }))
+        // SAFETY: `raw` is live and not in use elsewhere. `Drop` settles the
+        // new scanout before the renderer goes.
+        let submitted = unsafe { field::scanout_pending(self.raw()) }?;
+        Ok(submitted.map(|submitted| self.outstanding.submit(submitted)))
     }
 
     /// Repeat the last visible [`Self::scanout_pending`] under the conditions
@@ -1273,7 +1295,7 @@ impl Rdp {
             return Err(error);
         }
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        let status = unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) };
+        let status = unsafe { ffi::p64_rdp_repeat_scanout(self.raw()) };
         check(status).inspect_err(|_| self.outstanding.forget_latest())?;
         Ok(latest)
     }
@@ -1305,7 +1327,7 @@ impl Rdp {
         let mut image = ffi::Image::default();
         self.undelivered = false;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe { ffi::p64_rdp_scanout_image(self.raw.as_ptr(), &mut image) })?;
+        check(unsafe { ffi::p64_rdp_scanout_image(self.raw(), &mut image) })?;
         self.undelivered = image.width != 0 && image.height != 0;
         Ok(self.undelivered.then(|| image.into()))
     }
@@ -1319,7 +1341,7 @@ impl Rdp {
         self.forget_picture();
         self.undelivered = false;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe { ffi::p64_rdp_skip_scanout(self.raw.as_ptr()) })
+        check(unsafe { ffi::p64_rdp_skip_scanout(self.raw()) })
     }
 
     /// Hand the latest scanout image to a frontend. It stays valid, so the
@@ -1331,7 +1353,7 @@ impl Rdp {
         }
         let mut image = ffi::Image::default();
         // SAFETY: `raw` is live.
-        check(unsafe { ffi::p64_rdp_deliver_image(self.raw.as_ptr(), &mut image) }).ok()?;
+        check(unsafe { ffi::p64_rdp_deliver_image(self.raw(), &mut image) }).ok()?;
         Some(image.into())
     }
 
@@ -1341,7 +1363,7 @@ impl Rdp {
         let context = self.frontend.as_ref()?;
         // SAFETY: the renderer is live and the returned reference keeps
         // both the allocating device and its context alive.
-        let raw = unsafe { ffi::p64_rdp_retain_delivered_image(self.raw.as_ptr()) };
+        let raw = unsafe { ffi::p64_rdp_retain_delivered_image(self.raw()) };
         Some(RetainedImage {
             raw: NonNull::new(raw)?,
             _rdram: Rc::clone(&self.rdram),
@@ -1355,7 +1377,7 @@ impl Drop for Rdp {
         self.outstanding.settle();
         // SAFETY: `raw` came from `p64_rdp_create` and is destroyed once. Destruction
         // waits for all GPU and coherency work before `rdram` is freed.
-        unsafe { ffi::p64_rdp_destroy(self.raw.as_ptr()) }
+        unsafe { ffi::p64_rdp_destroy(self.raw()) }
     }
 }
 
@@ -1908,10 +1930,6 @@ mod frontend_device_tests {
             assert_eq!(submitted.is_none(), picture.rgba.is_empty());
             blank += u32::from(submitted.is_none());
             if let Some(submitted) = submitted {
-                assert_eq!(
-                    (submitted.width(), submitted.height()),
-                    (picture.width, picture.height)
-                );
                 expected.push(picture);
                 pictures.push(submitted);
             }
@@ -1950,6 +1968,86 @@ mod frontend_device_tests {
         draw_and_show(&mut waited);
         assert!(last.finish().unwrap() == waited.scanout().unwrap());
         assert!(reader.join().unwrap() == expected);
+    }
+
+    #[test]
+    fn a_sent_field_draws_and_shows_what_the_same_calls_do() {
+        let mut called = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        let mut sent = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        eprintln!("{}", sent.device());
+        for rdp in [&mut called, &mut sent] {
+            draw_and_show(rdp);
+        }
+        let mut pictures = Vec::new();
+        for field in 0..6_u32 {
+            // Of two dark fields VI history lets only the second show nothing.
+            let control = if matches!(field, 3 | 4) {
+                0
+            } else {
+                2 | 3 << 8
+            };
+            let registers = vec![(ViRegister::Control, control)];
+            let mut list = CommandList::default();
+            // Enough commands to fill several batches and the native queue.
+            for step in 0..600 {
+                let color = (field * 600 + step) << 1 | 1;
+                list.command(&[0x3700_0000, color << 16 | color]).unwrap();
+                list.command(&[0x364f_c3bc, 0]).unwrap();
+                if step % 200 == 0 {
+                    list.seal_render_pass();
+                }
+            }
+            called.submit(&list).unwrap();
+            for &(register, value) in &registers {
+                called.set_vi_register(register, value).unwrap();
+            }
+            let expected = called.scanout().unwrap();
+            assert_eq!(expected.rgba.is_empty(), field == 4);
+            pictures.push((expected, sent.send_field(list, registers).unwrap()));
+            // Half of the fields meet a renderer that nothing waited for.
+            if field % 2 == 0 {
+                assert!(sent.tmem().unwrap() == called.tmem().unwrap());
+                let mut memory = [vec![0; RDRAM_BASE_BYTES], vec![0; RDRAM_BASE_BYTES]];
+                for (rdp, memory) in [&mut called, &mut sent].into_iter().zip(&mut memory) {
+                    rdp.rdram().unwrap().read(0, memory).unwrap();
+                }
+                assert!(memory[0] == memory[1]);
+            }
+            assert_eq!(
+                sent.repeat_scanout_pending().err(),
+                Some(RdpError::InvalidArgument)
+            );
+        }
+        // The last field may still be on its way.
+        drop(sent);
+        for (expected, picture) in pictures {
+            assert!(picture.finish().unwrap() == expected);
+        }
+    }
+
+    #[test]
+    fn a_field_that_fails_stops_the_renderer_until_a_rebuild() {
+        let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        draw_and_show(&mut rdp);
+        let picture = rdp.send_field(CommandList::refused(), Vec::new()).unwrap();
+        assert_eq!(picture.finish(), Err(RdpError::InvalidArgument));
+        assert!(rdp.rdram().is_err());
+        assert!(rdp.send_field(CommandList::default(), Vec::new()).is_err());
+        let mut rdp = rdp.rebuild().unwrap();
+        draw_and_show(&mut rdp);
+        rdp.rdram().unwrap().finish().unwrap();
+        let picture = rdp.send_field(CommandList::default(), Vec::new()).unwrap();
+        assert!(!picture.finish().unwrap().rgba.is_empty());
+    }
+
+    #[test]
+    fn a_frontend_device_refuses_a_field() {
+        let frontend = TestFrontend::new().unwrap();
+        let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &frontend.device()).unwrap();
+        assert_eq!(
+            rdp.send_field(CommandList::default(), Vec::new()).err(),
+            Some(RdpError::InvalidArgument)
+        );
     }
 
     /// Without imported RDRAM, an upload can wait with host memory from before

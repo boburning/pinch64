@@ -300,6 +300,7 @@ unsafe extern "C" {
     pub(crate) fn p64_rdp_skip_scanout(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_enqueue(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
     pub(crate) fn p64_rdp_enqueue_batch(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
+    pub(crate) fn p64_rdp_register_thread();
     pub(crate) fn p64_rdp_flush_commands(rdp: *mut Rdp, submit: u8) -> i32;
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_end_host_access(rdp: *mut Rdp) -> i32;

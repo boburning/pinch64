@@ -2084,11 +2084,13 @@ impl CartridgeSession {
 
     fn present(&mut self) -> CartridgeField {
         #[cfg(feature = "rdp")]
-        if self.pending_pictures && self.pictures && !self.discard_draws {
+        if self.pictures
+            && !self.discard_draws
+            && let Some(renderer) = self.renderer.as_mut()
+            && renderer.sends_fields()
+        {
             // The renderer draws what is left while the guest goes on.
-            if let Some(renderer) = self.renderer.as_mut()
-                && let Err(error) = renderer.publish_sent(&mut self.machine)
-            {
+            if let Err(error) = renderer.publish_sent(&mut self.machine) {
                 return self.halt(Halt::Render(error));
             }
         } else if let Err(halted) = self.publish_deferred() {
@@ -2817,10 +2819,11 @@ impl CartridgeSession {
     /// for it, and [`Self::frame`] stays empty. The guest and the pixels are
     /// the same either way.
     ///
-    /// The guest then also runs on while the GPU draws the field's last
+    /// The guest then also runs on while the renderer draws the field's last
     /// commands. Between requests RDRAM can lack them, and
     /// [`Self::snapshot`] refuses, until [`Self::finish_drawing`]. A
-    /// frontend's device never waits for a picture, but this holds there too.
+    /// frontend's device never waits for a picture, so there this changes
+    /// nothing.
     pub fn set_pending_pictures(&mut self, on: bool) {
         self.pending_pictures = on;
         if let Some(renderer) = self.renderer.as_mut() {
@@ -2859,7 +2862,8 @@ impl CartridgeSession {
         }
     }
 
-    /// Move out the latest scanout without waiting for its pixels.
+    /// Move out the latest scanout without waiting for its pixels. Finished,
+    /// it is empty if the VI showed nothing.
     pub fn take_pending_frame(&mut self) -> Option<PendingScanout> {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.take_pending_frame()

@@ -28,8 +28,8 @@ use pinch64_core::{
     RdpDrawRegisters, RdpHiddenWrite, RdpStateRecord, RdpWrite,
 };
 use pinch64_rdp::{
-    CommandError, Continuation, PendingScanout, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp,
-    RdpDevice, RdpError, RenderScale, Scanout, ScanoutImage, ViRegister,
+    CommandError, CommandList, Continuation, PendingScanout, RDRAM_BASE_BYTES,
+    RDRAM_EXPANDED_BYTES, Rdp, RdpDevice, RdpError, RenderScale, Scanout, ScanoutImage, ViRegister,
 };
 
 mod readback;
@@ -394,6 +394,11 @@ impl Renderer {
         }
     }
 
+    /// Whether [`Self::scan_out`] takes output that the machine still defers.
+    pub(crate) fn sends_fields(&self) -> bool {
+        self.pend_pictures && !self.device.is_frontend()
+    }
+
     pub(crate) fn retain_frame(&mut self, frame: Option<Scanout>) {
         self.frame = frame;
     }
@@ -594,33 +599,38 @@ impl Renderer {
         Ok(capture)
     }
 
+    /// Submit `capture` and return what it can write.
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
+        let (commands, targets) = self.prepare_capture(capture)?;
+        self.rdp.submit(&commands).map_err(RenderError::Renderer)?;
+        Ok(targets)
+    }
+
+    /// The renderer's commands for `capture`, and what they can write.
+    fn prepare_capture(
+        &mut self,
+        capture: &RdpCapture,
+    ) -> Result<(CommandList, Vec<Range<usize>>), RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         let flushes = self.boundary_flushes(capture);
-        let mut commands = capture.commands.iter().inspect(|command| {
+        let mut boundaries = capture.submission_boundaries.iter().zip(flushes).peekable();
+        let mut list = CommandList::default();
+        for (index, command) in capture.commands.iter().enumerate() {
+            let mut seal = false;
+            while let Some((_, flush)) = boundaries.next_if(|&(&at, _)| at == index) {
+                seal |= flush;
+            }
+            if seal {
+                list.seal_render_pass();
+            }
             self.targets.observe(command);
             if let Some(draws) = &mut self.draws {
                 draws.observe((command[0] >> 24) & 0x3f, self.targets.color);
             }
-        });
-        let mut sealed = None;
-        let mut sent = 0;
-        for (&boundary, flush) in capture.submission_boundaries.iter().zip(flushes) {
-            debug_assert!(boundary >= sent, "boundaries follow the commands");
-            // Nothing follows a boundary at the end of the capture.
-            if !flush || sealed == Some(boundary) || boundary == capture.commands.len() {
-                continue;
-            }
-            self.rdp
-                .commands(commands.by_ref().take(boundary - sent))
-                .map_err(RenderError::Command)?;
-            sent = boundary;
-            self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
-            sealed = Some(boundary);
+            list.command(command).map_err(RenderError::Command)?;
         }
-        self.rdp.commands(commands).map_err(RenderError::Command)?;
-        Ok(self.targets.take(self.rdram.len()))
+        Ok((list, self.targets.take(self.rdram.len())))
     }
 
     /// Whether each submission boundary of `capture` needs its own renderer
@@ -854,9 +864,9 @@ impl Renderer {
     /// scanout so that later ones continue exactly, but wait for none of it
     /// and leave no frame or image.
     ///
-    /// Output that the machine still defers is drawn first, without waiting
-    /// for it. It stays unpublished until the guest needs it or the next field
-    /// starts.
+    /// If [`Self::sends_fields`], output that the machine still defers is
+    /// drawn first. Otherwise, or without `picture`, the caller must have
+    /// published it.
     pub(crate) fn scan_out(
         &mut self,
         machine: &mut Machine,
@@ -872,15 +882,14 @@ impl Renderer {
         let filtered = self.sync_before_upload(machine, |before, after| {
             repeat = picture && readback.matches(registers, factor, before, after);
         })?;
-        if let Some(capture) = machine.send_rdp_output() {
-            if capture.incomplete {
-                return Err(RenderError::IncompleteCapture);
-            }
-            // The mirrors don't hold the new drawing yet.
-            repeat = false;
-            readback.submitted();
-            let targets = self.enqueue_capture(&capture)?;
-            self.sent = Some((targets, filtered));
+        if picture
+            && self.sends_fields()
+            && let Some(capture) = machine.send_rdp_output()
+        {
+            // The mirrors lack the new drawing, so no field can repeat this
+            // one or an earlier one.
+            self.readback.submitted();
+            return self.send_field(&capture, filtered, registers);
         }
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp
@@ -911,6 +920,32 @@ impl Renderer {
             );
             self.readback = readback;
         }
+        self.publications_in_context = 0;
+        Ok(())
+    }
+
+    /// Draw `capture` and scan the field out, without waiting for either. The
+    /// drawing stays unpublished until the guest needs it or the next field
+    /// starts.
+    fn send_field(
+        &mut self,
+        capture: &RdpCapture,
+        filtered: bool,
+        registers: [u32; 14],
+    ) -> Result<(), RenderError> {
+        if capture.incomplete {
+            return Err(RenderError::IncompleteCapture);
+        }
+        self.frame = None;
+        self.pending = None;
+        let (commands, targets) = self.prepare_capture(capture)?;
+        let registers = VI_REGISTERS.into_iter().zip(registers).collect();
+        self.pending = Some(
+            self.rdp
+                .send_field(commands, registers)
+                .map_err(RenderError::Renderer)?,
+        );
+        self.sent = Some((targets, filtered));
         self.publications_in_context = 0;
         Ok(())
     }
