@@ -50,7 +50,7 @@ result; they are not an obligation to ship every candidate.
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). Amended December 28, 2026: [speed gates are stated on a target device, compiled code keeps the runtime's timing for now, and catalogue bring-up cost is reported, not gated](#december-28-speed-direction-for-native-builds). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
-| D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
+| D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Amended December 29 for bounded accurate-machine performance work. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -530,6 +530,11 @@ Unchanged:
   as any substantive change. Revisit when several kits exist.
 - **Beta scope.** This adds no beta gate, and ordinary-player delivery continues alongside it.
 
+The [current beta product-readiness requirement](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+is separate from these research authorizations. It requires a useful integrated
+product benefit without requiring completion of a particular D33 experiment or
+the catalogue. It changes no recorded result, stop rule or adoption approval.
+
 Open until their evidence exists: a new goal statement ([D29](#d29-delivery-boundaries) changes only
 by a separate decision), a second renderer (D07, D09), an adopted recompilation stack, enhancements
 for built games (D28, [D32](#d32-delivery-boundaries)), whether kit settings count as D29's shipped
@@ -689,10 +694,15 @@ The owner decided on December 28, 2026, as recorded on
 - **Order.** The base runtime is checked for full speed on the target device before any rewrite of
   the code generator.
 - **Port-like profile.** The way to one is kept open, and none is built or authorized:
-  [#2338](https://github.com/boburning/pinch64/issues/2338). Its first slice only measures how well
-  library routines are recognized by name, and changes no build. A native build still needs nothing
-  recognized. #2338 also holds a design question that the owner agreed to look at now: where a
-  native build is made, and with what compiler. Nothing is built for it.
+  [#2338](https://github.com/boburning/pinch64/issues/2338). The
+  [architecture guide](ARCHITECTURE.md#keep-a-port-like-profile-possible) holds the rules for work in
+  progress and what the first measurement of library names showed. A native build still needs
+  nothing recognized. The design question that the owner agreed to look at, where a native build is
+  made and with what compiler, has a
+  [paper comparison](https://github.com/boburning/pinch64/issues/2338#issuecomment-8176784191). It
+  recommends making the build on the player's own machine with Cranelift, after one bounded research
+  test, and starting neither before the Steam Deck check. That is a recommendation and not a
+  decision, and nothing is built for it.
 - **Catalogue cost**
   ([recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8166048833)).
   Bring-up cost for catalogue games is reported and is not a gate. The comparison of the last ten
@@ -720,8 +730,21 @@ removed one. Ordinary review can tighten them. Loosening them returns to the own
 - **Repeated cause.** If the cost log shows the same main cause in two or more games, the guide or
   the tools are improved before another game is started.
 
-Nothing else is authorized. The gate in the body of #2299 is unchanged until it is restated for the
-target device there.
+Nothing else is authorized.
+
+Results of December 29, not an owner decision. The base runtime was
+[measured on the Steam Deck](https://github.com/boburning/pinch64/issues/2299#issuecomment-8178082225):
+with the speed limiter off it averages above full speed on four of the five routes and reaches
+about half speed on the fifth. A pacing model, not a measurement, has two of the five hold full speed throughout. The gate
+of #2299 was then
+[restated for that device](https://github.com/boburning/pinch64/issues/2299#issuecomment-8178713435).
+Three changes were tried, none of them on the device. Smaller code and compiling fewer functions,
+both tried before the gate was restated, gave some savings but did not reach the gate. A direct
+hand-off between functions, screened on the cloud machine, showed no gain worth a run on the
+device. The item therefore
+[stopped by its own rule](https://github.com/boburning/pinch64/issues/2299#issuecomment-8183422876).
+No new mark for a looser timing profile has been set. What follows for compiled code is the owner's
+choice.
 
 ## D34 delivery boundaries
 
@@ -749,9 +772,8 @@ chose this:
   driver. Both stay conditions for the beta.
 - A running game need not be able to move between the engines, and the libretro core need not offer the
   runtime.
-- **New speed work that only helps the exact machine stops.** Libretro, rooms, other network play,
-  input recordings and hosts other than x86-64 run on it, so they gain only from work that both
-  engines share.
+- **Speed work only for the exact machine was paused on December 28.** The December 29 amendment
+  below replaces that blanket pause with a priority and bounded exceptions.
 
 The rest of this section, including the conditions, is the project's working policy for carrying that
 out. Ordinary review can tighten it. Loosening it returns to the owner.
@@ -763,10 +785,27 @@ Two additions to that working policy were agreed with the owner on December 28
   runtime and works on the exact machine, a switch that lets the player choose the exact machine
   for that game is proposed to the owner before the beta. The fault is still a defect to repair,
   and the proposal does not change what the check or the beta requires.
-- **Hosts other than x86-64.** More speed for such a host would come from a port of the runtime,
-  and none is approved yet. [#2337](https://github.com/boburning/pinch64/issues/2337) is optional
-  research on RK3566 ARM64 handhelds, outside PC beta acceptance. Until a port is approved and
-  qualified, those hosts stay on the exact machine.
+- **Hosts other than x86-64.** Until a port of the runtime is approved and qualified, these hosts
+  stay on the exact machine. No port is approved yet. [#2337](https://github.com/boburning/pinch64/issues/2337)
+  is optional research on RK3566 ARM64 handhelds, outside PC beta acceptance. The December 29
+  amendment below governs performance work on their current engine.
+
+**December 29 amendment — performance priorities.** The owner requested this refinement after
+reviewing D34 ([record on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8190109612)).
+Prioritize performance work on the base runtime and shared components. A bounded optimization that
+only benefits the exact machine may proceed when a measured need on ARM/Android, libretro, input
+recordings or network play justifies its cost. In the existing owning issue, name the affected
+host/feature, measured bottleneck, baseline, intended benefit, bounded scope and stop rule before
+implementation. Use matched before/after evidence to preserve guest observations, deterministic
+timing, continuation and saves, and account for relevant cold-start, memory and maintenance costs.
+Record an adopt, narrow, defer or reject result through ordinary independent review.
+
+[#4](https://github.com/boburning/pinch64/issues/4) coordinates runtime decisions; the affected
+implementation owner carries the work. Reuse completed [#10](https://github.com/boburning/pinch64/issues/10)'s
+measurement guidance without reopening it. Correctness repairs and performance-regression fixes
+continue. This amendment adds no recurring benchmark matrix or beta gate, approves no ARM runtime
+port or new backend, and does not reopen stopped recognizer or compiled-CPU experiments. D33's
+native-build sequence, the engine-setting trigger and the release conditions below remain unchanged.
 
 **What is adopted** is the base runtime: the game's own code on an interpreted CPU with coarser
 timing, and RSP code compiled by the Cranelift compiler that the player and the libretro core already
@@ -853,6 +892,11 @@ Speed on real hardware is evidence for the release under
 If the check of games does not pass and the faults cannot be repaired, the beta does not ship with the
 runtime as its default, and the choice returns to the owner. A fault that threatens progress in a
 preview is repaired before the next preview, or the next preview goes back to the exact machine.
+
+These conditions qualify the runtime's use in a release. Beta also requires the
+integrated product readiness and useful distinctive value in the
+[beta acceptance criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria).
+Passing the wider runtime check does not automatically nominate a beta candidate.
 
 ## Graphics portability
 

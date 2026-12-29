@@ -23,6 +23,7 @@ if __name__ == "__main__":
 
 import project_status as status
 import wait_for_ci as ci
+import project_next as next_work
 
 REPO = "boburning/pinch64"
 API = f"repos/{REPO}"
@@ -902,6 +903,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--public", action="store_true", help="unauthenticated read-only REST")
     commands = parser.add_subparsers(dest="command", required=True)
+    choose = commands.add_parser("next", help="rank live issue candidates; context and cooperative claims still required")
+    choose.add_argument("--limit", type=int, default=5)
+    choose.add_argument("--skip", action="append", default=[], metavar="ISSUE:REASON",
+                        help="bypass an unavailable candidate without changing its priority")
     read = commands.add_parser("context", help="bounded task context; missing access stays unknown")
     read.add_argument("issue", type=int)
     read.add_argument("--comment", action="append", type=int, default=[], metavar="ID",
@@ -943,10 +948,12 @@ def main():
                         or (args.command == "finish" and args.apply)):
         parser.error("--public permits reads and finish previews only")
     started = time.monotonic()
-    deadline = started + 180 if args.command == "audit" else None
+    deadline = started + 180 if args.command in ("audit", "next") else None
     api = status.GitHub(gh=None, deadline=deadline) if args.public else status.GitHub(deadline=deadline)
     try:
-        if args.command == "context":
+        if args.command == "next":
+            result = next_work.candidates(api, args.limit, args.skip)
+        elif args.command == "context":
             result = context(api, args.issue, args.comment, args.pr,
                              defer_closed_ci=args.defer_closed_ci)
         elif args.command == "checkpoint":

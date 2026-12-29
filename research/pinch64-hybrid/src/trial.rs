@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A bounded live run and its device-free check. Build from plan text
+//! for each process. No input path selects an existing shared library.
+
+mod fallback;
+
+use super::{Cartridge, Fallback, compile};
+use pinch64_host::CARTRIDGE_FIELD_BUDGET;
+use pinch64_hybrid::{rsp, thread_cpu_time};
+use pinch64_hybrid_machine::{
+    BusIdentity, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, Engine, ExecutionExit,
+    Machine,
+};
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Read};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+use std::sync::Arc;
+
+type Error = Box<dyn std::error::Error>;
+
+pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
+    match action {
+        Cartridge::NativeBuild { plan, directory } => {
+            let plan = fs::read_to_string(&plan).map_err(|e| format!("{}: {e}", plan.display()))?;
+            let built =
+                compile::build(&plan, &directory).map_err(|e| format!("native-build: {e}"))?;
+            Ok(json!(built))
+        }
+        Cartridge::Run {
+            fields,
+            plan,
+            record,
+            fallback,
+            rom,
+        } => run(
+            &rom,
+            fields.get(),
+            plan.as_deref(),
+            record.as_deref(),
+            &fallback,
+        ),
+        Cartridge::BusReplay {
+            log,
+            identity,
+            plan,
+        } => {
+            let receipt: BusIdentity =
+                serde_json::from_reader(BufReader::new(File::open(identity)?))?;
+            let input = BufReader::new(File::open(log)?);
+            let result = match plan {
+                Some(path) => receipt.replay_with_functions(input, prepare(&path)?),
+                None => receipt.replay(input),
+            };
+            let counts = result.map_err(|e| {
+                format!(
+                    "bus-replay: segment {}, {:?} at {:?} after {} checkpoints: {:?}",
+                    e.segment, e.at, e.pc, e.matched_checkpoints, e.failure
+                )
+            })?;
+            Ok(json!(counts))
+        }
+    }
+}
+
+fn prepare(path: &Path) -> Result<Arc<compile::Prepared>, Error> {
+    let plan = fs::read_to_string(path)?;
+    Ok(Arc::new(compile::Prepared::compile(&plan)?))
+}
+
+fn private_file(path: &Path) -> std::io::Result<File> {
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+fn hex(bytes: [u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        write!(out, "{b:02x}").unwrap();
+    }
+    out
+}
+
+fn run(
+    rom: &Path,
+    fields: u32,
+    plan: Option<&Path>,
+    record: Option<&Path>,
+    fallback: &Fallback,
+) -> Result<Value, Error> {
+    if fallback.fallback_record.is_some() && !rom.is_file() {
+        return Err("expected a regular cartridge file".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(rom)?
+        .take(CARTRIDGE_ROM_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let image = CartridgeImage::from_bytes(bytes)?;
+    let digest = image.sha256();
+    let boot = Machine::start_cartridge_ipl3(image)?;
+    let mut cpu = CartridgeCpu::request_with_rsp(boot)
+        .map_err(|_| "cartridge or host cannot use the research engine")?;
+    let capture = if let Some(output) = fallback.fallback_record.as_deref() {
+        Some(fallback::Capture::start(
+            &mut cpu,
+            output,
+            fallback,
+            plan.ok_or("missing fallback plan")?,
+            record,
+            digest,
+        )?)
+    } else {
+        if let Some(plan) = plan {
+            cpu.set_cpu_functions(Some(prepare(plan)?));
+        }
+        None
+    };
+    if let Some(dir) = record {
+        fs::DirBuilder::new().mode(0o700).create(dir)?;
+        cpu.start_bus_log(BufWriter::new(private_file(&dir.join("bus.log"))?))?;
+    }
+
+    let mut stops = Vec::new();
+    let mut prepared = None;
+    // Exclude plan compilation, the final digest and file close. This
+    // measurement never enters a guest result or a timing decision.
+    let start = thread_cpu_time();
+    for i in 0..fields {
+        let event = next_field(&mut cpu, &mut prepared).map_err(|error| -> Error {
+            if capture.is_some() {
+                // A stop can include the private instruction or address.
+                "cartridge stopped before completing the fallback run".into()
+            } else {
+                error
+            }
+        })?;
+        if cpu.takeover().is_none() {
+            return Err("field request ended before takeover".into());
+        }
+        stops.push(json!({
+            "event_tick": event,
+            "ticks": cpu.observe_cpu().time.ticks(),
+            "at": cpu.position(),
+        }));
+        // Finish adds the checkpoint for the last request.
+        if record.is_some() && i + 1 < fields && !cpu.checkpoint_bus_log() {
+            return Err("cannot record field checkpoint".into());
+        }
+    }
+
+    let elapsed = start.and_then(|t| thread_cpu_time()?.checked_sub(t));
+    let takeover = cpu.takeover().ok_or("run ended before takeover")?;
+    let share = cpu.cpu_share().ok_or("incomplete CPU counts")?;
+    if let Some(dir) = record {
+        let receipt = cpu.finish_bus_log()?;
+        serde_json::to_writer(private_file(&dir.join("identity.json"))?, &receipt)?;
+    }
+    // Keep the host CPU partition out of the comparable guest report.
+    let mut result = json!({
+        "report": {
+            "rom_sha256": hex(digest),
+            "timing": Engine::Fast.timing_profile(),
+            "drawing_percent": 100,
+            "takeover_ticks": takeover.ticks(),
+            "fields": stops,
+            "cpu": cpu.observe_cpu(),
+            "state_digest": hex(cpu.state_digest()),
+            "rsp": {
+                "compiled": cpu.rsp_region_words(),
+                "interpreted": cpu.rsp_retired(),
+            },
+        },
+        "share": share,
+        "thread_cpu_ns": elapsed.map(|time| time.as_nanos()),
+    });
+    if let Some(capture) = capture {
+        let words = cpu
+            .finish_fallback_record()
+            .ok_or("incomplete fallback counts")?;
+        result["fallback"] = capture.write(words, &result["report"], share)?;
+    }
+    Ok(result)
+}
+
+fn next_field(
+    cpu: &mut CartridgeCpu,
+    prepared: &mut Option<[u8; 4096]>,
+) -> Result<Option<u64>, Error> {
+    let mut remaining = CARTRIDGE_FIELD_BUDGET;
+    let mut retired_since_delivery = false;
+    let mut unretired_at = None;
+    let mut stalled_at = None;
+    while remaining != 0 {
+        // Sample between bounded requests, even on a long uninterrupted
+        // field. A short task can finish entirely in the interpreter.
+        if let Some((pc, image)) = cpu.running_rsp()
+            && prepared.as_ref() != Some(image)
+        {
+            let code = rsp::Prepared::compile(image, &[0, pc])?;
+            *prepared = Some(*image);
+            if !cpu.set_rsp_region(Some(code)) {
+                return Err("cartridge refused the RSP region".into());
+            }
+        }
+        let report = cpu.run_to_field(remaining.min(16_384));
+        // A wait spends request budget without necessarily retiring.
+        remaining = remaining.saturating_sub(report.retired);
+        if report.retired != 0 {
+            retired_since_delivery = true;
+            unretired_at = None;
+            stalled_at = None;
+        }
+        match report.exit {
+            ExecutionExit::EventDue { at } => return Ok(Some(at.ticks())),
+            ExecutionExit::BudgetExhausted => continue,
+            ExecutionExit::InterruptDelivered
+            | ExecutionExit::AddressErrorDelivered { .. }
+            | ExecutionExit::WatchpointDelivered { .. }
+            | ExecutionExit::ArithmeticOverflowDelivered
+            | ExecutionExit::Cop0UnusableDelivered
+            | ExecutionExit::Cop1UnusableDelivered
+            | ExecutionExit::Cop2UnusableDelivered
+            | ExecutionExit::FloatingPointExceptionDelivered
+            | ExecutionExit::SoftwareExceptionDelivered { .. }
+            | ExecutionExit::ReservedInstructionDelivered { .. }
+            | ExecutionExit::TlbFaultDelivered { .. } => {
+                // Match CartridgeSession's handling of repeated deliveries.
+                // An interrupt followed by a fault in its handler is legal.
+                if std::mem::take(&mut retired_since_delivery) {
+                    continue;
+                }
+                remaining = remaining.saturating_sub(1);
+                let now = cpu.observe_cpu().time;
+                if unretired_at.replace(now) == Some(now) {
+                    let digest = cpu.state_digest();
+                    if stalled_at.replace(digest) == Some(digest) {
+                        return Err(format!("cartridge stalled at {:?}", cpu.position()).into());
+                    }
+                } else {
+                    stalled_at = None;
+                }
+            }
+            exit => {
+                return Err(format!("cartridge stopped at {:?}: {exit:?}", cpu.position()).into());
+            }
+        }
+    }
+    Ok(None)
+}

@@ -82,6 +82,18 @@ pub struct Found {
 /// The commit of the package that this program is in. A build from source
 /// has none.
 pub fn commit(program: &Path) -> Option<String> {
+    commit_in(&manifest(program)?)
+}
+
+/// The same, if it is the commit of the program with this SHA-256. Another
+/// package can have replaced the files around a running program.
+pub fn commit_of(program: &Path, sha256: &str) -> Option<String> {
+    let manifest = manifest(program)?;
+    let player = manifest["player"].as_str()?;
+    (manifest["files"][player]["sha256"] == sha256).then(|| commit_in(&manifest))?
+}
+
+fn manifest(program: &Path) -> Option<Value> {
     let folder = program.parent()?;
     // At the top of the Linux archive and of the AppImage.
     let top = if folder.ends_with("bin") {
@@ -91,9 +103,13 @@ pub fn commit(program: &Path) -> Option<String> {
     };
     let manifest = std::fs::read(top.join("MANIFEST.json")).ok()?;
     let manifest: Value = serde_json::from_slice(&manifest).ok()?;
-    if !manifest["format"].as_str()?.starts_with(FORMAT) {
-        return None;
-    }
+    manifest["format"]
+        .as_str()?
+        .starts_with(FORMAT)
+        .then_some(manifest)
+}
+
+fn commit_in(manifest: &Value) -> Option<String> {
     let commit = manifest["commit"].as_str()?;
     let hash = commit.len() == 40 && commit.bytes().all(|it| it.is_ascii_hexdigit());
     hash.then(|| commit.to_owned())
@@ -317,6 +333,16 @@ mod tests {
         for program in ["pinch64.exe", "bin/pinch64"] {
             assert_eq!(commit(&package.join(program)).as_deref(), Some(OLD));
         }
+        // Only a program that the manifest lists is of its commit.
+        let program = package.join("bin/pinch64");
+        assert_eq!(commit_of(&program, NEW), None);
+        let listed = json!({
+            "format": "pinch64-player-candidate/v1", "commit": OLD,
+            "player": "bin/pinch64", "files": {"bin/pinch64": {"sha256": NEW}},
+        });
+        write("package", &listed.to_string());
+        assert_eq!(commit_of(&program, NEW).as_deref(), Some(OLD));
+        assert_eq!(commit_of(&program, OLD), None);
         // Another program's folder, a damaged file and a build from source.
         let other = json!({"format": "other", "commit": OLD}).to_string();
         for (folder, text) in [

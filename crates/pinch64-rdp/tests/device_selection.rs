@@ -129,6 +129,14 @@ fn the_pinned_layout_refuses_thirteen_storage_buffers_and_accepts_fourteen() {
     assert_eq!(p.minimum.uniform_bytes, 65536);
     assert_eq!(p.minimum.storage_bytes, 32 << 20);
     assert_eq!(p.render_scale, 1);
+    assert!(p.required.render_pass_2 && p.enabled.render_pass_2);
+    assert_eq!(p.required.storage_buffer_8bit, !cfg!(pinch64_storage32));
+    assert_eq!(p.required.storage_buffer_16bit, !cfg!(pinch64_storage32));
+    if cfg!(pinch64_storage32) {
+        assert!(!p.required.khr_8bit_storage);
+        assert_eq!(p.tile_binning, "fixed_32");
+        assert_eq!(p.arithmetic, "int32");
+    }
     let imported = rdp.device().rdram_imported;
     assert_eq!(p.minimum.group_x, if imported { 64 } else { 256 });
     assert_eq!(p.minimum.invocations, if imported { 128 } else { 256 });
@@ -136,6 +144,16 @@ fn the_pinned_layout_refuses_thirteen_storage_buffers_and_accepts_fourteen() {
     assert_eq!(p.shader_bank_sha256.len(), 64);
     assert_eq!(p.native_source_sha256.len(), 64);
     eprintln!("controlled boundary: {} {p}", rdp.device());
+}
+
+#[cfg(pinch64_storage32)]
+#[test]
+fn storage32_refuses_double_scale_before_creating_a_device() {
+    use pinch64_rdp::{RdpDevice, RenderScale};
+    assert!(matches!(
+        Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, RenderScale::Double),
+        Err(RdpError::InvalidArgument)
+    ));
 }
 
 #[test]

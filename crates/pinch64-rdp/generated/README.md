@@ -1,6 +1,7 @@
 # Generated paraLLEl-RDP shader bank
 
-`slangmosh.hpp` is generated SPIR-V, not hand-written source. Do not edit it.
+Both headers contain generated SPIR-V. Rebuild them from the recorded inputs.
+The default bank is `slangmosh.hpp`.
 
 It was produced by Granite's `slangmosh` at
 `cf71dee71fb00110749a9a3fcbd87b0297e49b6a` from paraLLEl-RDP
@@ -33,13 +34,69 @@ The reproduction steps and the reason this file replaces the export's own bank
 are in [docs/DEPENDENCIES.md](../../../docs/DEPENDENCIES.md#parallel-rdp-integration).
 Regenerate it whenever the paraLLEl-RDP pin changes.
 
-## Validate the bank
+## Android storage32
+
+Only an Android build of `pinch64-rdp` with the `android-storage32` feature
+uses `storage32.hpp`. It targets the [early Android proof](https://github.com/boburning/pinch64/issues/12)
+at native scale. The default bank still needs narrow storage. The two banks
+are separate builds. There is no runtime retry or driver substitution.
+
+[storage32.patch](storage32.patch) adapts Joey's paraLLEl-RDP changes for
+[packed bytes](https://github.com/JoeysRetroHandhelds/joey64-core/commit/cc1ff25b09bde98d474713aba9b9db50ef4f5400),
+[packed halfwords](https://github.com/JoeysRetroHandhelds/joey64-core/commit/2d6568d23c35b3a6b5ed552366a53c6c9872ab91)
+and [atomic TMEM reads](https://github.com/JoeysRetroHandhelds/joey64-core/commit/116f35d2c223e225c3e73c18fd917238a537a2a9).
+The [renderer](https://github.com/JoeysRetroHandhelds/joey64-core/blob/116f35d2c223e225c3e73c18fd917238a537a2a9/mupen64plus-video-paraLLEl/parallel-rdp/LICENSE)
+retains the Themaister MIT notice above. The [containing project](https://github.com/JoeysRetroHandhelds/joey64-core/blob/116f35d2c223e225c3e73c18fd917238a537a2a9/README.md#L79)
+declares GPL-2.0-or-later. Keep this attribution with the source. The
+generated header comes from the Pinch64 inputs and fixes.
+
+- Keep the little-endian setup, RDRAM and 4096-byte TMEM layouts. Extract
+  fields from words, sign-extending the signed lanes. For shared writable
+  words, use atomic reads and retry a failed compare/exchange against the
+  returned word. A plain read racing a neighbor's store can lose a lane.
+- The [matching native patch](../native/storage32.patch) gives coverage
+  and shade alpha separate four-byte slots and keeps negative coverage
+  sentinels. A hidden RDRAM slot widens to one word initialized to 3.
+  Host transfers, dumps and the machine still use one byte per halfword.
+  The extra allocation at 1× is 12 MiB for shaded tiles and 6 or 12 MiB
+  for hidden memory on a 4 or 8 MiB machine.
+- Both small-type resolver keys share 32-bit instructions. The 37 requests
+  use 28 distinct modules with the same reflection per request as the default
+  bank. Select the 32-lane tile binner and 32-bit arithmetic. On the system
+  Adreno 640 driver, subgroup binning left both a fill and a copy untouched
+  in the rasterizer path. Synchronous specialization alone did not fix the
+  fill. The fixed variant passed both checks.
+
+After reproducing the default bank with the
+[shared generator](../../../docs/DEPENDENCIES.md#parallel-rdp-integration),
+continue in that disposable directory. Keep the five Pinch64 shader patches
+and the SPIRV-Tools fix in place.
+
+```sh
+git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/storage32.patch"
+(cd parallel-rdp && ../build/Granite/slangmosh/slangmosh --strip -O \
+  --namespace RDP parallel-rdp/shaders/slangmosh.json --output ../storage32.hpp)
+sha256sum storage32.hpp
+cmp storage32.hpp "$Pinch64ShaderInputs/storage32.hpp"
+```
+
+Two generations with the same pinned tool and a fresh patch application
+gave SHA-256 `924fee08483c3592f449b01c75e6969ccce57141c5c3b9c145136306d4401dac`.
+The build checks the selected bank hash. On a generator or shader update
+recheck both banks, the native sizes, data layouts, capabilities and
+[device effects](../../../docs/GRAPHICS_STRATEGY.md#android-storage32-checks).
+
+## Validate the banks
 
 With Python 3 and Khronos `spirv-val` from SPIRV-Tools or the Vulkan SDK on
-`PATH`, run the check from the repository root.
+`PATH`, run the checks from the repository root. The second check also
+needs `spirv-dis`. It compares the resolver and each reflection record
+against the default bank, checks the capability set and rejects arithmetic
+types of other widths.
 
 ```sh
 python3 tools/graphics/validate_shader_bank.py
+python3 tools/graphics/validate_shader_bank.py --storage32 crates/pinch64-rdp/generated/storage32.hpp
 ```
 
 Pass a generated header as an argument to check a candidate before replacing

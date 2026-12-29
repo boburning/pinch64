@@ -718,6 +718,94 @@ class Build(unittest.TestCase):
         self.assertEqual(build([idle], image)[0], build([good], image)[0])
 
 
+class CheckSweep(unittest.TestCase):
+    """Main calls `called` leaves, and `swept` functions after them are
+    named by nothing."""
+
+    LEAF = (addiu(V0, ZERO, 1), JR_RA, NOP)
+
+    def program(self, called, swept, base=BASE):
+        """The words, the length of main and where each swept function is."""
+        # main: one call a leaf, then its return.
+        main = [addiu(SP, SP, -24), sw(RA, 20, SP)]
+        first = 2 + 2 * called + 4
+        for n in range(called):
+            main += [jal(at(first + 3 * n, base)), NOP]
+        main += [lw(RA, 20, SP), JR_RA, addiu(SP, SP, 24), NOP]
+        words = main + [*self.LEAF] * called
+        places = []
+        for function in swept:
+            places.append(len(words))
+            words = [*words, *function]
+        return words, first, places
+
+    def checked(self, called, swept):
+        words, first, places = self.program(called, swept)
+        image = image_of((ROM, words))
+        # The calls of the first half of the leaves ran, those of the rest
+        # are only in main's code.
+        half = range(first, first + 3 * (called // 2))
+        run = record(image, ran(words, [*range(first - 1), *half]),
+                     [(at(leaf), words[leaf]) for leaf in half[::3]])
+        whole, before = build([run], image)
+        kept, after = build([run], image, check=True)
+        (_, _, everything), = functions(whole)
+        (_, _, listed), = functions(kept)
+        self.assertEqual([first for first, _, _, basis in everything
+                          if basis == "after_function"], places)
+        self.assertEqual((before["functions"]["call"], before["functions"]["call_in_code"]),
+                         (called // 2, called - called // 2))
+        # What the check drops is swept, and nothing else changes.
+        self.assertEqual(listed, [function for function in everything if function in listed])
+        self.assertEqual([function for function in everything if function not in listed],
+                         [function for function in everything
+                          if function[3] == "after_function" and function not in listed])
+        self.assertEqual((before["sweep_checked"], after["sweep_checked"]), (False, True))
+        self.assertEqual(after["functions"]["mapped"], len(listed))
+        self.assertEqual(after["own_records"]["share"], "1/1")
+        found = [places.index(first) for first, _, _, basis in listed if basis == "after_function"]
+        self.assertEqual(after["functions"]["after_function"], len(found))
+        return found
+
+    def test_a_swept_function_needs_a_stack_frame_near_its_start(self):
+        fill = addiu(V0, V0, 1)
+        frame, back = addiu(SP, SP, -16), addiu(SP, SP, 16)
+        self.assertEqual(self.checked(20, [
+            [frame, NOP, JR_RA, back],                # 0: the first word
+            self.LEAF,                                # 1: none
+            [fill] * 7 + [frame, JR_RA, back],        # 2: the eighth word
+            [fill] * 8 + [frame, JR_RA, back],        # 3: the ninth
+            [back, JR_RA, NOP],                       # 4: raises it
+            [fill, JR_RA, frame],                     # 5: after the return
+            [addiu(V0, SP, -16), JR_RA, NOP],         # 6: another register
+        ]), [0, 2])
+
+    def test_a_section_needs_twenty_called_functions(self):
+        framed = [addiu(SP, SP, -16), JR_RA, addiu(SP, SP, 16)]
+        self.assertEqual(self.checked(20, [framed]), [0])
+        self.assertEqual(self.checked(19, [framed]), [])
+
+    def test_a_quarter_of_a_section_s_functions_must_be_called(self):
+        framed = [addiu(SP, SP, -16), JR_RA, addiu(SP, SP, 16)]
+        # main, 20 called and 59 swept functions are 80.
+        self.assertEqual(self.checked(20, [framed] * 59), list(range(59)))
+        self.assertEqual(self.checked(20, [framed] * 60), [])
+
+    def test_each_section_stands_on_its_own_calls(self):
+        framed = [addiu(SP, SP, -16), JR_RA, addiu(SP, SP, 16)]
+        far = 0x8010_0000
+        words, first, places = self.program(20, [framed])
+        fewer, second, others = self.program(19, [framed], far)
+        image = image_of((ROM, words), (0x3000, fewer))
+        run = record(image, ran(words, range(first - 1)) + ran(fewer, range(second - 1), far))
+        swept = [[start for start, _, _, basis in listed if basis == "after_function"]
+                 for _, _, listed in functions(build([run], image)[0])]
+        self.assertEqual(swept, [places, others])
+        kept = [[start for start, _, _, basis in listed if basis == "after_function"]
+                for _, _, listed in functions(build([run], image, check=True)[0])]
+        self.assertEqual(kept, [places, []])
+
+
 class CommandLine(unittest.TestCase):
     def run_tool(self, *arguments):
         return subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *map(str, arguments)],
@@ -752,6 +840,17 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(functions(bare.read_text())[0][2], [
                 (0, 10, "inferred", "retired"), (10, 17, "observed", "call"),
                 (17, 20, "inferred", "call_in_code")])
+            # The sweep's h has neither sign of code, so the check drops it.
+            few = folder / "private-checked.toml"
+            done = self.run_tool("--check-sweep", "--out", few, folder / "private-game.z64",
+                                 folder / "private.json")
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            summary = json.loads(done.stdout)
+            self.assertEqual((summary["swept"], summary["sweep_checked"]), (True, True))
+            self.assertEqual(few.read_text(), bare.read_text())
+            both = self.run_tool("--check-sweep", "--no-sweep", "--out", folder / "both.toml",
+                                 folder / "private-game.z64", folder / "private.json")
+            self.assertEqual((both.returncode, both.stdout), (2, ""))
             # The map is not written twice, and a missing input is named
             # by its role alone.
             again = self.run_tool("--out", out, folder / "private-game.z64",

@@ -85,7 +85,8 @@ claims require their native evidence under the existing host scope.
    normalized cartridge digest, region and startup/boot path, hardware and
    expansion memory, controller/accessory topology, applied content patch
    identity, reset rules and deterministic options, initial cartridge/Pak
-   digests and the accepted engine/renderer and host-equivalence envelope.
+   digests, the requested timing profile and the accepted engine/renderer
+   and host-equivalence envelope.
    Use the [resolved hardware contract](ARCHITECTURE.md#automatic-hardware-configuration).
    Compare the effective boot hardware and initialized media state, including
    mounted identities and relevant writable contents for supported devices.

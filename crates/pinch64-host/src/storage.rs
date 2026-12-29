@@ -335,6 +335,22 @@ pub fn replace_owned_state(
     })
 }
 
+/// Publish what `edit` makes of a small file about the states beside it, once
+/// no other window can replace any of them. False if it makes nothing. The
+/// file at `path` stays until the new one is complete on disk.
+pub fn edit_owned_state(
+    path: &Path,
+    edit: impl FnOnce() -> io::Result<Option<Vec<u8>>>,
+) -> Result<bool, WriteStateError> {
+    let _directory = lock_state_directory(path)?;
+    let Some(bytes) = edit()? else {
+        return Ok(false);
+    };
+    let permissions = owned_permissions(path)?;
+    publish_state_file(path, &bytes, permissions, |stage| rename(stage, path))?;
+    Ok(true)
+}
+
 /// Exchange a state with the one that [`replace_owned_state`] kept, if
 /// `unchanged` still says so once no other window can replace either. Nothing
 /// is copied, so a full disk doesn't matter. `path` may be missing. If the
@@ -410,7 +426,7 @@ fn rename_if_there(from: &Path, to: &Path) -> io::Result<bool> {
 }
 
 /// Keep other windows from renaming states in this directory. Each holds it
-/// for a few renames only, so wait for that long.
+/// for a few renames or one small file, so wait for that long.
 fn lock_state_directory(path: &Path) -> io::Result<impl Sized> {
     let mut tries = 100;
     loop {
@@ -447,6 +463,30 @@ pub struct SaveHistory {
 }
 
 impl SaveHistory {
+    /// Requests for which a save must stand still to count as a whole one,
+    /// about ten seconds. Games can pause between parts of the same save.
+    /// Hexen does so for up to 211 requests on a Controller Pak. A longer
+    /// interval only keeps an earlier whole save.
+    pub const WHOLE_REQUESTS: u32 = 600;
+
+    /// Publish the guest's progress using the same lock and comparison rules
+    /// as [Self::write]. Protect a settled version through the successive
+    /// writes of the next save, even on a mount that started with blank media.
+    pub fn write_progress(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        previous: Option<&[u8]>,
+        unchanged_requests: u32,
+    ) -> Result<(), WriteStateError> {
+        if let Some(old) =
+            previous.filter(|old| unchanged_requests >= Self::WHOLE_REQUESTS && *old != bytes)
+        {
+            self.keep_whole(path, old);
+        }
+        self.write(path, bytes, previous)
+    }
+
     /// Keep the existing file's recovery copy for this mount. A single guest
     /// save can span many publications before its final checksum or directory entry.
     /// The first replacement still creates and validates the copy as usual.

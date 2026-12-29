@@ -65,28 +65,33 @@ fn pending(c: &mut CartridgeCpu) -> PendingDraw<'_> {
 }
 
 fn draw_fill(c: &mut CartridgeCpu, input: u32, color: u32) {
+    draw_at(c, FB, input, color);
+}
+
+fn draw_at(c: &mut CartridgeCpu, fb: u32, input: u32, color: u32) {
     let before = c.observe_cpu();
     let draw = pending(c);
     let list = draw.capture();
     let mut expected = FILL;
+    expected[0][1] = fb;
     expected[4][1] = color;
     assert!(!list.incomplete);
     assert!(list.commands.iter().eq(expected));
     assert!(list.submission_boundaries.is_empty());
     let mut data = [0; 16];
     let mut hidden = [0; 8];
-    assert!(draw.read_rdram(FB, &mut data));
-    assert!(draw.read_hidden_rdram(FB, &mut hidden));
+    assert!(draw.read_rdram(fb, &mut data));
+    assert!(draw.read_hidden_rdram(fb, &mut hidden));
     let coverage = |word: u32| [word >> 16, word].map(|v| 3 * (v as u8 & 1)).repeat(4);
     assert_eq!(data.as_slice(), input.to_be_bytes().repeat(4));
     assert_eq!(hidden.as_slice(), coverage(input));
     draw.finish(RdpCompletion {
         writes: &[RdpWrite {
-            address: FB,
+            address: fb,
             bytes: &color.to_be_bytes().repeat(4),
         }],
         hidden: &[RdpHiddenWrite {
-            address: FB,
+            address: fb,
             values: &coverage(color),
         }],
         tmem: None,
@@ -94,7 +99,7 @@ fn draw_fill(c: &mut CartridgeCpu, input: u32, color: u32) {
     .unwrap();
     assert_eq!(c.observe_cpu(), before);
     assert!(c.pending_draw().unwrap().is_none());
-    assert_eq!(c.observe_word(PhysicalAddress(FB)), Some(color));
+    assert_eq!(c.observe_word(PhysicalAddress(fb)), Some(color));
 }
 
 #[test]
@@ -153,6 +158,7 @@ fn deferred_load_in_a_call_slot_resumes_once() {
         );
         assert_eq!(c.observe_cpu().pc.0, CODE + 4 * expected);
         assert_eq!(c.stats().retired, expected - 2); // both DPC writes stepped
+        assert_eq!(c.position(), super::position::at(expected, 0));
         if expected == call + 1 {
             let slot = c.observe_cpu().delay_slot.unwrap();
             assert_eq!(slot.branch_pc.0, CODE + 4 * call);
@@ -163,11 +169,37 @@ fn deferred_load_in_a_call_slot_resumes_once() {
         draw_fill(c, OLD, COLOR);
         let after = c.run(budget(1000));
         assert_eq!(after, stopped(call + 3 - expected));
+        assert_eq!(c.position(), super::position::at(call + 3, 0));
         assert_eq!(&c.observe_cpu().registers()[16..18], &[u64::from(COLOR), 2]);
     }
     assert_eq!(immediate.stats(), deferred.stats());
     assert_eq!(immediate.observe_cpu(), deferred.observe_cpu());
     assert_eq!(immediate.state_digest(), deferred.state_digest());
+}
+
+#[test]
+fn a_blocked_reference_load_counts_once_after_the_draw() {
+    let mut cpu = vec![];
+    submit(&mut cpu);
+    cpu.extend([
+        0x2408_0002,
+        0x4088_9000, // a read watch elsewhere forces reference steps
+    ]);
+    let before = cpu.len() as u64;
+    cpu.extend([0x8df0_0000, STOP]); // LW s0, 0(t7)
+    let mut c = guest(&cpu, true);
+    for _ in 0..2 {
+        assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
+        assert_eq!(c.observe_cpu().pc.0, CODE + 4 * before);
+        assert_eq!(c.position(), super::position::at(before, 0));
+    }
+    let stats = c.stats();
+    draw_fill(&mut c, OLD, COLOR);
+    assert_eq!(c.position(), super::position::at(before, 0));
+    assert_eq!(c.run(budget(1000)), stopped(1));
+    assert_eq!(c.observe_cpu().register(16), Some(u64::from(COLOR)));
+    assert_eq!(c.stats(), stats);
+    assert_eq!(c.position(), super::position::at(before + 1, 0));
 }
 
 #[test]
@@ -297,7 +329,7 @@ fn an_rsp_draw_and_a_cpu_draw_get_distinct_captures() {
     for (c, prior) in [(&mut immediate, 2), (&mut late, 4)] {
         assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
         assert_eq!(c.rsp_retired(), Some(prior));
-        draw_fill(c, OLD, COLOR);
+        checkpoint_fill(c);
         assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
         assert_eq!(c.rsp_retired(), Some(4));
         draw_fill(c, COLOR, OLD);
@@ -352,6 +384,47 @@ fn a_texture_load_allows_a_read_but_blocks_an_overwrite() {
     }
     assert_eq!(immediate.stats(), late.stats());
     assert_eq!(immediate.state_digest(), late.state_digest());
+}
+
+// A host drawing writes pixels but cannot retire another CPU instruction.
+// Check this also at the RSP submission above, which owes no CPU tick.
+fn checkpoint_fill(c: &mut CartridgeCpu) {
+    let before = c.replay_checkpoint().unwrap();
+    draw_fill(c, OLD, COLOR);
+    let changes = before.compare(&c.replay_checkpoint().unwrap()).unwrap_err();
+    assert_eq!(changes.rdram_page_offsets, [FB]);
+    assert_eq!(changes.expected_position, changes.observed_position);
+    assert!(changes.registers.is_empty(), "{changes:?}");
+}
+
+#[test]
+fn the_cpu_store_counts_once_on_both_sides_of_a_drawing() {
+    let mut cpu = vec![];
+    submit(&mut cpu);
+    let end = cpu.len() as u64;
+    cpu.extend([0x8df0_0000, STOP]);
+    let mut now = guest(&cpu, false);
+    let mut later = guest(&cpu, true);
+    assert_eq!(now.run_to_field(1000).exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(later.run(budget(end)).exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(now.position(), super::position::at(end, 0));
+    let state = now.state_digest();
+    let before = now.replay_checkpoint().unwrap();
+    assert_eq!(now.state_digest(), state);
+    before.compare(&later.replay_checkpoint().unwrap()).unwrap();
+    assert!(later.publish_rdp_output());
+    before.compare(&later.replay_checkpoint().unwrap()).unwrap();
+    checkpoint_fill(&mut now);
+    checkpoint_fill(&mut later);
+    let after = later.replay_checkpoint().unwrap();
+    after.compare(&now.replay_checkpoint().unwrap()).unwrap();
+    assert_eq!(now.run(budget(0)).retired, 0);
+    after.compare(&now.replay_checkpoint().unwrap()).unwrap();
+    for c in [&mut now, &mut later] {
+        assert_eq!(c.run_to_field(10), stopped(1));
+        assert_eq!(c.observe_cpu().register(16), Some(u64::from(COLOR)));
+    }
+    assert_eq!(now.state_digest(), later.state_digest());
 }
 
 #[test]
@@ -638,4 +711,192 @@ fn a_host_flush_keeps_both_passes_and_the_guest_drawing_cost() {
         large.0 > small.0 && large.1 > small.1,
         "{small:?} {large:?}"
     );
+}
+
+#[test]
+fn bus_records_a_retired_submission_and_a_retried_external_fetch_once() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::{BusEvent, SoftwareException};
+    // Execute LW s0, 0(t7) from DMEM, then SYSCALL. The load cannot
+    // retire before drawing. The syscall commits a fetch, but no word.
+    let mut cpu = vec![0x3c08_a400];
+    rsp::write(&mut cpu, 8, 0, &[0x8df0_0000, 0x0000_000c]);
+    submit(&mut cpu);
+    let end = cpu.len() as u64;
+    cpu.extend([0x0100_0008, 0]); // JR t0 and slot
+    let pc = 0xffff_ffff_a400_0000;
+    for defer in [false, true] {
+        let mut c = guest(&cpu, defer);
+        let sink = bus::record(&mut c);
+        let paused = if defer { end + 2 } else { end };
+        assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
+        assert_eq!(c.position(), at(paused, 0));
+        assert!(c.checkpoint_bus_log());
+        let rejected = pending(&mut c).finish(RdpCompletion {
+            writes: &[RdpWrite {
+                address: FB + 24,
+                bytes: &[0xff; 4],
+            }],
+            hidden: &[RdpHiddenWrite {
+                address: FB,
+                values: &[4],
+            }],
+            tmem: None,
+        });
+        assert_eq!(
+            rejected,
+            Err(RdpCompletionError::InvalidHidden { address: FB })
+        );
+        assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+        draw_fill(&mut c, OLD, COLOR);
+        assert_eq!(
+            c.run(budget(1000)).exit,
+            ExecutionExit::SoftwareExceptionDelivered {
+                exception: SoftwareException::Syscall
+            }
+        );
+        assert_eq!(c.observe_cpu().register(16), Some(u64::from(COLOR)));
+        let (id, _, trace) = bus::finish(&mut c, sink);
+        assert_eq!(id.at, at(end + 3, 1));
+        // Two DMEM stores, DPC_START, DPC_END, pixel write, two fetches.
+        assert_eq!(trace.len(), 7);
+        assert_eq!(
+            trace[3..],
+            [
+                (
+                    1,
+                    at(end - 1, 0),
+                    BusEvent::Store {
+                        pc: CODE + 4 * (end - 1),
+                        physical: 0x0410_0004,
+                        width: 4,
+                        bytes: 0x10_0038u32.to_be_bytes().to_vec(),
+                    }
+                ),
+                (
+                    1,
+                    at(paused, 0),
+                    BusEvent::Write {
+                        offset: FB,
+                        bytes: COLOR.to_be_bytes().repeat(4)
+                    }
+                ),
+                (
+                    1,
+                    at(end + 2, 0),
+                    BusEvent::Fetch {
+                        pc,
+                        physical: 0x0400_0000,
+                        word: 0x8df0_0000
+                    }
+                ),
+                (
+                    1,
+                    at(end + 3, 0),
+                    BusEvent::Fetch {
+                        pc: pc + 4,
+                        physical: 0x0400_0004,
+                        word: 0x0000_000c
+                    }
+                ),
+            ]
+        );
+    }
+}
+
+#[test]
+fn bus_distinguishes_a_latched_watch_from_the_completed_retry() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::BusEvent;
+    let word = 0x8df0_0000; // LW s0, 0(t7) from DMEM
+    let pc = 0xffff_ffff_a400_0000;
+    let mut cpu = vec![0x3c08_a400];
+    rsp::write(&mut cpu, 8, 0, &[word]);
+    cpu.extend([
+        0x3c0a_0020,
+        0x354a_0002,
+        0x408a_9000, // WatchLo, reads of the color image
+        0x240b_0002,
+        0x408b_6000, // EXL
+    ]);
+    submit(&mut cpu);
+    cpu.extend([0x0100_0008, 0]);
+    let mut c = guest(&cpu, true);
+    assert_eq!(c.run(until(pc)).exit, ExecutionExit::ReachedPc);
+    let position = c.position();
+    let sink = bus::record(&mut c);
+    assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+    assert!(c.checkpoint_bus_log());
+    assert_eq!(c.run(budget(1)).exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(c.position(), position);
+    draw_fill(&mut c, OLD, COLOR);
+    assert_eq!(c.run(budget(1)).retired, 1);
+    assert_eq!(c.observe_cpu().register(16), Some(COLOR.into()));
+    let (id, _, trace) = bus::finish(&mut c, sink);
+    assert_eq!((id.checkpoints, id.at), (2, at(position.retired + 1, 0)));
+    let fetch = BusEvent::Fetch {
+        pc,
+        physical: 0x0400_0000,
+        word,
+    };
+    assert_eq!(
+        trace,
+        [
+            (1, position, fetch.clone()),
+            (
+                1,
+                position,
+                BusEvent::WatchLatched {
+                    pc,
+                    address: 0xffff_ffff_8020_0000,
+                    store: false
+                }
+            ),
+            (
+                1,
+                position,
+                BusEvent::Write {
+                    offset: FB,
+                    bytes: COLOR.to_be_bytes().repeat(4)
+                }
+            ),
+            (1, position, fetch),
+        ]
+    );
+}
+
+#[test]
+fn a_deferred_code_page_excludes_reference_coverage_until_publication() {
+    use super::functions::{prepare, share};
+    // The color image shares a 4 KiB page with the function, but no
+    // instruction bytes. Only the actual load should force publication.
+    let fb = 0x10fc0;
+    let mut cpu = vec![0x3c0e_8010, 0x3c0f_8001, 0x35ef_0fc0];
+    rsp::write(&mut cpu, 15, 0, &[OLD; 4]);
+    let mut fill = FILL;
+    fill[0][1] = fb;
+    send(&mut cpu, &fill);
+    let submitted = cpu.len() as u64;
+    cpu.extend([
+        0x2408_0002,
+        0x4088_9000, // WatchLo forces steps from here until cleared
+        0x8df0_0000, // LW s0, 0(t7)
+        0x4080_9000,
+        0x2411_002a,
+        STOP,
+    ]);
+    let mut c = guest(&cpu, true);
+    c.set_cpu_functions(Some(prepare(super::LOAD, &cpu)));
+    for _ in 0..2 {
+        assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
+        // DPC_START and DPC_END are inside. MTC0 sees the read guard.
+        share(&c, [submitted - 2, 1, 2, 1]);
+    }
+    draw_at(&mut c, fb, OLD, COLOR);
+    assert_eq!(c.run(budget(1000)), stopped(3));
+    assert_eq!(
+        &c.observe_cpu().registers()[16..=17],
+        &[u64::from(COLOR), 42]
+    );
+    share(&c, [submitted - 1, 1, 4, 1]);
 }

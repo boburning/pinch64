@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The raw context lasts exactly one call. Keep its layout in step with
-//! csrc/sem.h, including the unused dispatcher and observer fields.
+//! csrc/sem.h, including the optional fallback output.
 
-use super::{Burst, Exit, Interpreter, PAGE, Page, REFUSE, Report};
+pub(crate) mod loader;
+
+use super::{Burst, Exit, Interpreter, Native, PAGE, Page, REFUSE, Report};
 use std::ffi::c_void;
 use std::mem::offset_of;
 use std::ptr::{null, null_mut};
@@ -75,9 +77,9 @@ context! {
     generation: *const u32,
     inexact_missing: u32,
     inexact_reads: u64,
-    observe: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u64)>,
-    observe_with: *mut c_void,
-    call: u64,
+    fallback: *mut [u64; 2],
+    fallback_limit: u64,
+    fallback_count: u64,
 }
 
 unsafe extern "C" {
@@ -125,7 +127,43 @@ unsafe extern "C" fn clear(with: *mut c_void, physical: u32, store: i32) -> i32 
     (callbacks.clear)(physical & !7, store != 0).into()
 }
 
-pub(super) fn run(cpu: &mut Interpreter, b: &mut Burst<'_>) -> Report {
+pub(super) fn run(
+    cpu: &mut Interpreter,
+    b: &mut Burst<'_>,
+    output: Option<&mut [[u64; 2]]>,
+) -> Report {
+    let single = b.single;
+    with_context(cpu, b, |c, functions| {
+        // The slice is an exclusive borrow for this burst. The interpreter
+        // writes two u64s per row, only below this limit. No pointer survives
+        // the call and neither dispatch nor the guest can select the buffer.
+        if let Some(rows) = output {
+            c.fallback = rows.as_mut_ptr();
+            c.fallback_limit = rows.len() as u64;
+        }
+        if let Some(index) = functions
+            && !single
+        {
+            // SAFETY: Same context and buffer guarantees as below. The index
+            // and page and line flags belong to this RAM size. No mappings
+            // change during the burst.
+            return unsafe { index.run(c) };
+        }
+        // SAFETY: The buffers are disjoint mutable borrows for this call. Only
+        // fill supplies entries to the private 2^20-page map. An accessible page
+        // fits RAM and its side tables. Aligned widths and partial-word accesses
+        // stay within one page. The two 512-entry cache tables are indexed with
+        // nine bits. The page and line flags cover all of RAM. Neither C
+        // nor a callback retains the context.
+        unsafe { hybrid_interpret(c, single.into()) }
+    })
+}
+
+fn with_context(
+    cpu: &mut Interpreter,
+    b: &mut Burst<'_>,
+    execute: impl FnOnce(&mut Ctx, Option<&loader::Index>) -> i32,
+) -> Report {
     let bytes = cpu.bytes as usize;
     assert_eq!(b.ram.len(), bytes);
     assert_eq!(b.hidden.len(), bytes / 2);
@@ -149,8 +187,8 @@ pub(super) fn run(cpu: &mut Interpreter, b: &mut Burst<'_>) -> Report {
         hidden: b.hidden.as_mut_ptr(),
         written: b.written.as_mut_ptr(),
         map: cpu.map.as_mut_ptr(),
-        code_pages: cpu.no_code.as_ptr(),
-        code_lines: cpu.no_code.as_ptr(),
+        code_pages: cpu.code_pages.as_ptr(),
+        code_lines: cpu.code_lines.as_ptr(),
         pc: b.pc,
         branch_pc: b.slot.map_or(0, |(branch, _)| branch),
         resume_pc: b.slot.map_or(0, |(_, resume)| resume),
@@ -189,23 +227,26 @@ pub(super) fn run(cpu: &mut Interpreter, b: &mut Burst<'_>) -> Report {
         generation: null(),
         inexact_missing: b.inexact_missing.into(),
         inexact_reads: 0,
-        observe: None,
-        observe_with: null_mut(),
-        call: 0,
+        fallback: null_mut(),
+        fallback_limit: 0,
+        fallback_count: 0,
     };
-    // SAFETY: The buffers are disjoint mutable borrows for this call. Only
-    // fill supplies entries to the private 2^20-page map. An accessible page
-    // fits RAM and its side tables. Aligned widths and partial-word accesses
-    // stay within one page. The two 512-entry cache tables are indexed with
-    // nine bits. No store sees a prepared line and interp.c never dispatches
-    // or observes. Neither C nor a callback retains the context.
-    let why = unsafe { hybrid_interpret(&raw mut c, b.single.into()) };
+    let functions = cpu.functions.as_ref();
+    let why = execute(&mut c, functions);
+    assert_eq!(c.fallback_count, c.interpreted.min(c.fallback_limit));
+    // No retirement credit for a request to step. The scheduler owns it.
+    const STEP: i32 = 2;
+    let step_inside = why == STEP
+        && functions.is_some_and(|code| {
+            // SAFETY: The context is still live, with the same mappings as above.
+            unsafe { code.covers(&mut c) }
+        });
     b.pc = c.pc;
     b.slot = (c.slot != 0).then_some((c.branch_pc, c.resume_pc));
     Report {
         exit: match why {
             1 => Exit::Quantum,
-            2 => Exit::Step,
+            STEP => Exit::Step,
             3 => Exit::Idle,
             5 => Exit::Publish {
                 physical: c.publish_at,
@@ -214,7 +255,13 @@ pub(super) fn run(cpu: &mut Interpreter, b: &mut Burst<'_>) -> Report {
             _ => unreachable!("unknown interpreter exit {why}"),
         },
         left: c.left,
-        retired: c.interpreted,
+        retired: c.interpreted + c.native,
+        native: Native {
+            calls: c.native_calls,
+            retired: c.native,
+            by_word: c.stepped,
+            step_inside,
+        },
         fills: c.fills,
         data_fills: c.data_fills,
         stalls: c.stalls,

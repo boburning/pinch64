@@ -2,20 +2,126 @@
 
 //! A diagnostic on a real cartridge machine. Compiled only in the research
 //! copy of reference::fast. Use that copy's takeover, scheduling, reference
-//! steps and device handling, with C for CPU bursts and optionally for
-//! local RSP words. This is part of the interpreted base for the C2 trial.
+//! steps and device handling. CPU bursts use C and optional prepared
+//! functions. Local RSP words can use C and prepared regions.
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
-use crate::reference::InstructionFlow;
+use crate::fallback::Capture;
+use crate::reference::{InstructionFlow, Step};
+use crate::{BusIdentity, FallbackRecord};
 use crate::{
     CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RdpCapture,
     RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, Snapshot,
     SnapshotError, VirtualAddress,
 };
-use pinch64_hybrid::{Access, Exit, Interpreter, Page};
+use pinch64_hybrid::{
+    Access, Exit, Interpreter, Page, compile::Prepared as CpuFunctions, rsp::Prepared,
+};
+use std::io::{self, Write};
+use std::sync::Arc;
 
-/// Host observations of the C CPU interpreter. Fills and waits take
+/// CPU position since takeover, for ordering bus events within one run.
+/// A faulting instruction does not retire. Successive exceptions at the
+/// same retirement count must remain distinguishable. Guest time can also
+/// advance with neither counter changing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Position {
+    /// Instructions retired in bursts and by reference steps.
+    pub retired: u64,
+    /// Synchronous instruction exceptions, including fetch faults.
+    pub faults: u64,
+}
+
+// The scheduler may skip the burst entirely, or synchronize devices after
+// a refusal. Check the live code here, before a store can replace itself.
+// Fast has no I-cache. Only consider direct RDRAM, without MI overrides,
+// and never lift the read guard on any page of the part.
+fn inside_function(m: &Machine) -> bool {
+    let Some(cpu) = m.fast_map.as_ref().and_then(|map| map.research.as_ref()) else {
+        return false;
+    };
+    cpu.interpreter.covers_step(m.cpu.pc.0, &m.ram, |page| {
+        m.rdram_map().is_identity(m.ram.len())
+            && !m.mi_repeat_active()
+            && !m.mi_upper_active()
+            && m.dp
+                .as_ref()
+                .is_none_or(|dp| dp.guarded_page_words(page / 64).0 & (1 << (page % 64)) == 0)
+    })
+}
+
+// Count here, before the scheduler folds different exits together. A
+// watch delivered by this step faults. One postponed under EXL and later
+// sampled between steps does not. A drawing retry may never reach execute.
+pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
+    let inside = inside_function(m);
+    let before = m.begin_bus_step();
+    let result = m.step::<false, false>(None);
+    if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut()) {
+        if let Some(capture) = &mut cpu.fallback {
+            capture.step(inside, matches!(result, Ok(Step::Retired { .. })));
+        }
+        let position = &mut m.fast.as_mut().expect("active scheduler").position;
+        match result {
+            Ok(Step::Retired { .. }) => {
+                position.retired += 1;
+                if inside {
+                    cpu.share.stepped_inside += 1;
+                } else {
+                    cpu.share.stepped_outside += 1;
+                }
+            }
+            // The cartridge always has COP0. The scheduler vectors a
+            // pending address error immediately on return.
+            Err(
+                ExecutionExit::AddressError { .. }
+                | ExecutionExit::AddressErrorDelivered { .. }
+                | ExecutionExit::WatchpointDelivered { .. }
+                | ExecutionExit::ArithmeticOverflowDelivered
+                | ExecutionExit::Cop0UnusableDelivered
+                | ExecutionExit::Cop1UnusableDelivered
+                | ExecutionExit::Cop2UnusableDelivered
+                | ExecutionExit::FloatingPointExceptionDelivered
+                | ExecutionExit::SoftwareExceptionDelivered { .. }
+                | ExecutionExit::ReservedInstructionDelivered { .. }
+                | ExecutionExit::TlbFaultDelivered { .. },
+            ) => position.faults += 1,
+            // Keep this exhaustive so a new exception needs a decision.
+            Ok(Step::Waiting)
+            | Err(
+                ExecutionExit::RdpOutputPending
+                | ExecutionExit::UnsupportedAddress { .. }
+                | ExecutionExit::UnsupportedInstruction { .. }
+                | ExecutionExit::RspUnsupportedInstruction { .. }
+                | ExecutionExit::TlbShutdown
+                | ExecutionExit::InterruptDelivered
+                | ExecutionExit::EventDue { .. }
+                | ExecutionExit::ReachedPc
+                | ExecutionExit::BudgetExhausted
+                | ExecutionExit::RetirementExhausted
+                | ExecutionExit::UnknownTarget
+                | ExecutionExit::RejectedAssumption,
+            ) => {}
+        }
+    }
+    m.bus_step_finished(before);
+    result
+}
+
+/// Retirements since takeover. The four paths partition the position.
+/// A step is inside only when its PC belongs to a matching function part.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+pub struct CpuShare {
+    pub compiled: u64,
+    pub interpreted: u64,
+    pub stepped_inside: u64,
+    pub stepped_outside: u64,
+    /// Subset of `compiled` checked one instruction at a time.
+    pub by_word: u64,
+}
+
+/// Host observations of CPU bursts, including prepared code. Fills and waits take
 /// guest time but do not retire instructions. A step request may also
 /// stop the machine without retiring anything.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -33,8 +139,19 @@ pub struct InterpreterStats {
 pub(super) struct Cpu {
     interpreter: Interpreter,
     stats: InterpreterStats,
+    share: CpuShare,
+    fallback: Option<Box<Capture>>,
     inexact_missing: bool,
-    rsp_retired: Option<u64>,
+    rsp: Option<RspHost>,
+}
+
+// A host choice, outside guest state. A fresh attachment after reset or
+// restore starts cold even if the saved IMEM matches the current image.
+#[derive(Default)]
+struct RspHost {
+    code: Option<Box<Prepared>>,
+    interpreted: u64,
+    region_words: u64,
 }
 
 // None selects the original Rust path. Some(0) leaves the next word for
@@ -44,10 +161,19 @@ pub(super) fn rsp_words(
     rsp: &mut crate::rsp::Rsp,
     words: u64,
 ) -> Option<u64> {
-    let total = map?.research.as_mut()?.rsp_retired.as_mut()?;
-    let ran = rsp.interpret_cartridge(words);
-    *total += ran;
-    Some(ran)
+    let host = map?.research.as_mut()?.rsp.as_mut()?;
+    let ran = rsp.run_cartridge(words, host.code.as_deref());
+    host.interpreted += u64::from(ran.retired - ran.region_words);
+    host.region_words += u64::from(ran.region_words);
+    Some(u64::from(ran.retired))
+}
+
+pub(super) fn idle(m: &mut Machine, ticks: u64, charged: u64) {
+    if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut())
+        && let Some(capture) = &mut cpu.fallback
+    {
+        capture.idle(ticks, charged);
+    }
 }
 
 // The exact machine still executes every refused instruction. Only an
@@ -56,7 +182,17 @@ pub(in crate::reference) fn reference(
     m: &mut Machine,
     word: u32,
 ) -> Result<InstructionFlow, ExecutionExit> {
-    if m.fast.is_none() || word >> 26 != 0x11 {
+    if m.fast.is_none() {
+        return m.execute(word);
+    }
+    // Save the fetched word before a possible self-store. Only step()
+    // commits it, after the machine confirms retirement.
+    if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut())
+        && let Some(capture) = &mut cpu.fallback
+    {
+        capture.fetched = Some((m.cpu.pc.0, word));
+    }
+    if word >> 26 != 0x11 {
         return m.execute(word);
     }
     let before = m.cop1.fcsr();
@@ -85,6 +221,13 @@ fn permission(entry: u32, denied: u32, guarded: u32) -> Access {
     }
 }
 
+fn interpreter(bytes: usize, code: Option<Arc<CpuFunctions>>) -> Interpreter {
+    match code {
+        Some(code) => Interpreter::with_functions(bytes, code),
+        None => Interpreter::new(bytes),
+    }
+}
+
 impl Cpu {
     // Both a TLB change and a change of deferred pages forget translations
     // in the scheduler. Discard the C interpreter's entries at the same
@@ -93,7 +236,7 @@ impl Cpu {
         self.interpreter.invalidate();
     }
 
-    pub(super) fn run(&mut self, b: &mut Burst<'_>) -> End {
+    pub(super) fn run(&mut self, b: &mut Burst<'_>, position: &mut Position, single: bool) -> End {
         let mut guest = pinch64_hybrid::Burst {
             gpr: b.gpr,
             fpr: b.fpr,
@@ -129,13 +272,20 @@ impl Cpu {
             fill_cost: LINE_FILL,
             data_fill_cost: LINE_FILL,
             budget: b.left.try_into().expect("positive, slice-bounded budget"),
-            single: false,
+            single,
         };
-        let report = self.interpreter.run(&mut guest);
+        let report = match &mut self.fallback {
+            Some(capture) => capture.run(&mut self.interpreter, &mut guest),
+            None => self.interpreter.run(&mut guest),
+        };
         if report.retired > 0 {
             self.stats.first_pc.get_or_insert(VirtualAddress(b.pc));
         }
         self.stats.retired += report.retired;
+        self.share.compiled += report.native.retired;
+        self.share.by_word += report.native.by_word;
+        self.share.interpreted += report.retired - report.native.retired;
+        position.retired += report.retired;
         self.stats.fills += report.fills;
         self.stats.data_fills += report.data_fills;
         self.stats.stalls += report.stalls;
@@ -246,7 +396,7 @@ impl CartridgeCpu {
         {
             return Err(Box::new(machine));
         }
-        Self::attach(&mut machine, with_rsp);
+        Self::attach(&mut machine, with_rsp, None);
         machine.set_engine(Engine::Fast);
         Ok(Self {
             machine,
@@ -254,23 +404,26 @@ impl CartridgeCpu {
         })
     }
 
-    fn attach(machine: &mut Machine, with_rsp: bool) {
+    fn attach(machine: &mut Machine, with_rsp: bool, code: Option<Arc<CpuFunctions>>) {
         let bytes = machine.ram.len();
         let mut map = Box::new(PageMap::new(bytes));
         map.research = Some(Cpu {
-            interpreter: Interpreter::new(bytes),
+            interpreter: interpreter(bytes, code),
             stats: InterpreterStats::default(),
+            share: CpuShare::default(),
+            fallback: None,
             // After an active restore we cannot rule out an earlier
             // omission. This affects the read counter only, never FCSR.
             inexact_missing: machine.fast.is_some(),
-            rsp_retired: with_rsp.then_some(0),
+            rsp: with_rsp.then(RspHost::default),
         });
         machine.fast_map = Some(map);
     }
 
     /// Replace the session with a fresh exact IPL3 boot of the same image.
     /// The host supplies the complete new launch, including committed saves,
-    /// peripherals and a fresh renderer if selected. Keep the RSP choice.
+    /// peripherals and a fresh renderer if selected. Keep the RSP choice
+    /// and discard prepared code.
     /// Refuse a changed output mode, an outstanding draw or a running input
     /// without disturbing either machine.
     pub fn reset(&mut self, boot: Machine) -> Result<(), Box<Machine>> {
@@ -281,7 +434,9 @@ impl CartridgeCpu {
         {
             return Err(Box::new(boot));
         }
-        *self = Self::enter(boot, self.rsp_retired().is_some())?;
+        let mut fresh = Self::enter(boot, self.cpu().rsp.is_some())?;
+        fresh.machine.bus_log = self.machine.take_bus_log();
+        *self = fresh;
         Ok(())
     }
 
@@ -303,7 +458,8 @@ impl CartridgeCpu {
     /// leaves the session, including any outstanding draw, untouched.
     /// On success the host must rebuild any renderer from [`Self::rdp_state`]
     /// before continuing. The destination's RSP choice and deferral policy
-    /// stay in force. Start fresh interpreter counters and translations.
+    /// stay in force. Rewind the CPU position and discard prepared code,
+    /// host counters and translations.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), SnapshotError> {
         let bytes = bytes
             .strip_prefix(CHECKPOINT)
@@ -312,9 +468,12 @@ impl CartridgeCpu {
         if !saved.matches_cartridge_paks(&self.machine) || !self.accepts_output(saved.rdp_state()) {
             return Err(SnapshotError::Incompatible);
         }
-        let with_rsp = self.rsp_retired().is_some();
+        let with_rsp = self.cpu().rsp.is_some();
+        let log = self.machine.take_bus_log();
         self.machine.restore_owned(saved);
-        Self::attach(&mut self.machine, with_rsp);
+        Self::attach(&mut self.machine, with_rsp, None);
+        self.machine.bus_log = log;
+        self.machine.begin_bus_segment();
         Ok(())
     }
 
@@ -325,6 +484,14 @@ impl CartridgeCpu {
     /// before resuming with the remaining budget.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
         self.machine.run(request)
+    }
+
+    /// Run to the next active VI field or an earlier exit, with the same
+    /// budget and publication rules as [`Machine::run_to_field`].
+    pub fn run_to_field(&mut self, instruction_budget: u64) -> RunReport {
+        self.machine
+            .run_to_field(instruction_budget)
+            .expect("cartridge VI")
     }
 
     /// Make deferred work pending. Before observing the resulting memory,
@@ -354,7 +521,7 @@ impl CartridgeCpu {
     }
 
     /// Time of the actual transition, distinct from the request and from
-    /// the first instruction that the C interpreter could retire. After
+    /// the first instruction that a CPU burst could retire. After
     /// restoring an active checkpoint, reports the restored guest time.
     pub fn takeover(&self) -> Option<GuestTime> {
         self.machine
@@ -371,14 +538,147 @@ impl CartridgeCpu {
             .expect("exclusive cartridge")
     }
 
+    fn cpu_mut(&mut self) -> &mut Cpu {
+        self.machine
+            .fast_map
+            .as_mut()
+            .and_then(|m| m.research.as_mut())
+            .expect("exclusive cartridge")
+    }
+
+    /// Supply a fresh build, or withdraw it, between requests. Never install
+    /// guest pointers or match results. Reset and restore discard this choice.
+    pub fn set_cpu_functions(&mut self, code: Option<Arc<CpuFunctions>>) {
+        self.cpu_mut().interpreter = interpreter(self.machine.ram.len(), code);
+        self.cpu_mut().fallback = None;
+    }
+
+    /// Install a fresh CPU build and record actual fallback retirements
+    /// from takeover. Start only before takeover, with no recorder already
+    /// armed and a limit in 1..=MAX_FALLBACK_PAIRS. Changing the build,
+    /// a successful reset or a successful restore discards the record.
+    pub fn start_fallback_record(&mut self, code: Arc<CpuFunctions>, limit: usize) -> bool {
+        if self.takeover().is_some() || self.cpu().fallback.is_some() {
+            return false;
+        }
+        // The last branch can complete its slot beyond the slice budget.
+        let Some(capture) = Capture::new(limit, super::SLICE as usize + 1) else {
+            return false;
+        };
+        self.set_cpu_functions(Some(code));
+        self.cpu_mut().fallback = Some(Box::new(capture));
+        true
+    }
+
+    /// Finish the record for the current position without removing code.
+    /// No result before takeover or if any path count fails to reconcile.
+    pub fn finish_fallback_record(&mut self) -> Option<FallbackRecord> {
+        let share = self.cpu_share()?;
+        self.cpu_mut().fallback.take()?.finish(share)
+    }
+
+    /// Counts across all installations since takeover. No report before
+    /// takeover or when the parts do not account for the whole run, e.g.
+    /// after restoring a position that includes earlier retirements.
+    pub fn cpu_share(&self) -> Option<CpuShare> {
+        let position = self.machine.fast.as_ref()?.position;
+        let share = self.cpu().share;
+        let sum = share.compiled + share.interpreted + share.stepped_inside + share.stepped_outside;
+        (sum == position.retired).then_some(share)
+    }
+
     pub fn stats(&self) -> InterpreterStats {
         self.cpu().stats
     }
 
-    /// Words actually retired in the C RSP interpreter. Excludes reference
-    /// steps and skipped poll laps. None for a CPU-only request.
+    /// Zero until actual takeover and after reset. A successful restore
+    /// rewinds the position even though it clears [`Self::stats`]. Skipped
+    /// idle laps consume request budget without advancing the position.
+    pub fn position(&self) -> Position {
+        self.machine
+            .fast
+            .as_ref()
+            .map(|fast| fast.position)
+            .unwrap_or_default()
+    }
+
+    /// Compare from actual takeover onward. Reads backing RAM as it stands,
+    /// even at a drawing pause. Publish and finish deferred work first to
+    /// include its pixels. This never advances the machine.
+    pub fn replay_checkpoint(&self) -> Option<crate::ReplayCheckpoint> {
+        let position = self.machine.fast.as_ref()?.position;
+        Some(crate::ReplayCheckpoint::capture(&self.machine, position))
+    }
+
+    /// Begin at takeover, or now on an active machine. The log includes
+    /// guest memory. Use a private destination for private inputs.
+    pub fn start_bus_log(&mut self, sink: impl Write + Send + 'static) -> io::Result<()> {
+        if self.machine.bus_log.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "already recording",
+            ));
+        }
+        self.machine.bus_log = Some(Box::new(crate::bus::Recorder::new(Box::new(sink))?));
+        self.machine.begin_bus_segment();
+        Ok(())
+    }
+
+    /// Request a checkpoint, for example after reaching a VI field. False
+    /// before takeover or without a recording. Check I/O at finish.
+    pub fn checkpoint_bus_log(&mut self) -> bool {
+        self.machine.checkpoint_bus()
+    }
+
+    /// Include the last checkpoint, end the stream and flush. No identity
+    /// is returned for a failed recording or one that never took over.
+    pub fn finish_bus_log(&mut self) -> io::Result<BusIdentity> {
+        self.machine
+            .take_bus_log()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no bus log"))?
+            .finish()
+    }
+
+    /// Live instruction bytes in guest order for [`Prepared::compile`].
+    /// Only available with [`Self::request_with_rsp`]. A host can take a
+    /// copy, compile off the execution thread and deliver the result later.
+    pub fn rsp_imem(&self) -> Option<&[u8; 4096]> {
+        self.cpu().rsp.as_ref()?;
+        let banks = self.machine.rsp.as_ref()?.local_memory().bytes();
+        Some(banks[4096..].try_into().expect("one IMEM bank"))
+    }
+
+    /// Sample a running task between requests. Return its PC in bytes
+    /// and full instruction image only after takeover, when the RSP can
+    /// use a prepared region. The live IMEM check still applies on entry.
+    pub fn running_rsp(&self) -> Option<(u16, &[u8; 4096])> {
+        self.takeover()?;
+        let pc = self.machine.rsp.as_ref()?.cartridge_entry()?;
+        Some((pc, self.rsp_imem()?))
+    }
+
+    /// Supply or withdraw one region between requests. Returns false for
+    /// a CPU-only request, which keeps the Rust RSP. A successful delivery
+    /// need not match the current program. Every entry checks live IMEM.
+    #[must_use]
+    pub fn set_rsp_region(&mut self, code: Option<Prepared>) -> bool {
+        let Some(host) = &mut self.cpu_mut().rsp else {
+            return false;
+        };
+        host.code = code.map(Box::new);
+        true
+    }
+
+    /// Words actually retired in the C RSP interpreter. Excludes region
+    /// words, reference steps and skipped poll laps. None for CPU-only.
     pub fn rsp_retired(&self) -> Option<u64> {
-        self.cpu().rsp_retired
+        Some(self.cpu().rsp.as_ref()?.interpreted)
+    }
+
+    /// Words retired in a prepared region, including calls to its vector
+    /// helpers. None for a CPU-only request.
+    pub fn rsp_region_words(&self) -> Option<u64> {
+        Some(self.cpu().rsp.as_ref()?.region_words)
     }
 
     pub fn observe_cpu(&self) -> CpuObservation {

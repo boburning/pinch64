@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Interpreter from 35781b48. Only live words run here. There is no prepared
-// dispatcher, visit counting or observer. The compiler shares sem.h.
+// Interpreter from 35781b48. The optional dispatcher supplies a checked
+// function or asks for a live step. The compiler shares sem.h.
 #include "sem.h"
 #include <stddef.h>
 
@@ -41,37 +41,14 @@ static const Slot slots[128] = {EACH(NAME)};
 #undef NAME
 
 // The word at PC completed, from P in RAM.
-AI void retire(Ctx *c, u32 pc, const u8 *p) {
-  fetched(c, pc, (u32)(p - c->ram));
-}
-
-// Give W, a transfer of KIND at PC, its effects and TARGET. Returns whether
-// its slot runs.
-AI int transfer(Ctx *c, u64 *r, u32 w, int kind, u64 pc, u64 *target) {
-  *target = pc + 8;
-  switch (kind) {
-    case COND:
-    case LIKELY:
-      if (!taken(c, r, w, pc)) return kind == COND;
-      *target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
-      return 1;
-    case JUMP:
-    case JUMP_LINK:
-      *target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
-      if (kind == JUMP_LINK) r[31] = pc + 8;
-      return 1;
-    default: {
-      *target = r[(w >> 21) & 31];
-      const u32 rd = (w >> 11) & 31;
-      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
-      return 1;
-    }
+AI void retire(Ctx *c, u64 pc, u32 word, const u8 *p) {
+  fetched(c, (u32)pc, (u32)(p - c->ram));
+  // A store may already have overwritten *p.
+  if (UNLIKELY(c->fallback_count < c->fallback_limit)) {
+    u64 *row = c->fallback[c->fallback_count++];
+    row[0] = pc;
+    row[1] = word;
   }
-}
-
-// Only these non-linking self-branches can idle with an empty slot.
-AI int may_idle(u32 w, int kind, u64 pc, u64 target) {
-  return target == pc && (w == 0x1000ffff || kind == JUMP);
 }
 
 // Run W, the word at PC and at P in RAM, with its delay slot. OPEN: nothing
@@ -94,7 +71,7 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
     if (is_in(LOADS, w) && !ends_page(pc)) wait = waits(w, be32(p + 4));
     *spent += 1 + wait;
     c->stalls += wait;
-    retire(c, (u32)pc, p);
+    retire(c, pc, w, p);
     *at = pc + 4;
     return NEXT_WORD;
   }
@@ -111,7 +88,7 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
   const u8 *q = run_slot ? next : 0;
   if (may_idle(w, kind, pc, target) && q && be32(q) == 0) return IDLE;
   ++*spent;
-  retire(c, (u32)pc, p);
+  retire(c, pc, w, p);
   if (run_slot) {
     const u32 s = q ? be32(q) : 0;
     if (UNLIKELY(!q) || (s && UNLIKELY(!slots[entry(s)](c, r, s)))) {
@@ -122,7 +99,7 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
       return STEP;
     }
     ++*spent;
-    retire(c, (u32)pc + 4, q);
+    retire(c, pc + 4, s, q);
   }
   *at = target;
   return JUMPED;
@@ -183,7 +160,7 @@ static int run_slot_alone(Ctx *c) {
   if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return 0;
   c->slot = 0;
   c->left--;
-  retire(c, (u32)c->pc, p);
+  retire(c, c->pc, w, p);
   c->pc = c->resume_pc;
   return 1;
 }
@@ -218,7 +195,7 @@ static int run_single(Ctx *c) {
     }
   }
   c->left--;
-  retire(c, (u32)pc, p);
+  retire(c, pc, w, p);
   return QUANTUM;
 }
 
@@ -233,6 +210,39 @@ int hybrid_interpret(Ctx *c, int single) {
   else if (c->slot && !run_slot_alone(c)) why = STEP;
   else why = turn(c, c->r, c->pc, 0, 0, 0);
   c->interpreted = completed(c) - start;
+  return c->publish ? PUBLISH : why;
+}
+
+// Hand control back at the next entry opportunity. INTERPRET leaves the
+// current word for a normal live step, including its waits and any slot.
+// run_single would omit the waits and could split the pair.
+int hybrid_piece(Ctx *c, int (*run)(Ctx *)) {
+  if (run) {
+    const u64 before = completed(c);
+    c->stale = 0;
+    int why = run(c);
+    c->native += completed(c) - before;
+    c->native_calls++;
+    if (c->publish) return PUBLISH;
+    if (why != INTERPRET) return why;
+    if (c->left <= 0) return QUANTUM;
+  }
+
+  const u64 before = completed(c);
+  int why;
+  if (c->slot) {
+    why = run_slot_alone(c) ? NEXT : STEP;
+  } else {
+    u64 pc = c->pc;
+    s64 spent = 0;
+    const u8 *p = fetch(c, pc);
+    if (!p) return c->publish ? PUBLISH : STEP;
+    const int open = !(c->map[(u32)pc >> 12] & NO_READ);
+    why = step(c, c->r, &pc, be32(p), p, &spent, open);
+    leave(c, pc, spent, why);
+    if (why == NEXT_WORD || why == JUMPED) why = NEXT;
+  }
+  c->interpreted += completed(c) - before;
   return c->publish ? PUBLISH : why;
 }
 
@@ -253,8 +263,8 @@ int hybrid_layout(const size_t *layout, size_t count) {
     FIELD(stale), FIELD(publish), FIELD(publish_at), FIELD(publish_store),
     FIELD(interpreted), FIELD(native), FIELD(native_calls), FIELD(stepped),
     FIELD(ran), FIELD(found), FIELD(ways), FIELD(generation),
-    FIELD(inexact_missing), FIELD(inexact_reads), FIELD(observe), FIELD(observe_with),
-    FIELD(call),
+    FIELD(inexact_missing), FIELD(inexact_reads),
+    FIELD(fallback), FIELD(fallback_limit), FIELD(fallback_count),
   };
 #undef FIELD
   return count == sizeof(expected) / sizeof(size_t) &&

@@ -8,6 +8,7 @@
 //! core SHA256
 //! render off|1|2
 //! cartridge save KIND television ntsc|pal clock no|yes
+//! timing NAME VERSION
 //! program SHA256
 //! start boot ...
 //! ...controller changes...
@@ -43,6 +44,12 @@
 //!   whether a Joybus clock is fitted. A later build whose tables resolve
 //!   the image differently would run another machine, so a replay
 //!   compares this line before the first request.
+//! - An optional `timing` line names the [timing profile](TimingProfile)
+//!   that the run asked for, by name and rule version. Without the line it
+//!   is `exact 1`, which has no other spelling. Another profile gives the
+//!   guest other timing, so a replay compares it before boot. A run that
+//!   asks for another profile still boots on the exact one, and changes at
+//!   a place that the guest alone decides.
 //! - The lines from `program` to `end` are a [controller script](crate::script)
 //!   in the recording format. It must name the program, declare a cartridge
 //!   `start boot` and end at the run's request count `N`, which is at
@@ -100,7 +107,9 @@
 
 use crate::cheats::Cheats;
 use crate::script::{Script, Start};
-use pinch64_core::{BootTelevision, CartridgeImage, FlashModel, SaveDevice, Utterance};
+use pinch64_core::{
+    BootTelevision, CartridgeImage, FlashModel, SaveDevice, TimingProfile, Utterance,
+};
 
 /// The first line of a version 2 movie.
 pub const HEADER: &str = "pinch64-movie 2";
@@ -226,6 +235,52 @@ impl std::fmt::Display for Cartridge {
         let television = if self.pal { "pal" } else { "ntsc" };
         let clock = if self.clock { "yes" } else { "no" };
         write!(f, " television {television} clock {clock}")
+    }
+}
+
+/// The name and rule version of the timing profile a run asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub name: String,
+    pub version: u8,
+}
+
+impl Timing {
+    pub fn of(profile: &TimingProfile) -> Self {
+        Self {
+            name: profile.name.to_owned(),
+            version: profile.version,
+        }
+    }
+
+    /// Whether this is the profile of a movie without a `timing` line.
+    fn is_implied(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let (name, version) = line.strip_prefix("timing ")?.split_once(' ')?;
+        let named = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase());
+        let timing = Self {
+            name: named.then(|| name.to_owned())?,
+            version: decimal(version).filter(|&version| version > 0)?,
+        };
+        (!timing.is_implied()).then_some(timing)
+    }
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            name: "exact".to_owned(),
+            version: 1,
+        }
+    }
+}
+
+impl std::fmt::Display for Timing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.name, self.version)
     }
 }
 
@@ -450,6 +505,7 @@ pub struct Movie {
     core: String,
     render: Render,
     cartridge: Cartridge,
+    timing: Timing,
     script_text: String,
     script: Script,
     drive: Option<DiskDrive>,
@@ -487,6 +543,7 @@ impl Movie {
         core: &[u8; 32],
         render: Render,
         cartridge: Cartridge,
+        timing: &Timing,
         script_text: &str,
         drive: DriveParts<'_>,
         devices: &Devices,
@@ -497,8 +554,8 @@ impl Movie {
         trace: &[String],
     ) -> Result<Self, String> {
         let core: String = core.iter().map(|byte| format!("{byte:02x}")).collect();
-        let mut text =
-            format!("{HEADER}\ncore {core}\nrender {render}\n{cartridge}\n{script_text}");
+        let mut text = head(&core, render, cartridge, timing);
+        text.push_str(script_text);
         if !text.ends_with('\n') {
             text.push('\n');
         }
@@ -508,7 +565,7 @@ impl Movie {
 
     /// Parse a movie, or say which line is wrong.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut lines = text.lines();
+        let mut lines = text.lines().peekable();
         let first = lines.next();
         if first == Some(VERSION_1) {
             return Err(format!(
@@ -533,6 +590,13 @@ impl Movie {
         let cartridge = lines.next().and_then(Cartridge::parse).ok_or(
             "line 4 is not `cartridge save none|eeprom-BYTES|sram-BYTES|flashram-MODEL-BYTES television ntsc|pal clock no|yes`",
         )?;
+        let timing = match lines.next_if(|line| line.starts_with("timing ")) {
+            Some(line) => Some(Timing::parse(line).ok_or(
+                "line 5 is not `timing NAME VERSION`, or it names `exact 1`, which a movie leaves out",
+            )?),
+            None => None,
+        };
+        let first_script_line = if timing.is_some() { 6 } else { 5 };
         let mut script_text = String::new();
         let mut drive: Option<DiskDrive> = None;
         let mut disks = Vec::new();
@@ -550,7 +614,7 @@ impl Movie {
         // later line until `trace` is one of them.
         let mut section = None;
         for (index, line) in lines.by_ref().enumerate() {
-            let number = index + 5;
+            let number = index + first_script_line;
             if line == TRACE {
                 found_trace = true;
                 break;
@@ -697,7 +761,7 @@ impl Movie {
             return Err(format!("no `{TRACE}` line follows the controller script"));
         }
         let trace: Vec<String> = lines.map(str::to_owned).collect();
-        let script = check_script(&script_text, trace.len())?;
+        let script = check_script(&script_text, first_script_line, trace.len())?;
         check_disks(drive.as_ref(), &disks, trace.len())?;
         check_devices(&devices, voice.as_ref(), &script, &paks)?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
@@ -718,6 +782,7 @@ impl Movie {
             core,
             render,
             cartridge,
+            timing: timing.unwrap_or_default(),
             script_text,
             script,
             drive,
@@ -734,10 +799,8 @@ impl Movie {
 
     /// The movie as text, which [`Movie::parse`] reads back unchanged.
     pub fn to_text(&self) -> String {
-        let mut text = format!(
-            "{HEADER}\ncore {}\nrender {}\n{}\n{}",
-            self.core, self.render, self.cartridge, self.script_text
-        );
+        let mut text = head(&self.core, self.render, self.cartridge, &self.timing);
+        text.push_str(&self.script_text);
         push_tail(
             &mut text,
             DriveParts {
@@ -769,6 +832,11 @@ impl Movie {
     /// What the recording core resolved from the cartridge image.
     pub fn cartridge(&self) -> Cartridge {
         self.cartridge
+    }
+
+    /// The timing profile the recorded run asked for.
+    pub fn timing(&self) -> &Timing {
+        &self.timing
     }
 
     /// The number of field requests the movie covers.
@@ -821,6 +889,15 @@ impl Movie {
     pub fn into_parts(self) -> (Script, Option<VoiceUnit>, Vec<PakEvent>, Vec<String>) {
         (self.script, self.voice, self.paks, self.trace)
     }
+}
+
+/// The lines before the controller script.
+fn head(core: &str, render: Render, cartridge: Cartridge, timing: &Timing) -> String {
+    let mut text = format!("{HEADER}\ncore {core}\nrender {render}\n{cartridge}\n");
+    if !timing.is_implied() {
+        text.push_str(&format!("timing {timing}\n"));
+    }
+    text
 }
 
 /// Write the lines that follow the controller script.
@@ -901,10 +978,10 @@ fn check_cheats(lines: &[String], first: usize, script: &Script) -> Result<Optio
         .map_err(|error| format!("the `cheat` lines (line 1 is file line {first}): {error}"))
 }
 
-fn check_script(text: &str, rows: usize) -> Result<Script, String> {
-    // Script lines count from the first line after `cartridge`, file line 5.
+/// Check the controller script, whose first line is file line `first`.
+fn check_script(text: &str, first: usize, rows: usize) -> Result<Script, String> {
     let script = Script::parse(text)
-        .map_err(|error| format!("controller script (line 1 is file line 5): {error}"))?;
+        .map_err(|error| format!("controller script (line 1 is file line {first}): {error}"))?;
     if script.program().is_none() {
         return Err("the controller script names no program".to_owned());
     }
@@ -1103,6 +1180,7 @@ mod tests {
             &[0xab; 32],
             Render::Scale(1),
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1148,6 +1226,7 @@ mod tests {
             &[0; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             script(2).trim_end(),
             DriveParts::default(),
             &Devices::default(),
@@ -1168,6 +1247,7 @@ mod tests {
             &[1; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1229,6 +1309,7 @@ mod tests {
                 &[0; 32],
                 Render::Off,
                 CART,
+                &Timing::default(),
                 &script(3),
                 DriveParts::default(),
                 &Devices::default(),
@@ -1245,6 +1326,7 @@ mod tests {
                 &[0; 32],
                 Render::Scale(3),
                 CART,
+                &Timing::default(),
                 &script(2),
                 DriveParts::default(),
                 &Devices::default(),
@@ -1281,6 +1363,7 @@ mod tests {
             &[2; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1358,6 +1441,7 @@ mod tests {
             &[2; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts {
                 drive: Some(&drive),
@@ -1453,6 +1537,7 @@ mod tests {
             &[2; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &devices,
@@ -1548,6 +1633,7 @@ mod tests {
             &[4; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(3),
             DriveParts::default(),
             &Devices::default(),
@@ -1577,6 +1663,7 @@ mod tests {
             &[4; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(3),
             DriveParts::default(),
             &Devices::default(),
@@ -1671,6 +1758,79 @@ mod tests {
         }
     }
 
+    /// Without a `timing` line a movie is of the first exact profile, so the
+    /// files written before the line existed keep their bytes and meaning.
+    #[test]
+    fn a_timing_line_names_any_profile_but_the_first_exact_one() {
+        let movie = |timing: &Timing| {
+            Movie::new(
+                &[1; 32],
+                Render::Off,
+                CART,
+                timing,
+                &script(2),
+                DriveParts::default(),
+                &Devices::default(),
+                None,
+                &[],
+                CheatParts::default(),
+                None,
+                &rows(2),
+            )
+            .unwrap()
+        };
+        let exact = Timing::of(&pinch64_core::Engine::Exact.timing_profile());
+        let plain = movie(&exact).to_text();
+        assert_eq!(exact, Timing::default());
+        assert_eq!(plain.lines().nth(4), script(2).lines().next());
+        assert_eq!(*Movie::parse(&plain).unwrap().timing(), exact);
+
+        let fast = Timing::of(&pinch64_core::Engine::Fast.timing_profile());
+        let text = movie(&fast).to_text();
+        let line = format!("timing fast {}", fast.version);
+        assert_eq!(
+            text,
+            plain.replacen("program ", &format!("{line}\nprogram "), 1)
+        );
+        let read = Movie::parse(&text).unwrap();
+        assert_eq!(*read.timing(), fast);
+        assert_eq!(read.to_text(), text);
+
+        // Another version or an unknown name is readable, for the replay to
+        // name when it refuses the movie.
+        for other in ["timing fast 250", "timing exact 2", "timing later 1"] {
+            let text = text.replacen(&line, other, 1);
+            let read = Movie::parse(&text).unwrap();
+            assert_eq!(format!("timing {}", read.timing()), other);
+            assert_eq!(read.to_text(), text);
+        }
+        for bad in [
+            "timing exact 1",
+            "timing fast 0",
+            "timing fast 01",
+            "timing fast 256",
+            "timing fast",
+            "timing  1",
+            "timing Fast 1",
+            "timing fast 1 ",
+        ] {
+            let error = Movie::parse(&text.replacen(&line, bad, 1)).unwrap_err();
+            assert!(error.starts_with("line 5 is not `timing"), "{error}");
+        }
+        // The line has one place, and later lines keep their numbers.
+        let twice = text.replacen(&line, &format!("{line}\n{line}"), 1);
+        assert!(Movie::parse(&twice).is_err());
+        let late = plain.replacen("trace\n", &format!("{line}\ntrace\n"), 1);
+        assert!(Movie::parse(&late).is_err());
+        let number = 1 + text.lines().position(|line| line == "trace").unwrap();
+        let bad_pak = text.replacen("trace\n", "pak 0 9 none\ntrace\n", 1);
+        let error = Movie::parse(&bad_pak).unwrap_err();
+        assert!(error.starts_with(&format!("line {number}:")), "{error}");
+        let bad_script = text.replacen("start boot", "bogus\nstart boot", 1);
+        let error = Movie::parse(&bad_script).unwrap_err();
+        assert!(error.contains("file line 6): line 2"), "{error}");
+    }
+
     #[test]
     fn the_cartridge_line_has_one_spelling_per_board() {
         use pinch64_core::FlashModel;
@@ -1715,6 +1875,7 @@ mod tests {
             &[1; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1756,6 +1917,7 @@ mod tests {
             &[3; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1778,6 +1940,7 @@ mod tests {
             &[3; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1823,6 +1986,7 @@ mod tests {
             &[4; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(3),
             DriveParts::default(),
             &Devices::default(),
@@ -1898,6 +2062,7 @@ mod tests {
             &[4; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1927,6 +2092,7 @@ mod tests {
             &[4; 32],
             Render::Off,
             CART,
+            &Timing::default(),
             &script(2),
             DriveParts::default(),
             &Devices::default(),

@@ -147,6 +147,8 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
         hash.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     );
+    // Only a package has one.
+    assert!(report["build"]["commit"].is_null());
     assert!(
         !report["build"]["slint_version"]
             .as_str()
@@ -299,6 +301,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         dry_restarts: 4,
         startup_silence_frames: 2400,
         recovery_silence_frames: 733,
+        repeated_frames: 811,
         dropped_frames: 27,
         peak_frames: 3600,
         unavailable_batches: 7,
@@ -347,6 +350,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         session["audio_producer"],
         json!({
             "batches":79, "dry_restarts":4, "startup_silence_frames":2400, "recovery_silence_frames":733,
+            "repeated_frames":811,
             "dropped_frames":27, "peak_queued_frames":3600, "unavailable_batches":7,
         })
     );

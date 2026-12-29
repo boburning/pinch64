@@ -938,7 +938,7 @@ fn machine_thread(
             .restore_owned(snapshot)
             .map_err(|error| format!("the host's state: {error:?}"))?;
         // The driver checks the restored state against the plain run.
-        if give_state.send(digest(&session).to_vec()).is_err() {
+        if give_state.send(digest(&mut session).to_vec()).is_err() {
             return Ok(());
         }
     }
@@ -960,7 +960,7 @@ fn machine_thread(
                     kept.keep(ran, snapshot);
                     digest
                 } else {
-                    digest(&session)
+                    digest(&mut session)
                 };
                 if machine_done
                     .send((digest, start.elapsed().as_nanos()))
@@ -1003,7 +1003,7 @@ fn boot(bytes: &[u8]) -> CartridgeSession {
     session
 }
 
-fn digest(session: &CartridgeSession) -> [u8; 32] {
+fn digest(session: &mut CartridgeSession) -> [u8; 32] {
     let snapshot = session
         .snapshot()
         .expect("a request boundary without RDP output");
@@ -1048,7 +1048,7 @@ fn plain(
                 }
             }
             run(&mut session, ports);
-            digest(&session)
+            digest(&mut session)
         })
         .collect()
 }
@@ -5410,7 +5410,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
     let faulty_contract = directory.join("faulty.contract");
     let text = std::fs::read_to_string(&contract).map_err(|error| error.to_string())?;
     let faulty_text = match case.as_str() {
-        "other-contract" => text.replace("\ncpu reference\n", "\ncpu native\n"),
+        "other-contract" => text.replace("\ntiming exact 1\n", "\ntiming fast 1\n"),
         // The faulty peer's own contract agrees with its delay, so another
         // peer is the one to refuse.
         "other-delay" => text.replace(
@@ -6260,12 +6260,12 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
 mod tests {
     use super::*;
 
-    const CONTRACT: &str = "pinch64-session-contract 3
+    const CONTRACT: &str = "pinch64-session-contract 4
 core 6c9d8cd8d8f34d17be824f89f6b20f9fe44887097c5c29ad85492bcafc3a4ac6
 host ed7a78bd5e8a6affefa9201d64b56ea3d4439f0d3217ab04ff3f7f862be5a36a
 render off
 renderer none
-cpu reference
+timing exact 1
 rsp reference
 cartridge save none television ntsc clock no
 program c88b04b782682e4d02dad7e6b97a4c46db37d76c3f66affaf4db1de6b03eabf1
@@ -7104,7 +7104,7 @@ timeline delay 2
                 "another session length: here 240 requests, the peer 120",
             ]
         );
-        let native = CONTRACT.replace("cpu reference", "cpu native");
+        let native = CONTRACT.replace("timing exact 1", "timing fast 1");
         let reasons = check_hello(
             &hello(
                 &native,
@@ -7121,7 +7121,7 @@ timeline delay 2
             240,
         )
         .unwrap_err();
-        assert!(reasons[0].contains("cpu native"), "{reasons:?}");
+        assert!(reasons[0].contains("timing fast 1"), "{reasons:?}");
         for message in [&b"hello"[..], b"\xff\n", b"hi ports 2\nx"] {
             assert!(check_hello(message, &ours, &[0], "2", 240).is_err());
         }

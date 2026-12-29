@@ -318,7 +318,8 @@ candidate for a capable session and leaves merge pending.
 
 The [Project](https://github.com/users/boburning/projects/3) and
 [Issues](https://github.com/boburning/pinch64/issues) own live status. Select a
-Ready package or a ready slice of an in-progress package. Inspect the dependencies
+Ready package or a ready slice of an in-progress package using the
+[shared priority controls](WORK_SELECTION.md). Inspect the dependencies
 and acceptance for that slice. Group closely related behavior when it shares a
 contract, dependencies, or verification and can be reviewed, verified, and
 rolled back as one slice.
@@ -368,7 +369,8 @@ or use one read for a known issue. For example,
 gh api repos/boburning/pinch64/issues/1988 --jq '{number,html_url,title,body,state,state_reason,updated_at}'
 ```
 
-Go straight to task context for work selection, claims, handoff or acceptance.
+Use the [shared next-task query](WORK_SELECTION.md) to rank candidates, then task
+context for the selected slice, claims, handoff or acceptance.
 
 Use [project_work.py](../tools/ci/project_work.py) with the runner's existing
 GitHub CLI access. For example, `python3 -I tools/ci/project_work.py context 1986`
@@ -457,7 +459,8 @@ work. A roadmap request alone does not start a repository delivery.
    row or guide section if needed. Reuse this context across a batch. Widen
    the search on conflicts, changed inputs or uncertain scope.
 2. Update the owning issue for a refinement, link prerequisites and record
-   a concrete outcome and check. Keep priority and status on the Project.
+   a concrete outcome and check. Use the [live priority labels](WORK_SELECTION.md)
+   and Project Status through their existing controls.
    Give an independent proposal its own labeled issue in Backlog. Assign a
    package ID only when its scope is approved. Preserve existing requirements,
    evidence and concurrent edits.
@@ -642,7 +645,9 @@ Read [project.json](https://github.com/boburning/pinch64/blob/project-snapshot/p
 on the generated `project-snapshot` branch through a repository connector or with
 `gh api 'repos/boburning/pinch64/contents/project.json?ref=project-snapshot' --jq .content | base64 -d`.
 Schema 1 maps issue numbers
-under `issues` to the observed single-select Status, Priority and Size. A null
+under `issues` to the observed single-select Status and legacy Priority/Size slots.
+Priority and Size are not configured; these null slots are not operational
+priority. [Work selection](WORK_SELECTION.md) reads live issue labels. A null
 value means unset or unavailable. Only nonarchived public Pinch64 issue cards
 are included. A missing card gives no evidence of status. Check claims, dependencies,
 acceptance and recent changes on live issues and PRs before starting work.
@@ -728,7 +733,8 @@ or report the remaining step, without duplicating its evidence.
 
 ### Labels and issue metadata
 
-Each kind of metadata has one owner. Project #3 Status owns delivery state, and
+Each kind of metadata has one owner. [Priority, pause and urgency labels](WORK_SELECTION.md)
+own operational ordering and are editable through Project #3. Project Status owns delivery state, and
 `status:*` labels only request and mirror it. Milestones own release phases.
 Native blocked-by links and sub-issues own dependencies. Claims in the issue or
 PR own runner ownership. Checks own CI results, PR review records own review
@@ -767,6 +773,10 @@ concurrent edits are kept.
 - **`type:experiment` and `optional`.** These are independent. An experiment is
   a bounded evaluation that ends in an adopt, defer or reject decision.
   Optional work does not block a milestone or release.
+- **`priority:*`, `work:paused` and `work:urgent`.** The shared
+  [selection policy](WORK_SELECTION.md) owns their meaning, inheritance and owner
+  controls. They apply to issues, not PRs. Keep one explicit priority and avoid
+  copying inherited values.
 - **`good first issue`.** Apply this only to small, fully specified, unclaimed
   work that existing checks can verify. It must not need a hardware or
   architecture decision, private game images or the owner's hardware.
@@ -788,7 +798,8 @@ can be undone.
 Useful searches: open defects with `is:issue is:open label:bug`; dependency work
 with `is:open label:dependencies`; unclassified issues with `is:issue is:open`
 followed by `-label:` for each area. To find work to claim, start with the
-Project's "Ready work" view. Then check the issue's blocked-by links,
+[shared next-task query](WORK_SELECTION.md), then inspect the Project's "Ready work"
+view and the issue's blocked-by links,
 acceptance, existing claims and open PRs. An open issue is not ready because it
 has labels.
 
@@ -1162,10 +1173,11 @@ checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 The Linux x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
-core's CPU and generated RSP code comparisons, their long ignored sweeps, and
-the native backend's tests on GitHub's standard `ubuntu-24.04-arm` runner,
-which is free for public repositories; it needs no system packages. This is unit-level execution of AArch64 generated code on a
-cloud server CPU, not Arm64 or Android qualification. The long-sweep step fails
+core's CPU and generated RSP code comparisons, their long ignored sweeps,
+the native backend's tests and the generated CPU function comparison on
+GitHub's standard `ubuntu-24.04-arm` runner. This runner is free for public
+repositories and includes Clang. These checks exercise AArch64 generated
+code on a cloud server CPU. Arm64 and Android qualification remain separate. The long-sweep step fails
 unless both sweeps run, and it keeps their reach counts in the log. The Windows
 job runs the whole interface suite, because a change to any screen can fail
 with the Windows fonts alone. Each other native job keeps its own dependency
@@ -1232,6 +1244,15 @@ plan with Clang and checks the output without loading it. A separate
 executes freshly built functions from authored words. Require the named
 comparisons with the exact CPU for the base interpreter, loaded code and
 Rust fast burst, including rejection of a deliberately wrong shift.
+The Linux x86-64 library tests [load a fresh CPU build](../tools/bench/README.md#load-fresh-cpu-functions).
+Check refusal of missing and altered records, even when a replacement
+library matches its supplied digest. Check that an earlier image cannot
+stand in for a fresh one. Require all symbols and run distinct
+entries that have the same name in different libraries.
+Both Linux architectures require the named [whole-function retirement
+comparison](../tools/bench/README.md#check-retirement-in-generated-cpu-functions).
+The Arm64 job builds just the CPU emitter and its tests with the pinned
+Rust toolchain. This keeps the x86-specific research RSP out of the check.
 The [cartridge CPU handoff](../tools/bench/README.md#check-the-cartridge-cpu-handoff)
 uses public guests in the same headless tests. Require the named results for
 boot, entry and refusal, C retirements across reference steps and request cuts,
@@ -1240,6 +1261,10 @@ The [cartridge RSP tests](../tools/bench/README.md#check-the-cartridge-rsp-inter
 also require live C RSP retirements, takeover during a task, clock samples,
 both branch-slot paths, single stepping, interrupt and DPC handling,
 IMEM replacement by DMA and vector state across device steps.
+For [prepared cartridge RSP code](../tools/bench/README.md#check-prepared-rsp-code-in-a-cartridge),
+require the named cases for host preparation schedules, delayed delivery
+after restore, a pending device slot, poll laps and reset. Check region
+and interpreter counts separately and compare guest results with Rust.
 For [host drawing](../tools/bench/README.md#check-cartridge-drawing-and-retry),
 require the named results for CPU and RSP submission, deferred reads, writes
 and DMA, recovery after rejection, capture limits, default refusal and
@@ -1251,6 +1276,29 @@ outstanding draws and completed output.
 For [cartridge interrupts](../tools/bench/README.md#check-cartridge-interrupts),
 require the named results for timer and caller stops, an idle wait, both
 slot paths, Status and MI mask writes, SP device order and slice limits.
+For [cartridge CPU positions](../tools/bench/README.md#check-the-cartridge-cpu-position),
+require the named results for takeover and annulment, nested faults and
+rewind, execution exceptions, fetch misses, immediate and postponed watches
+and drawing retries.
+Check both counters across idle waits, interrupts and restored slots.
+For [replay checkpoints](../tools/bench/README.md#check-cartridge-replay-boundaries),
+require the named cartridge results for VI fields, a restored slot, TLB
+remapping and fault delivery, Count and LL state, and CPU and RSP submissions.
+Check backing offsets after a guest moves a chip. Require the machine tests
+for isolated position, register, watch, TLB and page changes.
+For [bus recording](../tools/bench/README.md#record-research-cartridge-cpu-inputs),
+require the named cartridge results for device access, DMA and Repeat,
+chip remapping, COP0, interrupts, watch delivery, drawing retries, rewind,
+recording identity, EOF and writer failures. Check first watch and TLB
+shutdown effects at unchanged positions. Require the machine result for
+direct readback of the live CPU, installed memory and page changes.
+For [device-free CPU replay](../tools/bench/README.md#replay-the-research-cpu-without-devices),
+check the same recordings through EOF. Require the named results for both
+execution paths across a slot and restore, remapped lanes, sustained
+reference stores and MI modes.
+Check the first difference on validly framed recordings with changed
+commands, COP0 inputs, positions, register values and installed pages.
+An idle skip cannot stand in for retirement.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and

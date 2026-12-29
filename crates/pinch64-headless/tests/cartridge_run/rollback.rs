@@ -251,6 +251,75 @@ fn a_rollback_session_reports_the_plain_runs_trace() {
     check_layouts("rollback", &history_image(false), 16, &[], &LAYOUTS);
 }
 
+#[test]
+fn a_rollback_session_on_the_fast_engine_reports_its_plain_runs_trace() {
+    check_layouts(
+        "rollback-fast",
+        &history_image(false),
+        16,
+        &["--fast"],
+        &LAYOUTS,
+    );
+}
+
+#[test]
+fn peers_and_recoveries_need_the_same_timing() {
+    let scratch = Scratch::new("rollback-timing");
+    let rom = scratch.file("history.z64", &history_image(false));
+    let input = scratch.file("history.script", history_script(8).as_bytes());
+    let path = |name: &str| scratch.0.join(name).to_str().unwrap().to_owned();
+    let session = |fields: &str, extra: &[&str]| {
+        let common = ["--fields", fields, "--late", "2=2", "--input"];
+        let common = [&common[..], &[input.to_str().unwrap()], extra].concat();
+        rollback_json(&rom, &common)
+    };
+    let modes = [
+        (&[][..], "exact", "reference"),
+        (&["--fast"][..], "fast", "fast"),
+    ];
+    for (options, name, engine) in modes {
+        let (contract, state) = (path(name), path(&format!("{name}.state")));
+        let outputs = [
+            "--interrupt",
+            "--contract-out",
+            &contract,
+            "--recovery-out",
+            &state,
+        ];
+        let (output, report) = session("4", &[options, &outputs].concat());
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["engine"], engine);
+        assert_eq!(report["timing"]["requested"]["name"], name);
+        let text = std::fs::read_to_string(&contract).unwrap();
+        assert_eq!(text.lines().nth(5), Some(&*format!("timing {name} 1")));
+    }
+    for (ours, name, _) in modes {
+        let (_, whole) = session("8", ours);
+        for (_, peer, _) in modes {
+            for (flag, file, stage) in [
+                ("--join", path(peer), "contract"),
+                ("--resume", path(&format!("{peer}.state")), "resume"),
+            ] {
+                let (output, report) = session("8", &[ours, &[flag, &file]].concat());
+                if peer == name {
+                    assert!(output.status.success(), "{report}");
+                    let (expected, ran) = (traces(&whole), traces(&report));
+                    assert_eq!(ran, expected[expected.len() - ran.len()..]);
+                    continue;
+                }
+                assert_eq!(output.status.code(), Some(1), "{report}");
+                assert_eq!(report["stage"], stage);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let reason = format!(
+                    "another guest timing: here `timing {name} 1`, the peer `timing {peer} 1`"
+                );
+                assert!(stderr.contains(&reason), "{stderr}");
+                assert_eq!(stderr.matches("\n- ").count(), 1, "{stderr}");
+            }
+        }
+    }
+}
+
 #[cfg(feature = "rdp")]
 #[test]
 fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
@@ -1233,14 +1302,14 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let text = std::fs::read_to_string(&contract).unwrap();
     let (_, plain) = run_json(&rom, &["--fields", "1", "--input", input.to_str().unwrap()]);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "pinch64-session-contract 3");
+    assert_eq!(lines[0], "pinch64-session-contract 4");
     assert!(lines[2].starts_with("host ") && lines[2].len() == 5 + 64);
     assert_eq!(
         lines[3..7],
         [
             "render off",
             "renderer none",
-            "cpu reference",
+            "timing exact 1",
             "rsp reference"
         ]
     );

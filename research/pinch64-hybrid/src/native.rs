@@ -15,7 +15,7 @@
 //! `csrc/native.h` for its two forms of each word.
 
 use crate::region::{
-    self, CACHE, Kind, LINE, MAX_BLOCK, accesses, branch_target, idles, jump_target, kind, most,
+    self, CACHE, Kind, LINE, MAX_BLOCK, accesses, branch_target, jump_target, kind, most,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -38,7 +38,7 @@ struct Word {
     free: u32,
 }
 
-#[derive(Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Function {
     start: u32,
     words: Vec<Word>,
@@ -98,6 +98,23 @@ impl Function {
         self.start >> 29 == 4 && u64::from(self.start) + 4 * self.len() as u64 <= 0xa000_0000
     }
 
+    /// Physical byte range of a whole KSEG0 part.
+    pub(crate) fn physical(&self) -> std::ops::Range<usize> {
+        assert!(self.in_kseg0());
+        let start = (self.start & 0x1fff_ffff) as usize;
+        start..start + 4 * self.len()
+    }
+
+    pub(crate) fn matches(&self, bytes: &[u8]) -> bool {
+        let (words, tail) = bytes.as_chunks::<4>();
+        tail.is_empty()
+            && words.len() == self.len()
+            && self.words.iter().zip(words).all(|(word, &bytes)| {
+                let live = u32::from_be_bytes(bytes);
+                (live ^ word.bits) & !word.free == 0
+            })
+    }
+
     pub(crate) fn to_line(&self) -> String {
         let words: Vec<_> = self
             .words
@@ -126,10 +143,7 @@ impl Function {
         while from < self.words.len() {
             let mut to = (from + LONGEST).min(self.words.len());
             if to < self.words.len()
-                && !matches!(
-                    kind(self.words[to - 1].bits),
-                    Kind::Plain | Kind::Refused(_)
-                )
+                && !matches!(kind(self.words[to - 1].bits), Kind::Plain | Kind::Refused)
             {
                 to -= 1;
             }
@@ -172,12 +186,13 @@ impl Function {
         )
     }
 
-    /// Where a direct transfer at this index goes, if that is known.
+    /// Low bits used to find possible edges inside this KSEG0 function.
+    /// The CPU computes the full target, including crossings below KSEG0.
     fn target(&self, at: usize) -> Option<u32> {
         let word = self.word(at)?;
         match kind(word.bits) {
-            Kind::Branch { .. } => Some(branch_target(self.pc(at), word.bits)),
-            Kind::Jump { .. } if word.free == 0 => Some(jump_target(self.pc(at), word.bits)),
+            Kind::Branch => Some(branch_target(self.pc(at), word.bits)),
+            Kind::Jump if word.free == 0 => Some(jump_target(self.pc(at), word.bits)),
             _ => None,
         }
     }
@@ -192,7 +207,7 @@ impl Function {
             };
             match kind(word.bits) {
                 Kind::Plain => {}
-                Kind::Refused(_) => {
+                Kind::Refused => {
                     starts.insert(at + 1);
                 }
                 _ => {
@@ -218,7 +233,7 @@ impl Function {
         let start = self.start;
         writeln!(
             out,
-            "int {name}(Ctx *c) {{\n  u64 *const r = c->r; int why;"
+            "int {name}(Ctx *c) {{\n  u64 *const r = c->r; int why, by_word;\n  if (!can_enter(c)) return INTERPRET;"
         )
         .unwrap();
         writeln!(out, "  switch (((u32)c->pc - {start:#x}u) >> 2) {{").unwrap();
@@ -237,11 +252,6 @@ impl Function {
         writeln!(out, "  return stop_at(c, {end:#x}u, NEXT);\n}}").unwrap();
     }
 
-    fn fetched(&self, at: usize) -> String {
-        let pc = self.pc(at);
-        format!("fetched(c, {pc:#x}u, {:#x}u);", pc & 0x1fff_ffff)
-    }
-
     fn go(&self, target: u32, blocks: &BTreeSet<usize>) -> String {
         match self.index(target) {
             Some(at) if target.is_multiple_of(4) => {
@@ -258,20 +268,6 @@ impl Function {
             .filter(|slot| kind(slot.bits) == Kind::Plain)
     }
 
-    /// The transfer at this index only waits for an interrupt.
-    fn waits(&self, at: usize) -> bool {
-        self.word(at).is_some_and(|word| {
-            word.free == 0
-                && idles(
-                    self.pc(at),
-                    word.bits,
-                    self.word(at + 1)
-                        .filter(|slot| slot.free == 0)
-                        .map(|slot| slot.bits),
-                )
-        })
-    }
-
     /// The words from `start` up to the next block, if the time suffices.
     fn write_block(&self, start: usize, blocks: &BTreeSet<usize>, out: &mut String) {
         let mut end = start;
@@ -283,69 +279,61 @@ impl Function {
                 // Its wait depends on a word that the function does not hold.
                 Kind::Plain if accesses(word.bits) && self.word(end + 1).is_none() => break,
                 Kind::Plain => end += 1,
-                Kind::Refused(_) => break,
+                Kind::Refused => break,
                 _ => {
-                    transfer = !self.waits(end) && self.slot(end).is_some();
+                    transfer = self.slot(end).is_some();
                     break;
                 }
             }
         }
         writeln!(out, "L{start}:").unwrap();
-        let length = end - start + 2 * usize::from(transfer);
         // A transfer alone has nothing to gain.
         if end == start {
             return;
         }
-        let bits: Vec<u32> = self.words[start..start + length]
-            .iter()
-            .map(|word| word.bits)
-            .collect();
-        // The most that the words from each on can take beyond an instruction
-        // each, line fills apart.
-        let mut rest: usize = bits.iter().map(|&word| most(word)).sum();
+        // Reserve only the plain prefix. A transfer retires its own words,
+        // including a delay slot only if the CPU actually completes one.
+        let length = end - start;
+        let pair = 2 * usize::from(transfer);
+        let mut extra = pair
+            + self.words[start..end + pair]
+                .iter()
+                .map(|word| most(word.bits))
+                .sum::<usize>();
         writeln!(
             out,
-            "  if (UNLIKELY(c->left < {})) goto X{start};",
-            length + rest
+            "  if (!begin_block(c, {length}, {extra})) goto X{start};"
         )
         .unwrap();
-        writeln!(out, "  c->left -= {length};").unwrap();
         for at in start..end {
             let (word, pc) = (self.words[at].bits, self.pc(at));
+            let enters = at == start || (pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE;
+            let owed = end - at - 1;
+            // Waits depend only on the fixed opcode and register fields.
+            let next = self.word(at + 1).map_or(0, |word| word.bits);
+            let call = region::call_on(word, &self.text(at));
             writeln!(
                 out,
-                "  if (UNLIKELY(!{})) {{ c->left += {}; goto X{at}; }}",
-                region::call_on(word, &self.text(at), 0),
-                length - (at - start)
+                "  if ((why = block_word(c, {pc:#x}u, {word:#010x}u, {next:#010x}u, {}, {owed}, {call}))) return why;",
+                u8::from(enters),
             )
             .unwrap();
-            let enters = at == start || (pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE;
-            if enters {
-                writeln!(out, "  {}", self.fetched(at)).unwrap();
-            }
-            if accesses(word) && pc & 0xffc != 0xffc {
-                let next = self.word(at + 1).expect("checked above").bits;
-                writeln!(out, "  stall(c, waits({word:#010x}u, {next:#010x}u));").unwrap();
-            }
-            // A line that was filled may have left too little for the rest,
-            // which the other form then runs as far as the time goes.
-            rest -= most(word);
-            let owed = length - (at - start) - 1;
-            if (enters || accesses(word)) && owed != 0 {
+            // A line fill can consume the remaining allowance. Finish what
+            // still fits in the form that checks time before each word.
+            extra -= most(word);
+            if (enters || accesses(word)) && (owed != 0 || transfer) {
                 writeln!(
                     out,
-                    "  if (UNLIKELY(c->left < {rest})) {{ c->left += {owed}; goto X{}; }}",
+                    "  if (short_block(c, {extra}, {owed})) goto X{};",
                     at + 1
                 )
                 .unwrap();
             }
         }
         if transfer {
-            writeln!(out, "  goto T{end};").unwrap();
-        } else if blocks.contains(&end) || end == self.words.len() {
-            writeln!(out, "  {}", self.go(self.pc(end), blocks)).unwrap();
+            writeln!(out, "  by_word = 0; goto T{end};").unwrap();
         } else {
-            writeln!(out, "  goto X{end};").unwrap();
+            writeln!(out, "  {}", self.go(self.pc(end), blocks)).unwrap();
         }
     }
 
@@ -354,14 +342,12 @@ impl Function {
         let pc = self.pc(at);
         let physical = pc & 0x1fff_ffff;
         write!(out, "X{at}: ").unwrap();
-        let leave =
-            |why: &str| format!("return stop_at(c, {pc:#x}u, c->left > 0 ? {why} : QUANTUM);");
         let Some(word) = self.word(at) else {
             writeln!(out, "return stop_at(c, {pc:#x}u, INTERPRET);").unwrap();
             return;
         };
         let text = self.text(at);
-        let (link, likely) = match kind(word.bits) {
+        match kind(word.bits) {
             Kind::Plain => {
                 let bits = word.bits;
                 let entry = if bits >> 26 == 0 {
@@ -376,128 +362,37 @@ impl Function {
                 .unwrap();
                 return;
             }
-            Kind::Refused(_) => {
-                writeln!(out, "{}", leave("STEP")).unwrap();
+            Kind::Refused => {
+                writeln!(out, "return refuse_at(c, {pc:#x}u);").unwrap();
                 return;
             }
-            _ if self.waits(at) => {
-                writeln!(out, "{}", leave("IDLE")).unwrap();
-                return;
-            }
-            // The map cuts the slot off.
+            // Unknown or absent slot. The interpreter owns the pair.
             _ if self.word(at + 1).is_none() => {
                 writeln!(out, "return stop_at(c, {pc:#x}u, INTERPRET);").unwrap();
                 return;
             }
-            Kind::Branch { likely, .. } => (false, likely),
-            Kind::Jump { link } | Kind::Register { link } => (link, false),
-        };
+            _ => {}
+        }
+        writeln!(out, "by_word = 1;\nT{at}:").unwrap();
         writeln!(
             out,
-            "if (UNLIKELY(c->left <= 0)) return stop_at(c, {pc:#x}u, QUANTUM);"
+            "  if ((why = transfer_at(c, {pc:#x}u, {text}, {}, by_word))) return why;",
+            self.text(at + 1)
         )
         .unwrap();
-        if word.bits >> 26 == 0x11 {
-            // A block comes here too, with the time of both words taken.
-            writeln!(
-                out,
-                "  if (UNLIKELY(!c->cop1)) return stop_at(c, {pc:#x}u, STEP);"
-            )
-            .unwrap();
-        }
-        let slot = self.slot(at);
-        let taken = 1 + u32::from(slot.is_some());
-        writeln!(out, "  c->left -= {taken}; c->stepped += {taken};").unwrap();
-        writeln!(out, "T{at}: {{").unwrap();
-        if word.bits >> 26 == 0x11 {
-            writeln!(
-                out,
-                "  if (UNLIKELY(!c->cop1)) {{ c->left += {taken}; return stop_at(c, {pc:#x}u, STEP); }}"
-            )
-            .unwrap();
-        }
-        let after = pc + 8;
-        let known = self.target(at);
-        match kind(word.bits) {
-            Kind::Branch { .. } => {
-                let target = known.expect("a branch");
-                writeln!(out, "  const int goes = taken(c, r, {text}, sx({pc:#x}u));").unwrap();
+        // A 32-bit plan address is only a hint for an internal edge. The
+        // shared transfer has already set the full 64-bit PC for every exit.
+        let after = (kind(word.bits) == Kind::Branch).then_some(pc + 8);
+        for target in [self.target(at), after].into_iter().flatten() {
+            if self.index(target).is_some() {
                 writeln!(
                     out,
-                    "  const u64 to = goes ? sx({target:#x}u) : sx({after:#x}u);"
+                    "  if (c->pc == sx({target:#x}u)) {}",
+                    self.go(target, blocks)
                 )
                 .unwrap();
             }
-            Kind::Jump { .. } => match known {
-                Some(target) => writeln!(out, "  const u64 to = sx({target:#x}u);").unwrap(),
-                None => {
-                    let high = (pc + 4) & 0xf000_0000;
-                    writeln!(
-                        out,
-                        "  const u64 to = sx({high:#x}u | ({text} & {TARGET:#x}u) << 2);"
-                    )
-                    .unwrap();
-                    if self.words[at + 1] == (Word { bits: 0, free: 0 }) && !link {
-                        writeln!(
-                            out,
-                            "  if (to == sx({pc:#x}u)) {{ c->left += {taken}; return stop_at(c, {pc:#x}u, IDLE); }}"
-                        )
-                        .unwrap();
-                    }
-                }
-            },
-            _ => writeln!(out, "  const u64 to = r[{}];", word.bits >> 21 & 31).unwrap(),
         }
-        if link {
-            let register = if word.bits >> 26 == 3 {
-                31
-            } else {
-                word.bits >> 11 & 31
-            };
-            if register != 0 {
-                writeln!(out, "  r[{register}] = sx({after:#x}u);").unwrap();
-            }
-        }
-        writeln!(out, "  {}", self.fetched(at)).unwrap();
-        if likely {
-            writeln!(
-                out,
-                "  if (!goes) {{ c->left += {}; {} }}",
-                taken - 1,
-                self.go(after, blocks)
-            )
-            .unwrap();
-        }
-        let Some(slot) = slot else {
-            writeln!(out, "  return leave_slot(c, {:#x}u, to);\n}}", pc + 4).unwrap();
-            return;
-        };
-        // A slot runs as the interpreter would. Its store can retire this
-        // very function.
-        writeln!(
-            out,
-            "  if (UNLIKELY(!{})) {{ c->left += 1; return leave_slot(c, {:#x}u, to); }}",
-            region::call_on(slot.bits, &self.text(at + 1), 1),
-            pc + 4
-        )
-        .unwrap();
-        writeln!(out, "  {}", self.fetched(at + 1)).unwrap();
-        if slot.bits >> 26 >= 0x28 {
-            writeln!(
-                out,
-                "  if (UNLIKELY(c->stale)) {{ c->pc = to; return NEXT; }}"
-            )
-            .unwrap();
-        }
-        match (kind(word.bits), known) {
-            (Kind::Branch { .. }, Some(target)) => {
-                if !likely {
-                    writeln!(out, "  if (!goes) {}", self.go(after, blocks)).unwrap();
-                }
-                writeln!(out, "  {}\n}}", self.go(target, blocks)).unwrap();
-            }
-            (_, Some(target)) => writeln!(out, "  {}\n}}", self.go(target, blocks)).unwrap(),
-            _ => writeln!(out, "  c->pc = to; return NEXT;\n}}").unwrap(),
-        }
+        writeln!(out, "  return NEXT;").unwrap();
     }
 }

@@ -59,6 +59,45 @@ fn write_texture(rdp: &mut Rdp, width: u32, height: u32) {
     rdp.rdram().unwrap().write(TEX as usize, &bytes).unwrap();
 }
 
+/// A 32-bit Load Tile splits each RGBA word across the two 2 KiB
+/// TMEM banks, RG below and BA above (N64 Programming Manual,
+/// figure 14-15). Exercise every in-word start, including the case
+/// where three bytes must come from the next word. Unaligned addresses
+/// here test parity with the original bank, not console behavior.
+#[test]
+fn rgba32_uploads_split_both_halves_at_every_source_alignment() {
+    const SIZE_32: u32 = 3;
+    let mut rdp = renderer();
+    for offset in 0..4 {
+        let bytes: Vec<u8> = (1..=32).map(|v| v + offset as u8 * 40).collect();
+        let address = TEX + offset;
+        rdp.rdram()
+            .unwrap()
+            .write(address as usize, &bytes)
+            .unwrap();
+        let mut expected = rdp.tmem().unwrap();
+        for (i, rgba) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            let index = 2 * i;
+            expected[index..index + 2].copy_from_slice(&rgba[..2]);
+            let upper = TMEM_BYTES / 2 + index;
+            expected[upper..upper + 2].copy_from_slice(&rgba[2..]);
+        }
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_32, 8, address),
+                set_tile(FORMAT_RGBA, SIZE_32, 2, 0, 0),
+                load_tile(0, 0, 0, px(7), 0),
+                sync_full(),
+            ],
+        );
+        let actual = rdp.tmem().unwrap();
+        for (i, (got, want)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(got, want, "offset {offset}, TMEM byte {i:#x}");
+        }
+    }
+}
+
 #[test]
 fn load_tile_places_padded_rows_with_odd_lines_swapped() {
     const WIDTH: u32 = 6; // 12 bytes per row: one and a half TMEM words

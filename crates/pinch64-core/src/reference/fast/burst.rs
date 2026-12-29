@@ -3,11 +3,13 @@
 //! A burst: an interpreter for ordinary instructions over live RDRAM words.
 //!
 //! Each word either completes with the exact architectural result (less the
-//! FPU Inexact flag) or is refused before any effect, and then goes to the
-//! exact step. Refused are every device address, COP0 word, exception,
-//! subnormal, NaN, infinity and reserved encoding.
+//! FPU Inexact flag, see [`Burst::convert_in_mode`]) or is refused before any
+//! effect, and then goes to the exact step. Refused are every device address,
+//! exception, subnormal, NaN, infinity and reserved encoding, and every COP0
+//! word but the moves of Status that [`Burst::write_status`] allows.
 
 use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
+use crate::cop0::Cop0;
 
 pub(super) const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
@@ -17,6 +19,15 @@ pub(super) const UNFILLED: u32 = 4;
 /// Deferred RDP output is the only reason for `NO_READ` or `NO_WRITE`.
 pub(super) const GUARD_READ: u32 = NO_READ << 3;
 pub(super) const GUARD_WRITE: u32 = NO_WRITE << 3;
+
+/// The Inexact enable in FCSR. Its cause and flag are bits 12 and 2.
+const INEXACT_ENABLE: u32 = 1 << 7;
+
+/// Whether FCSR asks for nearest rounding and leaves Inexact disabled.
+#[inline(always)]
+pub(super) fn has_fast_fp(fcsr: u32) -> bool {
+    fcsr & (3 | INEXACT_ENABLE) == 0
+}
 
 /// In a data line record: the line was written since it was filled. Only
 /// CACHE looks at it.
@@ -30,6 +41,12 @@ pub(super) struct Burst<'a> {
     pub hi: &'a mut u64,
     pub lo: &'a mut u64,
     pub fcsr: &'a mut u32,
+    /// COP0's Status and the last value written to any COP0 register. The
+    /// caller puts them back.
+    pub status: u32,
+    pub write_latch: u64,
+    /// COP0's Cause, which nothing in a burst changes.
+    pub cause: u32,
     pub ram: &'a mut [u8],
     /// Hidden RDRAM values and the written-page bitmap, kept as
     /// `hidden_rdram::transfer` does for each store.
@@ -59,12 +76,101 @@ pub(super) struct Burst<'a> {
     /// Other time taken from `left` beyond one for each instruction.
     pub stalls: u64,
     pub cop1: bool,
-    /// Nearest rounding with Inexact not enabled.
+    /// What [`has_fast_fp`] says of `fcsr`, if COP1 is usable.
     pub fast_fp: bool,
+    /// This burst selected another rounding mode, in which it has converted
+    /// nothing yet. `false` at the start.
+    pub converts: bool,
+    /// The register that such a conversion wrote, and what was left after it.
+    pub converted: Option<(u8, i64)>,
+    /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1
+    /// or a move of Status came. An exact step's fetch closes the bank's row.
+    pub stepped_banks: u8,
     pub full_fpr: bool,
     /// An access must wait for the deferred RDP output at this physical
     /// address. Whether it is a store. `None` at the start.
     pub publish: Option<(u32, bool)>,
+    /// The last short loop's turn. `None` at the start.
+    pub turn: Option<Turn>,
+    /// Made for `left` at the start.
+    pub rounds: Rounds,
+}
+
+/// Where a short loop branched back, and the counts at that time.
+#[derive(Clone, Copy)]
+pub(super) struct Turn {
+    branch: u64,
+    target: u64,
+    spent: i64,
+    left: i64,
+    stalls: u64,
+    /// What [`Burst::repeats`] said of the loop as it was at that time: the
+    /// word that counts its laps, empty if none does. `None` stays until
+    /// another loop runs, to save host time.
+    repeats: Option<Word>,
+}
+
+/// The most instructions before the branch in a loop that [`Turn`] follows.
+const SHORT_LOOP: u64 = 6;
+
+/// Looks for a round, through any code, that leaves everything as it was.
+/// Every later round in the burst then does the same.
+///
+/// It keeps the state after one branch, and compares when control comes back
+/// there. The next one to keep comes after twice as much time, so that long
+/// rounds get their turn and a burst keeps only a few. A try fails if
+/// that branch belongs to an inner loop with more turns than [`Self::TRIES`].
+pub(super) struct Rounds {
+    /// Where the kept state was. Without one, an address at which the loop
+    /// hardly ever looks for it.
+    pc: u64,
+    /// Time left at the start of the burst, and when to keep the next state.
+    start: i64,
+    due: i64,
+    /// A store has changed RDRAM since, or CACHE the records of lines, or
+    /// no state is kept. Later stores then need no comparison.
+    changed: bool,
+    /// Comparisons left. Then the state is dropped, to save host time.
+    tries: u32,
+    kept: Option<State>,
+}
+
+/// What instructions in a burst can read, but for memory, and the counts.
+struct State {
+    gpr: [u64; 32],
+    fpr: [u64; 32],
+    hi_lo: (u64, u64),
+    fcsr: u32,
+    converts: bool,
+    status: u32,
+    left: i64,
+    fills: u64,
+    stalls: u64,
+}
+
+impl Rounds {
+    /// Not a multiple of four.
+    const NOWHERE: u64 = 1;
+    /// The time after which the first state is kept.
+    const FIRST: i64 = 128;
+    const TRIES: u32 = 8;
+
+    pub fn new(left: i64) -> Self {
+        Self {
+            pc: Self::NOWHERE,
+            start: left,
+            due: left.saturating_sub(Self::FIRST),
+            changed: true,
+            tries: 0,
+            kept: None,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.pc = Self::NOWHERE;
+        self.changed = true;
+        self.kept = None;
+    }
 }
 
 /// Why a burst ended.
@@ -91,6 +197,9 @@ enum Flow {
     Next,
     /// It read or wrote memory. Whether the next word waits for it.
     Transfer(bool),
+    /// It cost and recorded only what an exact step would. The register, if
+    /// any, that a later COP1 operation can wait for.
+    Stepped(Option<u8>),
     Branch {
         target: u64,
         /// The next word is a delay slot, not one that a likely branch skips.
@@ -247,6 +356,14 @@ impl Burst<'_> {
                     break 'burst End::Step;
                 };
                 let left_page = match flow {
+                    Flow::Stepped(fd) => {
+                        spent += 1;
+                        self.stepped_banks |= 1 << (at >> 20);
+                        self.converted = fd.map(|fd| (fd, self.left - spent));
+                        pc = pc.wrapping_add(4);
+                        at += 4;
+                        pc & 0xffc == 0
+                    }
                     Flow::Next | Flow::Transfer(false) => {
                         spent += 1;
                         self.fetched(pc, at);
@@ -303,6 +420,12 @@ impl Burst<'_> {
                         spent += 1;
                         let before = pc;
                         pc = target;
+                        if open && before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
+                            spent = self.pass_laps(before, pc, link, at, spent);
+                        }
+                        if pc == self.rounds.pc || self.left - spent <= self.rounds.due {
+                            spent = self.pass_rounds(pc, spent);
+                        }
                         at = at & !0xfff | pc as u32 & 0xffc;
                         (pc ^ before) & !0xffc != 0
                     }
@@ -317,6 +440,157 @@ impl Burst<'_> {
         };
         self.left -= spent;
         (exit, pc)
+    }
+
+    /// After a branch back to `target`, which wrote `link`, and its slot, pass
+    /// the laps that a short loop would repeat until the burst's time is over.
+    /// Returns the time taken and not yet in `left`.
+    ///
+    /// Games wait like this for a flag that an interrupt handler or a DMA
+    /// sets. Neither happens within a burst. Some also count the laps, to
+    /// measure how idle they are. Only host time changes.
+    #[inline(never)]
+    fn pass_laps(&mut self, branch: u64, target: u64, link: usize, at: u32, mut spent: i64) -> i64 {
+        let mut repeats = None;
+        if let Some(last) = self.turn
+            && (last.branch, last.target) == (branch, target)
+        {
+            let (lap, waits) = (spent - last.spent, self.stalls - last.stalls);
+            let words = branch.wrapping_sub(target).cast_signed() / 4 + 2;
+            if last.repeats.is_none() {
+                repeats = Some(None);
+            } else if let Some(count) = last.repeats
+                && last.left == self.left
+                && lap - waits.cast_signed() == words
+            {
+                // The loop has no other way back to its branch, so this lap
+                // ran it whole and as it was. No later lap fills a line,
+                // because this one filled none.
+                let laps = (self.left - spent).max(0) / lap;
+                spent += laps * lap;
+                self.stalls += laps.cast_unsigned() * waits;
+                let added = laps.cast_unsigned().wrapping_mul(count.immediate());
+                let sum = self.b(count).wrapping_add(added);
+                // ADDIU left a sign-extended word there in this lap.
+                let whole = count.opcode() == 0x19;
+                self.set(count.rt(), if whole { sum } else { sign(sum as u32) });
+                repeats = Some(last.repeats);
+            }
+        }
+        self.turn = Some(Turn {
+            branch,
+            target,
+            spent,
+            left: self.left,
+            stalls: self.stalls,
+            repeats: repeats.unwrap_or_else(|| self.repeats(branch, target, link, at)),
+        });
+        spent
+    }
+
+    /// Whether every lap from `target` through the slot of the branch, at
+    /// `at` in RDRAM, does the same: it only loads and sets registers, and no
+    /// value comes from the lap before. One register may count the laps if
+    /// nothing else in the loop names it or, as `link`, writes it. Returns the
+    /// ADDIU or DADDIU that counts, or an empty word.
+    fn repeats(&self, branch: u64, target: u64, link: usize, at: u32) -> Option<Word> {
+        let first = at.wrapping_sub(branch.wrapping_sub(target) as u32);
+        let page = at & !0xfff;
+        if first & !0xfff != page || (at + 4) & !0xfff != page {
+            return None;
+        }
+        let words = || {
+            (first..=at + 4)
+                .step_by(4)
+                .map(|place| (place, self.word(place)))
+        };
+        let writes = |place: u32, word: Word| if place == at { 0 } else { 1_u32 << word.rt() };
+        let names = |word: Word| 1_u32 << word.rs() | 1 << word.rt();
+        let all = words().fold(0, |all, (place, word)| all | writes(place, word)) & !1;
+        let mut done = 0;
+        let mut count = Word(0);
+        words()
+            .all(|(place, word)| {
+                let sources = match word.opcode() {
+                    // Some branches have no second register. Naming one here
+                    // only refuses more loops.
+                    _ if place == at => names(word),
+                    0 if word.0 == 0 => 0,
+                    // ADDIU, SLTI, SLTIU, ANDI, ORI, XORI, LUI, DADDIU and the
+                    // loads of whole values.
+                    0x09..=0x0f | 0x19 | 0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37 => 1 << word.rs(),
+                    _ => return false,
+                };
+                let mut own = sources & all & !done == 0;
+                if !own && matches!(word.opcode(), 0x09 | 0x19) && word.rs() == word.rt() {
+                    let mut others = words().filter(|&(other, _)| other != place);
+                    own = count.0 == 0
+                        && word.rt() != link
+                        && others.all(|(_, other)| names(other) & sources == 0);
+                    count = word;
+                }
+                done |= writes(place, word);
+                own
+            })
+            .then_some(count)
+    }
+
+    /// After a branch to `pc` and its slot, see [`Rounds`]. Returns the time
+    /// taken and not yet in `left`.
+    ///
+    /// Games wait like this in a loop that calls functions, which save
+    /// registers on the stack and turn interrupts off and on. Only host time
+    /// changes.
+    #[inline(never)]
+    fn pass_rounds(&mut self, pc: u64, mut spent: i64) -> i64 {
+        let left = self.left - spent;
+        if self.rounds.pc == pc
+            && let Some(kept) = &self.rounds.kept
+        {
+            // No line was filled, so none will be. Nothing in a burst reads
+            // the hidden bits or COP0's last write. This round has left them
+            // as any later one would.
+            let same = !self.rounds.changed
+                && kept.fills == self.fills + self.data_fills
+                && kept.gpr == *self.gpr
+                && kept.fpr == *self.fpr
+                && kept.hi_lo == (*self.hi, *self.lo)
+                && (kept.fcsr, kept.converts) == (*self.fcsr, self.converts)
+                && kept.status == self.status;
+            if same {
+                let round = kept.left - left;
+                let rounds = left.max(0) / round;
+                spent += rounds * round;
+                self.stalls += rounds.cast_unsigned() * (self.stalls - kept.stalls);
+                self.rounds.forget();
+                return spent;
+            }
+            self.rounds.tries -= 1;
+            if self.rounds.changed || self.rounds.tries == 0 {
+                self.rounds.forget();
+            }
+        }
+        if left <= self.rounds.due {
+            self.rounds = Rounds {
+                pc,
+                start: self.rounds.start,
+                due: left.saturating_sub(self.rounds.start - left),
+                changed: false,
+                tries: Rounds::TRIES,
+                kept: Some(State {
+                    gpr: *self.gpr,
+                    fpr: *self.fpr,
+                    hi_lo: (*self.hi, *self.lo),
+                    fcsr: *self.fcsr,
+                    converts: self.converts,
+                    status: self.status,
+                    left,
+                    fills: self.fills + self.data_fills,
+                    stalls: self.stalls,
+                }),
+            };
+        }
+        spent
     }
 
     /// On a page with deferred RDP output, whether the word after PC can be
@@ -340,7 +614,7 @@ impl Burst<'_> {
     fn delay_slot(&mut self, word: Word) -> Done {
         match self.operate::<false>(word, 0, 0)? {
             Flow::Branch { .. } => Err(Refused),
-            Flow::Next | Flow::Transfer(_) => Ok(()),
+            Flow::Next | Flow::Transfer(_) | Flow::Stepped(_) => Ok(()),
         }
     }
 
@@ -471,12 +745,18 @@ impl Burst<'_> {
 
     #[inline(always)]
     fn write<const N: usize>(&mut self, at: u32, bytes: [u8; N]) {
+        if !self.rounds.changed {
+            self.rounds.changed = self.read(at) != bytes;
+        }
         let at = at as usize;
         self.ram[at..at + N].copy_from_slice(&bytes);
     }
 
     #[inline(always)]
     fn store_byte(&mut self, at: u32, value: u8) {
+        if !self.rounds.changed {
+            self.rounds.changed = self.ram[at as usize] != value;
+        }
         self.ram[at as usize] = value;
         // Of the two hidden bits, an odd byte sets the lower one, and an even
         // one clears the upper one.
@@ -816,9 +1096,25 @@ impl Burst<'_> {
             0x0e => (word.rt(), self.a(word) ^ u64::from(word.0 as u16)),
             0x0f => (word.rt(), sign(word.0 << 16)),
             0x19 => (word.rt(), self.a(word).wrapping_add(word.immediate())),
+            // Games turn interrupts off and on around much of what they do.
+            0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
+                match word.rs() {
+                    0 => self.set(word.rt(), sign(self.status)),
+                    4 => self.write_status(self.b(word))?,
+                    _ => return Err(Refused),
+                }
+                return Ok(Flow::Stepped(None));
+            }
             0x11 => {
                 require(self.cop1)?;
                 match word.rs() {
+                    6 if PEEK => {
+                        self.write_fcsr(word)?;
+                        return Ok(Flow::Stepped(None));
+                    }
+                    16 | 17 if PEEK && self.converts && word.0 & 63 == 0x24 => {
+                        return self.convert_in_mode(word).map(|fd| Flow::Stepped(Some(fd)));
+                    }
                     0..8 => self.move_float(word, self.b(word))?,
                     8 => {
                         require(word.rt() & !3 == 0)?;
@@ -1033,6 +1329,7 @@ impl Burst<'_> {
     fn cache(&mut self, word: Word) -> Done {
         // Refuse an uncovered selector before even translating its operand.
         require(crate::integer_ir::supported_cache_op(word.rt()))?;
+        self.rounds.changed = true;
         let address = self.address(word, 4)?;
         let physical = if sign(address as u32) == address && address as u32 >> 30 == 2 {
             address as u32 & 0x1fff_ffff
@@ -1192,6 +1489,52 @@ impl Burst<'_> {
         };
         self.finish_float(word, result, clocks);
         Ok(())
+    }
+
+    /// MTC0 to Status that only enables or disables interrupts. One that lets an
+    /// interrupt in goes to the exact step, which ends the slice for it.
+    fn write_status(&mut self, value: u64) -> Done {
+        let status = value as u32;
+        let others = !(Cop0::IE | Cop0::INTERRUPT_MASK);
+        require((status ^ self.status) & others == 0)?;
+        require(!Cop0::interrupt_enabled(status, self.cause))?;
+        (self.status, self.write_latch) = (status, value);
+        self.stall(1);
+        Ok(())
+    }
+
+    /// CTC1 to FCSR.
+    fn write_fcsr(&mut self, word: Word) -> Done {
+        let (fcsr, raises) = crate::cop1::Cop1::written_fcsr(self.b(word) as u32);
+        require(word.0 & 0xffff == 31 << 11 && !raises)?;
+        *self.fcsr = fcsr;
+        self.fast_fp = has_fast_fp(fcsr);
+        self.converts = !self.fast_fp && fcsr & INEXACT_ENABLE == 0;
+        Ok(())
+    }
+
+    /// CVT.W in the rounding mode that FCSR names. Compilers select one for
+    /// this alone, to convert to an unsigned integer, and then look at the
+    /// flags. As in the exact step, Inexact is kept. Returns fd.
+    fn convert_in_mode(&mut self, word: Word) -> Result<u8, Refused> {
+        let a = self.fpr[self.double(word.rd())];
+        require(word.rt() == 0)?;
+        let x = if word.rs() == 16 {
+            require(ordinary32(a as u32))?;
+            f32::from_bits(a as u32).into()
+        } else {
+            require(ordinary64(a))?;
+            f64::from_bits(a)
+        };
+        // ROUND.W, TRUNC.W, CEIL.W and FLOOR.W are in the order of the modes.
+        let result = to_integer(0x0c | *self.fcsr & 3, x)?;
+        self.finish_float(word, result, 4);
+        if f64::from(result as i32) != x {
+            *self.fcsr |= 1 << 12 | 1 << 2;
+        }
+        // The exact step has another one wait if it names this result.
+        self.converts = false;
+        Ok(word.sa() as u8)
     }
 }
 

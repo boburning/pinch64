@@ -67,7 +67,8 @@ typedef struct Ctx {
   void *fill_with;
   // Whether deferred RDP output leaves this address alone.
   int (*clear)(void *, u32, int);
-  // Interpreter only.
+  // Optional notification before a store to a prepared line. The store
+  // itself marks the code stale, even without an observer.
   void (*code_store)(void *, u32, u32);
   void (*hot)(void *, u32);
   void *engine;
@@ -91,13 +92,12 @@ typedef struct Ctx {
   // Reads of FCSR while an Inexact that was kept out of it is missing.
   u32 inexact_missing;
   u64 inexact_reads;
-  // The observed interpreter only. `call` is `CALL` with the target while
-  // the word to retire next is a call that it took.
-  void (*observe)(void *, u32 pc, u32 word, u64 call);
-  void *observe_with;
-  u64 call;
+  // Optional interpreter output for one burst. Each row is the original
+  // 64-bit PC and the word as fetched. No generated entry writes here.
+  u64 (*fallback)[2];
+  u64 fallback_limit;
+  u64 fallback_count;
 } Ctx;
-#define CALL (1ull << 32)
 
 AI u64 sx(u32 v) { return (u64)(s64)(s32)v; }
 AI u32 be32(const u8 *p) {
@@ -216,9 +216,12 @@ AI int load_at(Ctx *c, u64 va, u32 *pa) {
   return 1;
 }
 
-SELDOM void code_stored(Ctx *c, u32 pa) { c->code_store(c->engine, pa, 8); }
-// A store to a line that holds prepared code leaves generated code, so that
-// the interpreter can retire the region first.
+SELDOM void code_stored(Ctx *c, u32 pa) {
+  c->stale = 1;
+  if (c->code_store) c->code_store(c->engine, pa, 8);
+}
+// The interpreter and generated functions both request notification here.
+// A caller unable to handle invalidation must refuse before the write.
 AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
   u32 e = page(c, va, NO_WRITE);
   if (UNLIKELY(e & NO_WRITE)) return 0;
@@ -1050,4 +1053,33 @@ AI int taken(Ctx *c, u64 *r, u32 w, u64 pc) {
     case 7: case 0x17: return (s64)a > 0;
     default: return ((*c->fcsr >> 23) & 1) == (rt & 1);
   }
+}
+
+// Give W, a transfer of KIND at PC, its effects and TARGET. Returns whether
+// its slot runs.
+AI int transfer(Ctx *c, u64 *r, u32 w, int kind, u64 pc, u64 *target) {
+  *target = pc + 8;
+  switch (kind) {
+    case COND:
+    case LIKELY:
+      if (!taken(c, r, w, pc)) return kind == COND;
+      *target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
+      return 1;
+    case JUMP:
+    case JUMP_LINK:
+      *target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
+      if (kind == JUMP_LINK) r[31] = pc + 8;
+      return 1;
+    default: {
+      *target = r[(w >> 21) & 31];
+      const u32 rd = (w >> 11) & 31;
+      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
+      return 1;
+    }
+  }
+}
+
+// Only these non-linking self-branches can idle with an empty slot.
+AI int may_idle(u32 w, int kind, u64 pc, u64 target) {
+  return target == pc && (w == 0x1000ffff || kind == JUMP);
 }

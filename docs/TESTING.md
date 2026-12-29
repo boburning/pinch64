@@ -108,6 +108,11 @@ open. Record missing checks with the owning issue.
 
 ## Optional Android development on the PC
 
+For the [default diagnostic](../android/README.md#checks) and the
+[optional Slint cartridge journey](../android/README.md#optional-cartridge-player),
+report the actual APK, host and execution path separately. Only the latter
+exercises guest rendering and ordinary cartridge progress on Android.
+
 The owner approved documenting this optional route on December 7, 2026. Android
 Studio's [Android Emulator](https://developer.android.com/studio/run/emulator)
 and Android Virtual Devices (AVDs) can support M1-04 preparation, later M3-06
@@ -1645,7 +1650,9 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. Then come the
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 1`,
+the name and version of the [timing profile](#headless-cartridge-field-runs) it
+asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
 (without a cartridge, the boot disk's SHA-256, or the IPL's without a disk)
 and `start boot` (memory choices, save, clock and Pak identities at boot)
@@ -1686,7 +1693,8 @@ pinch64 cartridge run --movie run.movie --save start.sav --render \
 `--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
 matching `--fields` is accepted). Supply the same image, starting save and
 Paks (the movie supplies its mouse and Bio Sensors, so no option may put a
-Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`) and rendering,
+Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`), rendering
+and `--fast` if the movie was recorded with it,
 and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name
@@ -1720,10 +1728,12 @@ before the requests that its `gameshark` lines name, and so refuses
 A replayed change that takes effect at another request than its line names
 fails the run with a problem on stderr; JSON shows it as a `pak_changes`
 entry whose `request` differs from `planned`, even when every trace row matches.
-A damaged file, a version 1 file (which has no `cartridge` line) or another
-`render` value is refused before boot. So is a `cartridge` line that differs
-from what this build resolves for the image: a core update that resolves
-the image's save board (which can come from the header-hint table),
+A damaged file, a version 1 file (which has no `cartridge` line), another
+`render` value or another timing profile or version is refused before boot.
+Other timing takes the guest elsewhere, so such a replay would only diverge.
+The message names both profiles. A replay is also refused before boot if its
+`cartridge` line differs from what this build resolves for the image: a core
+update that resolves the image's save board (which can come from the header-hint table),
 television or clock differently would run another machine. The message
 names both lines, even when the save supplied would no longer fit the
 board, and no save, Pak or SD card output is written. Record the run again
@@ -1982,14 +1992,23 @@ round trips that made RDP output visible to the guest (one RDRAM sync,
 readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
 many submissions deferred publication batched.
 
+For a session that hands its pictures to a reader, compare every field's
+pixels, sound and guest ticks with a session that waits, and the state digest
+after `CartridgeSession::finish_drawing`. Include a guest that reads its
+drawing back early in the next field and one that never does, and check that
+some of the latter's fields start with drawing still in progress. Headless
+runs wait for each picture on the emulation thread, so their field times are
+longer than the player's.
+
 For same-page dependencies, draw up to an integral scissor edge and place
 CPU data at the start of the following row. Check the first conflicting
 access, then extend the scissor one quarter-line to include that row.
 Exercise SP DMA before and after submission in both directions. In
 `pinch64-host`'s rendered cartridge tests, compare the clipped fills, CPU
 texels, hidden bits and TMEM with both memory modes and with immediate
-publication. A same-page texture load still separates submissions even
-when the CPU data lies just outside both draws.
+publication. A same-page texture load still needs its own renderer pass
+even when the CPU data lies just outside both draws, but no publication of
+its own.
 
 For depth dependencies, submit draws with Z comparison and update off
 while DMA crosses the bound depth image. Keep the color result and all
@@ -3941,7 +3960,12 @@ halt, or when the renderer cannot give its continuation), and the encoded
 size of the latest checkpoint, and gives p50, p95 and maximum host times for
 checkpoint capture, restore, first executions and replays. Each capture
 allocates a new checkpoint; retained memory, allocations and GPU waits are
-not yet measured separately. It runs the reference CPU engine.
+not yet measured separately.
+
+The session runs on the exact engine. `--fast` asks for the fast one, as for
+`cartridge run`, and a complete session then reports the trace of
+`cartridge run --fast`. `timing.requested` gives the profile, and `engine` is
+`fast` if that engine ran the guest at the end, else `reference`.
 
 The session holds each request's audio and the save bytes after it until
 that request and every earlier one are confirmed, then publishes them once,
@@ -3990,12 +4014,12 @@ contract (`pinch64_host::session`): the core's snapshot schema, the host
 build (`pinch64-host`'s sources and features, with the renderer boundary's
 Rust sources in `rdp` builds), the render setting, the renderer build
 (`none`, or the SHA-256 of the native sources the renderer was compiled
-from after the pinned patches), the CPU and RSP engines, what the core
-resolved from the image, the canonical SHA-256 of the image that boots,
-each `--patch` file's SHA-256 in order, the cheat codes (always `none`
-here), the script's `start boot` line
-(memory, EEPROM mode, save, clock and each port's Pak by content), the
-ports connected at the first request, and the timeline: `predict`, or
+from after the pinned patches), the requested timing profile, the RSP
+engine, what the core resolved from the image, the canonical SHA-256 of the
+image that boots, each `--patch` file's SHA-256 in order, the cheat codes
+(always `none` here), the script's `start boot` line (memory, EEPROM mode,
+save, clock and each port's Pak by content), the ports connected at the
+first request, and the timeline: `predict`, or
 `delay D` under `--delay`. `--join FILE` reads another peer's contract
 and refuses to start (exit 1, startup stage `contract`) unless every line
 is equal, naming each difference on stderr.
@@ -4322,15 +4346,16 @@ development resources, not published minimum specifications or measured results.
 | Owner's PC | Current hardware-specific gameplay, graphics, input/audio and performance reference; also a development host | Routine work may use applicable local/cloud evidence without PC access; qualify this PC's actual OS/backend configurations for claims about it. |
 | Windows 10 PC with a GeForce GT 1030 | Optional NVIDIA and lower-end desktop tests | Identify the CPU, driver and card memory type (DDR4 or GDDR5) before interpreting results. |
 | ThinkPad T480 | Optional laptop and integrated graphics tests | Confirm the installed CPU, active GPU and driver. |
-| Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
-| Owner-reported Xiaomi "9T/K20 Pro" | Available for optional Android testing | Exact model/variant and installed environment remain to be confirmed; no native, renderer, or performance qualification is claimed. |
+| Owned Steam Deck | Handheld/Linux comparison and the named target of D33's separate speed investigation | The [D33 device-specific speed gate](DECISIONS.md#december-28-speed-direction-for-native-builds) does not add a PC beta gate or establish ARM performance. Keep each recorded route and runtime scope. |
+| Xiaomi Mi 9T Pro | Available Android device with [scoped M1 and optional cartridge evidence](https://github.com/boburning/pinch64/issues/12#issuecomment-8176256278) | Recorded LineageOS 24, Android 17/API 37, ARM64, 4 KiB pages and stock Adreno 640 Vulkan 1.1.128. Loading, rendered progression, touch, surface recreation and ordinary save/cold-reopen evidence apply to the named debug builds. Sustained full speed, assessed real audio, process-death continuation and Android release qualification remain open. |
 | Owned Xiaomi Redmi Note 7 | Available for optional Android testing | Installed environment and capabilities remain unverified; no required run, minimum performance, or supported-device claim. |
-| H700/RK3566 and other unowned ARM64/Android devices | Possible future portability and efficiency targets | No availability, native verification, minimum performance, or supported-device claim is assumed. |
+| Owner-reported Miyoo Flip (RK3566 family) | Optional constrained-host investigation under [#2337](https://github.com/boburning/pinch64/issues/2337) | Hardware revision, access, firmware, ABI, RAM and driver remain unverified. Ownership does not establish Linux or Android support, a performance floor or a PC gate. |
+| H700 and other ARM64/Android devices | Possible future portability and efficiency targets | Availability, native verification, minimum performance and supported-device claims require their own evidence. |
 
-The phone inventory records availability reported on December 7, 2026, not
-verified specifications. Before interpreting a device result, record its exact
+The inventory separates owner-reported availability from the linked
+December 29 device evidence. Before interpreting a new result, record its exact
 model/variant, installed Android/API and firmware, ABI, page size, and relevant
-GPU/driver capabilities. Availability does not make either phone a mandatory
+GPU/driver capabilities. Availability does not make a phone a mandatory
 reference device or a representative of every Android version or handheld.
 
 Keep caches, background work, and diagnostics bounded; measure CPU/RSP/GPU costs,

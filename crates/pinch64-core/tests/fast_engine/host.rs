@@ -267,6 +267,49 @@ fn events_keep_their_order_around_drawing_pauses() {
     }
 }
 
+/// A conversion in another rounding mode runs in the burst that selected the
+/// mode and else as an exact step, as it always is here at one instruction a
+/// request. The next word can wait for its result, and a step's fetch closes a
+/// row that the video output opened. That shows only within a slice, because
+/// the output opens a row again at the end.
+#[test]
+fn conversions_cost_the_same_in_a_burst_and_as_a_step() {
+    for guest in [rounding_guest, converting_guest] {
+        let machine = || {
+            let mut run = Run::new(Host {
+                guest,
+                ..Host::default()
+            });
+            // Into the picture.
+            run.run_until(GuestTime::from_ticks(4_500_000));
+            run.machine
+        };
+        let (mut whole, mut single) = (machine(), machine());
+        let run = |machine: &mut Machine, instruction_budget| {
+            let report = machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget,
+                event_at: None,
+            });
+            assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+            report.retired
+        };
+        let (mut ahead, mut compared) = (0, 0);
+        for _ in 0..200 {
+            ahead += run(&mut whole, 997);
+            while ahead > 0 {
+                // A delay slot can come on top of a request.
+                ahead = ahead.saturating_sub(run(&mut single, 1));
+            }
+            if whole.observe_cpu().pc == single.observe_cpu().pc {
+                assert_eq!(whole.state_digest(), single.state_digest());
+                compared += 1;
+            }
+        }
+        assert!(compared > 100, "{compared}");
+    }
+}
+
 /// When the host draws, how much it asks for and
 /// restoring a snapshot do not change where interrupts arrive.
 #[test]
@@ -367,6 +410,34 @@ fn passing_the_laps_of_an_rsp_wait_changes_nothing() {
             expected
         );
     }
+}
+
+/// The same for the CPU's waits for a word in RDRAM. Requests of one
+/// instruction leave no lap to pass, and neither does a store in each.
+#[test]
+fn passing_the_laps_of_a_cpu_wait_changes_nothing() {
+    let run = |guest, request, until: [u64; 4]| {
+        let mut run = Run::new(Host {
+            guest,
+            request,
+            ..Host::default()
+        });
+        until.map(|at| {
+            run.run_until(GuestTime::from_ticks(at));
+            let sums = [S0, S1, S4].map(|register| run.register(register));
+            (sums, run.machine.state_digest())
+        })
+    };
+    let times = [4_500_000, 5_000_001, 5_500_002, 6_000_003];
+    let expected = run(|| flag_guest(0), Some(1), times);
+    let [_, passes, interrupts] = expected[3].0;
+    assert!(passes > 500 && interrupts >= passes, "{:?}", expected[3].0);
+    for request in [None, Some(97)] {
+        assert!(run(|| flag_guest(0), request, times) == expected);
+    }
+    // The scratch word that it stores is part of the digest.
+    let stores = run(|| flag_guest(immediate(SW, T4, 0, 0x80)), None, times);
+    assert_eq!(stores.map(|at| at.0), expected.map(|at| at.0));
 }
 
 /// The RDP's work can be overdue when the RSP must wait for the host to draw.

@@ -110,7 +110,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 
 | Technique | Appropriate use | Recommendation and condition |
 | --- | --- | --- |
-| Reference interpretation | Correctness diagnosis, cold/uncovered instructions, restricted hosts, fallback | Permanent capability; continue independent conformance and ordinary performance work. |
+| Reference interpretation | Correctness diagnosis, cold/uncovered instructions, restricted hosts, fallback | Permanent capability; continue independent conformance and performance work under [D34's priorities and bounded exceptions](DECISIONS.md#d34-delivery-boundaries). |
 | Cached or optimized IR interpretation | Reduce decode/dispatch without executable memory | Compare only against a measured decode/dispatch cost. Reuse semantic facts and honor fetch visibility; retain existing negative experiments. |
 | Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Retain the qualified ordinary-machine path and exact exits. Its compiled CPU path was [measured and removed](#native-cpu-speed-measured-and-removed); broader coverage alone did not pay for entry. A changed runtime was evaluated separately in E20. |
 | Static/AOT recompilation | Prepare justified executable candidates before demand | M3-09 produces ordinary-machine guarded translations; E20 allowed an established translator under a declared runtime contract. Count preparation and manual facts, and qualify unprepared targets. Source recovery is not a player prerequisite. |
@@ -633,8 +633,9 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 ## Decisions, unresolved questions and next result
 
 Keep reference CPU execution, distinct CPU/RSP semantics and the ordinary
-machine's correctness and lifetime guarantees. Continue measured RSP, audio
-and graphics work that both engines share ([D34](DECISIONS.md#d34-delivery-boundaries)).
+machine's correctness and lifetime guarantees. Prioritize measured work on the
+base runtime and shared components; bounded work only for the exact machine
+follows [D34's performance priorities](DECISIONS.md#d34-delivery-boundaries).
 The compiled CPU path is [removed](#native-cpu-speed-measured-and-removed). Optional caching and scheduling need a useful
 consumer and a changed measured premise.
 

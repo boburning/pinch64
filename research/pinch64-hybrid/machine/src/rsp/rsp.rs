@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 impl Rsp {
+    pub(crate) fn cartridge_entry(&self) -> Option<u16> {
+        (!self.halted && !self.single_step).then_some(self.pc)
+    }
+
     /// Use the scheduler's whole-word allowance. Single stepping and
     /// anything with a device side effect need the regular step.
-    pub(crate) fn interpret_cartridge(&mut self, words: u64) -> u64 {
-        use pinch64_hybrid::rsp::{Burst, Slot};
+    pub(crate) fn run_cartridge(
+        &mut self,
+        words: u64,
+        code: Option<&pinch64_hybrid::rsp::Prepared>,
+    ) -> pinch64_hybrid::rsp::Report {
+        use pinch64_hybrid::rsp::{Burst, Report, Slot};
 
         if self.halted || self.single_step || words == 0 {
-            return 0;
+            return Report {
+                retired: 0,
+                region_words: 0,
+            };
         }
         // No device can run within a burst. Only the seven read-only
         // observations are stable. The semaphore at index 7 is excluded.
@@ -37,9 +48,14 @@ impl Rsp {
             cop0,
         };
         let limit = u32::try_from(words).unwrap_or(u32::MAX);
-        let ran = burst
-            .run(limit)
-            .expect("supported host, aligned RSP and r0 zero");
+        let ran = match code {
+            Some(code) => burst.run_prepared(limit, code),
+            None => burst.run(limit).map(|retired| Report {
+                retired,
+                region_words: 0,
+            }),
+        }
+        .expect("supported host, aligned RSP and r0 zero");
         self.pc = burst.pc;
         self.resume_pc = burst.slot.map(|s| s.resume);
         self.taken_slot = burst.slot.is_some_and(|s| s.taken);
@@ -50,6 +66,6 @@ impl Rsp {
         self.vector.write_control(1, vcc.into());
         self.vector.write_control(2, vce.into());
         self.empty_pipeline();
-        u64::from(ran)
+        ran
     }
 }

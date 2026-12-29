@@ -6,7 +6,43 @@ own active work, status and acceptance. [Architecture](ARCHITECTURE.md) owns
 boundaries, [testing](TESTING.md) owns evidence, and [ecosystem research](ECOSYSTEM.md)
 records the upstream comparisons. This roadmap makes no compatibility or release claim.
 
+## Current investment priority
+
+Prioritize Pinch64's long-term combination of native execution and reusable
+program understanding. The next meaningful result is a useful benefit in the
+integrated application, followed by evidence that the approach transfers beyond
+its first workload. A usable preview supports that proof. Broader release
+qualification follows the capability and product it needs to qualify.
+
+| Investment order | Work to advance |
+| --- | --- |
+| Prove and transfer the distinctive capability | Use [#4](https://github.com/boburning/pinch64/issues/4) for runtime integration and useful native results, and [#3](https://github.com/boburning/pinch64/issues/3) for knowledge, preparation and reuse. Finish the authorized integration slices. [#2394](https://github.com/boburning/pinch64/issues/2394) owns the proposal for the next bounded experiment after the stopped generator trials; implementation needs the existing approval. Measure benefit on representative play and transfer to another appropriate workload, reporting preparation, manual work and maintenance costs. |
+| Keep the proof usable and trustworthy | Fix shared correctness, ordinary progress, input/output, recovery and launch problems that prevent useful play or invalidate the result. Keep reproducible previews and perform the focused measurements and portability checks the current work needs. |
+| Broaden the product when justified | Schedule wider beta qualification, additional platforms, packaging variants and optional polish after the work above, unless a concrete current consumer or measured blocker justifies bringing a slice forward. |
+
+Honor active claims and coordinate any remaining scope with their owners.
+Finish small, nearly complete slices when that costs less than stopping.
+This order does not reopen stopped experiments, adopt another backend or
+change [D33](DECISIONS.md#d33-delivery-boundaries) or
+[D34](DECISIONS.md#d34-delivery-boundaries). Change live ordering through the
+[shared priority controls](WORK_SELECTION.md) on the owning issues in Project #3;
+keep next checks in their claims.
+
+Reserve beta for a coherent, dependable product with a demonstrated reason for
+its intended players to choose Pinch64. Its scope and timing follow the
+[product-readiness criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria),
+without an arbitrary date, title quota or feature quota. Qualified previews
+continue independently. No particular research experiment must succeed, and
+this direction changes no research stop rule or adoption authority. The
+`optional` label does not set investment priority; a capability selected for the
+beta's value claim must meet its applicable qualification.
+
 ## PC beta priorities
+
+Nominate beta when the integrated product demonstrates useful value from the
+long-term execution and program-understanding direction and is ready for the
+journeys below. The [investment priority](#current-investment-priority) above
+governs work selection; a passing preview does not automatically become beta.
 
 **Can a player install Pinch64, open a game offline, earn progress at normal
 speed, quit, reopen and keep playing?** Test that journey on Windows and Linux
@@ -23,7 +59,7 @@ qualification procedures under the [validation operator rule](TESTING.md#validat
 including checks previously described as manual. Keep each required observation
 and its evidence limits explicit.
 
-| When work competes | What should change the next decision |
+| When qualifying a beta candidate | What should change the next decision |
 | --- | --- |
 | Verify the desktop player | Follow [current frontend qualification](TESTING.md#frontend-integration-qualification) and [D34](DECISIONS.md#d34-delivery-boundaries) for engine selection. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
 | Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |
@@ -307,7 +343,9 @@ E17/E18 are not prerequisites. Keep measured improvements that both engines shar
 and preserve the prior CPU campaign's stop decision within its scope. Product
 adoption follows demonstrated benefit, transfer and an explicit decision; its
 features retain their host, state, progress, output and distribution evidence.
-Optional outcomes do not delay an independently qualified player release.
+Individual research outcomes do not delay independently qualified previews.
+Beta follows the [product-readiness criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria);
+no particular research experiment is required to pass.
 
 **Agent control and testing.** [M2-07](https://github.com/boburning/pinch64/issues/454)
 adds local production-session control, observable completion and reproducible
@@ -328,7 +366,9 @@ when choosing between similarly useful, ready cases; an active defect or a
 distinct behavior can move a later game forward. Tier completion adds no beta
 gate or catalog prerequisite.
 
-**Initial beta.** Use the existing M4/M5 owners for direct open, understandable
+**Initial beta.** Deliver the [useful, distinctive product value](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+through the normal installed application, with credible reuse beyond its first
+implementation workload. Use the existing M4/M5 owners for direct open, understandable
 recovery, controller and keyboard basics, dependable native presentation and
 audio, safe ordinary saves, frontend-owned libretro delivery, a scoped
 compatibility inventory and verified packages. Ship default offline automatic
@@ -337,14 +377,17 @@ Controller Pak and Rumble Pak scope through M4-01. Use the same resolution in
 standalone and libretro, with their own presentation and ownership. Additional
 protocols join as their existing M6 packages qualify them. Provide a documented launch
 invocation when the standalone package exposes one. Test the actual shipped
-path. The beta can ship without a library, converters for other emulators,
-achievements, a replay editor, new graphics modes or an online service.
+path. A library, converters for other emulators, achievements, a replay editor,
+new graphics modes and an online service remain individually optional. Their
+inclusion follows demonstrated player value and the applicable qualification
+and adoption decisions, rather than a feature quota.
 
 **Graphics reach.** Use the [platform strategy](GRAPHICS_STRATEGY.md#platform-strategy)
 to extend individually qualified PC paths. Android has its own qualification.
 Other device cohorts and renderer experiments follow demonstrated need.
 
-**First mature release.** After beta, prioritize switcher migration (M6-18),
+**Further product development.** Use the investment and readiness criteria to
+schedule switcher migration (M6-18),
 local content discovery, its small artwork pilot and verified patches (the
 independent initial M6-19 slices), and
 accessible controller/keyboard recovery (M6-23). Promote launch contracts and
@@ -353,6 +396,10 @@ The generated view of M5-02 evidence is delivered; follow the
 [public-site sequence](#public-presence-and-release-delivery) for release
 presentation and later community intake. Order adoption by evidence and available
 maintenance ownership, without bundling these into a new release gate.
+
+The later stages below describe the planned sequence, not a feature ceiling for
+beta. A capability can move forward when the chosen player experience needs it
+and its existing qualification and adoption conditions are met.
 
 **Subsequent enhancements.** Stage richer presentation (M6-20), scoped game
 enhancements and cheats (M6-25), RetroAchievements (M6-26), automatic

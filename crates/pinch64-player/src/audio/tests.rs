@@ -198,23 +198,31 @@ fn unavailable_device_counts_each_batch_and_resets_playback() {
 #[test]
 fn a_repaid_lag_keeps_the_target_and_latest_pull_of_newest_pcm() {
     let buffer = available_buffer();
+    let mixer = Mixer::default();
     let target = Sound::TARGET_QUEUE as usize;
     let mut queue = buffer.queue.lock().unwrap();
     queue.last_request = 480;
     queue.frames.extend((0..9_000).map(|i| [i as i16, 0]));
     drop(queue);
-    buffer.cap_backlog();
+    mixer.cap_backlog(&buffer);
     let queue = buffer.queue.lock().unwrap();
-    assert_eq!(queue.frames.len(), target + 480);
-    assert_eq!(queue.frames.back(), Some(&[8_999, 0]));
-    assert_eq!(queue.pulls.trimmed_frames, (9_000 - target - 480) as u64);
-    drop(queue);
-    // Within the reserve nothing is dropped.
-    buffer.cap_backlog();
-    assert_eq!(
-        buffer.snapshot().pulls.trimmed_frames,
-        (9_000 - target - 480) as u64
+    // The join can leave up to 20 ms more.
+    let kept = queue.frames.len();
+    assert!(
+        (target + 480..=target + 480 + 960).contains(&kept),
+        "{kept}"
     );
+    let newest = (9_000 - kept as i16 + 384..9_000).map(|i| [i, 0]);
+    assert!(queue.frames.iter().skip(384).copied().eq(newest));
+    assert_eq!(queue.pulls.trimmed_frames, (9_000 - kept) as u64);
+    drop(queue);
+    // With less than 20 ms above the reserve nothing is dropped.
+    let few = target + 480 + 959;
+    buffer.queue.lock().unwrap().frames.resize(few, [0, 0]);
+    mixer.cap_backlog(&buffer);
+    let after = buffer.snapshot();
+    assert_eq!(after.queued_frames, few as u64);
+    assert_eq!(after.pulls.trimmed_frames, (9_000 - kept) as u64);
 }
 
 #[test]
@@ -416,6 +424,56 @@ impl DeviceOutput {
         assert!(self.subsystem.is_none());
         self.poll(sdl, deadline);
         assert!(self.subsystem.is_some());
+    }
+
+    /// Retries must not leave libasound's configuration behind.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_alsa_release(&mut self, sdl: &Sdl) {
+        assert!(self.subsystem.is_none());
+        let alsa = sdl3::audio::drivers()
+            .any(|driver| driver == "alsa")
+            .then(Alsa::load)
+            .flatten();
+        let Some(alsa) = alsa else {
+            println!("SDL or this system has no ALSA; skipped its release check");
+            return;
+        };
+        // `alsa` keeps the library loaded, so its state stays readable.
+        let symbol = |name: &std::ffi::CStr| {
+            unsafe { sdl3::sys::loadso::SDL_LoadFunction(alsa.0.as_ptr(), name.as_ptr()) }
+                .expect("libasound exports its configuration")
+        };
+        // ALSA declares `int snd_config_update(void)`. Opening a device
+        // calls it, but that device may belong to the person testing.
+        let update = unsafe {
+            std::mem::transmute::<unsafe extern "C" fn(), unsafe extern "C" fn() -> std::ffi::c_int>(
+                symbol(c"snd_config_update"),
+            )
+        };
+        // `snd_config` is a pointer variable, not a function.
+        let config = symbol(c"snd_config") as *const *const std::ffi::c_void;
+        let configured = || !unsafe { *config }.is_null();
+        let select = |driver| {
+            assert!(sdl3::hint::set_with_priority(
+                "SDL_AUDIO_DRIVER",
+                driver,
+                &sdl3::hint::Hint::Override
+            ));
+        };
+        let selected = sdl3::hint::get("SDL_AUDIO_DRIVER").unwrap();
+        select("alsa");
+        for _ in 0..2 {
+            self.subsystem = Some(sdl.audio().unwrap());
+            assert_eq!(
+                self.subsystem.as_ref().unwrap().current_audio_driver(),
+                "alsa"
+            );
+            assert!(unsafe { update() } >= 0);
+            assert!(configured());
+            self.quit_subsystem();
+            assert!(!configured());
+        }
+        select(&selected);
     }
 
     pub(crate) fn check_migration_deadline(&mut self, sdl: &Sdl) {
@@ -660,13 +718,17 @@ fn fast_forward_sound_plays_without_counting_until_the_interval_ends() {
 
 /// A 440 Hz tone at 48 kHz, from guest frame `first`.
 fn tone(first: usize, frames: usize) -> AudioBatch {
+    tone_of(440.0, first, frames)
+}
+
+fn tone_of(hertz: f64, first: usize, frames: usize) -> AudioBatch {
     AudioBatch {
         clock_hz: 48_000,
         clocks_per_sample: 1,
         samples: (first..first + frames)
             .map(|n| {
                 let value =
-                    (8_000.0 * (n as f64 * 440.0 / 48_000.0 * std::f64::consts::TAU).sin()) as i16;
+                    (8_000.0 * (n as f64 * hertz / 48_000.0 * std::f64::consts::TAU).sin()) as i16;
                 [value, value]
             })
             .collect(),
@@ -941,4 +1003,160 @@ fn the_device_gets_the_current_volume() {
     assert_eq!(fill(0.5), (995, [500, -500]));
     assert_eq!(fill(0.5), (500, [500, -500]));
     assert_eq!(fill(0.0), (495, [0, 0]));
+}
+
+/// Play a tone to a device that pulls `request` frames at a time, with each
+/// field at its host time in microseconds and whether it repays lag. Returns
+/// what the device gets, with silence for what is missing.
+fn paced(
+    mixer: &mut Mixer,
+    buffer: &AudioBuffer,
+    request: usize,
+    fields: &[(u64, bool)],
+    hertz: f64,
+) -> Vec<[i16; 2]> {
+    let mut played = Vec::new();
+    for (index, &(at, repaying)) in fields.iter().enumerate() {
+        while played.len() as u64 * 1_000 / 48 <= at {
+            let mut pull = pull_frames(buffer, request);
+            pull.resize(request, [0, 0]);
+            played.extend(pull);
+        }
+        if repaying {
+            mixer.cap_backlog(buffer);
+        }
+        mixer.deliver(buffer, &[tone_of(hertz, index * 800, 800)]);
+    }
+    played
+}
+
+/// When the player runs each field, given the periods that it works on it, and
+/// whether it then repays lag. It gives up lag of over 16 periods.
+fn fields(work: impl IntoIterator<Item = f64>) -> Vec<(u64, bool)> {
+    let period = 1e6 / 60.0;
+    let (mut due, mut now) = (0.0, 0.0);
+    work.into_iter()
+        .map(|work| {
+            let late = now > due;
+            let start = f64::max(now, due);
+            now = start + work * period;
+            due += period;
+            if now - due > 16.0 * period {
+                due = now;
+            }
+            (start as u64, late)
+        })
+        .collect()
+}
+
+#[test]
+fn sound_goes_on_at_its_pitch_through_a_slow_second() {
+    for (request, hertz) in [256, 480, 1_024, 1_600]
+        .into_iter()
+        .flat_map(|request| [(request, 440.0), (request, 70.0)])
+    {
+        for speed in [0.95, 0.9, 0.8] {
+            let name = format!("{hertz} Hz, pulls of {request} at {speed}");
+            let slow = 180..180 + (60.0 * speed) as u32;
+            // The lag is repaid at twice full speed.
+            let work = |index| {
+                if slow.contains(&index) {
+                    1.0 / speed
+                } else {
+                    0.5
+                }
+            };
+            let buffer = available_buffer();
+            let mut mixer = Mixer::default();
+            let times = fields((0..600).map(work));
+            let played = paced(&mut mixer, &buffer, request, &times, hertz);
+            let pulls = buffer.snapshot().pulls;
+            assert_eq!(pulls.short_pulls, 0, "{name}");
+            assert_eq!(mixer.health.recovery_silence_frames, 0, "{name}");
+            // What was missing played twice, and then about as much was left out.
+            let lag = (1.0 - speed) * 48_000.0;
+            let repeated = mixer.health.repeated_frames as f64;
+            assert!((repeated - lag).abs() < 2_600.0, "{name}: {repeated}");
+            assert!(pulls.trimmed_frames as f64 <= repeated, "{name}");
+            assert!(buffer.snapshot().queued_frames < 6_000, "{name}");
+            // No join is steeper than the tone, after the startup silence.
+            let sound = &played[4_800..];
+            let steepest = sound
+                .windows(2)
+                .map(|pair| (i32::from(pair[1][0]) - i32::from(pair[0][0])).abs())
+                .max()
+                .unwrap();
+            let allowed = 8_000.0 * (hertz / 48_000.0 * std::f64::consts::TAU) * 1.02 + 2.0;
+            assert!(f64::from(steepest) <= allowed, "{name}: {steepest}");
+            let frequency = frequency(sound);
+            assert!((frequency - hertz).abs() < 1.0, "{name}: {frequency} Hz");
+        }
+    }
+}
+
+/// Short hitches keep coming, and the host repays each at four times full
+/// speed. Leaving out more than the excess would starve the next one.
+#[test]
+fn repeated_hitches_lose_no_more_sound_than_they_must() {
+    for request in [256, 480, 1_024] {
+        let buffer = available_buffer();
+        let mut mixer = Mixer::default();
+        let work = |index| if index % 45 == 44 { 2.9 } else { 0.25 };
+        let times = fields((0..3_600).map(work));
+        paced(&mut mixer, &buffer, request, &times, 440.0);
+        let pulls = buffer.snapshot().pulls;
+        let lost = pulls.missing_frames + mixer.health.recovery_silence_frames;
+        assert_eq!(lost, 0, "pulls of {request}");
+        assert!(mixer.health.repeated_frames > 0);
+    }
+}
+
+/// A host that keeps up, but delivers its fields up to `late` us late in turns.
+#[test]
+fn uneven_delivery_repeats_nothing() {
+    for (request, late) in [256, 480, 1_024, 1_600, 2_048, 3_072, 4_096]
+        .into_iter()
+        .flat_map(|request| [0, 3_000, 8_000].map(|late| (request, late)))
+    {
+        let fields: Vec<_> = (0..1_200)
+            .map(|index| (index * 50_000 / 3 + index % 3 * late / 2, false))
+            .collect();
+        let buffer = available_buffer();
+        let mut mixer = Mixer::default();
+        paced(&mut mixer, &buffer, request, &fields, 440.0);
+        let name = format!("pulls of {request}, {late} us late");
+        assert_eq!(mixer.health.repeated_frames, 0, "{name}");
+        assert_eq!(buffer.snapshot().pulls.short_pulls, 0, "{name}");
+    }
+}
+
+/// Sound from before a pause is not repeated after it.
+#[test]
+fn a_new_interval_repeats_only_its_own_sound() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let mut loud = batch(4_000);
+    loud.samples.fill([20_000, -20_000]);
+    mixer.deliver(&buffer, &[loud]);
+    mixer.clear(&buffer);
+    // The first batch is short, so that the next looks back past it.
+    mixer.deliver(&buffer, &[batch(64)]);
+    pull_frames(&buffer, buffer.snapshot().queued_frames as usize - 400);
+    mixer.deliver(&buffer, &[batch(800)]);
+    let sound = pull_frames(&buffer, buffer.snapshot().queued_frames as usize);
+    assert!(sound.iter().all(|frame| frame[0] <= PCM[0]));
+    assert!(mixer.health.repeated_frames > 0);
+}
+
+/// The silence that follows a shortage is reserve enough.
+#[test]
+fn a_refill_repeats_nothing_as_well() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    mixer.deliver(&buffer, &[batch(800)]);
+    let queued = buffer.snapshot().queued_frames as usize;
+    pull_frames(&buffer, queued + 1);
+    mixer.deliver(&buffer, &[batch(800)]);
+    assert_ne!(mixer.health.recovery_silence_frames, 0);
+    assert_eq!(mixer.health.repeated_frames, 0);
 }

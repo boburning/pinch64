@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Narrow C ABI between Pinch64 and the pinned paraLLEl-RDP CommandProcessor.
-// All functions are called from one owning thread; none of them throws.
+// The owner and its field thread take turns: one thread at a time calls these
+// functions. Only a pending scanout may be waited for, read and freed on another
+// thread meanwhile. None of them throws.
 
 #pragma once
 
@@ -248,6 +250,11 @@ int p64_rdp_enqueue_batch(p64_rdp *rdp, const uint32_t *words, unsigned num_word
 // Ends the current pass in FIFO order. With submit set, the worker also
 // submits its pending work to the GPU. Neither mode waits for completion.
 int p64_rdp_flush_commands(p64_rdp *rdp, uint8_t submit);
+
+// Call once on a further thread that will use renderers. Upstream keeps command
+// pools per registered thread. This one shares the pools of the thread that
+// created the device, so never use a renderer from both at the same time.
+void p64_rdp_register_thread(void);
 
 // Waits until every enqueued command has completed and its RDRAM writes are
 // visible in the host buffer, then permits host reads and writes of RDRAM.

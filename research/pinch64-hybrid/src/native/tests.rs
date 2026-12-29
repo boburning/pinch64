@@ -40,6 +40,17 @@ fn a_transfer_at_the_split_keeps_its_slot() {
         parts[1].to_line(),
         "80000ffc 0c000004j,24020001,03e00008,00000000"
     );
+    // The new part crosses a page. All 26 target bits can change,
+    // including the two in the first byte. Every slot bit is fixed.
+    let tail = &parts[1];
+    assert_eq!(tail.physical(), 0xffc..0x100c);
+    let mut live = [
+        0x0f, 0xff, 0xff, 0xff, 0x24, 2, 0, 1, 3, 0xe0, 0, 8, 0, 0, 0, 0,
+    ];
+    assert!(tail.matches(&live));
+    assert!(!tail.matches(&live[..15]));
+    live[7] ^= 1;
+    assert!(!tail.matches(&live));
 }
 
 #[test]
@@ -58,4 +69,95 @@ fn use_only_whole_kseg0_functions() {
             "{line}"
         );
     }
+}
+
+// Run these same generated functions on the Arm64 builder without the
+// x86-only research RSP. The probe only sees these authored plans.
+#[test]
+fn whole_functions_match_the_interpreter_at_retirement() {
+    use std::fmt::Write;
+    use std::fs;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::Command;
+
+    let mut code = String::new();
+    for (name, line) in [
+        ("likely", "80000400 04120002,24020007"), // BLTZALL zero
+        ("unaligned_slot", "80000400 0c000110,8c220001"), // JAL, LW
+        (
+            "looping",
+            "80000400 24020003,2442ffff,1440fffe,24630001,0000000d",
+        ),
+        (
+            "rewrite_edge",
+            "80000400 10000001,ac220008,24040007,0000000d",
+        ),
+        ("rewrite_slot", "80000400 24030001,1000fefd,ac220000"),
+        ("refused_block", "80000400 2404000a,0c000110,8c220001"),
+        ("relocated", "80000400 08000000j,00000000"),
+        ("back", "80000400 1000fefe,24020007"),
+        ("back_slot", "80000400 1000fefe,40024800"),
+        ("back_block", "80000400 24030001,1000fefd,24020007"),
+        ("fp", "80000400 24030001,45030002,24020007"), // BC1TL
+        ("indirect", "80000400 01003809,00e01025"),    // JALR r7,r8
+        (
+            "mem",
+            "80000ff8 8c220000h,24430001,ac230008h,8c24000c,0000000c",
+        ),
+        ("page_end", "80000ffc 8c220004,24430001,0000000c"),
+        ("invalidate", "80000400 00000000,bc300000,24020001,0000000c"),
+        ("rewrite", "80000400 ac220004,8c230008,0000000c"),
+        ("unknown", "80000400 24040001,00000000x"),
+        ("cut", "80000400 0c000110"),
+    ] {
+        let f = Function::from_line(line).unwrap();
+        assert!(f.in_kseg0());
+        f.write_c(&format!("run_{name}"), &mut code);
+        writeln!(
+            code,
+            "static const Guest {name} = {{run_{name}, {:#x}u, {}, (const u32[]){{",
+            f.start,
+            f.len()
+        )
+        .unwrap();
+        for w in &f.words {
+            writeln!(code, "{:#010x}u,", w.bits).unwrap();
+        }
+        writeln!(code, "}}}};").unwrap();
+    }
+
+    let dir = std::env::current_exe()
+        .unwrap()
+        .with_extension(format!("retirement-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let result = (|| -> std::io::Result<_> {
+        fs::write(dir.join("functions.h"), code)?;
+        fs::write(dir.join("sem.h"), include_bytes!("../../csrc/sem.h"))?;
+        fs::write(dir.join("native.h"), include_bytes!("../../csrc/native.h"))?;
+        fs::write(dir.join("interp.c"), include_bytes!("../../csrc/interp.c"))?;
+        fs::write(dir.join("probe.c"), include_bytes!("tests/retirement.c"))?;
+        let status = Command::new("clang")
+            .current_dir(&dir)
+            .env("TMPDIR", ".")
+            .args([
+                "-O1",
+                "-ffp-contract=off",
+                "-fno-math-errno",
+                "-fno-strict-aliasing",
+                "probe.c",
+                "interp.c",
+                "-lm",
+                "-o",
+                "probe",
+            ])
+            .status()?;
+        if !status.success() {
+            return Err(std::io::Error::other(format!(
+                "compiling the probe: {status}"
+            )));
+        }
+        Command::new(dir.join("probe")).current_dir(&dir).status()
+    })();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(result.unwrap().success());
 }

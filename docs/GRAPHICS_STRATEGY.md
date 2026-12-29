@@ -173,7 +173,7 @@ On that host the libretro core in RetroArch 1.22.2 also imports RDRAM
 This record derives from the pinned paraLLEl-RDP renderer
 ([`init_caps`](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/parallel-rdp/rdp_renderer.cpp)),
 the shim's frontend context and the reflection of all 37 modules in the
-committed [shader bank](../crates/pinch64-rdp/generated/README.md) (SHA-256
+default [shader bank](../crates/pinch64-rdp/generated/README.md) (SHA-256
 `d3e99b8c…`). The observed paths come from two hosts. Lavapipe is Mesa
 25.2.8 (LLVM 20.1.2), the Ubuntu 24.04 package version that `Required`
 installed when this was measured.
@@ -234,6 +234,39 @@ one shared queue and separate compute and transfer families, and import and
 mirror. Those runs do not cover small arithmetic with subgroup binning,
 the diagnostic ubershader, super-sampled depth blend (unreachable at 1×),
 hardware below the thresholds or other drivers.
+
+##### Android storage32 checks
+
+For [#12](https://github.com/boburning/pinch64/issues/12) the opt-in
+[storage32 bank](../crates/pinch64-rdp/generated/README.md#android-storage32)
+removes the two narrow storage requirements and `VK_KHR_8bit_storage`.
+All other requirements above still apply. Confirm `required`, `supported`
+and `enabled` separately. The native 1× path must report `fixed_32`
+binning, `int32` arithmetic, the actual memory path and the expected bank
+hash. A request for 2× must fail. A normal build on the Mi 9T Pro system
+driver still refuses missing `storageBuffer8BitAccess`.
+
+From the repository root with the pinned submodule, Android NDK and
+`cargo-ndk`, build the ARM64 tests. Keep the executable hashes with the
+results. Use the [shared device lease](../android/README.md#optional-usb-smoke-check)
+for the entire transfer, run and cleanup. Copy each selected binary to a
+fresh private directory under `/data/local/tmp`, check its digest, run in
+that directory, then remove the staged files. No game files are needed.
+
+```sh
+cargo ndk -t arm64-v8a -P 26 test --locked --release -p pinch64-rdp \
+  --features android-storage32 --tests --no-run
+```
+
+On the device, set `PINCH64_FIXTURE_REPORT=1` and run each
+[driver fixture](../crates/pinch64-rdp/examples/driver-check/fixtures.json)
+as `./BINARY --exact TEST --nocapture --test-threads=1`. Require a single
+pass and the listed number of renderer observations. Also exercise
+`fill` (byte lanes and alternating halves), `host_access` (hidden ranges),
+`stored_z`, `binning`, `lod_tiles`, `two_cycle_texture`, `rebuild_scratch`,
+`device_selection` (descriptor limits and scale refusal) and `vi_scanout`
+(fill, missing RDRAM and deinterlacing). Keep these optional physical
+checks separate from desktop gates and player qualification.
 
 For [post-beta Auto](DECISIONS.md#d32-delivery-boundaries), start with
 a qualified device and native guest behavior. Evaluate

@@ -1,6 +1,6 @@
 # Bring-up guide and symptom index
 
-December 26, 2026, updated December 28. A working procedure for phase A of the
+December 26, 2026, updated December 29. A working procedure for phase A of the
 [native builds proposal](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test).
 It is written from the first round of five games and updated after the second.
 It authorizes nothing and changes no gate. Where it differs from the proposal or
@@ -370,9 +370,30 @@ Record: both rates, span length, flips, frames and changes in place.
 
 Inputs: the image and `$EXACT`. Nothing of the scorer's.
 
+**Which method first.** A comparison on two games ([#2233](https://github.com/boburning/pinch64/issues/2233#issuecomment-8178620484))
+gives this order:
+
+1. **Scripted play.** Record a short scripted walk through the main actions, areas
+   and menus with `--retire-record`. It found the most functions for each field
+   of play in both games: clearly in one, narrowly in the other. There the longer
+   deep runs found more in total.
+2. **An exploration from deep in the game.** Save a state in a later area with
+   `cartridge run --render --state-out`, for example after loading a save of a
+   finished game, and give it to `explore.py run` as `--start-state`. After one
+   exploration from the opening, a deep one added 69 or more functions where a
+   second from the opening added 34 or fewer. Scripted play and deep runs find
+   different functions, so use both. The state needs the same build and launch
+   options as the exploration, and it changes how script fields count: see
+   [deep starts](../../tools/bench/README.md#explore-a-cartridge-from-snapshots).
+3. **One exploration from the opening**, as below. A second one with another seed
+   adds little to the map. It is still needed as the holdout.
+
+Two games and one deep place in each do not show how other games behave. A public
+save is a game input: keep it and the state out of Git, and name both in the recipe.
+
 First look at the menus with `--shots`. Random input passes simple menus. Write
 a start script when a menu needs particular presses, or when a long opening
-stands before play. Every line of a start script must lie before
+stands before play. From boot, every line of a start script must lie before
 `--start-fields`.
 
 ```sh
@@ -402,7 +423,11 @@ press and one for the release:
 [map build](../../tools/bench/README.md#build-a-code-map-from-retire-records).
 
 **Run long explorations detached.** One has taken from 40 minutes to 2 hours
-or more. The explorer **does not resume**: a restart or a failed run loses it.
+or more. After a restart or a kill, repeat the identical command with
+`--resume`: the same binary, tool and arguments
+([explore](../../tools/bench/README.md#explore-a-cartridge-from-snapshots)).
+When a run failed because the guest stopped, see the
+[symptom index](#symptom-index) instead.
 Start each one so that it outlives the shell and writes its exit status to its
 own file:
 
@@ -414,7 +439,8 @@ nohup sh -c 'python3 -I tools/bench/explore.py run --binary "$EXACT" \
 ```
 
 Add the start options it needs. No status file and no process means it was
-killed: run it again into a new directory. Several can run side by side. With
+killed: repeat the command with `--resume`. Only a run that stopped before it
+wrote `recipe.json` needs a new directory. Several can run side by side. With
 software Vulkan, `LP_NUM_THREADS=1` each.
 
 **More than one exploration.** A game with several modes may need a start
@@ -451,8 +477,8 @@ screens. Then:
 - Record each with `--retire-record` as above and add it to the map build.
   Judge each by the functions it adds.
 - Also script walks through menus that random input did not pass.
-- A later start (a second exploration from deep in a scripted run) may add
-  nothing either. Check what scripted play adds instead.
+- A later start that is only further into a scripted run may add nothing either.
+  A start in another area can. Check what each adds.
 - Count every script, record and run in the recipe and in the cost.
 
 A generator that writes these scripts is part of the recipe. See the hand-over
@@ -486,8 +512,13 @@ python3 -I tools/bench/derived_image.py --out $WORK/DERIVED.z64 $IMAGE \
   NAME.bin OTHER.bin
 ```
 
-- Use `--no-sweep`. Swept starts are guesses about code that did not run and
-  they failed the key check in round one.
+- Use `--no-sweep` for the kit's map. Swept starts are guesses about code that
+  did not run and they failed the key check in round one.
+- To look for functions that no run reached, build a second map with
+  `--check-sweep`. It keeps a guess only where two signs of code agree. The
+  check stayed under the 5% limit in five games, two of them with the rule
+  fixed beforehand
+  ([#2233](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177930285)).
 - Expect a summary of counts, with `own_records` near 100%. That is not the
   score: the scorer measures on runs the builder never saw.
 
@@ -517,7 +548,9 @@ and getting the same digests. It costs the explorations' time again.
 Done: the recipe rebuilds the same map in a new work directory.
 Record: commit, Python version, every script, options, every manifest, record
 order, what was reached and not reached, image
-layout, map digest, manual facts (count and each one), cost. If the builder
+layout, map digest, manual facts (count and each one), the identity of the
+game's graphics microcode (its version text or a digest, and which of the two;
+no tool on `main` prints it yet, so write "unknown" if you don't have it), cost. If the builder
 adds a manual fact, keep a copy of the map from before the first one.
 
 ### 4.4 Native build trial
@@ -838,9 +871,9 @@ Then record the outcome row. Corrections are added, not written over.
 | A summary says a clause holds "on every reading" and it does not | Not every way of counting was computed | Compute each. Recompute independently | [#1895](https://github.com/boburning/pinch64/issues/1895) |
 | Cost totals miss reruns | Work was timed by estimate afterwards | Log start and stop by clock | Round one |
 | Cargo fails: cannot read `config.mk` | The renderer submodule is missing | Run the `git submodule update` of 4.0 | Round two |
-| Exploration is gone after a restart | The explorer does not resume | Run it detached with a status file. Start again in a new directory | Round two |
+| Exploration stops at a restart | The container restarted | Repeat the identical command with `--resume`, and run it detached with a status file | Round two, [#2273](https://github.com/boburning/pinch64/pull/2273) |
 | Exploration adds no functions in play | Random input cannot survive or cannot pass a step | Add scripted survival records and menu walks | Round two |
-| A later-started exploration adds nothing | The same limit holds from there | Check what scripted play adds | Round two |
+| A later-started exploration adds nothing | The same limit holds from there | Start in another area, and check what scripted play adds | Round two |
 | A mode adds few functions but runs much code outside the map | Function count does not measure reach | Score a short record of each mode | Round two |
 | A contact sheet shows no sign of a screen that ran | Sampling skips short screens | Take pictures closer together before saying "not reached" | Round two |
 | Holdout `map_share.py` call with several records fails | It takes one record | Loop and sum (4.3) | Round two |
@@ -886,7 +919,6 @@ The sources do not document these. Do not guess. Raise them.
 - How much exploration is enough, and how to reach later areas that need play
   with a purpose. The second round's explorations mostly stayed in opening
   areas. Survival scripts are written by hand for each game.
-- How to resume an exploration. The explorer cannot.
 - Public tools for the phase copy, for finding the menu presses that a start
   script needs, and for scripted survival input.
 - Which marks in moving play hold on another runtime, beyond marking

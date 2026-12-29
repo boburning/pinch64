@@ -11,7 +11,7 @@
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, CardRisk, Observation, Pending, Phase, Picture, STATE_SLOTS, StateResult,
+    Action, CardRisk, Observation, Pending, Phase, Picture, Protection, STATE_SLOTS, StateResult,
 };
 use slint::{ComponentHandle, SharedString};
 
@@ -363,6 +363,9 @@ impl super::Desktop {
                 self.tell_for(text.get_double_refused(), OFFER);
             }
             Next::Loaded | Next::LoadedPadLost | Next::Resumed => self.tell(loaded),
+            Next::NotSaved if self.view.state_result == StateResult::SlotProtected => {
+                self.tell_slot(text.invoke_state_protected(self.state_slot()));
+            }
             Next::NotSaved => self.tell(text.get_state_not_saved()),
             // Playing from the beginning is up to the player.
             Next::Explain
@@ -431,6 +434,7 @@ impl super::Desktop {
             STATE_SLOTS as i32,
             self.view.state_saved.as_ref().into(),
             self.view.slot_unkept,
+            self.view.protection != Protection::Off,
         );
         self.tell_slot(label);
         true

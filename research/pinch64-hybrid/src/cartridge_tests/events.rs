@@ -14,7 +14,7 @@ const IP2: u32 = 1 << 10;
 const BD: u32 = 1 << 31;
 const HANDLER: u64 = 0xffff_ffff_8000_0180;
 
-fn advance(c: &mut CartridgeCpu, count: u64) {
+pub(super) fn advance(c: &mut CartridgeCpu, count: u64) {
     assert_eq!(
         c.run(budget(count)),
         RunReport {
@@ -24,7 +24,7 @@ fn advance(c: &mut CartridgeCpu, count: u64) {
     );
 }
 
-fn interrupt(retired: u64) -> RunReport {
+pub(super) fn interrupt(retired: u64) -> RunReport {
     RunReport {
         exit: ExecutionExit::InterruptDelivered,
         retired,
@@ -147,7 +147,9 @@ fn an_idle_wait_reaches_the_timer_edge_before_reporting_an_inner_event() {
     );
     assert_eq!(c.observe_cpu().time.ticks(), start + 64);
     assert_eq!(c.stats(), stats);
+    assert_eq!(c.position(), super::position::at(6, 0));
     assert_eq!(c.run(budget(1)), interrupt(0));
+    assert_eq!(c.position(), super::position::at(6, 0));
     delivered(&c, CODE + 24, IP7);
     // Without the cut the wait consumes one budget unit for each tick.
     assert_eq!(c.state_digest(), ordinary(&cpu, 6 + 61));
@@ -289,9 +291,11 @@ fn sp_cartridge(cpu: &[u32]) -> CartridgeCpu {
     CartridgeCpu::request_with_rsp(m).unwrap()
 }
 
-fn check_sp(c: &mut CartridgeCpu, cpu: &[u32], next: u64) {
+fn check_sp(c: &mut CartridgeCpu, cpu: &[u32], next: u64, words: (u64, u64)) {
     delivered(c, CODE + 4 * next, IP2);
-    assert_eq!(c.rsp_retired(), Some(2)); // BREAK steps in the reference
+    // The two local words precede BREAK, which steps in the reference.
+    assert_eq!(c.rsp_retired(), Some(words.0));
+    assert_eq!(c.rsp_region_words(), Some(words.1));
     assert_eq!(&c.observe_cpu().registers()[16..=17], &[17, 5]);
     assert_eq!(c.state_digest(), ordinary(cpu, next));
     // Five instructions in the handler and the interrupted tail up to STOP.
@@ -321,8 +325,16 @@ fn an_sp_interrupt_precedes_the_device_read_that_discovers_it() {
         }
         assert_eq!(c.run(budget(1)), interrupt(0));
         assert_eq!(c.exception_registers().time.ticks(), at + 6);
-        check_sp(&mut c, &cpu, read);
+        check_sp(&mut c, &cpu, read, (2, 0));
     }
+    // Deliver compiled code after the CPU cut and before the device
+    // access brings the RSP up to date. The read must still wait.
+    c.restore(&saved).unwrap();
+    let code = pinch64_hybrid::rsp::Prepared::compile(c.rsp_imem().unwrap(), &[0]).unwrap();
+    assert!(c.set_rsp_region(Some(code)));
+    assert_eq!(c.run(budget(1)), interrupt(0));
+    assert_eq!(c.exception_registers().time.ticks(), at + 6);
+    check_sp(&mut c, &cpu, read, (0, 2));
 }
 
 #[test]
@@ -334,7 +346,7 @@ fn unmasking_mi_ends_the_slice_without_a_cop0_delay() {
     assert_eq!(c.observe_cpu().register(20).unwrap() & 1, 1);
     assert_eq!(c.debug_registers().cause.unwrap() & IP2, 0);
     assert_eq!(c.run(budget(10)), interrupt(1));
-    check_sp(&mut c, &cpu, marker);
+    check_sp(&mut c, &cpu, marker, (2, 0));
 }
 
 fn busy_cpu(clocks: u32) -> u64 {
@@ -383,4 +395,101 @@ fn busy_cpu(clocks: u32) -> u64 {
 fn a_busy_cpu_samples_sp_at_the_next_video_line_or_slice_limit() {
     assert!(busy_cpu(1024) < 3072);
     assert_eq!(busy_cpu(2048), 3072);
+}
+
+#[test]
+fn bus_inputs_precede_cop0_effects_and_the_timer_vector() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::BusEvent;
+    let mut cpu = TIMER.to_vec();
+    cpu.extend([0x2610_0001, 0x2410_dead, STOP]);
+    let mut c = payload(&cpu);
+    let sink = bus::record(&mut c);
+    advance(&mut c, 4);
+    let t = c.observe_cpu().time.ticks();
+    assert_eq!(c.run(budget(100)), interrupt(3));
+    delivered(&c, CODE + 28, IP7);
+    assert_eq!(c.observe_cpu().time.ticks(), t + 4);
+    let (id, _, trace) = bus::finish(&mut c, sink);
+    assert_eq!(id.at, at(7, 0));
+    assert_eq!(trace.len(), 4);
+    for ((segment, pos, event), (n, source)) in trace[..3].iter().zip([(1, 0x8001), (4, 0), (5, 1)])
+    {
+        assert_eq!((*segment, *pos), (1, at(n, 0)));
+        let BusEvent::Cop0 {
+            pc,
+            time,
+            lines,
+            value,
+            ..
+        } = event
+        else {
+            panic!("{event:?}")
+        };
+        assert_eq!((*pc, *lines, *value), (CODE + 4 * n, 0, Some(source)));
+        if n != 1 {
+            assert_eq!(*time, t + (n - 4));
+        }
+    }
+    assert_eq!(trace[3], (1, at(7, 0), BusEvent::Interrupt { lines: IP7 }));
+}
+
+#[test]
+fn bus_orders_the_sp_interrupt_before_the_semaphore_read() {
+    use super::{bus, position::at};
+    use pinch64_hybrid_machine::BusEvent;
+    let (cpu, launch) = sp_guest(false);
+    let mut c = sp_cartridge(&cpu);
+    advance(&mut c, launch + 6);
+    let read = launch + 6;
+    let sink = bus::record(&mut c);
+    assert_eq!(c.run(budget(1)), interrupt(0));
+    check_sp(&mut c, &cpu, read, (2, 0));
+    let (_, _, trace) = bus::finish(&mut c, sink);
+    assert_eq!(
+        trace[0],
+        (1, at(read, 0), BusEvent::Interrupt { lines: IP2 })
+    );
+    for i in 0..2 {
+        assert_eq!(
+            trace[1 + i],
+            (
+                1,
+                at(read + i as u64, 0),
+                BusEvent::Load {
+                    pc: HANDLER + 4 * i as u64,
+                    physical: 0x0404_001c,
+                    bytes: (i as u32).to_be_bytes().to_vec(),
+                }
+            )
+        );
+    }
+}
+
+#[test]
+fn fallback_record_separates_idle_time_from_budget_and_retirements() {
+    let mut words = TIMER.to_vec();
+    words[2] = 0x2409_001f; // T+64
+    words.extend([0x1000_ffff, 0]);
+    let mut c = payload(&words);
+    let code = super::functions::prepare(super::LOAD, &words[..6]);
+    assert!(c.start_fallback_record(code, 10));
+    advance(&mut c, 4);
+    let start = c.observe_cpu().time.ticks();
+    advance(&mut c, 2);
+    // The arm consumed three ticks. Charge just one budget unit for
+    // the remaining 61 ticks. The unmapped idle pair does not retire.
+    advance(&mut c, 1);
+    assert_eq!(c.observe_cpu().time.ticks(), start + 64);
+    assert_eq!(c.run(budget(1)), interrupt(0));
+    assert_eq!(c.position(), super::position::at(6, 0));
+    super::functions::share(&c, [3, 0, 3, 0]);
+    let record = c.finish_fallback_record().unwrap();
+    assert_eq!((record.idle_ticks, record.idle_budget), (61, 1));
+    assert_eq!(record.words.len(), 3);
+    for i in [1, 4, 5] {
+        // only the MTC0s
+        let pair = (super::LOAD + 4 * i as u32, words[i]);
+        assert_eq!(record.words[&pair].stepped_inside, 1);
+    }
 }

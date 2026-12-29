@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Opt-in headless research tools. Only the tests execute generated code.
+//! Opt-in headless research tools. Built separately from the ordinary CLI.
 
 #![forbid(unsafe_code)]
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod cartridge_tests;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod compile;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod cpu_tests;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod kernel_tests;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod native;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod region;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod rsp_tests;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod trial;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use pinch64_hybrid::compile;
 
 use clap::{Parser, Subcommand};
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -41,38 +41,68 @@ enum Cartridge {
         /// A new directory under an existing private parent.
         directory: PathBuf,
     },
+    /// Run an IPL3 cartridge without a renderer, using Cranelift for the RSP.
+    /// The JSON report and any recording are private.
+    Run {
+        /// Number of bounded requests for the next VI field.
+        #[arg(long)]
+        fields: NonZeroU32,
+        /// Compile these CPU functions in this process. Otherwise interpret.
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        /// Create this directory for bus.log and its separate identity.json.
+        #[arg(long)]
+        record: Option<PathBuf>,
+        #[command(flatten)]
+        fallback: Fallback,
+        rom: PathBuf,
+    },
+    /// Check a trusted same-build recording through EOF, without devices.
+    BusReplay {
+        /// The independent identity.json from the recorded run.
+        #[arg(long)]
+        identity: PathBuf,
+        /// Compile these CPU functions in this process. Otherwise interpret.
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        log: PathBuf,
+    },
+}
+
+#[derive(clap::Args)]
+struct Fallback {
+    /// Count noncompiled retirements from takeover. Create a new private file.
+    #[arg(long, requires_all = ["plan", "fallback_map"], value_name = "FILE")]
+    fallback_record: Option<PathBuf>,
+    /// Bind the record to the exact map used to make the plan.
+    #[arg(long, requires = "fallback_record", value_name = "MAP")]
+    fallback_map: Option<PathBuf>,
+    /// Bind a separate map image, only for a plan made from a derived image.
+    #[arg(long, requires = "fallback_record", value_name = "IMAGE")]
+    derived_image: Option<PathBuf>,
+    /// Maximum distinct PC and word pairs to retain (default and maximum 262144).
+    #[arg(long, requires = "fallback_record", value_name = "PAIRS")]
+    fallback_limit: Option<NonZeroU32>,
 }
 
 fn main() -> ExitCode {
-    let Command::Cartridge {
-        action: Cartridge::NativeBuild { plan, directory },
-    } = Command::parse();
-
+    let Command::Cartridge { action } = Command::parse();
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        let plan = match std::fs::read_to_string(&plan) {
-            Ok(text) => text,
-            Err(error) => {
-                eprintln!("{}: {error}", plan.display());
-                return ExitCode::FAILURE;
-            }
-        };
-        match compile::build(&plan, &directory) {
-            Ok(built) => {
-                println!("{}", serde_json::to_string(&built).expect("counts"));
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("native-build: {error}");
-                ExitCode::FAILURE
-            }
+    match trial::execute(action) {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
         }
     }
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
-        let _ = (plan, directory);
-        eprintln!("native-build requires Linux x86-64");
+        let _ = action;
+        eprintln!("cartridge research commands require Linux x86-64");
         ExitCode::FAILURE
     }
 }

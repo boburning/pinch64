@@ -467,12 +467,13 @@ impl Machine {
     /// between requests: from a data-cache line that holds the address (the
     /// line at the address's KSEG0 index first, then its alias), otherwise
     /// from RDRAM as the RDRAM interface currently returns it. Nothing
-    /// changes, including cache state.
+    /// changes, including cache state. Publish all RDP output first.
     pub fn load_for_host(
         &self,
         address: PhysicalAddress,
         output: &mut [u8],
     ) -> Result<(), HostAccessError> {
+        self.debug_assert_published();
         let range = self.host_access_range(address, output.len())?;
         match self.dcache.as_ref().and_then(|cache| cache.held(address)) {
             Some(line) => output.copy_from_slice(line.read_bytes(address, output.len())),
@@ -489,6 +490,7 @@ impl Machine {
     /// that no RDRAM device answers read as zero. Nothing changes,
     /// including cache state.
     pub fn read_rdram_for_host(&self, output: &mut [u8]) {
+        self.debug_assert_published();
         const CHIP_BYTES: usize = 1 << 21;
         let map = self.rdram_map();
         for (chip, chunk) in output.chunks_mut(CHIP_BYTES).enumerate() {
@@ -516,6 +518,7 @@ impl Machine {
     /// each group of four guest bytes presented as one native-endian word.
     /// The destination need not be aligned for a host integer.
     pub fn read_rdram_words_for_host(&self, output: &mut [[u8; 4]]) {
+        self.debug_assert_published();
         let map = self.rdram_map();
         // Leave unusual chip mappings, unstable current, partial RAM
         // words and outputs beyond the physical address space to the
@@ -565,13 +568,14 @@ impl Machine {
     /// store takes no guest time and leaves the instruction cache and RDRAM
     /// timing state alone: code already in the instruction cache runs
     /// unchanged until it is refilled, as on the console. Call it only
-    /// between requests.
+    /// between requests, with all RDP output published.
     pub fn store_for_host(
         &mut self,
         address: PhysicalAddress,
         bytes: &[u8],
         cached: bool,
     ) -> Result<(), HostAccessError> {
+        self.debug_assert_published();
         let range = self.host_access_range(address, bytes.len())?;
         let mut held = false;
         if cached && let Some(cache) = &mut self.dcache {
@@ -585,6 +589,17 @@ impl Machine {
             crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
         }
         Ok(())
+    }
+
+    /// RDRAM lacks unpublished RDP output, which would also undo a store.
+    fn debug_assert_published(&self) {
+        debug_assert!(
+            !self
+                .dp
+                .as_ref()
+                .is_some_and(crate::dp::Dpc::output_unpublished),
+            "RDP output must be published before a host access"
+        );
     }
 
     fn host_access_range(

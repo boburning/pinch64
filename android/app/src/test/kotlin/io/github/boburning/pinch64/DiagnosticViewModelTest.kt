@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -64,7 +65,7 @@ class DiagnosticViewModelTest {
         override fun videoError() = videoError
         override fun traceLine(field: Long) = ""
         override fun reset() { log += "$name reset" }
-        override fun saveState() = state
+        override fun saveState() = state.also { log += "$name save" }
         override fun restoreState(state: ByteArray) {
             if (state.isEmpty()) throw IllegalArgumentException("invalid state")
             log += "$name restore ${state.toList()}"
@@ -73,8 +74,13 @@ class DiagnosticViewModelTest {
     }
 
     private class MemoryStore(var saved: ByteArray? = null, var fail: Boolean = false) : StateStore {
+        var outcome = StateWrite.Confirmed
         override fun read() = if (fail) throw IOException("unreadable") else saved
-        override fun write(state: ByteArray) { if (fail) throw IOException("full") else saved = state }
+        override fun write(state: ByteArray): StateWrite {
+            if (fail) throw IOException("full")
+            saved = state
+            return outcome
+        }
     }
 
     private val log = mutableListOf<String>()
@@ -136,6 +142,39 @@ class DiagnosticViewModelTest {
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(10, sessions[0].fields)
+    }
+
+    @Test
+    fun overdueFieldsLetQueuedStateCommandsFinishInOrderBeforeTheNextField() = runTest(dispatcher) {
+        val serial = StandardTestDispatcher(testScheduler)
+        lateinit var model: DiagnosticViewModel
+        lateinit var running: Job
+        var now = 0L
+        model = DiagnosticViewModel(loader, store, fieldPeriodNanos = 16_000_000, native = serial) {
+            // The clock is read at startup and after each complete field.
+            // Every field misses even the four-field catch-up window.
+            when (sessions.single().fields) {
+                1 -> {
+                    model.saveState()
+                    model.reset()
+                    model.loadState()
+                }
+                2 -> running.cancel() // Bound the old non-suspending loop too.
+            }
+            now += 100_000_000
+            now
+        }
+        model.open(byteArrayOf(1))
+        runCurrent()
+        running = launch { model.runFields(ControllerInput()) }
+        runCurrent()
+
+        assertEquals(
+            listOf("s0 run 0", "s0 save", "s0 reset", "s0 restore [1]", "s0 run 0"),
+            log,
+        )
+        assertEquals(DiagnosticStatus.StateLoaded, model.screen.value.status)
+        assertTrue(running.isCancelled)
     }
 
     @Test
@@ -250,6 +289,65 @@ class DiagnosticViewModelTest {
     }
 
     @Test
+    fun aVisibleButUnconfirmedSaveIsReportedUntilRetrySucceeds() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        store.outcome = StateWrite.Unconfirmed
+        model.saveState()
+        assertEquals(listOf<Byte>(1), store.saved!!.toList())
+        assertEquals(DiagnosticStatus.StateSaveUnconfirmed, model.screen.value.status)
+        store.outcome = StateWrite.Confirmed
+        model.saveState()
+        assertEquals(DiagnosticStatus.StateSaved, model.screen.value.status)
+        assertEquals(listOf("s0 save", "s0 save"), log)
+    }
+
+    @Test
+    fun saveResultsSurviveHaltedFields() = saveWhileReporting(halted = true)
+
+    @Test
+    fun saveResultsSurviveUnsupportedScanouts() = saveWhileReporting(halted = false)
+
+    private fun saveWhileReporting(halted: Boolean) = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        val session = sessions.single()
+        if (halted) session.halted = true else session.videoError = "UnsupportedMode"
+        val notice = if (halted) DiagnosticStatus.GuestHalted("Break")
+            else DiagnosticStatus.ScanoutNotShown("UnsupportedMode")
+        val running = launch { model.runFields(ControllerInput()) }
+        try {
+            advanceTimeBy(16 * 3)
+            fun save(expected: DiagnosticStatus) {
+                val fields = session.fields
+                model.saveState()
+                advanceTimeBy(16 * 3)
+                assertEquals(fields + 3, session.fields)
+                assertEquals(expected, model.screen.value.status)
+                assertEquals("${expected.text}\n${notice.text}", model.screen.value.text)
+            }
+            store.fail = true
+            save(DiagnosticStatus.StateSaveFailed("full"))
+            store.fail = false
+            store.outcome = StateWrite.Unconfirmed
+            save(DiagnosticStatus.StateSaveUnconfirmed)
+            store.outcome = StateWrite.Confirmed
+            save(DiagnosticStatus.StateSaved)
+            session.videoError = ""
+            if (!halted) {
+                advanceTimeBy(16)
+                assertEquals("State saved", model.screen.value.text)
+            }
+            model.reset()
+            assertEquals("Reset", model.screen.value.text)
+            advanceTimeBy(16)
+            if (halted) assertEquals(notice.text, model.screen.value.text)
+        } finally {
+            running.cancel()
+        }
+    }
+
+    @Test
     fun theLastChosenDocumentIsTheOneThatOpens() = runTest(dispatcher) {
         // Reads wait on their own dispatcher, so the first is still pending
         // when the second is chosen.
@@ -258,6 +356,93 @@ class DiagnosticViewModelTest {
         model.openDocument { byteArrayOf(2) }
         advanceUntilIdle()
         assertEquals(listOf(listOf<Byte>(2)), loaded)
+    }
+
+    /** A real serial worker is inside the non-suspending loader when a newer choice arrives. */
+    private fun lateLoad(refuse: Boolean, validNext: Boolean) = runBlocking {
+        val entered = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val delayed = SessionLoader { program ->
+            if (program.single() == 2.toByte()) {
+                entered.countDown()
+                check(finish.await(10, TimeUnit.SECONDS))
+                if (refuse) throw IllegalArgumentException("late refusal")
+            }
+            loader.load(program)
+        }
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { serial ->
+            val model = DiagnosticViewModel(
+                delayed, store, fieldPeriodNanos = 16_000_000, native = serial, io = Dispatchers.Unconfined,
+            )
+            try {
+                model.open(byteArrayOf(1))
+                withContext(serial) {} // The original is live before either picker result.
+                model.openDocument { byteArrayOf(2) }
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                model.openDocument { if (validNext) byteArrayOf(3) else throw IOException("new read") }
+                finish.countDown()
+                withContext(serial) {} // Both native loads ahead of this barrier have returned.
+                if (validNext) {
+                    assertEquals(DiagnosticStatus.Running, model.screen.value.status)
+                    assertEquals(listOf("s1 released", "s0 released"), log)
+                } else {
+                    assertEquals(DiagnosticStatus.ProgramReadFailed("new read"), model.screen.value.status)
+                    assertEquals(if (refuse) emptyList() else listOf("s1 released"), log)
+                }
+                model.reset()
+                withContext(serial) {}
+                assertEquals(if (validNext) "s2 reset" else "s0 reset", log.last())
+            } finally {
+                finish.countDown()
+                clear(model)
+            }
+            assertEquals(sessions.size, log.count { it.endsWith(" released") })
+        }
+    }
+
+    @Test
+    fun aLateCandidateCannotDisplaceTheLiveSessionAfterANewerReadFailure() =
+        lateLoad(refuse = false, validNext = false)
+
+    @Test
+    fun aLateRefusalCannotDisplaceTheNewerReadError() =
+        lateLoad(refuse = true, validNext = false)
+
+    @Test
+    fun theNewerLoadReplacesTheOriginalOnlyAfterTheObsoleteCandidateIsReleased() =
+        lateLoad(refuse = false, validNext = true)
+
+    @Test
+    fun clearingDuringLoadDiscardsTheCandidateBeforeReleasingTheOriginal() = runBlocking {
+        val entered = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        // Clearing cancels the choice, then queues the final release on
+        // the same serial worker. Only that dispatch lets the load return.
+        val serial = Executor { task ->
+            val clearing = entered.count == 0L
+            worker.execute(task)
+            if (clearing) finish.countDown()
+        }.asCoroutineDispatcher()
+        val delayed = SessionLoader { bytes ->
+            if (bytes.single() == 2.toByte()) {
+                entered.countDown()
+                check(finish.await(10, TimeUnit.SECONDS))
+            }
+            loader.load(bytes)
+        }
+        try {
+            val model = DiagnosticViewModel(delayed, store, fieldPeriodNanos = 16_000_000, native = serial)
+            model.open(byteArrayOf(1))
+            withContext(serial) {}
+            model.open(byteArrayOf(2))
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            clear(model)
+            assertEquals(listOf("s1 released", "s0 released"), log)
+        } finally {
+            finish.countDown()
+            worker.shutdownNow()
+        }
     }
 
     @Test

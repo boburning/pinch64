@@ -672,7 +672,8 @@ requires M4-05. M4-07 is optional.
 
 ### M5 — Compatibility expansion and beta qualification
 
-**Outcome:** an evidence-backed release with a clear support envelope.
+**Outcome:** a coherent, dependable beta with demonstrated useful product value
+and a clear support envelope under the [beta criteria](#11-beta-acceptance-criteria).
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
@@ -995,7 +996,8 @@ The ordinary-machine levels describe capabilities. The native CPU path was
 | Closed compiled execution and optional local packages, G5 | #3 owns closure research; #4 owns later native delivery, with #41 packaging/provenance and consumed application services | An exact-revision closure argument and admitted dynamic-code assumptions are stronger than traces. Package only the supported capability, identify fallback/runtime and rights boundaries, and show second-game reuse without maintaining independent ports. Defer when benefits do not repay complexity. |
 
 All stages preserve ordinary original-image launch and the existing Windows/Linux
-beta priorities. The D30/E17/E18 findings and E20 record remain available.
+beta requirements. Follow the [current investment priority](PRODUCT_ROADMAP.md#current-investment-priority)
+when selecting work. The D30/E17/E18 findings and E20 record remain available.
 The delivered authored receive-window proof is a starting input, not a
 reason to repeat the same prototype. Qualification must distinguish full-game
 compatibility, observed native coverage, complete discovery and package delivery.
@@ -1103,15 +1105,19 @@ then qualifies the release with it.
    Done on December 28: at the pinned revision the native build used more
    emulation-thread time than the interpreted base runtime in three games of
    five.
-   The first speed item follows in
-   [#2299](https://github.com/boburning/pinch64/issues/2299): make compiled
-   game code cheaper than interpreting it, with guest-visible results
-   unchanged. No speed claim is made for native builds before its gate passes.
+   The first speed item,
+   [#2299](https://github.com/boburning/pinch64/issues/2299), tried to make
+   compiled game code cheaper than interpreting it, with guest-visible results
+   unchanged. It
+   [stopped by its own rule](https://github.com/boburning/pinch64/issues/2299#issuecomment-8183422876)
+   on December 29 without reaching its gate. No speed claim is made for native
+   builds.
    [Enhancements for built games](ENHANCEMENTS.md#native-builds) remain open
    under D33.
-   Before any rewrite of the code generator, the base runtime is checked for
-   full speed on the target device, the owner's Steam Deck
-   ([December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)).
+   The base runtime was checked for full speed on the target device, the
+   owner's Steam Deck, before any rewrite of the code generator
+   ([result](https://github.com/boburning/pinch64/issues/2299#issuecomment-8178082225),
+   [December 28 direction](DECISIONS.md#december-28-speed-direction-for-native-builds)).
 2. [#2127](https://github.com/boburning/pinch64/issues/2127): land the runtime
    in `main` with a trial in CI on a public test cartridge, before more
    catalogue games are brought up.
@@ -1228,12 +1234,21 @@ release prerequisite.
 
 ### Near-term evidence and parallel work
 
-Use the [beta criteria](#11-beta-acceptance-criteria) to choose work before M4
-closes. The milestone IDs describe scope. Start each experiment as soon as
-its inputs are usable. Keep live assignments and first failures on the owning
+Follow the [current investment priority](PRODUCT_ROADMAP.md#current-investment-priority):
+advance useful native execution and reusable program understanding, with a
+usable preview and shared correctness supporting the proof. Broad beta
+qualification is lower scheduling priority. The milestone IDs describe scope,
+not a requirement to finish the beta before strategic work. Start each authorized
+experiment when its inputs are usable. Keep live assignments and first failures on the owning
 issues. The [December 9](audits/2026-12-09-roadmap.md) and
 [December 11](audits/2026-12-11-architecture.md#delivery-and-experiments)
 assessments preserve earlier evidence.
+
+When PC release qualification is scheduled, use the following candidate and
+evidence procedure. All [beta criteria](#11-beta-acceptance-criteria) still apply;
+beta nomination includes the useful integrated product-value requirement.
+Qualified previews continue independently, and no particular research
+experiment must succeed.
 
 **Use the integrated Slint player for standalone trials.**
 Coordinate shared contracts with one integration owner. Shared service and
@@ -1347,8 +1362,11 @@ individual requests that miss the grid's deadlines. Rank fixes by time
 recoverable in play, severity and reach across games. Favor shared CPU,
 RSP and device work when it accounts for the loss. Follow other evidence
 when graphics, scheduling or handoff dominates.
-From December 28 only work that also helps the base runtime continues, under
-[D34](DECISIONS.md#d34-delivery-boundaries). The first two rows below wait, unless that runtime needs them.
+Prioritize the base runtime and shared improvements under
+[D34's December 29 performance policy](DECISIONS.md#d34-delivery-boundaries).
+Work only for the exact machine needs the bounded, measured justification there.
+The questions below do not reopen stopped recognizer or compiled-CPU experiments;
+reuse completed measurement evidence and track any selected work with its affected owner.
 
 | Question | Existing owner | What would justify a change? |
 | --- | --- | --- |
@@ -1449,7 +1467,7 @@ do not bring back the removed native CPU path.
 | When | Work and owners | Decision |
 | --- | --- | --- |
 | Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) | Follow the [current native-build order and separate base runtime gate](#december-23-status) under [D33](DECISIONS.md#d33-delivery-boundaries). The hybrid's [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824) is recorded on #4. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
-| Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Waits, unless the base runtime gains from it ([D34](DECISIONS.md#d34-delivery-boundaries)). Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
+| Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Prioritize base-runtime and shared gains; accurate-only work needs [D34's bounded, measured exception](DECISIONS.md#d34-delivery-boundaries). Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
 | Alongside native work | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), #5 and M5-01 [#38](https://github.com/boburning/pinch64/issues/38) | Exercise [partial RSP replacement and CPU invalidation](TESTING.md#compiled-code-replacement-cases) with authored guests. Test existing boundaries now and linked or pending code as those paths land. |
 | Next recurring failure | M2-07 [#454](https://github.com/boburning/pinch64/issues/454), #38 and M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | [Regroup and replay](AGENT_TESTING.md#reclassifying-a-failure) existing evidence. Retain only fields needed to reproduce or distinguish causes. |
 | A costly unexplained miss | M6-01 [#3](https://github.com/boburning/pinch64/issues/3), #454 and M3-09 [#7](https://github.com/boburning/pinch64/issues/7) | Compare [load history](EXECUTION_STRATEGY.md#learning-from-misses) with optional, provenance-checked symbols or sections from a matching revision. Treat N64Recomp maps as hints. Verify the active overlay and visible instructions before trusting an address. Keep a useful diagnostic independently. Adopt metadata for preparation only if it beats local observations after validation, unused work and [later displacement](https://github.com/boburning/pinch64/issues/3#issuecomment-7741510935). |
@@ -1678,6 +1696,22 @@ Preserve coverage and confirm that the intended backend actually ran.
 
 ## 11. Beta acceptance criteria
 
+Reserve the first beta for a coherent, dependable product that gives its
+intended players a practical reason to choose Pinch64 through a useful,
+integrated capability from the long-term native-execution and reusable
+program-understanding direction. Demonstrate that value through normal use of
+the installed product and show what transfers beyond its first implementation
+workload. A headless result or a promise of later value does not establish beta
+readiness.
+
+Timing and product scope follow demonstrated usefulness and readiness, without
+an arbitrary release date, title quota or feature quota. Qualified previews
+continue under their existing publication and announcement conditions. This
+does not require the complete catalogue, every planned feature or platform,
+compiled-only execution or success of a particular compiler experiment.
+Research stop rules, adoption approvals and the concrete requirements below
+remain in force.
+
 The combined PC beta covers Windows and native Linux through the standalone
 player and a named real libretro frontend, with separate qualification for all
 four OS/frontend combinations. A narrower platform-specific beta may be
@@ -1693,11 +1727,14 @@ Android lifecycle, resource rebuilding, recovery, thermals and power.
 Agents may perform every check under the [validation operator rule](TESTING.md#validation-operators).
 Required endpoint observations and independent review remain part of acceptance.
 Keep one concise candidate acceptance record on [M5-04 / #15](https://github.com/boburning/pinch64/issues/15):
-source and package identities, qualified configurations, the small named cohort
-and objectives, predeclared windows and budgets, linked evidence, each gate's
+source and package identities, the intended player task and benefit, a relevant
+comparison and question-specific success condition, qualified configurations,
+the declared representative cohort and objectives, predeclared windows and budgets,
+linked evidence, each gate's
 result and the owner of remaining work. Link #41's package record and #39's
 compatibility evidence instead of copying their results. Carry forward unaffected
 evidence with its applicability explained; rerun affected paths when inputs change.
+Choose coverage from the claimed capabilities and risks, not a product-size target.
 
 Record an accepted limitation with its scenario, consequence, affected claim and
 decision. It neither supplies missing evidence nor promotes a compatibility level.
@@ -1720,11 +1757,14 @@ needs the same explicit scope decision as other changes to accepted requirements
 | Compatibility and updates | M5-02 reports scoped compatibility and changes against comparable releases. Resolve blockers in the declared default workflows and conformance cases, including regressions and defects that threaten progress. If an unresolved defect requires containment, qualify only the explicitly bounded scope with the affected claim removed under the tradeoff policy. |
 | Diagnostic completion | Each required case reaches its declared completion, passes its required comparisons, and exercises the actual selected backend. Failures, unsupported cases, timeouts, harness errors, skips and fallback-only runs leave the affected requirement pending. |
 | A reproducible, explainable release | M5-05 verifies install, play, save, applicable upgrade or incompatibility handling, and recovery from the shipped artifact. Test whether representative failures let a player identify an action without editing technical settings. Supply accessible local guidance, deliberate privacy-preserving diagnostic export, and documented package inputs. |
-| Measured product value | M5-03 and M5-04 reuse applicable comparisons to show where Pinch64 improves or falls short on matched player journeys and like-for-like accuracy/performance workloads. Record concrete differences in settings, stalls, timing, persistence or control behavior, including remaining limitations. Competitive superiority and a new external benchmark campaign are not release prerequisites. |
+| Useful, distinctive product value | Demonstrate a useful, repeatable benefit through the normal installed player and explain why it gives the intended player a reason to choose Pinch64 for the declared task. M6-01/#3 and M6-02/#4 identify the capability, evidence of transfer, and remaining manual or title-specific work. M5-03/M5-04 assess the delivered benefit against a relevant alternative or baseline for that task, including preparation, first use, sustained use, resource and maintenance costs where applicable. Reuse matching evidence and disclose limitations; an internal technique or an unintegrated proof alone does not qualify. Broad competitive superiority and a new external benchmark campaign are not prerequisites. |
 
-Persistent compiled caches, broader AOT, native-service experiments/exports,
-rewind, netplay, automatic quality, higher internal resolution and live
-internal-resolution switching remain outside the first beta requirements. Online mode claims use the
+Completion of persistent compiled caches, broader AOT, native-service experiments
+or exports, rewind, netplay, automatic quality, higher internal resolution or live
+internal-resolution switching is not individually required. A capability selected
+to establish the beta's product value needs its applicable qualification and
+adoption decision; this criterion authorizes none of those implementations or
+changes to their existing boundaries. Online mode claims use the
 [multiplayer qualification](TESTING.md#multiplayer-qualification) envelope.
 A published evidence level is scoped to the tested scenario and configuration. See
 [compatibility evidence levels](TESTING.md#compatibility-evidence-levels).

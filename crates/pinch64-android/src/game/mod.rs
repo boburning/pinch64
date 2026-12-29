@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Android game worker's session. Keep the machine, graphics and
+//! storage lock together, on the thread that created them.
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+mod platform;
+mod progress;
+
+use pinch64_core::{CartridgeImage, ControllerState};
+use pinch64_host::{
+    CartridgeField, CartridgeSession, LaunchHardware, OUTPUT_RATE, RdpDevice, Renderer, Resampler,
+    Scanout, gameplay_input,
+};
+use progress::Progress;
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Ready,
+    Writing,
+    HaltedWhileWriting,
+}
+
+struct Game {
+    saw_field: bool,
+    session: CartridgeSession,
+    progress: Option<Progress>,
+    resampler: Resampler,
+    pcm: Vec<[i16; 2]>,
+    held: u16,
+    pressed: u16,
+}
+
+impl Game {
+    fn open(root: &Path, bytes: Vec<u8>) -> Result<Self, String> {
+        let image =
+            CartridgeImage::from_bytes(bytes).map_err(|e| format!("Cannot open game: {e}."))?;
+        let plan = LaunchHardware::for_play(&image, None, false);
+        if plan.joybus_clock {
+            return Err("This build does not support cartridges with a clock.".into());
+        }
+        let mut progress = image
+            .save_capacity()
+            .map(|size| Progress::open(root, image.sha256(), size))
+            .transpose()
+            .map_err(
+                |_| "Cannot open the cartridge save. Check its size, history and other sessions.",
+            )?;
+        let save = progress.as_ref().and_then(Progress::mounted);
+        let mut session = CartridgeSession::boot_image_to_play(image, save, plan.hardware, None)
+            .map_err(|e| format!("Cannot start game: {e}."))?;
+        let renderer = Renderer::on_device(RdpDevice::Own, plan.hardware.expansion_pak)
+            .map_err(|e| format!("Cannot draw this game: {e}."))?;
+        if !session.attach_renderer(renderer) {
+            return Err("Cannot attach graphics to this game.".into());
+        }
+        if let Some(file) = &mut progress {
+            file.baseline(session.save().ok_or("Missing cartridge save board.")?);
+        }
+        Ok(Self {
+            saw_field: false,
+            session,
+            progress,
+            resampler: Resampler::new(OUTPUT_RATE),
+            pcm: Vec::new(),
+            held: 0,
+            pressed: 0,
+        })
+    }
+
+    fn ticks(&self) -> u64 {
+        self.session.machine().observe_cpu().time.ticks()
+    }
+
+    fn button(&mut self, mask: u16, down: bool) {
+        if down {
+            self.held |= mask;
+            // A tap can finish before a single slow field does. Give the
+            // guest a chance to poll it, including across blank VI fields.
+            self.pressed |= mask;
+        } else {
+            self.held &= !mask;
+        }
+    }
+
+    fn pause(&mut self) {
+        self.pressed = 0;
+        self.held = 0;
+        self.pcm.clear();
+        self.resampler.reset();
+    }
+
+    fn run(&mut self) -> Result<(bool, Option<Scanout>), String> {
+        // The four direction controls drive the stick. Use the same digital
+        // travel and diagonal limit as the desktop keyboard, with no D-pad bits.
+        let buttons = self.held | self.pressed;
+        let axis = |positive, negative| match (buttons & positive != 0, buttons & negative != 0) {
+            (true, false) => 127,
+            (false, true) => -127,
+            _ => 0,
+        };
+        let keys = ControllerState {
+            buttons: buttons & !0x0f00,
+            x: axis(0x0100u16, 0x0200u16),
+            y: axis(0x0800u16, 0x0400u16),
+        };
+        self.session.begin_controller_polls();
+        let outcome = {
+            #[cfg(target_os = "android")]
+            let _field = android::trace("Pinch64.field");
+            self.session
+                .run_field(gameplay_input(ControllerState::default(), keys))
+        };
+        if self.session.machine().cartridge_polls(0).is_some() {
+            self.pressed = 0;
+        }
+        self.pcm.clear();
+        for batch in self.session.take_audio() {
+            self.resampler.process(&batch, 1.0, &mut self.pcm);
+        }
+        self.saw_field |= matches!(outcome, CartridgeField::Field);
+        self.save(false)?;
+        match outcome {
+            CartridgeField::Field => Ok((true, self.session.take_frame())),
+            CartridgeField::NoField if self.boot_refused() => {
+                Err("Boot code rejected the game.".into())
+            }
+            CartridgeField::NoField => Ok((false, None)),
+            CartridgeField::Halted(reason) => Err(format!("Game stopped: {reason:?}")),
+        }
+    }
+
+    fn boot_refused(&self) -> bool {
+        !self.saw_field && self.session.boot_refused()
+    }
+
+    // The field can end during an accepted EEPROM or FlashRAM operation.
+    // Only normal foreground play may advance it to completion.
+    fn prepare_end(&mut self) -> Result<End, String> {
+        self.save(true)?;
+        Ok(if !self.session.machine().cartridge_save_busy() {
+            End::Ready
+        } else if self.session.halted().is_some() {
+            End::HaltedWhileWriting
+        } else {
+            End::Writing
+        })
+    }
+
+    // A dialog can outlive a storage error or the checked destination.
+    // Cancel can resume a repaired mount, but cannot clear a guest halt.
+    fn recheck_end(&mut self, requested: End, close: bool) -> Result<(), String> {
+        if self.prepare_end()? != requested || requested == End::Writing {
+            return Err("Save status changed. Retry End game.".into());
+        }
+        if !close {
+            if let Some(reason) = self.session.halted() {
+                return Err(format!("Game stopped: {reason:?}"));
+            }
+            if self.boot_refused() {
+                return Err("Boot code rejected the game.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, closing: bool) -> Result<(), String> {
+        if let Some(file) = &mut self.progress {
+            #[cfg(target_os = "android")]
+            let _save = android::trace("Pinch64.save");
+            let bytes = self.session.save().ok_or("Missing cartridge save board.")?;
+            file.commit(bytes, closing).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "Save changed outside this session. Restore the original file and retry."
+                } else {
+                    "Could not save. Check storage, then retry End game."
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../pinch64-desktop/tests/support/mod.rs"]
+mod guest;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinch64_core::Engine;
+
+    #[test]
+    fn refusal_pattern_only_identifies_a_rejected_boot_before_the_first_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut game = Game::open(dir.path(), guest::rom(guest::refusal())).unwrap();
+        assert_eq!(
+            game.run().err().as_deref(),
+            Some("Boot code rejected the game.")
+        );
+        assert!(game.recheck_end(End::Ready, false).is_err());
+        drop(game);
+
+        let mut code = guest::vi_ntsc(0x2000);
+        // Wait through a field, switch off the VI and enter the very same loop.
+        code.extend([0x3c0a_000c, 0x254a_ffff, 0x1540_fffe, 0]);
+        code.push(0x3c08_a440);
+        code.extend(guest::store(0, 0));
+        code.extend(guest::refusal());
+        let mut game = Game::open(dir.path(), guest::rom(code)).unwrap();
+        assert!(game.run().unwrap().0);
+        for _ in 0..8 {
+            let outcome = game.run();
+            if game.session.boot_refused() {
+                assert!(matches!(outcome, Ok((false, None))));
+                game.recheck_end(End::Ready, false).unwrap();
+                return;
+            }
+            outcome.unwrap();
+        }
+        panic!("guest did not reach the loop");
+    }
+
+    fn erasing(root: &Path, tail: [u32; 4]) -> Game {
+        let mut code = guest::vi_ntsc(0x2000);
+        code.push(0x3c08_a801); // FlashRAM command register
+        code.extend(guest::store(0, 0x4b00_0000)); // sector zero
+        code.extend(guest::store(0, 0x7800_0000)); // start erase
+        code.extend(tail);
+        let mut rom = guest::rom(code);
+        rom[0x3f] = 0x50;
+        let mut game = Game::open(root, rom).unwrap();
+        game.session
+            .reset_with_save(vec![0x31; 128 * 1024].into_boxed_slice())
+            .unwrap();
+        game.save(true).unwrap();
+        game
+    }
+
+    #[test]
+    fn a_halt_during_programming_cannot_be_resolved_by_resuming_play() {
+        let dir = tempfile::tempdir().unwrap();
+        // A reserved instruction in its own exception handler.
+        let mut game = erasing(
+            dir.path(),
+            [0x3c08_a000, 0x3409_0005, 0xad09_0180, 0x0000_0005],
+        );
+        assert!(game.run().is_err());
+        assert!(game.session.halted().is_some());
+        assert!(game.session.machine().cartridge_save_busy());
+        let before = game.session.machine().state_digest();
+        assert_eq!(game.prepare_end().unwrap(), End::HaltedWhileWriting);
+        assert!(game.recheck_end(End::HaltedWhileWriting, false).is_err());
+        assert!(game.recheck_end(End::Ready, true).is_err());
+        game.recheck_end(End::HaltedWhileWriting, true).unwrap();
+        assert_eq!(game.session.machine().state_digest(), before);
+        assert_eq!(
+            game.progress.as_ref().unwrap().mounted().unwrap().as_ref(),
+            &[0x31; 128 * 1024]
+        );
+    }
+
+    #[test]
+    fn cancel_can_resume_a_repaired_mount_but_must_recheck_it_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
+        let mut game = Game::open(dir.path(), rom).unwrap();
+        game.run().unwrap();
+        let request = game.prepare_end().unwrap();
+        assert_eq!(request, End::Ready);
+        let before = game.ticks();
+        let save = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.extension().unwrap() == "sav")
+            .unwrap();
+        let hidden = dir.path().join("removed");
+        std::fs::rename(&save, &hidden).unwrap();
+        for close in [true, false] {
+            assert!(game.recheck_end(request, close).is_err());
+            assert!(!save.exists());
+        }
+        std::fs::rename(hidden, save).unwrap();
+        let retry = game.prepare_end().unwrap();
+        game.recheck_end(retry, false).unwrap();
+        assert_eq!(game.ticks(), before);
+        game.run().unwrap();
+        assert!(game.ticks() > before);
+    }
+
+    #[test]
+    fn end_during_flash_erase_keeps_the_machine_and_waits_for_normal_play() {
+        let dir = tempfile::tempdir().unwrap();
+        // Read status forever.
+        let mut game = erasing(dir.path(), [0x3c08_a800, 0x8d0a_0000, 0x1000_fffe, 0]);
+        game.run().unwrap();
+        let before = game.session.machine().state_digest();
+        assert_eq!(game.prepare_end().unwrap(), End::Writing);
+        assert_eq!(game.session.machine().state_digest(), before);
+        for _ in 0..25 {
+            game.run().unwrap();
+            if game.prepare_end().unwrap() == End::Ready {
+                let mut expected = vec![0x31; 128 * 1024];
+                expected[..16 * 1024].fill(0xff);
+                assert_eq!(game.session.save(), Some(expected.as_slice()));
+                return;
+            }
+        }
+        panic!("erase did not finish");
+    }
+
+    #[test]
+    fn rendered_cartridge_samples_a_tap_and_cold_boot_reads_the_previous_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
+        let mut game = Game::open(dir.path(), rom.clone()).unwrap();
+        assert_eq!(game.session.engine(), Engine::Exact);
+        let draw = |game: &mut Game| {
+            for _ in 0..32 {
+                if let (true, Some(frame)) = game.run().unwrap() {
+                    let [r, g, b, _] = frame.pixel(frame.width / 2, frame.height / 2);
+                    if [r >> 3, g >> 3, b >> 3] == [31, 0, 0] {
+                        return;
+                    }
+                }
+            }
+            panic!("guest fill did not reach VI");
+        };
+        draw(&mut game);
+        assert_eq!(&game.session.save().unwrap()[..4], &[0; 4]);
+        game.button(0x8000, true);
+        game.button(0x8000, false);
+        let mut last = game.ticks();
+        for expected in [0x80, 0] {
+            game.run().unwrap();
+            let (at, bytes) = game.session.machine().last_cartridge_poll(0).unwrap();
+            assert!(at.ticks() > last);
+            assert_eq!(bytes, [expected, 0, 0, 0]);
+            last = at.ticks();
+        }
+        for (arrow, x, y) in [
+            (0x100, 85, 0),
+            (0x200, 171, 0),
+            (0x800, 0, 85),
+            (0x400, 0, 171),
+        ] {
+            game.button(arrow, true);
+            game.button(arrow, false);
+            for expected in [[0, 0, x, y], [0; 4]] {
+                game.run().unwrap();
+                let (at, bytes) = game.session.machine().last_cartridge_poll(0).unwrap();
+                assert!(at.ticks() > last);
+                assert_eq!(bytes, expected);
+                last = at.ticks();
+            }
+        }
+        game.button(0x4000, true);
+        game.pause();
+        game.run().unwrap();
+        let (at, bytes) = game.session.machine().last_cartridge_poll(0).unwrap();
+        assert!(at.ticks() > last);
+        assert_eq!(bytes, [0; 4]);
+        game.save(true).unwrap();
+        drop(game);
+        assert!(Game::open(dir.path(), vec![0; 4096]).is_err());
+        let mut swapped = rom;
+        for pair in swapped.as_chunks_mut::<2>().0 {
+            pair.swap(0, 1);
+        }
+        let mut game = Game::open(dir.path(), swapped).unwrap();
+        draw(&mut game);
+        assert_eq!(&game.session.save().unwrap()[..4], &1u32.to_be_bytes());
+    }
+}

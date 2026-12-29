@@ -16,6 +16,8 @@ use pinch64_player::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::updates;
+
 #[cfg(test)]
 mod tests;
 
@@ -121,12 +123,17 @@ impl Snapshot {
         }))
     }
 
-    /// Hash the running binary once, on the first preview. A failed read
-    /// stays null even if an update later replaces the executable path.
+    /// Hash the running binary once, on the first preview, and look whether
+    /// its package names it. What can't be read stays null even if an update
+    /// later replaces the executable path.
     pub fn render(mut self) -> String {
         static EXECUTABLE: OnceLock<Option<String>> = OnceLock::new();
         let hash = EXECUTABLE.get_or_init(|| executable_sha256().ok());
         self.0["build"]["executable_sha256"] = json!(hash);
+        static COMMIT: OnceLock<Option<String>> = OnceLock::new();
+        let commit = COMMIT
+            .get_or_init(|| updates::commit_of(&std::env::current_exe().ok()?, hash.as_deref()?));
+        self.0["build"]["commit"] = json!(commit);
         format!("{:#}\n", self.0)
     }
 }
@@ -232,7 +239,11 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::SaveRedone => "SaveRedone",
         StateResult::SlotChanged => "SlotChanged",
         StateResult::EarlierUnreadable => "EarlierUnreadable",
+        StateResult::SlotTaken => "SlotTaken",
         StateResult::SlotFailed => "SlotFailed",
+        StateResult::SlotProtected => "SlotProtected",
+        StateResult::Protected => "Protected",
+        StateResult::Unprotected => "Unprotected",
         StateResult::Restarted => "Restarted",
         StateResult::RestartPakBusy => "RestartPakBusy",
         StateResult::RestartFailed => "RestartFailed",
@@ -271,6 +282,7 @@ fn audio(session: &mut Value, view: &Observation, queue: QueueHealth) {
         "dry_restarts": audio.dry_restarts,
         "startup_silence_frames": audio.startup_silence_frames,
         "recovery_silence_frames": audio.recovery_silence_frames,
+        "repeated_frames": audio.repeated_frames,
         "dropped_frames": audio.dropped_frames,
         "peak_queued_frames": audio.peak_frames,
         "unavailable_batches": audio.unavailable_batches,

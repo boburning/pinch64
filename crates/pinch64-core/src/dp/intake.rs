@@ -59,7 +59,7 @@
 //! this definition cannot produce: together with the two-upload `0E8` the
 //! console's bit looks closer to buffer occupancy.
 
-use super::{Dpc, command, texture};
+use super::{Dpc, command, edges::Edge, texture};
 
 /// Doublewords the DPC takes into its command buffer at a time.
 const BUFFER_DOUBLEWORDS: usize = 30;
@@ -79,6 +79,15 @@ pub(super) struct Intake {
     tick: u64,
     first: u32,
     doublewords: u32,
+}
+
+impl Edge for Intake {
+    fn later(self, ticks: u64) -> Self {
+        Self {
+            tick: self.tick.wrapping_add(ticks),
+            ..self
+        }
+    }
 }
 
 impl Intake {
@@ -219,8 +228,8 @@ impl Dpc {
     /// The address DPC_CURRENT reports at tick `now`.
     pub(super) fn reported_current(&self, now: u64) -> u32 {
         let shown = self.intakes.partition_point(|intake| intake.tick <= now);
-        match shown.checked_sub(1) {
-            Some(last) => self.intakes[last].current(now),
+        match shown.checked_sub(1).and_then(|last| self.intakes.get(last)) {
+            Some(last) => last.current(now),
             None => self.shown_current,
         }
     }
@@ -235,8 +244,7 @@ impl Dpc {
         view.intakes.extend(
             self.intakes
                 .iter()
-                .take_while(|intake| intake.tick <= through)
-                .copied(),
+                .take_while(|intake| intake.tick <= through),
         );
     }
 
@@ -322,6 +330,7 @@ impl Dpc {
         // A transfer that begins with nothing to fetch, or none fetched.
         let end = added
             .last()
+            .copied()
             .or(self.intakes.back())
             .map_or(self.shown_current, |intake| intake.end());
         if end != cursor {
@@ -361,7 +370,7 @@ impl Dpc {
     }
 
     /// The first fetched doubleword that has not reached CURRENT by `now`.
-    fn pending_intake(&self, now: u64) -> Option<&Intake> {
+    fn pending_intake(&self, now: u64) -> Option<Intake> {
         self.intakes
             .iter()
             .find(|intake| intake.doublewords > 0 && intake.last_arrival() > now)
@@ -402,10 +411,12 @@ impl Dpc {
     /// complete or followed by one already shown.
     fn retired(&self, now: u64) -> usize {
         let intakes = &self.intakes;
-        (0..intakes.len())
-            .take_while(|&at| {
-                let next_shown = intakes.get(at + 1).is_some_and(|next| next.tick <= now);
-                intakes[at].tick <= now && (intakes[at].last_arrival() <= now || next_shown)
+        intakes
+            .iter()
+            .enumerate()
+            .take_while(|&(at, intake)| {
+                let next_shown = || intakes.get(at + 1).is_some_and(|next| next.tick <= now);
+                intake.tick <= now && (intake.last_arrival() <= now || next_shown())
             })
             .count()
     }
@@ -423,9 +434,7 @@ impl Dpc {
         let kept = self
             .intakes
             .partition_point(|intake| intake.delayed(delay).tick == intake.tick);
-        self.intakes
-            .range_mut(kept..)
-            .for_each(|intake| intake.tick += delay.intakes());
+        self.intakes.delay(kept, delay.intakes());
     }
 
     /// Forgets intakes that no longer change CURRENT at `now`.
@@ -434,9 +443,9 @@ impl Dpc {
             self.intake_used = 0;
         }
         let retired = self.retired(now);
-        if let Some(last) = retired.checked_sub(1) {
-            self.shown_current = self.intakes[last].end();
-            self.intakes.drain(..retired);
+        if let Some(last) = retired.checked_sub(1).and_then(|at| self.intakes.get(at)) {
+            self.shown_current = last.end();
+            self.intakes.drop_front(retired);
         }
     }
 
@@ -448,7 +457,7 @@ impl Dpc {
         }
         let mut last = None;
         let mut end = self.shown_current;
-        for intake in &self.intakes {
+        for intake in self.intakes.iter() {
             if intake.doublewords as usize > BUFFER_DOUBLEWORDS
                 || last.is_some_and(|at| at >= intake.tick)
                 || intake.first.checked_add(8 * intake.doublewords).is_none()
@@ -508,20 +517,20 @@ mod tests {
         // Put the three-doubleword fetch at the end of the ring, and the
         // next transfer and a long tail of later starts at the front.
         let mut dp = Dpc::with_intakes(0x80, &[]);
-        dp.intakes.reserve(1024);
+        dp.intakes.edit().reserve(1024);
         dp.intakes.extend((0..1000).map(|i| Intake {
             tick: 16 + u64::from(i),
             first: 0x200 + 8 * i,
             doublewords: 0,
         }));
-        dp.intakes.push_front(Intake {
+        dp.intakes.edit().push_front(Intake {
             tick: 10,
             first: 0x100,
             doublewords: 3,
         });
         dp.cursor.current = 0x200 + 8 * 999;
         assert!(dp.valid_intakes(0));
-        assert!(!dp.intakes.as_slices().1.is_empty());
+        assert!(!dp.intakes.edit().as_slices().1.is_empty());
         let mut view = CurrentView::default();
         // Reuse the same storage through successively shorter limits.
         let expected = [0x80, 0x108, 0x108, 0x110, 0x110, 0x118, 0x118, 0x200, 0x208];
@@ -860,12 +869,12 @@ mod tests {
         shortened.cursor.current = 0x318;
         assert!(!shortened.valid_intakes(0));
         let mut unordered = dpc.clone();
-        unordered.intakes.swap(1, 2);
+        unordered.intakes.edit().swap(1, 2);
         assert!(!unordered.valid_intakes(0));
         let mut beyond = dpc.clone();
-        beyond.intakes.back_mut().unwrap().tick = u64::MAX;
+        beyond.intakes.edit().back_mut().unwrap().tick = u64::MAX;
         assert!(!beyond.valid_intakes(0));
-        dpc.intakes.back_mut().unwrap().doublewords = u32::MAX;
+        dpc.intakes.edit().back_mut().unwrap().doublewords = u32::MAX;
         assert!(!dpc.valid_intakes(0));
     }
 
@@ -1056,13 +1065,14 @@ mod tests {
 
     #[test]
     fn a_delay_moves_every_fetch_that_has_not_begun() {
-        let intakes: std::collections::VecDeque<Intake> = [30, 60, 61, 90, 200]
+        let intakes: super::super::edges::Edges<Intake> = [30, 60, 61, 90, 200]
             .map(|tick| Intake {
                 tick,
                 first: 0,
                 doublewords: 1,
             })
-            .into();
+            .into_iter()
+            .collect();
         for now in 0..220 {
             for owed in [0, 1, 100] {
                 let mut dp = Dpc {
@@ -1070,7 +1080,7 @@ mod tests {
                     ..Dpc::default()
                 };
                 dp.shift_intakes(super::super::contention::Delay::of(now, 0, owed));
-                for (moved, intake) in dp.intakes.iter().zip(&intakes) {
+                for (moved, intake) in dp.intakes.iter().zip(intakes.iter()) {
                     let waits = intake.tick.saturating_sub(LATENCY_TICKS) > now;
                     let by = if waits { u64::from(owed) } else { 0 };
                     assert_eq!(moved.tick, intake.tick + by, "{owed} at {now}");

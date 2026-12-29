@@ -4,7 +4,7 @@
 //! the hardware suite in `conformance/nemu64-test`. Expected values in the
 //! tests of times and cache lines are written by hand.
 
-use super::burst::CHANGED;
+use super::burst::{CHANGED, has_fast_fp};
 use super::*;
 
 const RAM: usize = 0x40000;
@@ -93,8 +93,18 @@ impl Rng {
     }
 }
 
+const CTC1_FCSR: u32 = 0x44c0_f800;
+const MFC0_STATUS: u32 = 0x4000_6000;
+const MTC0_STATUS: u32 = 0x4080_6000;
+/// Status: interrupts are on, but not at the exception level.
+const IE: u32 = 1;
+const EXL: u32 = 2;
+/// The one interrupt that waits throughout, in Cause and in the mask of Status.
+const PENDING: u32 = 1 << 8;
 /// The register that holds the program's first address throughout.
 const OWN_CODE: u32 = 20;
+/// A register that only ever holds values fit for Status.
+const FOR_STATUS: u32 = 19;
 /// CACHE operations that can change which lines are held, and two that cannot.
 const CACHE_OPERATIONS: [u32; 11] = [
     0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x05,
@@ -247,6 +257,25 @@ fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
                 _ => i(0x11, 8, rng.below(4), skip),
             });
         }
+        if floats && rng.below(12) == 0 {
+            // Mostly another rounding mode, else any enables and causes.
+            let fcsr = if rng.below(8) == 0 {
+                rng.next() as u32
+            } else {
+                rng.below(4)
+            };
+            words.extend([i(0x0d, 0, 5, fcsr), CTC1_FCSR | 5 << 16]);
+        }
+        if rng.below(12) == 0 {
+            // Mostly interrupts and their mask, once the exception level.
+            let change = rng.pick(&[0, IE, IE, 0xfe00 | IE, PENDING, 0xff00, EXL]);
+            words.extend([
+                MFC0_STATUS | FOR_STATUS << 16,
+                i(0x0e, FOR_STATUS, FOR_STATUS, change),
+                MTC0_STATUS | FOR_STATUS << 16,
+                MFC0_STATUS | rng.pick(&[0, 5, 6, 17]) << 16,
+            ]);
+        }
         words.push(plain(rng, floats));
     }
     words.extend([0; 5]);
@@ -263,6 +292,8 @@ struct Probe {
     hi: u64,
     lo: u64,
     fcsr: u32,
+    status: u32,
+    write_latch: u64,
     pc: u64,
     slot: Option<(u64, u64)>,
     ram: Vec<u8>,
@@ -270,14 +301,16 @@ struct Probe {
 }
 
 impl Probe {
-    /// Run `instructions` with the exact step under the given COP0 Status.
-    fn run_exact(&mut self, status: u32, instructions: u64) -> crate::RunReport {
+    /// Run `instructions` with the exact step.
+    fn run_exact(&mut self, instructions: u64) -> crate::RunReport {
         let mut machine = Machine::with_ram(VirtualAddress(self.pc), 0);
         machine.ram = std::mem::take(&mut self.ram).into_boxed_slice();
         let hidden = std::mem::take(&mut self.hidden).into_boxed_slice();
         machine.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(hidden));
         machine.cop0 = Some(Cop0 {
-            status,
+            status: self.status,
+            write_latch: self.write_latch,
+            cause: PENDING,
             ..Cop0::default()
         });
         machine.cpu.gpr = self.gpr;
@@ -302,6 +335,8 @@ impl Probe {
         (self.hi, self.lo) = (machine.hi_lo.hi, machine.hi_lo.lo);
         let (fpr, fcsr) = machine.cop1.registers_and_fcsr();
         (self.fpr, self.fcsr) = (*fpr, *fcsr);
+        let cop0 = machine.cop0.as_ref().expect("given above");
+        (self.status, self.write_latch) = (cop0.status, cop0.write_latch);
         self.pc = machine.cpu.pc.0;
         self.slot = machine
             .cpu
@@ -312,7 +347,6 @@ impl Probe {
 }
 
 struct Bench {
-    status: u32,
     /// A physical address that deferred RDP output would change.
     deferred: usize,
     written: Vec<u64>,
@@ -328,7 +362,6 @@ impl Bench {
             map[0x80000 + page as usize] = page << 12;
         }
         Self {
-            status: CU1 | FR,
             deferred: usize::MAX,
             written: vec![0; 1],
             map: map.try_into().unwrap(),
@@ -339,7 +372,7 @@ impl Bench {
 
     /// Returns the instructions run and the time left after them.
     fn burst(&mut self, probe: &mut Probe, left: i64) -> (End, i64, i64) {
-        let fast_fp = probe.fcsr & (3 | 1 << 7) == 0;
+        let fast_fp = has_fast_fp(probe.fcsr);
         let mut burst = Burst {
             gpr: &mut probe.gpr,
             fpr: &mut probe.fpr,
@@ -355,6 +388,9 @@ impl Bench {
                 let end = physical as usize + bytes;
                 !(physical as usize..end).contains(&self.deferred)
             },
+            status: probe.status,
+            write_latch: probe.write_latch,
+            cause: PENDING,
             pc: probe.pc,
             slot: probe.slot,
             left,
@@ -363,10 +399,15 @@ impl Bench {
             fills: 0,
             data_fills: 0,
             stalls: 0,
-            cop1: self.status & CU1 != 0,
+            cop1: probe.status & CU1 != 0,
             fast_fp,
-            full_fpr: self.status & FR != 0,
+            converts: false,
+            converted: None,
+            stepped_banks: 0,
+            full_fpr: probe.status & FR != 0,
             publish: None,
+            turn: None,
+            rounds: Rounds::new(left),
         };
         let end = burst.run();
         let fills = (burst.fills + burst.data_fills).cast_signed();
@@ -374,6 +415,7 @@ impl Bench {
         let count = left - burst.left - waited;
         let left = burst.left;
         (probe.pc, probe.slot) = (burst.pc, burst.slot);
+        (probe.status, probe.write_latch) = (burst.status, burst.write_latch);
         (end, count, left)
     }
 }
@@ -385,6 +427,10 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
         *base = (DATA + 0x400 * index as u32) as i32 as u64;
     }
     gpr[OWN_CODE as usize] = entry as i32 as u64;
+    // Mostly the ordinary mode, sometimes paired registers or no COP1.
+    let status = rng.pick(&[CU1 | FR, CU1 | FR, CU1 | FR, CU1, CU1, FR])
+        | rng.pick(&[0, IE, PENDING, 0xfe00 | IE]);
+    gpr[FOR_STATUS as usize] = rng.next() << 32 | u64::from(status);
     Probe {
         gpr,
         fpr: std::array::from_fn(|index| match index / 8 {
@@ -396,6 +442,8 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
         lo: rng.value(),
         // Flush, with any rounding mode in a quarter of the runs.
         fcsr: 1 << 24 | if rng.below(4) == 0 { rng.below(4) } else { 0 },
+        status,
+        write_latch: rng.next(),
         pc: entry as i32 as u64,
         slot: None,
         ram: ram.to_vec(),
@@ -407,8 +455,6 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
 /// and the time it takes with [`check_time`].
 /// Returns whether it ran to its end without an exception.
 fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bool {
-    // Mostly the ordinary mode, sometimes paired registers or no COP1.
-    bench.status = rng.pick(&[CU1 | FR, CU1 | FR, CU1 | FR, CU1, CU1, FR]);
     let mut fast = first.clone();
     let mut retired = 0;
     // Lines of the program that an earlier one left, as well as others.
@@ -441,11 +487,16 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
             End::Time => {}
             End::Publish { .. } => unreachable!("nothing is deferred"),
             End::Step => {
-                let report = fast.run_exact(bench.status, 1);
+                let report = fast.run_exact(1);
                 if report.exit != ExecutionExit::BudgetExhausted {
                     break false;
                 }
                 retired += report.retired;
+                if fast.status & (IE | EXL | PENDING) == IE | PENDING {
+                    let report = fast.run_exact(1);
+                    assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
+                    break false;
+                }
             }
         }
         assert!(retired < 200, "the program ends");
@@ -454,7 +505,7 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
     let entry = first.pc as usize & 0x1fff_ffff;
     write(&mut expected.ram, entry as u32, &without_cache(words));
     // An exception ends both runs at the same instruction.
-    expected.run_exact(bench.status, retired + u64::from(!finished));
+    expected.run_exact(retired + u64::from(!finished));
     write(&mut expected.ram, entry as u32, words);
     for probe in [&mut fast, &mut expected] {
         probe.fcsr &= !INEXACT;
@@ -512,7 +563,10 @@ fn address(word: u32, probe: &Probe) -> Option<(Option<u32>, u32)> {
 
 /// Clocks beyond the first of an integer or floating-point operation, from
 /// NEC tables 3-12 and 7-14 and the core's measured short cases.
-fn operation_wait(word: u32, probe: &Probe, status: u32) -> i64 {
+fn operation_wait(word: u32, probe: &Probe) -> i64 {
+    if word >> 21 == MTC0_STATUS >> 21 {
+        return 1;
+    }
     if word >> 26 == 0 {
         return match word & 63 {
             0x18 | 0x19 => 4,  // MULT, MULTU
@@ -527,7 +581,7 @@ fn operation_wait(word: u32, probe: &Probe, status: u32) -> i64 {
         return 0;
     }
     let (ft, fs) = (word as usize >> 16 & 31, word as usize >> 11 & 31);
-    let source = probe.fpr[if status & FR != 0 { fs } else { fs & !1 }];
+    let source = probe.fpr[if probe.status & FR != 0 { fs } else { fs & !1 }];
     // A value's magnitude, and whether only its exponent is in use.
     let shape = |bits: u64| match format {
         16 => (u64::from(bits as u32 & 0x7fff_ffff), bits & 0x7f_ffff == 0),
@@ -607,7 +661,7 @@ fn check_time(
             assert!(left > 0 || index > 0 && probe.slot.is_some());
             let at = (probe.pc - first.pc) as usize / 4;
             let word = words[at];
-            left -= operation_wait(word, &probe, bench.status);
+            left -= operation_wait(word, &probe);
             // The word after a slot is not the one below it.
             if probe.slot.is_none() && probe.pc & 0xffc != 0xffc {
                 let next = words.get(at + 1).copied().unwrap_or_else(|| {
@@ -667,18 +721,22 @@ fn check_time(
                 }
             }
             let line = (probe.pc as u32 & 0x1fff_ffff) / 32;
-            if lines[line as usize % 512] != line + 1 {
+            // An exact step's words record nothing: moves of Status, CTC1 to
+            // FCSR, and CVT.W in another rounding mode than nearest.
+            let stepped = matches!(word & 0xffe0_ffff, MFC0_STATUS | MTC0_STATUS | CTC1_FCSR)
+                || word & 0xffc0_003f == 0x4600_0024 && probe.fcsr & 3 != 0;
+            if !stepped && lines[line as usize % 512] != line + 1 {
                 lines[line as usize % 512] = line + 1;
                 left -= FILL;
             }
             left -= 1;
-            probe.run_exact(bench.status, 1);
+            probe.run_exact(1);
         }
         assert_eq!(left, burst.after);
         match burst.exit {
             End::Time => assert!(left <= 0),
             End::Step => {
-                probe.run_exact(bench.status, 1);
+                probe.run_exact(1);
             }
             _ => {}
         }
@@ -734,6 +792,148 @@ fn floating_point_matches_the_exact_step() {
     against_the_exact_step(true, 400, 10);
 }
 
+#[test]
+fn conversions_in_another_rounding_mode_stay_in_the_burst() {
+    // CTC1, CVT.W.S and CFC1, the same with CVT.W.D, and CTC1 of nearest.
+    let words = [
+        CTC1_FCSR | 5 << 16,
+        0x4600_0024 | 16 << 6,
+        0x4440_f800 | 6 << 16,
+        CTC1_FCSR | 5 << 16,
+        0x4620_0024 | 1 << 11 | 17 << 6,
+        0x4440_f800 | 7 << 16,
+        CTC1_FCSR,
+        2 << 26 | ((CODE + 28) >> 2) & 0x03ff_ffff,
+        0,
+    ];
+    let values = [
+        0.0,
+        1.0,
+        1.5,
+        2.5,
+        -0.25,
+        -1.5,
+        -7.0,
+        8_388_607.5,
+        -2_147_483_648.0,
+    ];
+    for mode in 0..4 {
+        for value in values {
+            let mut first = blank(CODE);
+            write(&mut first.ram, CODE, &words);
+            first.gpr[5] = mode;
+            first.fpr[0] = u64::from((value as f32).to_bits());
+            first.fpr[1] = f64::to_bits(value);
+            let mut fast = first.clone();
+            let (end, count, _) = Bench::new().burst(&mut fast, 1000);
+            // Mode 0 is the ordinary one, which leaves out Inexact.
+            assert_eq!((end, count), (End::Idle, 7), "mode {mode}, {value}");
+            let mut exact = first;
+            exact.run_exact(7);
+            if mode == 0 {
+                for fcsr in &mut exact.gpr[6..=7] {
+                    *fcsr &= !u64::from(INEXACT);
+                }
+            }
+            assert!(fast == exact, "mode {mode}, {value}");
+        }
+    }
+}
+
+/// A machine on the fast engine, within a slice, that is about to run `word`
+/// from RDRAM with `status` in Status and in T0.
+fn at_a_word(word: u32, status: u32) -> Machine {
+    let mut machine = Machine::with_ram(VirtualAddress(CODE as i32 as u64), 0);
+    let mut ram = vec![0; RAM];
+    write(&mut ram, CODE, &[word]);
+    machine.ram = ram.into_boxed_slice();
+    let hidden = vec![0; RAM / 2].into_boxed_slice();
+    machine.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(hidden));
+    machine.cpu_stall = Some(crate::cpu_stall::CpuStall {
+        cop1_result: Some(3),
+        ..Default::default()
+    });
+    machine.cop0 = Some(Cop0 {
+        status,
+        cause: PENDING,
+        ..Cop0::default()
+    });
+    // The RSP asks for an interrupt too, which Cause does not hold.
+    let mut mi = crate::mi::MipsInterface::default();
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 2));
+    machine.mi = Some(mi);
+    let mut rsp = crate::rsp::Rsp::default();
+    assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 0x10));
+    machine.rsp = Some(rsp);
+    // The video output opened a row in the bank of the code.
+    let mut ri = crate::ri::RdramInterface::default();
+    ri.video_read(0);
+    machine.ri = Some(ri);
+    machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
+    machine.fast_state().slice_end = SLICE;
+    machine
+}
+
+/// A burst runs moves of Status as the exact step does.
+#[test]
+fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    };
+    let mode = CU1 | FR;
+    let cases = [
+        // Status before and after, and whether a burst can do that.
+        (mode, mode, true),
+        (mode, mode | IE, true),
+        (mode | IE | 0xfa00, mode, true),
+        // CU3, so that MFC0 extends a sign.
+        (mode | 1 << 31, mode | 1 << 31 | IE, true),
+        (mode | PENDING, mode | 0xff00, true),
+        (mode | EXL | IE, mode | EXL | IE | PENDING, true),
+        // It lets an interrupt in.
+        (mode | PENDING, mode | PENDING | IE, false),
+        (mode | IE, mode | PENDING | IE, false),
+        (mode, mode | 1 << 10 | IE, false),
+        // It changes more than interrupts.
+        (mode, mode | EXL, false),
+        (mode | IE, CU1 | IE, false),
+        (mode, mode | 0x80, false),
+    ];
+    for word in [MFC0_STATUS | 8 << 16, MFC0_STATUS, MTC0_STATUS | 8 << 16] {
+        for (before, after, possible) in cases {
+            let machine = || {
+                let mut machine = at_a_word(word, before);
+                machine.cpu.gpr[8] = 0x1234_5678 << 32 | u64::from(after);
+                machine
+            };
+            let name = format!("{word:08x} from {before:08x} to {after:08x}");
+            let mut burst = machine();
+            let progress = burst.burst_fast(&request, 0);
+            if word & MTC0_STATUS == MTC0_STATUS && !possible {
+                assert!(matches!(progress, Progress::Step { local: true }), "{name}");
+                assert_eq!(burst.state_digest(), machine().state_digest(), "{name}");
+                continue;
+            }
+            assert!(matches!(progress, Progress::Used(1)), "{name}");
+            let mut step = machine();
+            assert!(step.step::<false, false>(None).is_ok(), "{name}");
+            step.pay_fast_stall();
+            assert_eq!(burst.state_digest(), step.state_digest(), "{name}");
+        }
+    }
+    // DMFC0 and DMTC0 of Status, and the word moves of Cause.
+    for word in [0x4028_6000, 0x40a8_6000, 0x4008_6800, 0x4088_6800] {
+        let mut machine = at_a_word(word, mode);
+        machine.cpu.gpr[8] = mode.into();
+        let before = machine.state_digest();
+        let progress = machine.burst_fast(&request, 0);
+        assert!(matches!(progress, Progress::Step { .. }), "{word:08x}");
+        assert_eq!(machine.state_digest(), before, "{word:08x}");
+    }
+}
+
 const ADDIU: u32 = 9;
 
 /// Counts r5 down to zero, adding a constant to r6 on each pass.
@@ -762,6 +962,8 @@ fn blank(pc: u32) -> Probe {
         hi: 0,
         lo: 0,
         fcsr: 0,
+        status: CU1 | FR,
+        write_latch: 0,
         pc: pc as i32 as u64,
         slot: None,
         ram: vec![0; RAM],
@@ -1177,4 +1379,515 @@ fn code_can_end_at_the_top_of_the_address_space() {
     let mut probe = blank(0xffff_fffc);
     write(&mut probe.ram, CODE + 0xffc, &[i(4, 0, 0, 8)]);
     assert_eq!(bench.burst(&mut probe, 100).0, End::Step);
+}
+
+/// A burst of one instruction never comes back to its own branch, so it cannot
+/// pass a lap. Returns why it ends, the instructions run and the time taken.
+fn single_steps(bench: &mut Bench, probe: &mut Probe, time: i64) -> (End, i64, i64) {
+    let (mut run, mut taken) = (0, 0);
+    while taken < time {
+        let (end, count, left) = bench.burst(probe, 1);
+        run += count;
+        taken += 1 - left;
+        if end != End::Time {
+            return (end, run, taken);
+        }
+    }
+    (End::Time, run, taken)
+}
+
+/// Compare a loop at `CODE` with the same one run in single instructions, for
+/// each of these times.
+/// Returns why the last one ended.
+fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>) -> End {
+    let mut last = End::Time;
+    let mut first = first.clone();
+    write(&mut first.ram, CODE, words);
+    for time in times {
+        let (mut whole, mut steps) = (Bench::new(), Bench::new());
+        let (mut fast, mut slow) = (first.clone(), first.clone());
+        let (end, count, left) = whole.burst(&mut fast, time);
+        last = end;
+        let names = words
+            .iter()
+            .map(|word| format!("{word:08x}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            (end, count, time - left),
+            single_steps(&mut steps, &mut slow, time),
+            "{names} for {time}"
+        );
+        assert_eq!((fast.pc, fast.slot), (slow.pc, slow.slot), "{names}");
+        assert_eq!(fast.gpr, slow.gpr, "{names} for {time}");
+        assert!(fast.ram == slow.ram, "{names} for {time}");
+        assert!(fast.hidden == slow.hidden, "{names} for {time}");
+        assert_eq!(fast.fpr, slow.fpr, "{names} for {time}");
+        assert_eq!(
+            (fast.hi, fast.lo, fast.fcsr, fast.status, fast.write_latch),
+            (slow.hi, slow.lo, slow.fcsr, slow.status, slow.write_latch),
+            "{names} for {time}"
+        );
+        assert!(whole.fetched == steps.fetched && whole.data == steps.data);
+        assert_eq!(whole.written, steps.written);
+    }
+    last
+}
+
+/// Loops that wait and loops that only look as if they did.
+#[test]
+fn passed_laps_leave_what_running_them_leaves() {
+    const LW: u32 = 0x23;
+    let mut rng = Rng(11);
+    let mut probe = blank(CODE);
+    for byte in &mut probe.ram[..0x8000] {
+        *byte = rng.pick(&[0, 0, 0, 1]);
+    }
+    // Two addresses share a data cache line index.
+    let far = DATA + (DATA_LINES * DATA_LINE) as u32;
+    for (index, base) in [DATA, DATA + 0x40, far].into_iter().enumerate() {
+        probe.gpr[1 + index] = base as i32 as u64;
+    }
+    probe.gpr[8] = 5;
+    let back = |words: usize| i(5, 5, 0, (words as u32 + 1).wrapping_neg());
+    check_loop(&[i(LW, 1, 5, 0), back(1), 0], &probe, 1..200);
+    // A branch to itself, and one with work in its slot.
+    check_loop(&[i(5, 8, 0, 0xffff), 0], &probe, 1..200);
+    check_loop(&[i(LW, 1, 5, 0), back(1), i(LW, 1, 6, 4)], &probe, 1..200);
+    // Each lap replaces the other's data line.
+    check_loop(
+        &[i(LW, 1, 5, 0), i(LW, 3, 6, 0), i(5, 8, 0, -3i32 as u32), 0],
+        &probe,
+        1..200,
+    );
+    // The first time round, the loop's start leads to a store, well before it,
+    // that replaces the start with a load. The line of that word is held.
+    let mut rewritten = probe.clone();
+    rewritten.gpr[4] = (CODE + 0x40) as i32 as u64;
+    rewritten.gpr[9] = u64::from(i(LW, 1, 5, 0));
+    let jump = |word: u32| 2 << 26 | (CODE + 4 * word) >> 2 & 0x3ff_ffff;
+    let mut words = vec![i(LW, 4, 6, 0), jump(18), 0, i(0x2b, 4, 9, 0), jump(18), 0];
+    words.resize(16, 0);
+    words.extend([jump(3), 0, i(5, 8, 0, -3i32 as u32), 0]);
+    check_loop(&words, &rewritten, 1..300);
+    // The burst starts at the branch, which tests what the slot of the lap
+    // before left. The second lap leaves another value.
+    let mut middle = blank(CODE + 4);
+    (middle.gpr[1], middle.gpr[5]) = (1, 1);
+    check_loop(
+        &[i(ADDIU, 0, 1, 0), back(1), i(ADDIU, 1, 5, 0)],
+        &middle,
+        1..200,
+    );
+    // The same at words 4 to 6, which words 0 to 3 lead back into: with the
+    // loop as it was, and with a start that now counts down. Words 9 to 11
+    // come first and fill the lines.
+    let mut back_in = blank(CODE + 4 * 9);
+    back_in.gpr[4] = (CODE + 4 * 4) as i32 as u64;
+    back_in.gpr[5] = 1;
+    back_in.gpr[9] = u64::from(i(ADDIU, 5, 5, 0xffff));
+    for first in [0, i(0x2b, 4, 9, 0)] {
+        let mut words = vec![first, i(ADDIU, 0, 5, 9), jump(5), 0];
+        words.extend([i(ADDIU, 0, 5, 0), back(1), 0]);
+        words.extend([jump(0), 0, i(LW, 4, 6, 0), jump(5), 0]);
+        check_loop(&words, &back_in, 1..200);
+    }
+    // JR leads to word 5, then to word 20, and from there to word 0 after as
+    // many instructions as a lap from word 0 has. Word 16 comes first.
+    let at = |word: u32| CODE + 4 * word;
+    let mut returns = blank(at(16));
+    returns.gpr[1] = DATA as i32 as u64;
+    returns.gpr[10] = at(5) as i32 as u64;
+    returns.gpr[11] = CODE as i32 as u64;
+    write(&mut returns.ram, DATA, &[at(20)]);
+    let mut words = vec![0; 5];
+    words.extend([i(LW, 1, 10, 0), r(8, 10, 0, 0, 0)]);
+    words.resize(16, 0);
+    words.extend([i(LW, 1, 6, 0), jump(6), 0, 0]);
+    words.extend([i(ADDIU, 11, 10, 0), jump(6), 0]);
+    check_loop(&words, &returns, 1..200);
+    // The branch's second register.
+    check_loop(
+        &[
+            i(ADDIU, 0, 1, 0),
+            i(5, 0, 5, -2i32 as u32),
+            i(ADDIU, 1, 5, 0),
+        ],
+        &middle,
+        1..200,
+    );
+    // The loop's first word replaces itself with a load, in a lap as long as
+    // any. Words 5 to 8 come first and fill the lines.
+    let mut itself = blank(at(5));
+    itself.gpr[1] = (DATA + 0x40) as i32 as u64;
+    itself.gpr[4] = CODE as i32 as u64;
+    itself.gpr[8] = 5;
+    itself.gpr[9] = u64::from(i(LW, 1, 5, 0));
+    write(&mut itself.ram, DATA + 0x40, &[7]);
+    {
+        let mut words = vec![i(0x2b, 4, 9, 0), i(5, 8, 0, -2i32 as u32), 0, 0, 0];
+        words.extend([i(LW, 4, 6, 0), i(LW, 1, 7, 0), jump(1), 0]);
+        check_loop(&words, &itself, 1..300);
+    }
+    // A register that counts the laps, near where a word overflows. DADDIU
+    // goes past it.
+    let mut counts = probe.clone();
+    counts.gpr[6] = 0x7fff_fff0;
+    for add in [ADDIU, 0x19] {
+        for step in [1, 0xffff, 0x7fff] {
+            let count = i(add, 6, 6, step);
+            check_loop(&[i(5, 8, 0, 0xffff), count], &counts, 1..200);
+            check_loop(&[count, i(LW, 1, 5, 0), back(2), 0], &counts, 1..200);
+            // Two counts, a count that another word reads, and one that the
+            // branch tests.
+            let second = i(add, 7, 7, 2);
+            check_loop(&[count, i(5, 8, 0, -2i32 as u32), second], &counts, 1..200);
+            let copy = i(ADDIU, 6, 7, 0);
+            check_loop(&[copy, i(5, 8, 0, -2i32 as u32), count], &counts, 1..200);
+            check_loop(&[count, i(5, 6, 0, -2i32 as u32), 0], &counts, 1..200);
+            // A branch that writes its return address there in each lap:
+            // BGEZAL, BGEZALL and JAL to r31 and JALR to r6.
+            let link = i(add, 31, 31, step);
+            let mut calls = counts.clone();
+            calls.gpr[10] = CODE as i32 as u64;
+            for (call, count) in [
+                (i(1, 0, 0x11, 0xffff), link),
+                (i(1, 0, 0x13, 0xffff), link),
+                (3 << 26 | CODE >> 2 & 0x3ff_ffff, link),
+                (r(9, 10, 0, 6, 0), count),
+            ] {
+                check_loop(&[call, count], &calls, 1..200);
+                let back = if call >> 26 == 1 { call - 1 } else { call };
+                check_loop(&[count, back, 0], &calls, 1..200);
+            }
+        }
+    }
+    // A count in memory.
+    let words = [
+        i(LW, 1, 5, 0),
+        i(ADDIU, 5, 6, 1),
+        i(0x2b, 1, 6, 0),
+        i(5, 8, 0, -4i32 as u32),
+        0,
+    ];
+    check_loop(&words, &probe, 1..300);
+    for _ in 0..1500 {
+        let length = rng.below(6) as usize + 1;
+        let mut words: Vec<u32> = (0..length)
+            .map(|_| {
+                let target = 5 + rng.below(4);
+                let source = rng.pick(&[0, 5, 6, 7, 8]);
+                let small = rng.below(8);
+                match rng.below(14) {
+                    0 => 0,
+                    13 => i(rng.pick(&[ADDIU, 0x19]), target, target, 1 + small),
+                    // Into the loop, or a new base.
+                    12 if rng.below(2) == 0 => i(0x2b, 4, 9, 4 * small),
+                    12 => i(ADDIU, 1 + rng.below(3), 1 + rng.below(3), 4 * small),
+                    1 => i(15, 0, target, 0x8000),
+                    2 => i(ADDIU, source, target, small),
+                    3 => i(12, source, target, small),
+                    4 => i(0x2b, 1 + rng.below(3), source, 4 * small),
+                    5 => r(0x21, source, 5 + rng.below(4), target, 0),
+                    6 => i(0x2f, 1, 0x19, 0),
+                    _ => {
+                        let op = rng.pick(&[0x20, 0x21, 0x23, 0x24, 0x25, 0x27, 0x37]);
+                        i(op, 1 + rng.below(3), target, 8 * small)
+                    }
+                }
+            })
+            .collect();
+        let slot = rng.pick(&[0, words[0], words[length - 1], i(ADDIU, 6, 5, 0)]);
+        let taken = rng.pick(&[4, 5, 6, 7, 0x14, 0x15]);
+        let other = if taken & 6 == 4 { rng.pick(&[0, 8]) } else { 0 };
+        let behind = (length as u32 + 1).wrapping_neg();
+        words.push(match rng.below(12) {
+            0 => 2 << 26 | CODE >> 2 & 0x3ff_ffff,
+            // BGEZAL, and JALR through a register that holds CODE.
+            1 => i(1, 0, 0x11, behind),
+            2 => r(9, 4, 0, 5 + rng.below(4), 0),
+            _ => i(taken, 5 + rng.below(4), other, behind),
+        });
+        words.extend([
+            slot,
+            i(2, 0, 0, 0) | (CODE + 4 * (length as u32 + 2)) >> 2 & 0x3ff_ffff,
+            0,
+        ]);
+        let times = [rng.below(60), rng.below(300), rng.below(3000)];
+        let mut first = probe.clone();
+        first.pc += u64::from(4 * rng.below(length as u32 + 1));
+        first.gpr[4] = CODE as i32 as u64;
+        first.gpr[9] = u64::from(i(LW, 1, 5, 0));
+        first.gpr[5] = u64::from(rng.below(2));
+        first.gpr[6] = u64::from(rng.below(2));
+        check_loop(&words, &first, times.map(|time| i64::from(time) + 1));
+    }
+}
+
+/// Running these laps would take hours.
+#[test]
+fn a_wait_for_a_flag_passes_its_laps() {
+    let mut bench = Bench::new();
+    let mut probe = blank(CODE);
+    // LW, a tick for the branch that waits for it, BEQ and an empty slot.
+    write(
+        &mut probe.ram,
+        CODE,
+        &[i(0x23, 1, 5, 0), i(4, 5, 0, -2i32 as u32), 0],
+    );
+    probe.gpr[1] = DATA as i32 as u64;
+    let laps = 1_i64 << 40;
+    // One fill for the code and one for the flag.
+    let (end, count, left) = bench.burst(&mut probe, 2 * FILL + 4 * laps);
+    assert_eq!((end, count, left), (End::Time, 3 * laps, 0));
+    assert_eq!(probe.pc, CODE as i32 as u64);
+}
+
+/// An idle thread that measures itself. Running these laps would take hours.
+#[test]
+fn a_wait_that_counts_passes_its_laps() {
+    let mut bench = Bench::new();
+    let mut probe = blank(CODE);
+    write(
+        &mut probe.ram,
+        CODE,
+        &[i(4, 0, 0, 0xffff), i(0x19, 4, 4, 1)],
+    );
+    probe.gpr[4] = 7;
+    let laps = 1_i64 << 40;
+    let (end, count, left) = bench.burst(&mut probe, FILL + 2 * laps);
+    assert_eq!((end, count, left), (End::Time, 2 * laps, 0));
+    assert_eq!(probe.pc, CODE as i32 as u64);
+    assert_eq!(probe.gpr[4], 7 + laps.cast_unsigned());
+}
+
+/// A loop that calls a function at word 16, which saves registers on the stack
+/// and turns interrupts off and on, and then runs `rest`.
+fn calling_loop(rest: &[u32]) -> (Vec<u32>, Probe) {
+    const LW: u32 = 0x23;
+    let mut words = vec![3 << 26 | (CODE + 64) >> 2 & 0x3ff_ffff, i(ADDIU, 0, 4, 3)];
+    words.extend(rest);
+    words.extend([2 << 26 | CODE >> 2 & 0x3ff_ffff, 0]);
+    assert!(words.len() <= 16);
+    words.resize(16, 0);
+    words.extend([i(ADDIU, 29, 29, -16i32 as u32), i(0x3f, 29, 31, 8)]);
+    words.extend([
+        i(0x2b, 29, 4, 4),
+        MFC0_STATUS | 8 << 16,
+        r(0x24, 8, 7, 9, 0),
+    ]);
+    words.extend([MTC0_STATUS | 9 << 16, i(LW, 1, 5, 0), MTC0_STATUS | 8 << 16]);
+    words.extend([i(0x37, 29, 31, 8), i(LW, 29, 4, 4)]);
+    words.extend([r(8, 31, 0, 0, 0), i(ADDIU, 29, 29, 16)]);
+    let mut probe = blank(CODE);
+    // No interrupt that is pending may come in.
+    probe.status = CU1 | FR | IE;
+    probe.gpr[1] = DATA as i32 as u64;
+    probe.gpr[2] = (DATA + 0x40) as i32 as u64;
+    probe.gpr[29] = (DATA + 0x800) as i32 as u64;
+    probe.gpr[7] = -2i64 as u64;
+    probe.fpr[2] = u64::from(1.5_f32.to_bits());
+    (words, probe)
+}
+
+/// A loop at `CODE` around `word`. Before it, `first` and then divisions run,
+/// for longer than a burst waits before it first keeps its state.
+fn loop_after_divisions(word: u32, first: u32) -> (Vec<u32>, Probe) {
+    let mut words = vec![
+        word,
+        i(5, 11, 0, -2i32 as u32),
+        0,
+        i(ADDIU, 0, 11, 1),
+        first,
+    ];
+    words.extend([r(0x1b, 4, 4, 0, 0); 4]);
+    words.extend([2 << 26 | CODE >> 2 & 0x3ff_ffff, 0]);
+    // The branch is not taken yet, but the line of the loop is held.
+    let (_, mut probe) = calling_loop(&[]);
+    probe.pc = (CODE + 4) as i32 as u64;
+    (probe.gpr[4], probe.gpr[5]) = (3, 2);
+    (words, probe)
+}
+
+/// Loops of any shape that come back to the same state, and loops in which
+/// one thing differs.
+#[test]
+fn passed_rounds_leave_what_running_them_leaves() {
+    let times = || (100..700).step_by(7).chain((700..6000).step_by(211));
+    let load = |rt| i(0x23, 2, rt, 0);
+    let rests: &[&[u32]] = &[
+        &[],
+        // It takes two rounds to come back.
+        &[i(14, 10, 10, 1)],
+        // A count, in a register, a word and a byte, and stores that the next
+        // one undoes.
+        &[
+            i(0x24, 2, 10, 1),
+            i(ADDIU, 10, 10, 1),
+            i(0x28, 2, 10, 1),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[i(ADDIU, 10, 10, 1)],
+        &[
+            load(10),
+            i(ADDIU, 10, 10, 1),
+            i(0x2b, 2, 10, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[i(0x28, 2, 4, 1), i(0x28, 2, 0, 1)],
+        &[i(0x29, 2, 4, 2), i(0x29, 2, 0, 2)],
+        // Counts in LO, HI and a floating-point register, and flags in FCSR and
+        // Status that change to and fro.
+        &[
+            r(0x12, 0, 0, 10, 0),
+            i(ADDIU, 10, 10, 1),
+            r(0x13, 10, 0, 0, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[
+            r(0x10, 0, 0, 10, 0),
+            i(ADDIU, 10, 10, 1),
+            r(0x11, 10, 0, 0, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[0x4602_0000],
+        &[
+            0x444a_f800,
+            i(14, 10, 10, 0x40),
+            0x44ca_f800,
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[
+            MFC0_STATUS | 10 << 16,
+            i(14, 10, 10, 0x200),
+            MTC0_STATUS | 10 << 16,
+            i(ADDIU, 0, 10, 0),
+            i(ADDIU, 0, 8, 0),
+            i(ADDIU, 0, 9, 0),
+        ],
+        // A line written back in each round, which takes time only if it
+        // has changed.
+        &[i(0x2f, 29, 0x19, 0xfff4), i(0x2f, 2, 1, 0)],
+        &[i(0x2f, 2, 0x10, 0)],
+        // Two addresses that share a data line index.
+        &[load(10), i(0x23, 3, 11, 0)],
+        // Division and multiplication wait.
+        &[r(0x1b, 4, 4, 0, 0), r(0x18, 4, 4, 0, 0)],
+        // An inner loop that counts.
+        &[
+            i(ADDIU, 0, 10, 9),
+            i(5, 10, 0, 0xffff),
+            i(ADDIU, 10, 10, 0xffff),
+        ],
+    ];
+    for rest in rests {
+        let (words, mut probe) = calling_loop(rest);
+        probe.gpr[3] = probe.gpr[2] + (DATA_LINES * DATA_LINE) as u64;
+        assert_eq!(check_loop(&words, &probe, times()), End::Time);
+        probe.pc = (CODE + 64) as i32 as u64;
+        (probe.gpr[4], probe.gpr[31]) = (3, (CODE + 8) as i32 as u64);
+        assert_eq!(check_loop(&words, &probe, times()), End::Time);
+    }
+
+    // The state is kept just before the first time round. Only then does Hit
+    // Writeback find a changed line, which takes time.
+    let (words, probe) = loop_after_divisions(i(0x2f, 2, 0x19, 0), i(0x2b, 2, 4, 0));
+    assert_eq!(check_loop(&words, &probe, times()), End::Time);
+    // A burst converts only once in the mode that this CTC1 selects. The first
+    // round leaves every register as it was, so only that tells it apart.
+    let (words, mut probe) = loop_after_divisions(0x4600_1124, CTC1_FCSR | 5 << 16);
+    write(&mut probe.ram, CODE, &words);
+    (probe.gpr[5], probe.fpr[4]) = (0x1006, 2);
+    let (end, _, left) = Bench::new().burst(&mut probe, 5000);
+    assert!(end == End::Step && left > 4000, "{end:?} {left}");
+    assert_eq!((probe.pc, probe.fpr[4]), (CODE as i32 as u64, 2));
+
+    // Any mix of such words.
+    let mut rng = Rng(23);
+    for _ in 0..1500 {
+        let rest: Vec<u32> = (0..rng.below(12))
+            .map(|_| {
+                let (target, source) = (10 + rng.below(4), 8 + rng.below(6));
+                let place = 4 * rng.below(4);
+                match rng.below(16) {
+                    0 | 1 => i(14, target, target, 1),
+                    2 => i(ADDIU, source, target, 1),
+                    3..=5 => i(12, source, target, 7),
+                    6 | 7 => i(ADDIU, 0, target, place),
+                    8 => i(0x2b, 2, source, place),
+                    9 => i(0x28, 2, source, rng.below(16)),
+                    10 => i(0x29, 2, source, 2 * rng.below(8)),
+                    11 | 12 => i(0x23, 2, target, place),
+                    13 => i(0x2f, 2, rng.pick(&CACHE_OPERATIONS), place),
+                    14 => r(rng.pick(&[0x10, 0x12]), 0, 0, target, 0),
+                    _ => r(rng.pick(&[0x18, 0x11, 0x13]), source, 0, 0, 0),
+                }
+            })
+            .collect();
+        let (words, mut probe) = calling_loop(&rest);
+        for value in &mut probe.gpr[10..14] {
+            *value = u64::from(rng.below(3));
+        }
+        let times = [rng.below(700), rng.below(3000), rng.below(9000)];
+        assert_eq!(
+            check_loop(&words, &probe, times.map(|time| i64::from(time) + 1)),
+            End::Time
+        );
+    }
+}
+
+/// Running these rounds would take hours.
+#[test]
+fn a_wait_that_calls_functions_passes_its_rounds() {
+    // Divisions on both sides of a branch make each part of the round longer
+    // than the first time between two kept states.
+    let div = r(0x1b, 4, 4, 0, 0);
+    let long = [div, div, div, div, 0x1000_0001, 0, div, div, div, div];
+    for (rest, delay) in [
+        (&[][..], 0),
+        (&[i(14, 10, 10, 1)], 0),
+        (&[], 100),
+        (&long, 0),
+    ] {
+        let (mut words, mut probe) = calling_loop(rest);
+        // A loop that ends comes first.
+        probe.pc = u64::from(CODE + 4 * words.len() as u32) as i32 as u64;
+        words.extend([
+            i(ADDIU, 0, 11, delay),
+            i(5, 11, 0, 0xffff),
+            i(ADDIU, 11, 11, 0xffff),
+            2 << 26 | CODE >> 2 & 0x3ff_ffff,
+            0,
+        ]);
+        write(&mut probe.ram, CODE, &words);
+        let (end, _, left) = Bench::new().burst(&mut probe, 1 << 40);
+        assert!(end == End::Time && left > -FILL);
+    }
+}
+
+/// The neighbor in RDRAM of a page is not the one in the address space.
+#[test]
+fn a_loop_across_pages_runs_the_words_mapped_there() {
+    let count = i(ADDIU, 6, 6, 1);
+    let wait = [i(0x23, 1, 5, 0), i(4, 5, 0, -2i32 as u32), 0];
+    let page = CODE as usize >> 12;
+    // The slot, or the load, that runs differs from what lies beside the
+    // branch in RDRAM.
+    for (start, at, word) in [(0xff8, 0x2_0000, count), (0xffc, 0x2_0ffc, count)] {
+        let mut probe = blank(CODE + 0x1000 * u32::from(start == 0xffc));
+        let mut bench = Bench::new();
+        write(&mut probe.ram, 0x1_0000 + start, &wait);
+        write(&mut probe.ram, at, &[word]);
+        if start == 0xff8 {
+            probe.pc += 0xff8;
+            bench.map[page + 1] = 0x2_0000;
+        } else {
+            bench.map[page + 1] = 0x1_1000;
+            bench.map[page] = 0x2_0000;
+        }
+        probe.gpr[1] = DATA as i32 as u64;
+        let (end, ..) = bench.burst(&mut probe, 1000);
+        assert_eq!(end, End::Time);
+        assert!(probe.gpr[6] > 200, "{} passes", probe.gpr[6]);
+    }
 }

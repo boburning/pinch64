@@ -1071,10 +1071,11 @@ line or a plan without any KSEG0 function fails before creating output.
 several entries. Two variants count separately in the input totals but share
 an entry when the entire part has the same address, words and relocation masks.
 
-The version subdirectory identifies the generator, flags, headers and
-Clang version output. Its `index` lists the SHA-256 of the complete plan
-and then the library names without extensions. Each `.functions` file
-records the version, the words for each exported function in order
+The version subdirectory identifies the generator, flags, headers, timing
+profile and Clang version output. Its `profile` records `fast 1`, the same
+name and version as the interpreted machine. The `index` lists the SHA-256
+of the complete plan and then the library names without extensions. Each
+`.functions` file records the version, the words for each exported function in order
 (`F0`, `F1`, …) and the SHA-256 of its `.so`. A failed build may leave
 intermediate files. Only a complete build publishes the index. Use a new
 directory for each attempt, even after a failure.
@@ -1099,6 +1100,63 @@ cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
 ```
 
+### Load fresh CPU functions
+
+On Linux x86-64-v2, the [research library](../../research/pinch64-hybrid/src/compile.rs)
+can prepare a plan for this process. Use a trusted Clang installation,
+system libraries and temporary root. Loading requires Linux file seals,
+executable memory files and access to `/proc/self/fd`.
+
+```sh
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
+```
+
+`compile::Prepared::compile` takes plan text. It creates its own private
+build and keeps the expected records in memory. It checks the complete
+index, profile, manifests and libraries, removes the temporary build and
+passes the verified bytes to the [loader](../../research/pinch64-hybrid/src/ffi/loader.rs).
+There is no path for importing earlier builds. A missing entry or rejected
+module fails preparation of the whole set. The interpreter remains available.
+
+The [build tests](../../research/pinch64-hybrid/src/compile/tests.rs)
+replace a library and its digest together. The [execution test](../../research/pinch64-hybrid/src/ffi/loader/tests.rs)
+runs distinct `F0` entries from two batches and from concurrent builds.
+Keep each sealed image and library handle alive with its functions.
+Closing a library can leave its code resident. The loader skips occupied
+descriptor paths and checks a build-specific symbol on the handle before
+accepting any entry. Even a previous build of the same plan must fail
+that identity check.
+
+### Run mixed CPU bursts
+
+Use the [same Linux host](#load-fresh-cpu-functions) to exercise the
+[dispatcher](../../research/pinch64-hybrid/src/ffi/loader/dispatch.rs)
+with [authored guests](../../research/pinch64-hybrid/src/cpu_tests/dispatch.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::dispatch::
+```
+
+`Interpreter::with_functions` takes the RAM size and a shared `Prepared`
+build. Each machine indexes the parts that fit entirely in its RAM. Each
+entry requires an aligned, sign-extended KSEG0 PC, readable direct mappings
+on every page and a match for every fixed bit of the part. A page waiting
+for drawing stays with the interpreter, which requests publication only
+when needed. Call `invalidate` after mapping or permission changes, as
+for an interpreted burst.
+
+A store to a prepared physical line stops generated code after the store
+retires, even through an alias or in a slot. Entry always checks the words
+again. A missing part or an unknown word takes a normal live step, including
+waits and any slot. A single step or a pending slot runs in the interpreter.
+
+`Report::retired` counts all completed words in the burst. Its
+`native.retired` subset counts only words executed by compiled code.
+`native.by_word` counts the part of that subset checked one word at a time.
+A call can retire nothing. On a request for a reference step,
+`native.step_inside` identifies a PC covered by a matching part. Only
+the caller knows whether that step went on to retire.
+
 ### Compare CPU instructions across engines
 
 On Linux x86-64-v2 with Clang, run the same [public
@@ -1113,8 +1171,10 @@ cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch6
 
 Each line names the engine, instruction word, case, retirement or refusal,
 and outcome. The C interpreter runs both its normal burst and its single
-step. The exact CPU executes the setup and the word separately.
-The tests compare registers, PC and memory effects before any fallback.
+step. The dispatcher runs the same cases with a fresh plan, checking
+that each matching entry was actually called. The exact CPU executes the
+setup and the word separately. The tests compare registers, PC and memory
+effects before any fallback.
 For CACHE a guest load fills a clean data line. Hit Invalidate D must
 remove it and every unlisted selector must leave it in place.
 
@@ -1131,6 +1191,48 @@ links only a fresh library of authored one-word functions. As a negative
 control it executes SRL in place of SRA and requires the comparison to
 reject the truncated result. This checks those functions directly.
 Cartridge dispatch, full guest timing and gameplay need separate evidence.
+
+### Check retirement in generated CPU functions
+
+The [probe](../../research/pinch64-hybrid/src/native/tests/retirement.c) runs
+[authored functions](../../research/pinch64-hybrid/src/native/tests.rs)
+and the C interpreter from the same initial state. Run the
+[research library tests](#load-fresh-cpu-functions) on Linux x86-64-v2,
+or just this comparison with Rust and Clang on Linux
+x86-64 or Arm64.
+
+```sh
+(
+  set -eu
+  cd research/pinch64-hybrid/src
+  work=$(mktemp -d)
+  trap 'rm -f "$work/functions" && rmdir "$work"' EXIT
+  printf '%s\n' 'mod native;' 'mod region;' |
+    rustc --edition 2024 --test - -o "$work/functions"
+  "$work/functions" --exact native::tests::whole_functions_match_the_interpreter_at_retirement
+)
+```
+
+Check the full PC and pending slot before any fallback, registers, RAM,
+hidden bits, written pages, line records, waits and time left. The two
+paths [share instruction behavior](../../research/pinch64-hybrid/csrc/sem.h),
+so the probe also checks explicit outcomes. For example, a displacement of
+−258 words from `0xffffffff80000400` adds −1,032 bytes to the address of
+the slot. Both the completed branch and a pending slot must keep
+`0xffffffff7ffffffc`. An untaken BLTZALL still writes the link, with no
+[slot retirement](../../docs/REFERENCE_DIAGNOSTICS.md).
+
+The [function helpers](../../research/pinch64-hybrid/csrc/native.h) count
+only completed words. `stepped` counts the subset executed by generated
+code that checks time one word at a time. A reference step happens outside
+that code. Only one request to publish deferred data may precede a retry.
+A store that invalidates code must stop the function before another word.
+
+The probe supplies readable KSEG0 code matching the fixed bits of each
+plan. It exercises halfword and jump relocations, an unknown word and a
+missing slot. [Mixed bursts](#run-mixed-cpu-bursts) check live selection,
+mappings and code changes separately. Running this probe on Arm64 covers
+generated CPU functions only.
 
 ### Check the headless CPU interpreter
 
@@ -1319,18 +1421,90 @@ no dependency on this code.
   this IPL3 that can be the loader's second stage, before the ELF entry.
   The tests also request the change after loading. Pending stalls and a
   live slot finish first. `takeover` gives the guest time of the change.
-  `stats` counts only real C retirements and their costs. Its first PC can
-  follow a reference step.
+  `stats` counts burst retirements and their costs, including prepared CPU
+  code if installed. Its first PC can follow a reference step.
 - After takeover, the [fast scheduler](../../crates/pinch64-core/src/reference/fast.rs)
   handles slice boundaries, devices and reference steps. A final delay
   slot can exceed a request by one instruction. An idle skip can consume
-  budget without a C retirement. Check a split at an MFC0 slot against one
-  request, including the canonical state and the C counters.
+  budget without a retirement. Check a split at an MFC0 slot against one
+  request, including the canonical state and the burst counters.
 - The C interpreter uses live memory, the scheduler's timing tags and a
   private translation cache. The guests check dirty writeback, MI register
   accesses, a changed physical page and a store fault after revoking
   permission. Reference COP1 operations follow the same disabled Inexact
   rule as in the kernel diagnostic.
+
+### Run prepared CPU functions on a cartridge
+
+On the [supported Linux host](#load-fresh-cpu-functions) run the
+[function guests](../../research/pinch64-hybrid/src/cartridge_tests/functions.rs)
+and the [drawing retry](../../research/pinch64-hybrid/src/cartridge_tests/draw.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- \
+  cartridge_tests::functions:: cartridge_tests::draw::a_deferred_code_page_
+```
+
+On either cartridge request, pass `Some(Arc::new(Prepared::compile(plan)?))`
+to `set_cpu_functions` between requests. Use `None` to return to the
+interpreter. Both operations start with cold translations. They leave guest
+time, timing tags, the current slot and any pending output intact.
+The [kernel guest](../../research/pinch64-hybrid/src/cartridge_tests/functions/switching.rs)
+handles timer interrupts and system calls outside its built function,
+moves data by SP DMA and runs a prepared RSP region. Compare results at
+uneven stops, independently computed answers and the complete recording.
+
+A shallow plan can leave functions out. The
+[omitted callee](../../research/pinch64-hybrid/src/cartridge_tests/functions/fallback.rs)
+runs in the same Fast v1 machine. Its arithmetic runs in the interpreter
+and a device read takes a reference step. A timer armed by the caller
+can fire in the callee. The guest handler changes the MI masks before
+the read, then the callee returns to generated code. Check the actual
+retirement paths on both sides, the ordered recording, device-free
+replay and continuation from a checkpoint with the timer armed.
+
+Fast v1 sees a guest store to code immediately. If the callee changes
+the next target, the old part must fail its word check even after a
+successful earlier call. An unsupported word still stops at that word.
+This fallback neither changes timing profiles nor transfers state to
+the ordinary exact machine.
+
+`cpu_share` partitions retirements since takeover, across all installations.
+`compiled` counts words executed by prepared CPU functions and
+`interpreted` counts the remaining burst words. `by_word` is a subset
+of `compiled`. Count a reference step only if it retires. For
+`stepped_inside`, require a matching part immediately before the step,
+including direct RDRAM routing, no MI overrides and no read guard on its
+pages. This check comes after device synchronization, even when there was
+no burst. Other reference retirements count as `stepped_outside`.
+Before takeover or if the four counts do not sum to the
+[retirement position](#check-the-cartridge-cpu-position), the report is
+absent. This includes restoring a checkpoint with earlier retirements.
+
+### Count CPU fallback words
+
+For a local diagnostic, call `CartridgeCpu::start_fallback_record` before
+takeover with the prepared functions and a limit of 1 to 262,144 distinct
+(PC, word) pairs. Generated dispatch stays active. The count starts at
+takeover, which can be in the IPL3 loader. A pending exact slot before
+that boundary stays out. Replacing the functions or successfully resetting
+or restoring the machine discards the recording.
+
+`finish_fallback_record` returns the private observations once, only if
+the three noncompiled paths reconcile separately with `cpu_share`.
+It leaves the code installed. Each retirement uses the instruction fetched
+before any store, including a live delay slot. A reference step counts
+only on success. Annulled slots, faults and unsupported stops contribute
+no words. Skipped idle ticks and the budget charged for them are separate.
+
+Only aligned, sign-extended 32-bit PCs become keys. Preserve variants at
+one PC separately. Count unrepresentable PCs and missing fetches separately
+too. Once full, keep counting retained pairs and count each retirement of
+a new pair as dropped. Treat any such loss as partial. Keep these addresses,
+words and counts private, outside logs and snapshots. The table includes
+slow paths inside prepared code. Deciding which pairs can extend a map
+requires the matching image, map and build plan. No call targets or
+speed results follow from these counts.
 
 ### Check the cartridge RSP interpreter
 
@@ -1344,9 +1518,8 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid c
 `CartridgeCpu::request_with_rsp` also selects the
 [C RSP interpreter](#check-the-headless-rsp-interpreter) at CPU takeover.
 It returns the original machine if the host lacks SSE3, SSSE3 or SSE4.1.
-Plain `request` keeps the Rust RSP for comparison. In that case
-`rsp_retired` returns `None`. Otherwise it counts only words actually
-retired by C, excluding reference steps and skipped poll laps.
+Plain `request` keeps the Rust RSP for comparison. It refuses prepared
+code and returns `None` for the RSP image and counters.
 
 - The CPU starts tasks through SP registers. One task is already running
   at takeover. Another samples the running PC across all three phases of
@@ -1359,6 +1532,35 @@ retired by C, excluding reference steps and skipped poll laps.
   go through the scheduler. Check the SP interrupt in MI and an RSP DMA
   that replaces the next two instructions in IMEM. The CPU reads back the
   result of the outbound DMA from RDRAM.
+
+### Check prepared RSP code in a cartridge
+
+Run the SP tasks above with local JIT execution available. They include
+the [preparation and restore cases](../../research/pinch64-hybrid/src/cartridge_tests/rsp/regions.rs).
+Also check the [interrupt at a device read](../../research/pinch64-hybrid/src/cartridge_tests/events.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::rsp:: cartridge_tests::events::an_sp_interrupt_precedes_the_device_read_that_discovers_it
+```
+
+After `request_with_rsp`, the [host](../../research/pinch64-hybrid/machine/src/cartridge.rs)
+can copy `rsp_imem()` between requests, [compile a region](#check-compiled-rsp-regions)
+for chosen entries and call `set_rsp_region(Some(code))` when ready.
+One region belongs to the session. The host can replace it or withdraw it
+with `None`. A compilation failure leaves the interpreter available.
+The guest never starts a compilation.
+
+- Check the three half ticks per SP word with code available early, late,
+  withdrawn or absent. A CPU budget cut within a slice can leave the SP
+  behind. A device read brings it up to date before sampling.
+- `rsp_retired` counts C interpreter words. `rsp_region_words` counts words
+  retired inside the region, including its vector helper calls. Both exclude
+  reference steps and skipped poll laps. The scheduler charges the two paths
+  at the same rate.
+- Every entry checks the full live image, even after DMA or a late delivery
+  across restore. A changed image runs in the interpreter. Compare an IMEM
+  change after the first word at the same PC, and require generated execution
+  when the prepared image returns.
 
 ### Check cartridge drawing and retry
 
@@ -1418,8 +1620,11 @@ renderer from `rdp_state`, including texture memory, before running again.
 The guest continues in exact boot or in its active slice, with both CPU
 and SP slots, physical timing tags and device clocks intact. An active
 checkpoint reports its restored tick as `takeover`. The destination keeps
-its RSP interpreter and deferral choices. Host translations and counters
-start fresh. As in the [research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat.rs#L282-L293),
+its RSP interpreter and deferral choices. Successful restore and reset
+discard prepared CPU and RSP code, host translations and statistics.
+Restore rewinds the [CPU position](#check-the-cartridge-cpu-position)
+and reset clears it. A refusal
+preserves them. As in the [research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat.rs#L282-L293),
 count C reads of FCSR after an active restore as possible missed Inexact
 observations until the next FCSR write. This changes no guest bits.
 
@@ -1455,11 +1660,344 @@ the ordinary [fast engine](../../docs/ARCHITECTURE.md#fast-engine).
   just loops, compare the next [video line](../../docs/ARCHITECTURE.md#cartridge-video-interface)
   with the 3,072-tick slice limit. Program two line lengths to test both.
 
-These cases exercise the declared scheduling model. Wider timing and
-device coverage, renderer integration, compiled RSP cartridge execution, replay
-and the public native trial remain open under
-[#2127](https://github.com/boburning/pinch64/issues/2127) and
-[D33](../../docs/DECISIONS.md#december-26-committed-direction).
+### Check the cartridge CPU position
+
+Run the [position guests](../../research/pinch64-hybrid/src/cartridge_tests/position.rs)
+alongside the drawing, interrupt, translation and restore cases on Linux x86-64.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::
+```
+
+`CartridgeCpu::position()` follows the
+[bus log contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat/bus.rs#L6-L10).
+It starts at zero at actual takeover and orders events within one run.
+
+- `retired` counts CPU instructions in bursts and the reference steps
+  between them. Count a completed delay slot even if it takes the request past
+  budget. Exclude annulled slots, idle skips, wait ticks and refused attempts.
+  A store that submits a draw has retired. A blocked load counts only after
+  the host draws and the load succeeds.
+- `faults` counts synchronous exceptions, including fetch faults. The faulting
+  instruction contributes no retirement. A watched store that completes
+  under EXL contributes one retirement. Delivering the postponed watch or
+  an interrupt between instructions advances neither counter.
+
+The research snapshot carries both counts in its active slice. They stay
+outside the guest digest. A restore can return to an earlier position,
+so a recorder must start a new segment there.
+
+### Check cartridge replay boundaries
+
+Run the [field, slot and fault guests](../../research/pinch64-hybrid/src/cartridge_tests/checkpoint.rs),
+[drawing cases](../../research/pinch64-hybrid/src/cartridge_tests/draw.rs)
+and [isolated differences](../../research/pinch64-hybrid/machine/src/checkpoint/tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::checkpoint:: cartridge_tests::draw::
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib checkpoint::tests::
+```
+
+`CartridgeCpu::run_to_field(budget)` uses the cartridge VI scheduler.
+`EventDue` marks the active image start. An earlier stop, such as a
+publication request, needs the same handling as for `run`. Subtract what
+the request used from the remaining budget, allowing for a delay slot.
+When a drawing interrupts a field, finish it and retry the boundary.
+Align schedules after VI enable when comparing specific fields. A long
+request spanning the enable can still have the previous blank deadline.
+
+`replay_checkpoint()` returns `None` until takeover. After that it samples
+the [position](#check-the-cartridge-cpu-position), CPU registers, COP0,
+TLB and a SHA-256 hash of every 4 KiB RDRAM page. It reads backing bytes
+without drawing. Publish and finish outstanding work first for final pixels.
+A CPU store that submitted commands has already retired at the pause.
+The observation advances a copy of Random and any pending Wired change
+through the remaining tick. An RSP submission or a deferred publication
+owes no such tick.
+
+`expected.compare(&observed)` reports both positions, named register
+differences and page starts in `rdram_page_offsets`. These byte offsets
+follow installed chip order. A guest can remap a chip to another bus
+address or leave one unselected without changing its stored bytes.
+Keep the values local. The
+[CPU comparison](../../research/pinch64-hybrid/machine/src/checkpoint.rs)
+omits sampled Cause.IP2–7, guest time, devices, hidden RDRAM, pipeline
+stalls and host caches. It includes software interrupts, both pending
+Wired stages and the address and direction of a postponed watch.
+For whole-machine continuation use a [snapshot](#check-cartridge-continuation).
+Matching checkpoints alone cannot detect a write undone between them
+or establish the identity and completeness of a recording.
+
+### Record research cartridge CPU inputs
+
+Run the [device guests](../../research/pinch64-hybrid/src/cartridge_tests/bus.rs),
+[identity and I/O controls](../../research/pinch64-hybrid/src/cartridge_tests/bus/identity.rs)
+and [start and checkpoint readback](../../research/pinch64-hybrid/machine/src/bus/stream/tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::bus:: cartridge_tests::events::bus_ cartridge_tests::draw::bus_ cartridge_tests::position:: cartridge_tests::checkpoint::
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib -- bus::stream::tests::
+```
+
+Call `CartridgeCpu::start_bus_log` with a private writer. The first
+segment starts at takeover or immediately on an active CPU. It contains
+CPU state and all installed RDRAM. **Treat the entire stream as private
+guest data.** Keep it, the identity and any traces outside Git. Use
+trusted inputs from the same build. Recording covers the Fast v1
+profile after takeover. Use `Engine::Fast.timing_profile()` for its costs.
+The stream omits the exact boot interval.
+
+Each [event](../../research/pinch64-hybrid/machine/src/bus.rs) carries
+the position before the CPU operation. Check device commands against
+their original operands. Distinguish these from device replies and
+writes to installed memory. Adjacent or overlapping writes between CPU
+observations can combine. A synchronous fault advances the fault count.
+Interrupts and postponed watch delivery arrive between steps.
+
+An access can stop after latching a watch under EXL or setting Status.TS
+on multiple TLB matches. Neither counter advances. Check the first effect
+and any external instruction fetch that produced it. An uncompleted store
+must stay out of the log. A repeated pause adds no second latch. A later
+retry can fetch again. A refusal with no architectural effect contributes
+no provisional inputs.
+
+Request `checkpoint_bus_log()` at a boundary such as a VI field.
+It records CPU state, SHA-256 digests of changed 4 KiB pages and the
+preceding interval digest. Successful reset and restore end the active
+segment. An active restore starts another immediately. A return to exact
+boot waits for takeover. Snapshots carry no writer or stream history.
+
+Call `finish_bus_log()` to close any active segment and flush. A failed
+writer or a recording without takeover yields no identity. Keep the
+returned `BusIdentity` independently. Its `verify` method checks the
+build, frame sequence, interval digests, final position, counts, whole
+stream digest and EOF. Its event callback is provisional until verification
+succeeds.
+
+### Replay the research CPU without devices
+
+Pass a reader for that recording to [`BusIdentity::replay`](../../research/pinch64-hybrid/machine/src/bus/replay.rs).
+The headless command above covers [field and mapping cases](../../research/pinch64-hybrid/src/cartridge_tests/checkpoint.rs)
+and [nested faults](../../research/pinch64-hybrid/src/cartridge_tests/position.rs).
+The machine command covers [command, position and state failure tests](../../research/pinch64-hybrid/machine/src/bus/stream/tests/replay.rs).
+
+On the [supported Linux host](#load-fresh-cpu-functions), pass the reader
+and an `Arc<Prepared>` from `pinch64_hybrid::compile` to
+`BusIdentity::replay_with_functions` to run with compiled CPU code. The
+reader, checkpoint comparisons, receipt and end checks are the same.
+The [replay guests](../../research/pinch64-hybrid/src/cartridge_tests/replay.rs)
+include a rewind and a transfer that replaces the next instructions.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- \
+  cartridge_tests::replay:: cartridge_tests::functions::a_guest_kernel
+```
+
+Start each segment with a fresh CPU and page map, the recorded registers
+and the installed RAM image. Only the immutable build is shared between
+starts. Check live words at each entry, including after recorded DMA.
+Leave room for a branch slot and use single instructions for the final cut. MI Repeat or
+Upper can force reference steps even through an apparent idle loop.
+Replay the mode changes, including an active mode after a restore.
+An ordinary RAM store takes effect at issue. Replay keeps the bytes and
+drops the timing reservation with the skipped wait. The sustained-store
+guest checks word, doubleword and six-byte transfers across a restore.
+
+Check each recorded fetch and operand at the reference step that requests
+it. Compare the full PC, bus address, transfer width and store source
+before applying separate backing writes. For COP0 replay the recorded
+clock and interrupt lines, checking Random and any write source against
+the CPU. Deliver recorded interrupts and postponed watches through the
+CPU's own eligibility checks.
+
+Carry expected page hashes forward from the recorded start and deltas.
+Compare every installed page and the [CPU state](#check-cartridge-replay-boundaries)
+at every checkpoint. Successful replay returns `ReplayCounts` for the
+work actually done over all segments. A rewind can run the same code
+twice. A recording made after takeover can omit earlier instructions.
+
+- `compiled` counts only words retired by prepared CPU functions.
+- `interpreted` counts other burst words. A cut after each instruction
+  can leave every word to the interpreter even with a matching build.
+- `stepped` counts retired reference steps, including device accesses.
+- `faults` and `checkpoints` count synchronous faults and matched
+  checkpoints separately.
+
+Compare replay counts with the recorded final position only for one
+segment recorded from takeover. Success requires the same independent
+identity and EOF checks as `verify`. A divergence reports the first failing segment and position,
+the PC when available, and the input, stop or checkpoint differences.
+Keep these diagnostics private with the recording.
+
+This checks a CPU run against its recording. It cannot establish that a
+live device supplied the correct data or that two engines agree. The
+[public trial](#run-the-public-native-trial) compares the live paths on
+one workload. Wider device and performance claims require separate
+evidence under [D33](../../docs/DECISIONS.md#december-26-committed-direction).
+
+### Run and replay a cartridge from the research CLI
+
+Use the [Linux x86-64-v2 research setup](#load-fresh-cpu-functions)
+and an authored IPL3 cartridge. Set `private` to an existing private
+directory and `rom` and `plan` to local paths. Each `--record` directory
+must be new. Reserve space for the bus stream and keep all inputs,
+reports, identities, logs and diagnostics private.
+
+```sh
+umask 077
+cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+bin=target/debug/pinch64-hybrid
+python3 -I -B research/pinch64-hybrid/tools/check_native_run.py "$bin" -v
+"$bin" cartridge run --fields 2 "$rom" --record "$private/run" > "$private/control.json"
+"$bin" cartridge run --fields 2 "$rom" --plan "$plan" > "$private/candidate.json"
+"$bin" cartridge bus-replay --identity "$private/run/identity.json" \
+  --plan "$plan" "$private/run/bus.log" > "$private/replay.json"
+```
+
+Omit `--plan` on either command for the interpreter. Each process with
+a plan [builds fresh functions](#run-prepared-cpu-functions-on-a-cartridge).
+There is no command to load an existing module. Both live modes use
+the same fast timing, full drawing cost and RSP. Between CPU requests
+the runner prepares Cranelift code for a newly observed running IMEM
+image. Short tasks can finish entirely in the RSP interpreter. There is
+no renderer. An unsupported operation stops the command. A failed
+recording can leave partial files. Trust only a successful run and its
+own separate identity with the same build.
+
+Compare the complete `report` objects, including the final machine
+digest. Each entry in `fields` is one bounded request. It records the
+position since takeover, current guest tick and VI event tick. A null
+`event_tick` means the request budget expired. The CPU `share` counts
+actual retirements, excluding skipped idle laps. `by_word` is a subset
+of `compiled`. The separate `thread_cpu_ns` reading, when available,
+covers the field loop including RSP preparation and intermediate
+checkpoints. It excludes CPU compilation, the final checkpoint, close
+and final digest. Keep it out of the equality check.
+
+Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
+and prints its five counters as JSON. The executable tests use an
+authored kernel, two fields, real RSP work and a stale plan. These
+checks complement the [public trial](#run-the-public-native-trial).
+
+### Save a private CPU fallback record
+
+Use the [cartridge CLI](#run-and-replay-a-cartridge-from-the-research-cli)
+with the exact map and plan for this run. Keep the new output and the
+separate JSON report under a private directory outside the checkout.
+Use new names for both. The file contains guest instructions. Never put
+either file in Git or public diagnostics.
+
+```sh
+tools=research/pinch64-hybrid/tools
+python3 -I -B "$tools/check_fallback.py" "$bin" -v
+(
+  umask 077
+  set -C
+  "$bin" cartridge run --fields 2 "$rom" --plan "$plan" --fallback-map "$map" \
+    --fallback-record "$private/words.json" > "$private/observed.json"
+)
+```
+
+For a [derived image](#derive-an-image-from-guest-memory), also supply
+`--derived-image "$image"` with the file used for the plan. Keep
+`--record` for a separate bus directory if needed. The command stages
+the fallback file with mode 0600 and publishes without replacement after
+all requests complete. A missing VI event is a budget stop for one request.
+An unsupported instruction or a stalled machine fails the run. An error
+after publication or a failed output stream can leave files. Use only a
+successful run paired with its own complete report.
+
+**Format.** `pinch64-native-fallback` version 1 is a bounded JSON
+observation from [CPU takeover](#count-cpu-fallback-words). The source of
+the timing, drawing cost, share and final position is the same live run.
+The report adds a separate `fallback` receipt with the SHA-256 of the file
+bytes, input identities, number of pairs and `observations_complete`.
+The command keeps the words out of the report. Recording affects host
+time. Use unobserved runs for performance comparisons.
+
+- `inputs` binds the normalized cartridge, the private machine's source
+  schema, the exact map and plan bytes and the optional derived image
+  (null for a cartridge map). Each identity is a lowercase SHA-256 digest.
+  The plan bytes hashed are the bytes compiled. The map and derived image
+  identify the map inputs and never supply executable code. Each map,
+  plan and derived image must fit in 64 MiB.
+- `interval` records takeover ticks, field request and event counts, the
+  last field stop including retirements and faults, and the final state
+  digest. `idle_ticks` and `idle_budget` count skipped time separately.
+- `words` holds sorted unique rows
+  `[pc, word, interpreted, stepped_inside, stepped_outside]`.
+  A word can retire on more than one path. `unrepresentable`, `unknown`
+  and `dropped` hold triples in the same path order. Each column including
+  omissions must sum to its counter in `share`. `call_targets` is empty.
+- `--fallback-limit` sets `limit` from 1 to 262,144 pairs, defaulting
+  to the maximum. Any omission makes `observations_complete` false.
+  The file limit is 32 MiB.
+
+These observations include mapped slow paths. A digest alone cannot show
+that a map matches a plan or that a derived image came from this cartridge.
+Before selecting additions, the map reader must reproduce the map and
+plan with the original inputs, verify the identities and counts against
+the trusted run, and check the bytes and relocations. A fallback record
+cannot stand in for a whole-route retirement record or establish coverage.
+
+### Run the public native trial
+
+Use the [same research setup](#run-and-replay-a-cartridge-from-the-research-cli).
+From the repository root run the tool tests and the real public workload.
+
+```sh
+tools=research/pinch64-hybrid/tools
+python3 -I -B -m unittest discover -v -s "$tools"
+cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+python3 -I -B "$tools/check_native_trial.py" target/debug/pinch64-hybrid -v
+```
+
+The [public check](../../research/pinch64-hybrid/tools/check_native_trial.py)
+packages the authored guest from the CLI tests as a big-endian MIPS ELF
+with the [production IPL3](../../crates/pinch64-core/tests/fixtures/README.md#libdragon-ipl3-production-image).
+Its own exception handler returns from four syscalls. The CPU runs a
+compute loop alongside an RSP task. Expect two VI fields, generated RSP
+work and all nine conditions true. Leaving the compute function out of
+the map must preserve the guest reports and fail both coverage checks.
+Both trials generate their cartridges, maps, plans and recordings in
+temporary storage. CI runs them on Linux x86-64.
+
+For a separate local trial choose an existing private parent, a symbol
+map and the big-endian image that supplies its bytes. The boot cartridge
+can differ from the [image used for planning](#derive-an-image-from-guest-memory).
+Use a new work directory for each invocation.
+
+```sh
+umask 077
+python3 -I -B "$tools/native_trial.py" --binary target/debug/pinch64-hybrid \
+  --map "$map" --image "$image" --work "$private/trial" --fields 2 "$rom"
+```
+
+Keep the JSON, inputs and work directory private. The tool removes
+`PINCH64*` settings from child environments and invokes `native_plan.py`
+once. It records the interpreter, runs the same workload with fresh CPU
+functions and replays the recording with a fresh build of that plan.
+Each live report must declare Fast v1 with full drawing cost, 3 half
+ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
+quarter ticks) per burst instruction. The tool keeps the receipt and
+private diagnostics. Add `--keep-log` to keep the bus stream after replay.
+
+The [trial](../../research/pinch64-hybrid/tools/native_trial.py) preserves
+[the nine conditions](../../docs/audits/2026-12-26-native-runtime-inventory.md#public-trial-acceptance).
+Both live commands must succeed, their nonempty final state digests must
+match, their entire reports must match and retired and fault counts
+must agree with the receipt. Replay must match every checkpoint and
+execute more compiled than interpreted instructions. Require one
+recorded start, a positive retirement count partitioned across the
+four live paths and at least 95% compiled live. The comparison uses
+integer counts before any display rounding.
+
+Exit 0 means all nine passed, 1 means at least one failed and 2 means
+the trial could not produce a verdict. See `conditions` in the version 2
+JSON. A separate interpreter run without logging can supply a thread
+CPU time ratio only for matching successful runs with positive samples.
+Its failure leaves the verdict intact. A single ratio on this authored
+workload cannot qualify performance, adoption or a release.
 
 ### Build a code map from retire records
 
@@ -1485,6 +2023,26 @@ sweep: a retired word that no rule placed, and that a swept function
 happened to cover, loses the reader's credit. No word that a rule placed
 does. Code that first runs on another route is then outside the map
 unless a call in mapped code names it.
+
+`--check-sweep` runs the sweep and then lists a swept start only where two
+signs of code agree. The first is in the section: calls (`call` and
+`call_in_code`) gave at least 20 of its starts, and at least a quarter of
+all its starts, swept ones included. The second is at the start: an
+`addiu sp, sp, -N` is among the eight words from there, before any `jr ra`,
+even where the function is shorter. The check drops swept starts alone. A
+`call_in_code` start that only a dropped function's code names stays, so the
+map can hold some that `--no-sweep` does not list. Use
+it to find functions that no recorded run reached. Each such start is still
+`inferred`, and a map that must hold nothing doubtful still needs
+`--no-sweep`. The check was measured on five games with a public list of
+their functions, on two of them with the rule fixed beforehand. Of the
+swept starts that it kept, at most 1.37% in any game were not on the list,
+against 6.93% to 77.45% without the check. The limit is 5%. The maps held
+25% to 92% of the listed functions with a fixed address, against 17% to 83%
+without the sweep
+([first three games](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177296591),
+[two more](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177930285)).
+The two options exclude each other.
 
 It serves gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md)
@@ -1591,7 +2149,8 @@ the reader prints them. `inside_unplaced` is the part that no rule above placed:
 word that the image also holds where a function of the map lies. A large
 value means the map is credited for code it does not describe. `settled`
 is `false` when the build stopped after 200 rounds of sweeping with more
-to find. `swept` is `false` with `--no-sweep`.
+to find. `swept` is `false` with `--no-sweep`, and `sweep_checked` is
+`true` with `--check-sweep`.
 
 Known limits:
 
@@ -3979,8 +4538,8 @@ Instructions preserved at a pre-cutover revision cover
 [Windows profile training and holdout](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/tools/bench/README.md#windows-qt-player-profile-training-and-holdout)
 and [Linux profile-guided builds](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/tools/bench/README.md#profile-guided-qt-builds-on-linux).
 Keep the original host, toolkit, feature and training scope with each
-result. Older reports can omit `trimmed_frames`. A trim difference
-requires the counter in both reports.
+result. Older reports can omit `trimmed_frames` and `repeated_frames`. A
+difference requires the counter in both reports.
 
 ## Profile
 

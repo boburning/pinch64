@@ -3,8 +3,13 @@
 //! Public guests, with the ELF packaging from fast_engine/guests.rs.
 //! These use the ordinary core as an independent boot and register control.
 
+mod bus;
+mod checkpoint;
 mod draw;
 mod events;
+mod functions;
+mod position;
+mod replay;
 mod restore;
 mod rsp;
 
@@ -376,6 +381,7 @@ fn translations_and_store_permissions_follow_live_tlb_writes() {
     // Ten COP0 instructions. A stale store refusal must not silently
     // turn the successful C store into an eleventh reference step.
     assert_eq!(c.stats().retired, 15);
+    assert_eq!(c.position(), position::at(25, 1));
     assert_eq!(&c.observe_cpu().registers()[16..=18], &[41, 71, 72]);
     assert_eq!(c.observe_word(PhysicalAddress(0x20000)), Some(41));
     assert_eq!(c.observe_word(PhysicalAddress(0x22000)), Some(72));

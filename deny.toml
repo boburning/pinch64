@@ -64,6 +64,7 @@ exceptions = [
     { crate = "clipboard-win@5.5.0", allow = ["BSL-1.0"] },
     { crate = "error-code@3.4.0", allow = ["BSL-1.0"] },
     { crate = "option-ext@0.2.0", allow = ["MPL-2.0"] },
+    { crate = "i-slint-backend-android-activity@1.19.1", allow = ["GPL-3.0-only"] },
     { crate = "i-slint-backend-selector@1.19.1", allow = ["GPL-3.0-only"] },
     { crate = "i-slint-backend-testing@1.19.1", allow = ["GPL-3.0-only"] },
     { crate = "i-slint-backend-winit@1.19.1", allow = ["GPL-3.0-only"] },

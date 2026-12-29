@@ -3,6 +3,9 @@
 //! Compile the same modules at crate root. A nested module would change the
 //! meaning of both crate:: imports and pub(in crate::...) visibility.
 
+#[path = "build/bus.rs"]
+mod bus;
+
 use quote::quote;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -26,8 +29,30 @@ fn replace_once(source: &str, anchor: &str, replacement: &str) -> String {
     source.replace(anchor, replacement)
 }
 
+// Include private accessors after the module's inner docs and before its tests.
+fn with_accessors(mut source: String, path: &str) -> String {
+    let at = source
+        .find("\nuse ")
+        .unwrap_or_else(|| panic!("reconcile imports for {path}"));
+    source.insert_str(
+        at,
+        &format!("\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/{path}\"));\n"),
+    );
+    source
+}
+
 fn cartridge_hooks(mut source: String) -> String {
     for (anchor, replacement) in [
+        // Rewind the log position with the active slice. Like the draft's
+        // FlatMode, keep the position out of the canonical guest digest.
+        (
+            "pub(crate) struct FastState {",
+            "pub(crate) struct FastState {\n    pub(crate) position: cartridge::Position,",
+        ),
+        (
+            "profile: PROFILE,",
+            "profile: PROFILE,\n            position: cartridge::Position::default(),",
+        ),
         (
             "pub(crate) struct PageMap {",
             "pub(crate) struct PageMap {\n    research: Option<cartridge::Cpu>,",
@@ -49,9 +74,19 @@ fn cartridge_hooks(mut source: String) -> String {
         (
             "let end = burst.run();",
             "let end = match research {
-            Some(cpu) => cpu.run(&mut burst),
+            Some(cpu) => cpu.run(&mut burst, &mut fast.position, self.replay.is_some() && left == 1),
             None => burst.run(),
         };",
+        ),
+        (
+            "Progress::Used((end - now).min(budget))",
+            "let charged = (end - now).min(budget);
+            cartridge::idle(self, end - now, charged);
+            Progress::Used(charged)",
+        ),
+        (
+            "let stepped = self.step::<false, false>(None);",
+            "let stepped = cartridge::step(self);",
         ),
     ] {
         source = replace_once(&source, anchor, replacement);
@@ -91,6 +126,7 @@ fn main() {
     for path in [
         CORE,
         "build.rs",
+        "build",
         "src",
         "../build.rs",
         "../build",
@@ -111,8 +147,20 @@ fn main() {
             hash.update((bytes.len() as u64).to_le_bytes());
             hash.update(bytes);
         }
+        if file == Path::new("src/cartridge.rs") {
+            definitions
+                .add("src/reference/fast/cartridge.rs", &text)
+                .unwrap();
+        }
         if let Ok(path) = file.strip_prefix(CORE) {
             let name = path.to_str().unwrap();
+            // The private FastState carries a position in the snapshot.
+            // Resolve its layout from the same source that rustc sees.
+            let text = if name == "reference/fast.rs" {
+                cartridge_hooks(text)
+            } else {
+                text
+            };
             if !name
                 .trim_end_matches(".rs")
                 .split('/')
@@ -121,6 +169,7 @@ fn main() {
                 definitions.add(&format!("src/{name}"), &text).unwrap();
             }
             let dest = modules.join(path);
+            let text = bus::instrument(name, text);
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
             if name == "lib.rs" {
                 // The outer crate supplies its own docs and forbids unsafe.
@@ -141,7 +190,9 @@ fn main() {
                     "self.execute(instruction)",
                     "fast::cartridge::reference(self, instruction)",
                 );
-                fs::write(dest, source).unwrap();
+                fs::write(dest, with_accessors(source, "bus/reference.rs")).unwrap();
+            } else if matches!(name, "machine.rs" | "hidden_rdram.rs") {
+                fs::write(dest, text).unwrap();
             } else if name == "dp.rs" {
                 // Compare the live and decoded output modes before committing
                 // a restore. Extend only the borrowed record, never the DPC
@@ -156,30 +207,23 @@ fn main() {
                     "Some(RdpStateRecord {",
                     "Some(RdpStateRecord {\n            output: self.output,",
                 );
-                fs::write(dest, source).unwrap();
+                fs::write(dest, with_accessors(source, "checkpoint/dp.rs")).unwrap();
+            } else if name == "tlb.rs" {
+                fs::write(dest, with_accessors(text, "checkpoint/tlb.rs")).unwrap();
             } else if name == "reference/fast.rs" {
-                fs::write(dest, cartridge_hooks(text)).unwrap();
+                fs::write(dest, text).unwrap();
                 fs::create_dir_all(modules.join("reference/fast")).unwrap();
-                fs::copy(
-                    "src/cartridge.rs",
+                let source = fs::read_to_string("src/cartridge.rs").unwrap();
+                fs::write(
                     modules.join("reference/fast/cartridge.rs"),
+                    with_accessors(source, "bus/execute.rs"),
                 )
                 .unwrap();
             } else if matches!(
                 name,
                 "rsp.rs" | "rsp_divider.rs" | "rsp_vector.rs" | "sp_memory.rs"
             ) {
-                // Borrow private banks without changing layout. Include in
-                // each module after its inner docs and before its tests.
-                let at = text.find("\nuse ").expect("reconcile RSP imports");
-                let mut source = text;
-                source.insert_str(
-                    at,
-                    &format!(
-                        "\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/rsp/{name}\"));\n"
-                    ),
-                );
-                fs::write(dest, source).unwrap();
+                fs::write(dest, with_accessors(text, &format!("rsp/{name}"))).unwrap();
             } else {
                 fs::copy(&file, dest).unwrap();
             }

@@ -8,13 +8,28 @@
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("the research interpreters require Linux x86-64");
 
+pub mod compile;
 #[allow(unsafe_code)]
 mod ffi;
+mod native;
+mod region;
 pub mod rsp;
 pub mod timing;
 
+/// Host CPU time for the command-line trial. Never a guest clock or an
+/// input to execution. A missing reading leaves timing out of the result.
+pub fn thread_cpu_time() -> Option<std::time::Duration> {
+    use rustix::time::{ClockId, DynamicClockId, clock_gettime_dynamic};
+    clock_gettime_dynamic(DynamicClockId::Known(ClockId::ThreadCPUTime))
+        .ok()?
+        .try_into()
+        .ok()
+}
+
 const PAGE: usize = 4096;
-const REFUSE: u32 = 1 | 2;
+const NO_READ: u32 = 1;
+const NO_WRITE: u32 = 2;
+const REFUSE: u32 = NO_READ | NO_WRITE;
 const UNFILLED: u32 = REFUSE | 4;
 
 /// The caller can withhold an access altogether, or for deferred drawing.
@@ -49,7 +64,7 @@ impl Page {
         if !self.physical.is_multiple_of(PAGE as u32) || self.physical >= bytes {
             return REFUSE;
         }
-        self.physical | self.read.flags(1) | self.write.flags(2)
+        self.physical | self.read.flags(NO_READ) | self.write.flags(NO_WRITE)
     }
 }
 
@@ -101,12 +116,27 @@ pub enum Exit {
     },
 }
 
+/// Work inside prepared CPU functions during this burst. A call can
+/// return without retiring a word, for instance at a refused operation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Native {
+    pub calls: u64,
+    /// Part of `Report::retired` that ran in generated code.
+    pub retired: u64,
+    /// Part of the compiled count checked one word at a time.
+    pub by_word: u64,
+    /// On Exit::Step only, the next PC belongs to a matching part.
+    /// The caller must still check if the reference step retires.
+    pub step_inside: bool,
+}
+
 /// Counts for this request only. Retirements exclude fills and waits.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Report {
     pub exit: Exit,
     pub left: i64,
     pub retired: u64,
+    pub native: Native,
     pub fills: u64,
     pub data_fills: u64,
     pub stalls: u64,
@@ -117,7 +147,9 @@ pub struct Report {
 pub struct Interpreter {
     bytes: u32,
     map: Box<[u32]>,
-    no_code: Box<[u8]>,
+    code_pages: Box<[u8]>,
+    code_lines: Box<[u8]>,
+    functions: Option<ffi::loader::Index>,
 }
 
 impl Interpreter {
@@ -128,10 +160,33 @@ impl Interpreter {
         Self {
             bytes: bytes as u32,
             map: vec![UNFILLED; 1 << 20].into_boxed_slice(),
-            // sem.h checks page and line flags before every store. There is
-            // no prepared code. Both tables can share immutable zeros.
-            no_code: vec![0; bytes / 32].into_boxed_slice(),
+            code_pages: vec![0; bytes / PAGE].into_boxed_slice(),
+            code_lines: vec![0; bytes / region::LINE].into_boxed_slice(),
+            functions: None,
         }
+    }
+
+    /// Allow a fresh build on this machine. Each entry still checks the
+    /// current mapping and all fixed bits. Sharing the build shares no guest
+    /// state, translations or match results.
+    pub fn with_functions(bytes: usize, code: std::sync::Arc<compile::Prepared>) -> Self {
+        let mut cpu = Self::new(bytes);
+        cpu.functions = Some(ffi::loader::Index::new(
+            code,
+            &mut cpu.code_pages,
+            &mut cpu.code_lines,
+        ));
+        cpu
+    }
+
+    /// Would this reference step be inside a matching function part?
+    /// Check before the step, including when the scheduler skipped a burst.
+    /// `readable` must confirm direct KSEG0 read access for each physical
+    /// 4 KiB page, without publication. This grants no execution permission.
+    pub fn covers_step(&self, pc: u64, ram: &[u8], readable: impl Fn(usize) -> bool) -> bool {
+        self.functions.as_ref().is_some_and(|code| {
+            ram.len() == self.bytes as usize && code.covers_step(pc, ram, readable)
+        })
     }
 
     /// Forget cached translations, including refusals. Call after restoring
@@ -140,10 +195,20 @@ impl Interpreter {
         self.map.fill(UNFILLED);
     }
 
-    /// Interpret live words. The callbacks must not panic or change mappings
-    /// within a request. The RAM and its side tables must describe the same
-    /// installation as at construction.
+    /// Run live words, interpreting single steps, pending slots and misses.
+    /// The callbacks must not panic or change mappings within a request.
+    /// With prepared code, fill can be queried for any page of a candidate
+    /// part. Only actual interpreter or data accesses can ask for publication.
+    /// RAM and its side tables must describe the installation at construction.
     pub fn run(&mut self, burst: &mut Burst<'_>) -> Report {
-        ffi::run(self, burst)
+        ffi::run(self, burst, None)
+    }
+
+    /// Run the same dispatch and write the first interpreted retirements
+    /// as `[full PC, fetched word]`. The written length is the lesser of the
+    /// output length and `report.retired - report.native.retired`. A buffer
+    /// one longer than the budget also fits a final branch's delay slot.
+    pub fn run_with_fallback(&mut self, burst: &mut Burst<'_>, output: &mut [[u64; 2]]) -> Report {
+        ffi::run(self, burst, Some(output))
     }
 }
