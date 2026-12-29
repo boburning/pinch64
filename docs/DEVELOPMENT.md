@@ -1271,6 +1271,12 @@ chip remapping, COP0, interrupts, watch delivery, drawing retries, rewind,
 recording identity, EOF and writer failures. Check first watch and TLB
 shutdown effects at unchanged positions. Require the machine result for
 direct readback of the live CPU, installed memory and page changes.
+For [device-free CPU replay](../tools/bench/README.md#replay-the-research-cpu-without-devices),
+check the same recordings through EOF. Require the named results for both
+execution paths across a slot and restore, remapped lanes and MI modes.
+Check the first difference on validly framed recordings with changed
+commands, COP0 inputs, positions, register values and installed pages.
+An idle skip cannot stand in for retirement.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and

@@ -67,11 +67,14 @@ fn takeover_and_a_restored_call_slot_bound_the_comparison() {
 #[test]
 fn a_tlb_remap_and_a_slot_fault_have_separate_evidence() {
     let mut c = payload(&mapping_program());
+    let log = super::bus::record(&mut c);
     assert_eq!(c.run(budget(17)).retired, 17);
     // EntryLo0 has changed, but the translation is still the old one.
     let staged = point(&c);
+    assert!(c.checkpoint_bus_log());
     assert_eq!(c.run(budget(1)).retired, 1);
     let installed = point(&c);
+    assert!(c.checkpoint_bus_log());
     let changes = staged.compare(&installed).unwrap_err();
     assert!(
         changes
@@ -90,6 +93,8 @@ fn a_tlb_remap_and_a_slot_fault_have_separate_evidence() {
         ExecutionExit::TlbFaultDelivered { .. }
     ));
     let fault = point(&c);
+    let (id, _, _) = super::bus::finish(&mut c, log);
+    assert_eq!((id.checkpoints, id.at), (3, at(25, 1)));
     let changes = installed.compare(&fault).unwrap_err();
     assert_eq!(changes.expected_position, at(18, 0));
     assert_eq!(changes.observed_position, at(25, 1));
@@ -125,8 +130,10 @@ fn a_count_write_and_load_link_survive_a_pause() {
     assert_eq!(c.run(budget(2)).retired, 2);
     let before = point(&c);
     let issue = c.observe_cpu().time.ticks();
+    let log = super::bus::record(&mut c);
     assert_eq!(c.run(budget(2)).retired, 2);
     let linked = point(&c);
+    assert!(c.checkpoint_bus_log());
     let diff = before.compare(&linked).unwrap_err();
     assert!(diff.rdram_page_offsets.is_empty());
     // First Count increment at issue + 4, two ticks after the new
@@ -156,6 +163,8 @@ fn a_count_write_and_load_link_survive_a_pause() {
         );
         c.restore(&saved).unwrap();
     }
+    let (id, _, _) = super::bus::finish(&mut c, log);
+    assert_eq!((id.starts, id.checkpoints), (3, 4));
 }
 
 #[test]
@@ -231,6 +240,7 @@ fn active_fields_match_across_request_sizes_and_rewind() {
     let mut m = boot(VIDEO);
     assert_eq!(m.run(until(CODE)).exit, ExecutionExit::ReachedPc);
     let mut split = CartridgeCpu::request_with_rsp(m).unwrap();
+    let log = super::bus::record(&mut split);
     let mut ordinary = exact::Machine::start_cartridge_ipl3(
         exact::CartridgeImage::from_bytes(cartridge(VIDEO)).unwrap(),
     )
@@ -316,6 +326,7 @@ fn active_fields_match_across_request_sizes_and_rewind() {
             assert!(part.retired >= 19);
         }
         assert_eq!(used, expected.retired);
+        assert!(split.checkpoint_bus_log());
         let boundary = point(&full);
         assert_eq!(boundary.position(), at(retired, 0));
         boundary.compare(&point(&split)).unwrap();
@@ -328,6 +339,9 @@ fn active_fields_match_across_request_sizes_and_rewind() {
             split.run_to_field(1000).exit,
             ExecutionExit::EventDue { .. }
         ));
+        assert!(split.checkpoint_bus_log());
     }
     point(&full).compare(&point(&split)).unwrap();
+    let (id, _, _) = super::bus::finish(&mut split, log);
+    assert_eq!((id.starts, id.checkpoints, id.at), (2, 8, at(retired, 0)));
 }

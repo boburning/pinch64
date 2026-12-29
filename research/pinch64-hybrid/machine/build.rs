@@ -74,7 +74,7 @@ fn cartridge_hooks(mut source: String) -> String {
         (
             "let end = burst.run();",
             "let end = match research {
-            Some(cpu) => cpu.run(&mut burst, &mut fast.position),
+            Some(cpu) => cpu.run(&mut burst, &mut fast.position, self.replay.is_some() && left == 1),
             None => burst.run(),
         };",
         ),
@@ -207,9 +207,10 @@ fn main() {
             } else if name == "reference/fast.rs" {
                 fs::write(dest, text).unwrap();
                 fs::create_dir_all(modules.join("reference/fast")).unwrap();
-                fs::copy(
-                    "src/cartridge.rs",
+                let source = fs::read_to_string("src/cartridge.rs").unwrap();
+                fs::write(
                     modules.join("reference/fast/cartridge.rs"),
+                    with_accessors(source, "bus/execute.rs"),
                 )
                 .unwrap();
             } else if matches!(

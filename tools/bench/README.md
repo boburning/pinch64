@@ -1561,7 +1561,7 @@ Run the [device guests](../../research/pinch64-hybrid/src/cartridge_tests/bus.rs
 and [start and checkpoint readback](../../research/pinch64-hybrid/machine/src/bus/stream/tests.rs).
 
 ```sh
-cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::bus:: cartridge_tests::events::bus_ cartridge_tests::draw::bus_ cartridge_tests::position::only_an_immediate_watch
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::bus:: cartridge_tests::events::bus_ cartridge_tests::draw::bus_ cartridge_tests::position:: cartridge_tests::checkpoint::
 cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib -- bus::stream::tests::
 ```
 
@@ -1598,9 +1598,41 @@ writer or a recording without takeover yields no identity. Keep the
 returned `BusIdentity` independently. Its `verify` method checks the
 build, frame sequence, interval digests, final position, counts, whole
 stream digest and EOF. Its event callback is provisional until verification
-succeeds. This establishes recording integrity. Device-free execution,
-replay comparisons, wider timing and device coverage, renderer integration
-and the public native trial remain open under
+succeeds.
+
+### Replay the research CPU without devices
+
+Pass a reader for that recording to [`BusIdentity::replay`](../../research/pinch64-hybrid/machine/src/bus/replay.rs).
+The headless command above covers [field and mapping cases](../../research/pinch64-hybrid/src/cartridge_tests/checkpoint.rs)
+and [nested faults](../../research/pinch64-hybrid/src/cartridge_tests/position.rs).
+The machine command covers [command, position and state failure tests](../../research/pinch64-hybrid/machine/src/bus/stream/tests/replay.rs).
+
+Start each segment with a fresh CPU and page map, the recorded registers
+and the installed RAM image. Run C between observations. Leave room for a
+branch slot and use single instructions for the final cut. MI Repeat or
+Upper can force reference steps even through an apparent idle loop.
+Replay the mode changes, including an active mode after a restore.
+
+Check each recorded fetch and operand at the reference step that requests
+it. Compare the full PC, bus address, transfer width and store source
+before applying separate backing writes. For COP0 replay the recorded
+clock and interrupt lines, checking Random and any write source against
+the CPU. Deliver recorded interrupts and postponed watches through the
+CPU's own eligibility checks.
+
+Carry expected page hashes forward from the recorded start and deltas.
+Compare every installed page and the [CPU state](#check-cartridge-replay-boundaries)
+at every checkpoint. A successful result reports C retirements, reference
+retirements, synchronous faults and matched checkpoints across all
+segments. It requires the same separate identity and EOF checks as
+`verify`. A divergence reports the first failing segment and position,
+the PC when available, and the input, stop or checkpoint differences.
+Keep these diagnostics private with the recording.
+
+This checks a CPU run against its recording. It cannot establish that a
+live device supplied the correct data or that two engines agree. Wider
+timing and device coverage, renderer integration and the public native
+trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 

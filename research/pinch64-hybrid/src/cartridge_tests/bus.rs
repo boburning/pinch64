@@ -35,6 +35,9 @@ pub(super) fn record(c: &mut CartridgeCpu) -> Sink {
 pub(super) fn finish(c: &mut CartridgeCpu, sink: Sink) -> (BusIdentity, Vec<u8>, Trace) {
     let identity = c.finish_bus_log().unwrap();
     let bytes = Arc::try_unwrap(sink.0).unwrap().into_inner().unwrap();
+    // The replay receives only this stream and the separately retained
+    // identity. It has no reference to the cartridge or any device.
+    identity.replay(&bytes[..]).unwrap();
     let mut trace = Vec::new();
     identity
         .verify(&bytes[..], |segment, at, event| {
@@ -279,18 +282,38 @@ fn repeat_guest(link: u32, mode: u32, store: u32) -> (CartridgeCpu, Trace) {
     let sink = record(&mut c);
     assert_eq!(c.run(budget(100)), stopped(13));
     let (_, _, trace) = finish(&mut c, sink);
+    assert_eq!(
+        trace[1],
+        (
+            1,
+            at(11, 0),
+            BusEvent::MiMode {
+                repeat: true,
+                upper: false
+            }
+        )
+    );
     (c, trace)
 }
 
 #[test]
 fn repeat_separates_the_store_operand_from_the_bytes_delivered() {
+    let consumed = (
+        1,
+        at(12, 0),
+        BusEvent::MiMode {
+            repeat: false,
+            upper: false,
+        },
+    );
     // The nemu64-test patterns from rcp/mi_repeat.rs. Only the first
     // shifted word repeats. SDL also writes a normal second word.
     let (c, trace) = repeat_guest(0, 10, 0xb12b_0102);
     assert_eq!(c.observe_cpu().register(2), Some(10));
-    assert_eq!(trace.len(), 4);
+    assert_eq!(trace.len(), 6);
+    assert_eq!(trace[3], consumed);
     assert_eq!(
-        trace[1],
+        trace[2],
         (
             1,
             at(11, 0),
@@ -303,7 +326,7 @@ fn repeat_separates_the_store_operand_from_the_bytes_delivered() {
         )
     );
     assert_eq!(
-        trace[2],
+        trace[4],
         (
             1,
             at(12, 0),
@@ -322,10 +345,11 @@ fn repeat_separates_the_store_operand_from_the_bytes_delivered() {
             Some(if linked { 11 } else { 0x8b })
         );
         if linked {
-            assert_eq!(trace.len(), 4);
+            assert_eq!(trace.len(), 6);
+            assert_eq!(trace[3], consumed);
             let word = [0x89, 0xab, 0xcd, 0xef];
             assert_eq!(
-                trace[1],
+                trace[2],
                 (
                     1,
                     at(11, 0),
@@ -338,7 +362,7 @@ fn repeat_separates_the_store_operand_from_the_bytes_delivered() {
                 )
             );
             assert_eq!(
-                trace[2],
+                trace[4],
                 (
                     1,
                     at(12, 0),
@@ -349,9 +373,9 @@ fn repeat_separates_the_store_operand_from_the_bytes_delivered() {
                 )
             );
         } else {
-            assert_eq!(trace.len(), 2);
+            assert_eq!(trace.len(), 3);
             assert_eq!(trace[0].1, at(10, 0));
-            assert_eq!(trace[1].1, at(12, 0));
+            assert_eq!(trace[2].1, at(12, 0));
         }
     }
 }
@@ -677,5 +701,87 @@ fn the_first_tlb_shutdown_keeps_only_completed_fetches() {
         }
         expected.push((1, position, BusEvent::TlbShutdown { pc }));
         assert_eq!(trace, expected);
+    }
+}
+
+#[test]
+fn mi_modes_can_retire_an_apparent_idle_loop() {
+    for (mode, repeat, upper) in [
+        (0x0103, true, false),
+        (0x2000, false, true),
+        (0x2103, true, true),
+    ] {
+        // Fast does not skip a self branch with a NOP slot while MI
+        // owns the memory path. Keep the exact cuts inside and after the slot.
+        let mut c = payload(&[0x3c08_a430, 0x3409_0000 | mode, 0xad09_0000, 0x1000_ffff, 0]);
+        let log = record(&mut c);
+        assert_eq!(c.run(budget(3)).retired, 3);
+        let saved = c.snapshot_bytes().unwrap();
+        for _ in 0..2 {
+            assert_eq!(c.run(budget(1)).retired, 1);
+            assert_eq!(c.position(), at(4, 0));
+            assert!(c.observe_cpu().delay_slot.is_some());
+            assert!(c.checkpoint_bus_log());
+            assert_eq!(c.run(budget(5)).retired, 5);
+            assert_eq!(c.position(), at(9, 0));
+            assert_eq!(c.observe_cpu().pc.0, CODE + 12);
+            c.restore(&saved).unwrap();
+        }
+        let (id, bytes, trace) = finish(&mut c, log);
+        assert_eq!((id.starts, id.checkpoints), (3, 5));
+        assert_eq!(trace.len(), 4);
+        for (index, event) in trace.iter().enumerate().skip(1) {
+            assert_eq!(
+                *event,
+                (index as u64, at(3, 0), BusEvent::MiMode { repeat, upper })
+            );
+        }
+        let work = id.replay(&bytes[..]).unwrap();
+        assert_eq!((work.interpreted, work.stepped), (2, 13));
+    }
+}
+
+#[test]
+fn a_remapped_unaligned_pair_checks_only_the_transferred_lanes() {
+    let mut words = source(0x1122_3344, 0x5566_77ab).to_vec();
+    words.extend([
+        0x3c08_a3f0,
+        0x3c09_1800,
+        0xad09_0804, // chip 1 at 0x600000
+        0x3c08_a060,
+        0xb10b_0042, // SDL t3, 66(t0)
+        0xb50b_0049, // SDR t3, 73(t0)
+        0x6910_0042, // LDL s0, 66(t0)
+        0x6d10_0049, // LDR s0, 73(t0)
+        STOP,
+    ]);
+    let mut c = payload(&words);
+    let sink = record(&mut c);
+    assert_eq!(c.run(budget(50)), stopped(14));
+    assert_eq!(c.observe_cpu().register(16), Some(0x1122_3344_5566_77ab));
+    let (_, _, trace) = finish(&mut c, sink);
+    for (n, offset, bytes) in [
+        (10u64, 0x42, vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66]),
+        (11, 0x48, vec![0x77, 0xab]),
+    ] {
+        let physical = 0x60_0000 + offset;
+        let store = BusEvent::Store {
+            pc: CODE + n * 4,
+            physical,
+            width: bytes.len() as u8,
+            bytes: bytes.clone(),
+        };
+        let write = BusEvent::Write {
+            offset: 0x20_0000 + offset,
+            bytes: bytes.clone(),
+        };
+        let load = BusEvent::Load {
+            pc: CODE + (n + 2) * 4,
+            physical,
+            bytes,
+        };
+        assert!(trace.contains(&(1, at(n, 0), store)));
+        assert!(trace.contains(&(1, at(n + 1, 0), write)));
+        assert!(trace.contains(&(1, at(n + 2, 0), load)));
     }
 }
