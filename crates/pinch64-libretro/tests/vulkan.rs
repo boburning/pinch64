@@ -266,6 +266,8 @@ struct Frontend {
     locked: i32,
     queue_calls: Vec<QueueCall>,
     /// Stereo frames passed to the audio callback.
+    /// Only those with sound: the core also passes silence for a guest that
+    /// plays none, or that has halted.
     audio_frames: usize,
 }
 
@@ -440,8 +442,11 @@ fn release_queue(call: QueueCall) {
     QUEUE.1.notify_one();
 }
 
-unsafe extern "C" fn audio(_: *const i16, frames: usize) -> usize {
-    frontend().audio_frames += frames;
+unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
+    // SAFETY: the core passes `frames` interleaved stereo pairs, alive for the call.
+    let pcm = unsafe { std::slice::from_raw_parts(data, frames * 2) };
+    let (pcm, _) = pcm.as_chunks::<2>();
+    frontend().audio_frames += pcm.iter().filter(|frame| **frame != [0, 0]).count();
     frames
 }
 

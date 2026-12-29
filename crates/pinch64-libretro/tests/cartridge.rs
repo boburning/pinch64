@@ -4319,8 +4319,11 @@ fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     *RESTARTED_FRAMES.lock().unwrap() = 0;
     let nominal = core.av_info();
     assert_eq!((nominal.fps, nominal.sample_rate), (50.0, 48_000.0));
+    // The guest plays nothing, so each run passes a field of silence.
+    let silence = || *AUDIO_BATCHES.lock().unwrap().last().unwrap();
 
     core.run(9);
+    assert_eq!(silence(), 960);
     assert!(take_av_announcements().is_empty());
     core.reset();
     core.run(9);
@@ -4340,6 +4343,7 @@ fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     assert_eq!(core.av_info(), expected);
     core.run(10);
     assert!(take_av_announcements().is_empty());
+    assert_eq!(silence(), 785); // 48,000 / 61.14
 
     // SAFETY: this test holds the core's turn and content is loaded.
     unsafe { retro_unload_game() };
