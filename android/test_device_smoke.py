@@ -85,11 +85,25 @@ class SmokeTest(unittest.TestCase):
         phone.adb.assert_called_once_with("install", "-r", smoke.APK, timeout=180)
         self.assertEqual(phone.installed.call_count, 2)
 
+    def test_downloads_drawer_ignores_matching_toolbar_and_breadcrumb(self):
+        phone = smoke.Phone(5037)
+        node = dict(enabled="true", text="Downloads", package=smoke.PICKERS[0])
+        phone.nodes = Mock(return_value=[
+            {**node, "resource-id": resource, "content-desc": "", "bounds": "[10,20][30,40]"}
+            for resource in ("", "picker:id/breadcrumb_text", "android:id/title")
+        ])
+        phone.focused = Mock(return_value=True)
+        phone.shell = Mock()
+        phone.tap(smoke.PICKERS, "Downloads", title=True)
+        phone.shell.assert_called_once_with("input", "tap", "20", "30")
+
     def test_picker_failure_cleans_only_the_staged_file(self):
         phone = self.prepared_phone()
         phone.tap = Mock(side_effect=smoke.Unavailable("wrong UI"))
         with self.assertRaises(smoke.Unavailable):
-            phone.exercise(dict(apk_sha256="apk", program_sha256="bin"), self.home)
+            result = dict(apk_sha256="apk", program_sha256="bin")
+            phone.exercise(result, self.home)
+        self.assertEqual(result["cleanup"], "complete")
         remote = phone.adb.call_args.args[-1]
         self.assertRegex(remote, r"^/sdcard/Download/m1-[0-9a-f]{12}\.bin$")
         self.assertEqual(phone.shell.call_args.args, ("rm", "-f", remote))

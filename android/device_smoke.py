@@ -107,8 +107,9 @@ class Phone:
         root = ET.fromstring(xml[xml.index(b"<hierarchy"):xml.index(b"</hierarchy>") + 12])
         return [n.attrib for n in root.iter("node") if n.get("package") in packages]
 
-    def tap(self, packages, label):
+    def tap(self, packages, label, *, title=False):
         nodes = [n for n in self.nodes(packages) if n["enabled"] == "true"
+                 and (not title or n["resource-id"] == "android:id/title")
                  and label in (n["text"], n["content-desc"])]
         require(len(nodes) == 1 and self.focused(nodes[0]["package"]), "unexpected picker or UI")
         x, y, right, bottom = bounds(nodes[0])
@@ -168,9 +169,9 @@ class Phone:
             self.shell("am", "start", "-S", "-W", "-n", APP + "/.MainActivity")
             self.tap((APP,), "OPEN")
             self.tap(PICKERS, "Show roots")
-            self.tap(PICKERS, "Downloads")
+            self.tap(PICKERS, "Downloads", title=True)
             result["stage"] = "select fixture"
-            self.tap(PICKERS, name)
+            self.tap(PICKERS, name, title=True)
             time.sleep(1)
             result["stage"] = "native load and picture"
             failure = self.observe(result, output, since)
@@ -181,7 +182,8 @@ class Phone:
                 self.shell("am", "force-stop", APP)
             finally:
                 self.shell("rm", "-f", remote)
-        result.update(stage="finished", cleanup="complete")
+            result["cleanup"] = "complete"
+        result["stage"] = "finished"
         if not failure:
             result["outcome"] = "pass"
 
