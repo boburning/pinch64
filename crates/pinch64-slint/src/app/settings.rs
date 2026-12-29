@@ -266,12 +266,17 @@ fn an_unreadable_appearance_stays_on_system_and_keeps_the_original_file() {
     let warning = ui.get_settings_warning();
     assert!(warning.contains("appearance.bin") && warning.contains("Appearance uses System"));
     assert!(!warning.contains("other settings"));
+    assert!(warning.contains("Game setup") && warning.contains("Open profile folder"));
     press(&ui, "Settings…");
     let row =
         ElementHandle::find_by_accessible_label(&ui, "Appearance · System (setting unreadable)")
             .next()
             .unwrap();
     assert_eq!(row.accessible_enabled(), Some(false));
+    assert_eq!(
+        row.accessible_description().as_deref(),
+        Some(warning.as_str())
+    );
     ui.invoke_request(Intent::Appearance);
     assert!(app.borrow().row_saving.is_none());
     assert!(!ui.global::<crate::Theme>().get_true_black());
@@ -285,6 +290,7 @@ fn an_unreadable_appearance_stays_on_system_and_keeps_the_original_file() {
     let (ui, app) = connect(folder.path(), false, None);
     let warning = ui.get_settings_warning();
     assert!(warning.contains("other settings") && warning.contains("Appearance uses System"));
+    assert!(warning.contains("Game setup") && warning.contains("Open profile folder"));
     app.borrow_mut().closing = true;
     super::Desktop::finish(app).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), original);

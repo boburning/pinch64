@@ -148,8 +148,8 @@ export global PlayerMessages {
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     pure public function appearance-unreadable(other-settings: bool) -> string {
         return other-settings
-            ? @tr("Couldn’t read {} and some other settings. Appearance uses System. Check the profile folder.", "appearance.bin")
-            : @tr("Couldn’t read {}. Appearance uses System. Check the profile folder.", "appearance.bin");
+            ? @tr("Couldn’t read {} and some other settings. Appearance uses System. In Game setup, choose Open profile folder.", "appearance.bin")
+            : @tr("Couldn’t read {}. Appearance uses System. In Game setup, choose Open profile folder.", "appearance.bin");
     }
     out property <string> speed-unsynced: @tr("Setting updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the setting. Check the profile folder. The previous setting is unchanged.");
