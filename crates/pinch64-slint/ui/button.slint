@@ -7,10 +7,13 @@ import { Theme } from "theme.slint";
 // one event batch, before changed has-focus runs on a nested control.
 export global Activation {
     in-out property <int> generation;
+    in-out property <bool> window-active: true;
 }
 
 export struct ActionViewport {
     scrollable: bool,
+    retain-focus: bool,
+    read-tall-rows: bool,
     top: length,
     height: length,
     // Unless 0, the focused row comes into view when this changes, such as
@@ -18,10 +21,47 @@ export struct ActionViewport {
     follow: length,
 }
 
+// Fluent's thumb can nearly disappear at rest. Use the space under its
+// two arrow buttons. ScrollView still owns hover, scrolling and hit testing.
+// A Path is decorative by default. In Slint 1.19 an inherited explicit
+// "none" gives each instance an unnamed node in the native tree.
+component ScrollCue inherits Path {
+    width: 10px;
+    height: 6px;
+    viewbox-width: 10;
+    viewbox-height: 6;
+    fill: Theme.secondary;
+}
+
 // A button can sit inside another layout. Use window coordinates for
 // its position so rows and nested controls can share the same list.
 export component ActionList inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
+    @children
+
+    // Tab can stop at a fully visible row without scrolling through the
+    // padding that follows. Signal actual content, not that empty margin.
+    in property <length> edge-padding;
+    // A settings save temporarily disables all the rows.
+    in property <bool> retain-focus;
+    in property <bool> read-tall-rows;
+
+    // These children scroll with the content. Cancel that displacement
+    // to keep each cue at the end of the viewport it describes.
+    private property <bool> room-for-cues: root.visible-height >= 24px;
+    ScrollCue {
+        visible: root.room-for-cues && root.content-y < -root.edge-padding - 1px;
+        x: root.visible-width - 1px - self.width;
+        y: 5px - root.content-y;
+        commands: "M0 3.5 L5 0 L10 3.5 V6 L5 2.5 L0 6 Z";
+    }
+    ScrollCue {
+        visible: root.room-for-cues && root.content-y + root.content-height > root.visible-height + root.edge-padding + 1px;
+        x: root.visible-width - 1px - self.width;
+        y: root.visible-height - 5px - self.height - root.content-y;
+        commands: "M0 2.5 L5 6 L10 2.5 V0 L5 3.5 L0 0 Z";
+    }
+
     in property <length> follow;
     // Passive information before a menu's first usable action is long
     // enough that keeping that action in view can hide some of the text.
@@ -31,6 +71,8 @@ export component ActionList inherits ScrollView {
     out property <bool> notice-overflow: root.has-notice && root.notice-bottom > root.visible-height + 1px;
     out property <ActionViewport> bounds: {
         scrollable: true,
+        retain-focus: root.retain-focus,
+        read-tall-rows: root.read-tall-rows,
         top: root.absolute-position.y,
         height: root.visible-height,
         follow: root.follow,
@@ -91,6 +133,7 @@ export component ReleaseScope inherits FocusScope {
     // Reactivating the window keeps the same target, even after a wheel
     // scroll. Keep the first-press guard below for that case.
     focus-gained(reason) => {
+        root.restore = false;
         if ((reason == FocusReason.tab-navigation || reason == FocusReason.programmatic)
             && root.viewport.scrollable && root.height <= root.viewport.height) {
             self.ensure-visible(ScrollBehavior.instant);
@@ -110,7 +153,24 @@ export component ReleaseScope inherits FocusScope {
     public function cancel() { root.held = ""; }
     changed available => { if (!root.available) { root.cancel(); } }
     changed revision => { if (root.held-revision != root.revision) { root.cancel(); } }
-    focus-lost => { root.cancel(); }
+    // Slint remembers the focused row when the window loses focus. If
+    // we return while disabled it cannot accept FocusIn and Slint skips
+    // a later focus() on the same item. Reacquire only in that case.
+    private property <bool> restore;
+    focus-lost(reason) => {
+        root.cancel();
+        root.restore = root.viewport.retain-focus && !root.enabled && reason == FocusReason.window-activation;
+    }
+    private property <bool> reenabled: root.restore && root.enabled;
+    changed reenabled => {
+        if (root.reenabled) {
+            root.restore = false;
+            if (Activation.window-active && !root.has-focus) {
+                root.clear-focus();
+                root.focus();
+            }
+        }
+    }
     capture-key-pressed(event) => {
         if (!root.active) { return reject; }
         if (event.text != Key.Return && (root.enter-only || event.text != Key.Space)) {
@@ -181,16 +241,66 @@ export component ButtonFace inherits Rectangle {
         : hovered ? Theme.hover : Theme.raised;
     border-color: !enabled ? Theme.divider : contrast-hover ? ink : filled ? self.background
         : focused ? Theme.control-focus : hovered ? Theme.control-text : Theme.control-line;
+    // Add three pixels of emphasis to either face. For a filled action
+    // leave a gap of its own color around the paired ink, even on hover.
     border-width: filled ? 1px : understated ? 0px
-        : (focused ? 3px : 1px) + (contrast-hover ? 1px : 0px);
+        : (focused ? 4px : 1px) + (contrast-hover ? 1px : 0px);
     if focused && filled : Rectangle {
         x: 2px;
         y: 2px;
         width: parent.width - 4px;
         height: parent.height - 4px;
         border-radius: Theme.high-contrast ? 0px : 2px;
-        border-width: 2px;
+        border-width: 3px;
         border-color: root.ink;
+    }
+}
+
+// Paint a single action or a setting with a value. A long pair stacks in
+// reading order at its actual font size. It is still one accessible action.
+export component ActionLabel inherits Rectangle {
+    in property <string> text;
+    in property <string> value;
+    // A short alternative or a second line of help changes only the paint.
+    in property <string> display-text: root.text;
+    out property <string> full-name: root.value == "" ? root.text : @tr("{} · {}", root.text, root.value);
+    in property <bool> wrap: true;
+    in property <bool> emphasize;
+    in property <color> ink;
+    private property <bool> paired: root.value != "";
+    private property <bool> stacked: root.paired && root.unwrapped-width > root.width;
+    out property <length> unwrapped-width: name.preferred-width
+        + (root.paired ? 16px + current.preferred-width : 0px);
+    out property <length> text-height: !root.paired ? name.preferred-height
+        : root.stacked ? name.preferred-height + 2px + current.preferred-height
+        : max(name.preferred-height, current.preferred-height);
+    name := Text {
+        x: 0px;
+        y: root.stacked ? (parent.height - root.text-height) / 2 : 0px;
+        width: parent.width;
+        height: root.stacked ? self.preferred-height : parent.height;
+        text: root.display-text;
+        color: root.ink;
+        font-weight: root.emphasize ? 600 : 400;
+        horizontal-alignment: root.paired ? Theme.reading : TextHorizontalAlignment.center;
+        vertical-alignment: center;
+        wrap: root.wrap ? TextWrap.word-wrap : TextWrap.no-wrap;
+        accessible-role: none;
+    }
+    current := Text {
+        visible: root.paired;
+        x: 0px;
+        y: root.stacked ? name.y + name.height + 2px : 0px;
+        width: parent.width;
+        height: root.stacked ? self.preferred-height : parent.height;
+        text: root.value;
+        color: root.ink;
+        font-weight: 600;
+        horizontal-alignment: root.stacked ? Theme.reading
+            : Theme.rtl ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
     }
 }
 
@@ -198,9 +308,13 @@ export component ButtonFace inherits Rectangle {
 // control at zero opacity can still allocate an offscreen layer in FemtoVG.
 export component Button inherits ReleaseScope {
     in property <string> text;
+    in property <string> value;
     in property <string> description;
     in property <bool> primary;
     in property <bool> quiet;
+    // An editor can emphasize the way out without filling a second
+    // target beside a focused command such as Reset all keys.
+    in property <bool> emphasize: root.primary;
     in property <bool> wrap-label;
     // A tight action row may paint a shorter caption. Keep the full
     // accessible name and the same action across window resizes.
@@ -210,13 +324,13 @@ export component Button inherits ReleaseScope {
     callback reveal(length, length);
     callback clicked();
 
-    revision: root.text;
+    revision: label.full-name;
     // Slint 1.19 delivers AccessKit focus requests as pointer focus.
     // Leave that enabled even though ButtonPointer handles actual clicks.
     request-view => { root.reveal(root.absolute-position.y, root.height); }
     activate => { root.clicked(); }
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: label.full-name;
     accessible-description: root.description;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.cancel(); root.clicked(); } }
@@ -234,9 +348,9 @@ export component Button inherits ReleaseScope {
     private property <length> natural-height: root.wrap-label ? 32px : max(32px, single-line.preferred-height + 10px);
     min-height: root.natural-height;
     preferred-height: root.natural-height;
-    out property <length> wrapped-height: max(36px, label.preferred-height + 12px);
+    out property <length> wrapped-height: max(36px, label.text-height + 12px);
     // The width that keeps a wrapping label on one line.
-    out property <length> unwrapped-width: label.preferred-width + 24px;
+    out property <length> unwrapped-width: label.unwrapped-width + 24px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     face := ButtonFace {
@@ -247,20 +361,21 @@ export component Button inherits ReleaseScope {
         hovered: root.hovered;
         down: root.armed || (root.pressed && root.hovered);
     }
-    label := Text {
+    label := ActionLabel {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 + face.offset;
-        width: max(1px, parent.width - (root.wrap-label && root.short-label == "" ? 24px : 8px));
+        // A setting still aligns with the other rows when its name shortens.
+        width: max(1px, parent.width - (root.wrap-label
+            && (root.short-label == "" || root.value != "") ? 24px : 8px));
         height: parent.height - (root.wrap-label ? 12px : 4px);
-        text: root.wrap-label && root.short-label != "" ? root.short-label : root.text;
-        color: face.ink;
+        text: root.text;
+        display-text: root.wrap-label && root.short-label != "" ? root.short-label : root.text;
+        ink: face.ink;
+        value: root.value;
         // Compact alternatives and single-line controls reserve space at
         // normal weight. Only emphasize labels the layout measures in full.
-        font-weight: root.primary && root.wrap-label && root.short-label == "" ? 600 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
-        accessible-role: none;
+        emphasize: root.emphasize && root.wrap-label && root.short-label == "";
+        wrap: root.wrap-label;
     }
     pointer := ButtonPointer {
         enabled: root.enabled;

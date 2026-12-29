@@ -1611,22 +1611,45 @@ pinch64 cartridge run --fields 30 --input play.script --render \
 ```
 
 `--verify-trace TRACE` reads the whole trace before boot and refuses one
-that is not exactly requests 0 to `--fields - 1` in the trace format. After
-each request it compares that request's row with the recorded one. It
-stops at the first row that differs. JSON `verify_trace` (text lines
-`Verify`) gives `result`, `requests` and `matched`. `complete` means every
-request matched. `diverged` names the `request`, the differing `columns`
-(`state`, `video`, `audio`) and both rows. `stopped` means the run ended
-first, for example at a halt. Only `complete` succeeds. Changing one input
-in the script makes the state column diverge at that request, as the
+unless it covers exactly requests 0 to `--fields - 1`. A desktop trace
+or a file of rows alone has no timing record. The verifier still checks
+the rows. JSON reports `trace_timing: null` and text says
+`Verify timing unknown`. Matching rows alone cannot establish that the
+two runs used the same timing.
+
+To check [guest timing](#headless-cartridge-field-runs) too, put the
+recording's compact JSON `timing` object on its own line before the rows.
+Use a run from boot with the same options, including `--fast` when used
+for recording. The verifier checks the schema, requested profile, version
+and costs before boot. It also checks when the machine actually switches
+profiles, including a switch during the first request or no switch at all.
+An in-place `--roundtrip-after` continues the same timing history. Saved
+starts and Snap Station resets are outside this trace format. The header
+including its newline is limited to 1,024 bytes. The rows together retain
+their limit of 256 bytes times the request count.
+
+JSON gives the recorded history in `trace_timing` and the new run's
+history in `timing`. After each request the verifier compares the row
+and any timing boundaries up to that request. It stops at the first
+difference. JSON `verify_trace` (text lines `Verify`) gives `result`,
+`requests` and `matched`. `complete` means every request matched.
+`diverged` names the `request`, the differing `columns` (`state`,
+`video`, `audio`, `timing`) and both rows. A change to the switch tick
+alone can give identical rows with a `timing` difference. `stopped` means
+the run ended first, for example at a halt. Only `complete` succeeds.
+
+Changing one input in the script makes the state column diverge at that
+request, as the
 `a_recorded_trace_verifies_and_reports_the_first_changed_input` test in
-`tests/cartridge_run.rs` checks. A recording made by `--replay-trace`
-verifies the same way:
+`tests/cartridge_run.rs` checks. To make and verify a timed recording
+with `--replay-trace`, use the same inputs for both runs.
 
 ```sh
 pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
   --format json IMAGE.z64 > replay.json
-jq -r '.fields[].replay_trace' replay.json > replay.trace
+jq -cr '.timing, .fields[].replay_trace' replay.json > replay.trace
+pinch64 cartridge run --fields 30 --input play.script --render \
+  --verify-trace replay.trace --format json IMAGE.z64 > checked.json
 ```
 
 Each requested trace row follows the [desktop trace format](../crates/pinch64-desktop/README.md#replay-and-restore-m1-05).
@@ -4728,6 +4751,65 @@ wrapping, focus and held feedback. Match the host, fonts, viewport and theme
 when comparing renders. Use the assertions for regressions and inspect the
 affected journey in the native player for real input and presentation.
 
+For settings and the menu edges, substitute
+`surface_tests::visibility_tests::settings_align_the_name_and_value_but_keep_one_target`
+and
+`surface_tests::visibility_tests::the_resting_menu_shows_where_more_actions_remain`.
+Inspect `settings-columns.png` and `pause-middle-contrast.png`. At 420 × 400
+with double text, change a value and revisit it. Check both reading
+directions, the complete spoken name and a single focus stop. For
+`settings-compact-long.png` and `settings-compact-rtl.png`, run
+`surface_tests::visibility_tests::both_translated_launch_choices_fit_the_compact_settings_list`.
+Check both ends of the focused row, including the last line of its value.
+
+Try a window switch during the save, as in
+`surface_tests::a_return_during_a_save_keeps_the_same_home_setting_ready`.
+Only a fresh press should activate the row when it is ready. Try a larger
+desktop font too. In Home Settings and Pause → Starting and pausing,
+use Page Up and Page Down to read without moving focus. Check a tall
+launch setting and the explanation above a per-game reset. Up and Down
+on the keyboard and D-pad should reveal the rest before moving on.
+Try an unreadable setting too. Its explanation should stay reachable
+from either side, and the disabled action should still be skipped.
+In Picture and Speed and rewind, when Back is the only active control,
+the vertical D-pad should reach both ends without leaving Back.
+Tab and the horizontal D-pad still change rows directly.
+
+In Home Settings and in Picture, check the warning above Soften flashing.
+If it and the setting are taller than the list, read from Television lines
+down and from Soften flashing up. Check for skipped lines in both
+directions, as in
+`surface_tests::visibility_tests::read_both_ways_through_the_flashing_warning`.
+Keep the ordinary single step when both fit.
+
+In Pause, try a list that fits, then shrink it. Check the cues at rest at the top,
+in the middle and at the bottom. Drag the thumb and use the wheel over a
+row. Check the native accessibility tree too. Each action should have
+one name, and the two directional cues should introduce no nodes.
+
+For paired actions, try
+`contrast_tests::only_the_focused_footer_action_stands_out_beside_its_neighbor`.
+Compare `keyboard-focus.png` and `report-focus.png` with the same panels
+in the native player. Move between Reset all keys and Done, then between
+Close report and Save report. Include system contrast and fractional
+display scale. Mix the captures and ask a reviewer which command Enter
+would run before revealing the focus order.
+
+For the archive and folder lists, capture
+`surface_tests::archive_tests::the_selected_game_stays_visible_when_focus_and_hover_move_away`.
+In `archive-selection.png`, distinguish the selected second game, pointer
+over the first and keyboard focus on Cancel. Try Tab to a folder action
+and back with two similar filenames and check which one would open.
+Drop a multi-game archive from another window. If the source stays
+active, the list frame should stay neutral. Activate the player, check
+for the focus ring and press Escape to return to Open game.
+
+For search, run
+`contrast_tests::the_search_hint_and_clear_mark_use_the_control_color_pair`.
+Compare `search-contrast.png` and `search-clear.png` with a custom Windows
+contrast theme where Window and Button Face have opposite colors. Hover
+the clear mark, click it, type again and try Escape.
+
 For keyboard edits, use the same capture command with just
 `surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`
 and
@@ -4759,10 +4841,15 @@ and
 `surface_tests::visibility_tests::the_page_shows_the_picture_of_the_current_state`.
 Check the first page, the reconnect instruction with Gamepads and the
 question beside the preview. Try disconnecting and reconnecting a controller
-with Pause on disconnect set. Check that you still have to resume. In the
-native player, follow an exposed part of the picture through Pause, Game
-setup, Gamepads and Resume. Check a screenshot and state preview separately
-for the original colors.
+with Pause on disconnect set. Check that you still have to resume. With
+a screen reader and no higher-priority warning, check for one instruction
+when Resume receives focus. Page through the text, resize and close the
+window with the controller still missing. Listen for unwanted repeats.
+Check again after reconnecting. The instruction should be gone.
+
+In the native player, follow an exposed part of the picture through Pause,
+Game setup, Gamepads and Resume. Check a screenshot and state preview
+separately for the original colors.
 
 Check movement before waiting for the list to settle. At 420 × 400 with
 double text, use Shift+Tab from Resume to reach Diagnostics. Tab back to

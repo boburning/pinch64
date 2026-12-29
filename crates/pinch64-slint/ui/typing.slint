@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ButtonFace, ButtonPointer, ReleaseScope } from "button.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 // Joins the text field that a gamepad presses to the one keyboard on screen.
 export global Typing {
@@ -119,12 +119,7 @@ export component TypingPanel inherits FocusScope {
         return accept;
     }
 
-    Rectangle {
-        background: Theme.surface;
-        border-color: Theme.divider;
-        border-width: 1px;
-        border-radius: 12px;
-    }
+    PanelSurface { }
     Text {
         x: 12px;
         y: 12px;

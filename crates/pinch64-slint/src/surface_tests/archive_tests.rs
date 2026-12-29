@@ -50,6 +50,108 @@ fn chooser(rows: &[String]) -> AppWindow {
 }
 
 #[test]
+fn a_picker_opened_in_an_inactive_window_waits_to_show_focus() {
+    let ui = chooser(&["Signal".into()]);
+    ui.window().set_size(LogicalSize::new(740., 620.));
+    let picker = ui.get_screen();
+    let theme = ui.global::<Theme>();
+    for (contrast, importing) in [(false, false), (true, true)] {
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        theme.set_high_contrast(contrast);
+        ui.set_recovery(crate::RecoveryView {
+            importing,
+            ..Default::default()
+        });
+        draw(&ui);
+        // A drop opens the list while the source window keeps the keyboard.
+        window_activation(&ui, false);
+        ui.set_screen(picker.clone());
+        draw(&ui);
+        let list = ElementHandle::find_by_accessible_label(&ui, "Games in this archive")
+            .next()
+            .unwrap();
+        let pos = list.absolute_position();
+        let x = (pos.x + list.size().width / 2.).round() as usize;
+        let y = pos.y.round() as usize - 2;
+        let check = |focused| {
+            draw(&ui);
+            let image = ui.window().take_snapshot().unwrap();
+            let pixel = image.as_slice()[y * image.width() as usize + x];
+            let expected = if focused {
+                theme.get_focus_ring()
+            } else {
+                theme.get_surface()
+            };
+            assert_eq!(
+                [pixel.r, pixel.g, pixel.b],
+                [expected.red(), expected.green(), expected.blue()]
+            );
+        };
+        check(false);
+        window_activation(&ui, true);
+        check(true);
+        key(&ui, Key::DownArrow);
+        window_activation(&ui, false);
+        check(false);
+        let row = ElementHandle::find_by_accessible_label(&ui, "1 of 1. Signal")
+            .next()
+            .unwrap();
+        assert_eq!(row.accessible_item_selected(), Some(true));
+        window_activation(&ui, true);
+        check(true);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn the_selected_game_stays_visible_when_focus_and_hover_move_away() {
+    let ui = chooser(&["Same".into(), "Same".into()]);
+    ui.window().set_size(LogicalSize::new(740., 520.));
+    draw(&ui);
+    key(&ui, Key::UpArrow);
+    let item = |name| {
+        ElementHandle::find_by_accessible_label(&ui, name)
+            .next()
+            .unwrap()
+    };
+    let first = item("1 of 2. Same");
+    let second = item("2 of 2. Same");
+    key(&ui, Key::Tab);
+    let mut position = first.absolute_position();
+    position.x += 40.;
+    position.y += first.size().height / 2.;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    for dark in [true, false] {
+        ui.global::<Theme>().set_dark(dark);
+        draw(&ui);
+        let image = ui.window().take_snapshot().unwrap();
+        for (row, selected) in [(&first, false), (&second, true)] {
+            let pos = row.absolute_position();
+            let size = row.size();
+            let x = (pos.x + size.width).round() as usize - 8;
+            let y = (pos.y + size.height / 2.).round() as usize - 5;
+            assert_eq!(row.accessible_item_selected(), Some(selected));
+            // The last eight pixels contain fill and any selection outline.
+            assert_eq!(has_ink(&image, x, y, 8, 10), selected);
+        }
+        if dark {
+            capture(&ui, "archive-selection");
+        }
+    }
+    key(&ui, Key::Backtab);
+    let chosen = std::rc::Rc::new(std::cell::Cell::new(-1));
+    let seen = chosen.clone();
+    ui.on_choose(move |_, row| seen.set(row));
+    key(&ui, Key::Return);
+    assert_eq!(chosen.get(), 1);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn choosing_is_explicit_even_when_two_names_match() {
     let ui = chooser(&["Same".into(), "Same".into()]);
     let choices = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));

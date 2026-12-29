@@ -915,8 +915,8 @@ impl Desktop {
                 self.menu.invalidate();
                 self.focused = *active;
                 self.away.focus(*active, Instant::now());
+                ui.invoke_window_focus_changed(*active);
                 if !active {
-                    ui.invoke_cancel_activation();
                     self.keys.clear();
                     if self.keyboard.capturing() {
                         self.keyboard.cancel();

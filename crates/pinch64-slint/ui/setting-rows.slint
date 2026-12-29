@@ -11,6 +11,7 @@ export component PlayRows inherits VerticalLayout {
     in property <bool> enabled;
     // Whether a game is open, which can have its own start.
     in property <bool> scoped: true;
+    in property <bool> compact;
     // The row that gets the focus.
     in property <Intent> preferred;
     in property <ActionViewport> viewport;
@@ -23,20 +24,31 @@ export component PlayRows inherits VerticalLayout {
         : root.screen.game-start == GameStart.unreadable
             ? @tr("Pinch64 couldn’t open this game’s own setting, so it opens like every game. Check the profile folder, then end the game and open it again.")
         : "";
+    // Keep a skipped explanation reachable from either direction.
+    private property <length> skipped: root.scoped && root.screen.game-start == GameStart.unreadable
+        ? reopen.y - shared-start.y - shared-start.height - root.spacing : 0px;
+    // A per-game choice can still refer to the defaults when their
+    // file is unavailable. Read the skipped rows from adjacent actions.
+    private property <bool> skipped-defaults: root.scoped && !root.screen.launch-editable
+        && root.screen.game-start-editable;
     spacing: 8px;
 
     MenuButton {
-        caption: root.screen.background ? @tr("In another window · Keep playing")
-            : @tr("In another window · Pause");
+        read-below: root.skipped-defaults ? shared-start.height + root.spacing : 0px;
+        caption: @tr("In another window");
+        value: root.screen.background ? @tr("Keep playing")
+            : @tr("Pause");
         enabled: root.enabled && root.screen.speed-editable;
         preferred: root.preferred == Intent.background;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.background); }
     }
-    MenuButton {
-        caption: root.screen.resumes ? @tr("When a game opens · Continue where you left off")
-            : @tr("When a game opens · Start from the beginning");
+    shared-start := MenuButton {
+        read-below: root.skipped;
+        caption: @tr("When a game opens");
+        value: root.screen.resumes ? @tr("Continue where you left off")
+            : @tr("Start from the beginning");
         enabled: root.enabled && root.screen.launch-editable;
         preferred: root.preferred == Intent.resume-games;
         viewport: root.viewport;
@@ -54,12 +66,21 @@ export component PlayRows inherits VerticalLayout {
         accessible-label: self.text;
     }
     if root.scoped : MenuButton {
-        caption: root.screen.game-start == GameStart.like-others ? @tr("When this game opens · Like every game")
-            : root.screen.game-start == GameStart.left-off ? @tr("When this game opens · Continue where you left off")
-            : root.screen.game-start == GameStart.beginning ? @tr("When this game opens · Start from the beginning")
-            : root.screen.game-start == GameStart.unreadable ? @tr("When this game opens · Couldn’t use its setting")
-            : root.screen.game-start == GameStart.newer ? @tr("When this game opens · Reset the setting of a newer version")
-            : @tr("When this game opens · Reset its damaged setting");
+        caption: @tr("When this game opens");
+        // Leave the reset verb in view on a small page. The full
+        // caption and the warning remain available to a reader.
+        short-label: root.compact && (root.screen.game-start == GameStart.newer
+            || root.screen.game-start == GameStart.damaged) ? @tr("This game") : "";
+        read-below: root.skipped-defaults ? reopen.height + root.spacing : 0px;
+        read-above: root.skipped-defaults ? self.y - shared-start.y
+            : root.start-problem == "" ? 0px
+            : self.y - shared-start.y - shared-start.height - root.spacing;
+        value: root.screen.game-start == GameStart.like-others ? @tr("Like every game")
+            : root.screen.game-start == GameStart.left-off ? @tr("Continue where you left off")
+            : root.screen.game-start == GameStart.beginning ? @tr("Start from the beginning")
+            : root.screen.game-start == GameStart.unreadable ? @tr("Couldn’t use its setting")
+            : root.screen.game-start == GameStart.newer ? @tr("Reset the setting of a newer version")
+            : @tr("Reset its damaged setting");
         description: root.start-problem;
         enabled: root.enabled && root.screen.game-start-editable;
         preferred: root.preferred == Intent.game-start;
@@ -67,9 +88,11 @@ export component PlayRows inherits VerticalLayout {
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.game-start); }
     }
-    MenuButton {
-        caption: root.screen.reopens ? @tr("When Pinch64 starts · Continue in your last game")
-            : @tr("When Pinch64 starts · Show Home");
+    reopen := MenuButton {
+        read-above: root.skipped;
+        caption: @tr("When Pinch64 starts");
+        value: root.screen.reopens ? @tr("Continue in your last game")
+            : @tr("Show Home");
         enabled: root.enabled && root.screen.launch-editable;
         preferred: root.preferred == Intent.reopen-last;
         viewport: root.viewport;
@@ -90,8 +113,9 @@ export component SpeedRows inherits VerticalLayout {
     spacing: 8px;
 
     MenuButton {
-        caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")
-            : @tr("Fast-forward limit · {}%", root.screen.fast-limit);
+        caption: @tr("Fast-forward limit");
+        value: root.screen.fast-limit == 0 ? @tr("Unlimited")
+            : @tr("{}%", root.screen.fast-limit);
         enabled: root.enabled && root.screen.speed-editable;
         preferred: root.preferred == Intent.fast-limit;
         viewport: root.viewport;
@@ -99,23 +123,26 @@ export component SpeedRows inherits VerticalLayout {
         clicked => { root.request(Intent.fast-limit); }
     }
     MenuButton {
-        caption: @tr("Slow-motion speed · {}%", root.screen.slow-speed);
+        caption: @tr("Slow-motion speed");
+        value: @tr("{}%", root.screen.slow-speed);
         enabled: root.enabled && root.screen.speed-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.slow-speed); }
     }
     MenuButton {
-        caption: root.screen.fast-audio ? @tr("Fast-forward sound · On")
-            : @tr("Fast-forward sound · Muted");
+        caption: @tr("Fast-forward sound");
+        value: root.screen.fast-audio ? @tr("On")
+            : @tr("Muted");
         enabled: root.enabled && root.screen.speed-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.fast-audio); }
     }
     MenuButton {
-        caption: root.screen.rewind ? @tr("Rewind · Last 30 seconds")
-            : @tr("Rewind · Off");
+        caption: @tr("Rewind");
+        value: root.screen.rewind ? @tr("Last 30 seconds")
+            : @tr("Off");
         enabled: root.enabled && root.screen.speed-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }

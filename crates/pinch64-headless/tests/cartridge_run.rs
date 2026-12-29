@@ -3078,6 +3078,136 @@ fn poll_input_follows_reads_and_keeps_the_failed_request() {
     }
 }
 
+/// Even identical rows do not prove that the timing was the same. In
+/// particular, boot starts on exact timing on either engine.
+#[test]
+fn a_timed_trace_checks_the_requested_profile_and_the_switch() {
+    let scratch = Scratch::new("timed-trace");
+    let rom = scratch.file("poll.z64", &controller_image());
+    for (engine, other, profile) in [
+        (
+            &[][..],
+            &["--fast"][..],
+            exact_timing()["requested"].clone(),
+        ),
+        (&["--fast"][..], &[][..], fast_profile()),
+    ] {
+        let run = ["--fields", "3"];
+        let (output, report) = run_json(&rom, &[&run[..], engine, &["--replay-trace"]].concat());
+        assert!(output.status.success(), "{report}");
+        let timing = &report["timing"];
+        assert_eq!(timing["requested"], profile);
+        // The documented extraction keeps the complete timing record
+        // followed by the unchanged desktop rows.
+        let rows = report["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["replay_trace"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let trace = scratch.file("timed.trace", format!("{timing}\n{rows}\n").as_bytes());
+        let check = ["--verify-trace", trace.to_str().unwrap()];
+        let args = [&run[..], engine, &check, &["--roundtrip-after", "1"]].concat();
+        let (output, replay) = run_json(&rom, &args);
+        assert!(output.status.success(), "{replay}");
+        assert_eq!(replay["verify_trace"]["result"], "complete");
+        assert_eq!(replay["verify_trace"]["matched"], 3);
+        assert_eq!(replay["trace_timing"], *timing);
+        assert_eq!(replay["timing"], *timing);
+        assert_eq!(replay["state_digest"], report["state_digest"]);
+
+        let saved = scratch.0.join("refused.state");
+        let out = format!("1={}", saved.display());
+        let refused = |options: &[&str]| {
+            let args = [&run[..], options, &check, &["--state-out", &out]].concat();
+            let output = assert_startup_error(&rom, &args, "input");
+            let message = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                message.contains("--verify-trace") && message.contains("timing"),
+                "{message}"
+            );
+            assert!(!saved.exists());
+        };
+        refused(other);
+
+        // A different requested rule version with the very same rows.
+        let mut later = timing.clone();
+        later["requested"]["version"] = 2.into();
+        std::fs::write(&trace, format!("{later}\n{rows}")).unwrap();
+        refused(engine);
+
+        if engine.is_empty() {
+            continue;
+        }
+        // Same profile request and rows, but a different actual
+        // switch point. The row at the divergence is byte-for-byte equal.
+        let mut shifted = timing.clone();
+        let switch = &mut shifted["effective"][1];
+        assert_eq!(switch["profile"], fast_profile());
+        let index = switch["request"].as_u64().unwrap();
+        switch["ticks"] = (switch["ticks"].as_u64().unwrap() + 1).into();
+        std::fs::write(&trace, format!("{shifted}\n{rows}")).unwrap();
+        let (output, replay) = run_json(&rom, &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(replay["trace_timing"], shifted);
+        assert_eq!(replay["timing"], *timing);
+        let verified = &replay["verify_trace"];
+        assert_eq!(verified["result"], "diverged");
+        assert_eq!(verified["matched"], index);
+        let difference = &verified["divergence"];
+        assert_eq!(difference["request"], index);
+        assert_eq!(difference["columns"], serde_json::json!(["timing"]));
+        assert_eq!(difference["expected"], difference["actual"]);
+        assert_eq!(
+            replay["fields"].as_array().unwrap().len(),
+            index as usize + 1
+        );
+    }
+}
+
+#[test]
+fn trace_metadata_and_rows_have_separate_limits_and_strict_formats() {
+    let scratch = Scratch::new("trace-header");
+    let rom = scratch.file("poll.z64", &controller_image());
+    // A valid row and a possible recording that ended before handover.
+    let row = format!("0 {} - -", "1".repeat(64));
+    let mut recording = exact_timing();
+    recording["requested"] = fast_profile();
+    let header = recording.to_string();
+    let refuse = |contents: &str| {
+        let trace = scratch.file("bad.trace", contents.as_bytes());
+        let args = [
+            "--fields",
+            "1",
+            "--fast",
+            "--verify-trace",
+            trace.to_str().unwrap(),
+        ];
+        let output = assert_startup_error(&rom, &args, "input");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for bad in [
+        header.replace("\"schema\":1", "\"schema\":2"),
+        header.replace("\"costs\":{}", "\"costs\":[]"),
+        header.replace("\"line_fill_ticks\":44", "\"line_fill_ticks\":43"),
+        header.replace("\"ticks\":0", "\"ticks\":1,\"ticks\":0"),
+        header.replace("\"request\":0", "\"request\":0.0"),
+        header.replace("\"boot\"", "\"restore\""),
+        format!("{header:1024}"),
+    ] {
+        assert_ne!(bad, header);
+        let message = refuse(&format!("{bad}\n{row}"));
+        assert!(message.contains("timing"), "{message}");
+    }
+    for (prefix, line) in [(String::new(), 1), (format!("{header}\n"), 2)] {
+        let message = refuse(&format!("{prefix}{}", row.replacen('0', "7", 1)));
+        assert!(message.contains(&format!("line {line}:")), "{message}");
+        let message = refuse(&format!("{prefix}{row:257}"));
+        assert!(message.contains("limit"), "{message}");
+    }
+}
+
 #[test]
 fn a_recorded_trace_verifies_and_reports_the_first_changed_input() {
     let scratch = Scratch::new("verify-trace");
@@ -3136,6 +3266,7 @@ fn a_recorded_trace_verifies_and_reports_the_first_changed_input() {
             json["verify_trace"],
             serde_json::json!({"result": "complete", "requests": 4, "matched": 4, "divergence": null})
         );
+        assert_eq!(json.get("trace_timing"), Some(&Value::Null));
         // Verification alone does not add trace lines to the report.
         assert!(json["fields"][0].get("replay_trace").is_none());
     }
@@ -3171,6 +3302,7 @@ fn a_recorded_trace_verifies_and_reports_the_first_changed_input() {
         .concat(),
     );
     let stdout = String::from_utf8(text.stdout).unwrap();
+    assert!(stdout.contains("Verify timing unknown"), "{stdout}");
     assert!(
         stdout.contains("Verify diverged 2 of 4 requests matched"),
         "{stdout}"

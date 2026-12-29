@@ -161,10 +161,11 @@ struct InputArgs {
     /// Report the SHA-256 of the controller states supplied to each request.
     #[arg(long)]
     input_digest: bool,
-    /// Compare each request's --replay-trace line with this recorded trace,
-    /// which must hold exactly requests 0 to --fields - 1. Stop at the
-    /// first request that differs and report it. Succeed only when every
-    /// request matches.
+    /// Verify --replay-trace rows for requests 0 to --fields - 1. For a
+    /// timing check, include the recording's compact JSON timing object
+    /// on its own first line. Refuse a different requested profile before
+    /// boot. Stop at the first row or timing difference. A bare trace
+    /// checks rows only and reports unknown timing.
     #[arg(long, value_name = "TRACE")]
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller

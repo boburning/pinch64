@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { GameList } from "archive-picker.slint";
+import { GameList, GameListFrame } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export enum FolderAction { back, up, places, enter, use }
 export enum FolderStatus { reading, ready, unreadable, busy }
@@ -26,7 +26,7 @@ export struct FolderView {
 
 // Finds a file or folder with a gamepad. A keyboard or mouse gets the
 // system's window for it.
-export component FolderPanel inherits Rectangle {
+export component FolderPanel inherits PanelSurface {
     in property <FolderView> folders;
     in property <[StandardListViewItem]> rows;
     in property <bool> enabled;
@@ -50,10 +50,6 @@ export component FolderPanel inherits Rectangle {
 
     changed key => { list.restart(root.folders.selected); }
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
     init => {
         list.restart(root.folders.selected);
         list.focus();
@@ -86,6 +82,7 @@ export component FolderPanel inherits Rectangle {
         }
 
         scroll := ActionList {
+            edge-padding: content.padding;
             width: 100%;
             height: 100%;
             content-height: max(self.visible-height, content.preferred-height);
@@ -121,28 +118,22 @@ export component FolderPanel inherits Rectangle {
                     accessible-live-region: root.folders.status == FolderStatus.reading
                         ? AccessibleLiveness.off : AccessibleLiveness.polite;
                 }
-                Rectangle {
+                GameListFrame {
                     vertical-stretch: 1;
-                    border-color: list.has-focus ? Theme.focus-ring
-                        : Theme.high-contrast ? Theme.surface : Theme.control-line;
-                    border-width: list.has-focus ? 2px : 1px;
-                    border-radius: 8px;
-                    VerticalLayout {
-                        padding: Theme.high-contrast ? 2px : 3px;
-                        list := GameList {
-                            accessible-label: root.folders.title;
-                            accessible-description: root.status;
-                            model: root.rows;
-                            request-key: root.key;
-                            min-height: max(100px, 4rem);
-                            preferred-height: self.min-height;
-                            min-width: 0px;
-                            changed has-focus => {
-                                if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
-                            }
-                            open(index) => {
-                                if (root.enabled) { root.action(FolderAction.enter, index, root.key); }
-                            }
+                    focused: list.show-focus;
+                    list := GameList {
+                        accessible-label: root.folders.title;
+                        accessible-description: root.status;
+                        model: root.rows;
+                        request-key: root.key;
+                        min-height: max(100px, 4rem);
+                        preferred-height: self.min-height;
+                        min-width: 0px;
+                        changed has-focus => {
+                            if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
+                        }
+                        open(index) => {
+                            if (root.enabled) { root.action(FolderAction.enter, index, root.key); }
                         }
                     }
                 }

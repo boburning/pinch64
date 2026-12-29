@@ -58,6 +58,8 @@ export component SearchField inherits Rectangle {
         }
     }
 
+    // The window and the control can use opposite system color pairs.
+    private property <color> hint: Theme.high-contrast ? Theme.control-text : Theme.secondary;
     forward-focus: input;
     height: max(36px, input.preferred-height + 14px);
     background: Theme.raised;
@@ -125,7 +127,7 @@ export component SearchField inherits Rectangle {
             width: 100%;
             height: 100%;
             text: root.label;
-            color: Theme.secondary;
+            color: root.hint;
             horizontal-alignment: Theme.reading;
             vertical-alignment: center;
             overflow: elide;
@@ -142,9 +144,17 @@ export component SearchField inherits Rectangle {
             root.clear();
             input.focus();
         }
+        if Theme.high-contrast && reset.has-hover : Rectangle {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            border-color: Theme.control-text;
+            border-width: reset.pressed ? 2px : 1px;
+        }
         Text {
             text: "×";
-            color: reset.has-hover ? Theme.control-text : Theme.secondary;
+            color: reset.has-hover ? Theme.control-text : root.hint;
             font-size: 1.4rem;
             accessible-role: none;
         }

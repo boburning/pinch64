@@ -35,6 +35,43 @@ pub(super) fn capture(ui: &AppWindow, name: &str) {
         .unwrap();
 }
 
+// The first pixel in each region is unmarked surface or button fill.
+// Count a patch of contrasting ink, independent of its precise shape.
+pub(super) fn has_ink(
+    image: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> bool {
+    // WCAG relative luminance with the contrast ratio's 0.05 offset.
+    let light = |pixel: &slint::Rgba8Pixel| {
+        let [r, g, b] = [pixel.r, pixel.g, pixel.b].map(|c| {
+            let s = f32::from(c) / 255.;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let mut pixels = image
+        .as_slice()
+        .chunks_exact(image.width() as usize)
+        .skip(y)
+        .take(height)
+        .flat_map(|line| &line[x..x + width]);
+    let background = light(pixels.next().unwrap());
+    pixels
+        .filter(|pixel| {
+            let value = light(pixel);
+            value.max(background) >= 3. * value.min(background)
+        })
+        .nth(7)
+        .is_some()
+}
+
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_enabled().is_some());
@@ -2547,9 +2584,7 @@ fn recovery_actions() {
 // Mirror the native hook that runs before Slint dispatches the event.
 // Deliberately give change handlers no turn between losing and regaining focus.
 fn window_activation(ui: &AppWindow, active: bool) {
-    if !active {
-        ui.invoke_cancel_activation();
-    }
+    ui.invoke_window_focus_changed(active);
     ui.window()
         .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
 }
@@ -2802,6 +2837,71 @@ fn automatic_resume_restores_game_focus_after_window_activation() {
     assert!(ui.get_game_focused());
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
     assert!(ui.get_game_focused());
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_return_during_a_save_keeps_the_same_home_setting_ready() {
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let mut screen = Screen {
+        home: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        speed_editable: true,
+        ..Default::default()
+    };
+    ui.window().set_size(LogicalSize::new(800., 600.));
+    ui.set_screen(screen.clone());
+    ui.set_settings(SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    window_activation(&ui, true);
+    settle();
+    tap_key(&ui, Key::Tab);
+    for return_early in [true, false] {
+        settle();
+        tap_key(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::TextSize]);
+        screen.waiting = true;
+        ui.set_screen(screen.clone());
+        settle();
+        window_activation(&ui, false);
+        if return_early {
+            window_activation(&ui, true);
+        }
+        screen.waiting = false;
+        screen.text_size += 25;
+        ui.set_screen(screen.clone());
+        settle();
+        if !return_early {
+            window_activation(&ui, true);
+        }
+        // A repeat or release from the first press cannot change the value.
+        let text = Key::Return.into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert!(requests.take().is_empty());
+        tap_key(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::TextSize]);
+    }
+    tap_key(&ui, Key::Tab);
+    settle();
+    tap_key(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::Background]);
     ui.hide().unwrap();
 }
 
@@ -3157,7 +3257,7 @@ fn quick_state_keys_and_notice() {
     // The guide has these below the game keys, in this order.
     for line in [
         "F11 or Alt+Enter switches fullscreen.",
-        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift.",
+        "Press F2 to quick save or F1 to quick load. Quick save replaces the current state without asking unless it’s protected. F3 goes to the next slot, and to the previous one with Shift.",
         "To quick save or load during frame advance or while running until a Pak change, pause first.",
         "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes.",
         "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",

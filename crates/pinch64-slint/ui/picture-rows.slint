@@ -6,10 +6,37 @@ import { Theme } from "theme.slint";
 
 export component MenuButton inherits WrappedButton {
     in property <bool> preferred;
+    // Include a nearby warning or skipped setting in the reading area.
+    in property <length> read-above;
+    in property <length> read-below;
     horizontal-stretch: 1;
 
     init => { if (preferred && self.enabled) { self.focus(); } }
     changed enabled => { if (preferred && self.enabled) { self.focus(); } }
+    // When a setting is taller than the list, read it in overlapping
+    // slices. At either edge, let the usual arrows move to the next row.
+    // Tab and the horizontal D-pad move between actions throughout.
+    key-pressed(event) => {
+        let page = root.viewport.height;
+        let extent = root.height + root.read-above + root.read-below;
+        if (!root.viewport.read-tall-rows || !root.enabled || page <= 0px
+                || (extent == root.height && extent <= page)
+                || event.modifiers.control || event.modifiers.alt || event.modifiers.shift
+                || event.modifiers.meta) { return reject; }
+        let top = root.absolute-position.y - root.read-above;
+        let here = root.viewport.top;
+        let last = top + extent - page;
+        if (event.text == Key.DownArrow && last > here + 1px && top < here + page) {
+            // Reveal one viewport's worth of this row, including its last pixel.
+            root.reveal(min(last, here + page / 2), page);
+            return accept;
+        }
+        if (event.text == Key.UpArrow && top < here - 1px && last + page > here) {
+            root.reveal(max(top, here - page / 2), page);
+            return accept;
+        }
+        return reject;
+    }
     changed viewport => {
         if (self.viewport.follow != 0px && self.has-focus) {
             self.reveal(self.absolute-position.y, self.height);
@@ -46,13 +73,18 @@ export component PictureRows inherits VerticalLayout {
     private property <string> note: root.scoped && root.screen.picture-scope == PictureScope.own-kept
         ? @tr("The settings below are for every game. This game’s own are kept: choose Picture settings to use them again.") : root.problem;
     private property <string> flashing-note: @tr("The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you.");
+    // When the warning and its action cannot fit together, the
+    // vertical arrows can read it from either side before moving on.
+    private property <length> tall-warning: limits.height + root.spacing + soften.height > root.viewport.height
+        ? limits.height + root.spacing : 0px;
     spacing: 8px;
 
     if root.scoped : MenuButton {
-        caption: root.screen.picture-scope == PictureScope.this-game ? @tr("Picture settings · This game")
-            : root.screen.picture-scope == PictureScope.every-game || root.screen.picture-scope == PictureScope.own-kept ? @tr("Picture settings · Every game")
-            : root.repairable ? @tr("Picture settings · Repair this game’s…")
-            : @tr("Picture settings · Couldn’t use this game’s");
+        caption: @tr("Picture settings");
+        value: root.screen.picture-scope == PictureScope.this-game ? @tr("This game")
+            : root.screen.picture-scope == PictureScope.every-game || root.screen.picture-scope == PictureScope.own-kept ? @tr("Every game")
+            : root.repairable ? @tr("Repair this game’s…")
+            : @tr("Couldn’t use this game’s");
         enabled: root.enabled && (root.problem == "" || root.repairable);
         description: root.note;
         preferred: root.preferred == Intent.picture-scope;
@@ -79,9 +111,10 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-delete); }
     }
     MenuButton {
-        caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")
-            : root.screen.picture-size == PictureSize.whole ? @tr("Picture size · Whole multiple")
-            : @tr("Picture size · Stretch");
+        caption: @tr("Picture size");
+        value: root.screen.picture-size == PictureSize.fit ? @tr("Fit")
+            : root.screen.picture-size == PictureSize.whole ? @tr("Whole multiple")
+            : @tr("Stretch");
         enabled: root.enabled && root.screen.display-editable;
         preferred: root.preferred == Intent.picture-size;
         viewport: root.viewport;
@@ -89,30 +122,33 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-size); }
     }
     MenuButton {
-        caption: root.screen.crop == 0 ? @tr("Crop edges · Off") : @tr("Crop edges · {}%", root.screen.crop);
+        caption: @tr("Crop edges");
+        value: root.screen.crop == 0 ? @tr("Off") : @tr("{}%", root.screen.crop);
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-crop); }
     }
     MenuButton {
-        caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
+        caption: @tr("Picture scaling");
+        value: root.screen.sharp ? @tr("Sharp") : @tr("Smooth");
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-scaling); }
     }
     MenuButton {
-        caption: root.screen.lines == TelevisionLines.off ? @tr("Television lines · Off")
-            : root.screen.lines == TelevisionLines.light ? @tr("Television lines · Light")
-            : @tr("Television lines · Strong");
+        caption: @tr("Television lines");
+        read-below: root.tall-warning;
+        value: root.screen.lines == TelevisionLines.off ? @tr("Off")
+            : root.screen.lines == TelevisionLines.light ? @tr("Light")
+            : @tr("Strong");
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-lines); }
     }
-    // Above its row, so that moving down to the row shows both.
-    Text {
+    limits := Text {
         text: root.flashing-note;
         color: Theme.secondary;
         horizontal-alignment: Theme.reading;
@@ -121,9 +157,11 @@ export component PictureRows inherits VerticalLayout {
         accessible-role: text;
         accessible-label: self.text;
     }
-    MenuButton {
-        caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
-            : @tr("Soften flashing · Off");
+    soften := MenuButton {
+        caption: @tr("Soften flashing");
+        read-above: root.tall-warning;
+        value: root.screen.soften-flashing ? @tr("On")
+            : @tr("Off");
         description: root.flashing-note;
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
@@ -131,11 +169,12 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-flashing); }
     }
     if root.resolution : MenuButton {
-        caption: root.screen.resolution == GameResolution.original ? @tr("Game resolution · Original")
-            : root.screen.resolution == GameResolution.double ? @tr("Game resolution · Double")
-            : root.screen.resolution == GameResolution.original-next ? @tr("Game resolution · Original when reopened")
-            : root.screen.resolution == GameResolution.double-next ? @tr("Game resolution · Double when reopened")
-            : @tr("Game resolution · Double couldn’t start");
+        caption: @tr("Game resolution");
+        value: root.screen.resolution == GameResolution.original ? @tr("Original")
+            : root.screen.resolution == GameResolution.double ? @tr("Double")
+            : root.screen.resolution == GameResolution.original-next ? @tr("Original when reopened")
+            : root.screen.resolution == GameResolution.double-next ? @tr("Double when reopened")
+            : @tr("Double couldn’t start");
         description: @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;

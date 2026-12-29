@@ -4,7 +4,7 @@ import { ActionList } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { Intent, Screen, TextSizeText, VolumeText } from "screen.slint";
-import { Theme } from "theme.slint";
+import { PanelSurface, Theme } from "theme.slint";
 
 export struct SettingsView {
     showing: bool,
@@ -31,11 +31,10 @@ component Heading inherits Line {
 }
 
 // The settings for every game, on Home.
-export component SettingsPanel inherits Rectangle {
+export component SettingsPanel inherits FocusScope {
     in property <Screen> screen;
     // Some settings could not be read.
     in property <string> warning;
-    in property <bool> enabled;
     callback request(Intent);
     // A long message in large text would leave no room for the list and Back.
     private property <bool> roomy: self.height >= 20rem;
@@ -44,11 +43,18 @@ export component SettingsPanel inherits Rectangle {
         if (!root.roomy && root.problem != "") { scroll.content-y = 0px; }
     }
 
-    background: Theme.surface;
-    border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
-
+    // Read long text without moving or activating the focused setting.
+    // The button sees the key first so it can cancel a held press.
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (!root.enabled || event.modifiers.control || event.modifiers.alt
+                || event.modifiers.shift || event.modifiers.meta
+                || (event.text != Key.PageUp && event.text != Key.PageDown)) { return reject; }
+        scroll.read-page(event.text == Key.PageDown);
+        return accept;
+    }
+    PanelSurface { }
     VerticalLayout {
         // The window gives the panel its size. What the panel holds depends
         // on that, so it must not ask for one.
@@ -56,7 +62,11 @@ export component SettingsPanel inherits Rectangle {
         width: 100%;
         height: 100%;
         padding: 18px;
-        spacing: 12px;
+        // A translated name and value can each take two lines. Give
+        // those lines room before cutting into the focused row.
+        padding-top: root.roomy ? self.padding : 12px;
+        padding-bottom: self.padding-top;
+        spacing: root.roomy ? 12px : 8px;
         Heading {
             text: @tr("Settings");
             font-size: clamp(1.2rem, 22px, 30px);
@@ -66,6 +76,9 @@ export component SettingsPanel inherits Rectangle {
             text: root.problem;
         }
         scroll := ActionList {
+            retain-focus: true;
+            read-tall-rows: true;
+            edge-padding: rows.padding;
             vertical-stretch: 1;
             // A message in the list comes first.
             follow: root.roomy || root.problem == "" ? rows.preferred-height : 0px;
@@ -84,10 +97,11 @@ export component SettingsPanel inherits Rectangle {
                     text: root.warning;
                 }
                 Line {
-                    text: @tr("For every game. The pause menu has these settings too.");
+                    text: @tr("For every game. Also in the pause menu.");
                 }
                 MenuButton {
-                    caption: VolumeText.row(root.screen.volume, root.screen.muted);
+                    caption: VolumeText.name;
+                    value: VolumeText.value(root.screen.volume, root.screen.muted);
                     enabled: root.enabled;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
@@ -95,7 +109,8 @@ export component SettingsPanel inherits Rectangle {
                     clicked => { root.request(Intent.volume); }
                 }
                 MenuButton {
-                    caption: TextSizeText.row(root.screen.text-size);
+                    caption: TextSizeText.name;
+                    value: TextSizeText.value(root.screen.text-size);
                     enabled: root.enabled && root.screen.text-size-editable;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
@@ -145,6 +160,8 @@ export component SettingsPanel inherits Rectangle {
             MenuButton {
                 width: 320px;
                 caption: @tr("Back");
+                // A pointer click on a setting can leave focus here.
+                viewport: { retain-focus: true };
                 enabled: root.enabled;
                 clicked => { root.request(Intent.back); }
             }

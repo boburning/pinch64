@@ -204,15 +204,18 @@ def related(issue):
     return {k: issue.get(k) for k in ("number", "html_url", "title", "state", "state_reason")}
 
 
-def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
+def context(api, number, comments=(), prs=(), *, defer_closed_ci=False, recent_comments_only=False):
+    if comments and recent_comments_only:
+        raise ValueError("Choose either --recent-comments or --comment ID")
     issue = read_issue(api, number)
     # This limit needs only the issue body. No history has been checked on refusal.
-    pointed = set(comments) if comments else set(map(int, re.findall(
+    pointers = set(comments) if comments else set(map(int, re.findall(
         rf"https://github\.com/{re.escape(REPO)}/issues/{number}#issuecomment-(\d+)",
         issue.get("body") or "")))
+    pointed = set() if recent_comments_only else pointers
     if len(pointed) > 20:
         raise ValueError(f"{len(pointed)} distinct comment pointers (limit 20) for {WEB}/issues/{number}. "
-                         "Review the source and repeat --comment ID for selected evidence. "
+                         "Use --recent-comments for triage or repeat --comment ID for selected evidence. "
                          "History and ownership unchecked.")
     if not all(ci.positive_id(i) for i in pointed):
         raise ValueError("Expected positive comment IDs")
@@ -247,7 +250,14 @@ def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
     if remaining < 0:
         raise ValueError("Comments changed during expansion. Refresh task context.")
     output["comments"] = [comment_view(c) for c in by_id.values()]
-    if comments:
+    if recent_comments_only:
+        output["comment_discovery"] = ("Recent comments only. Inspect omitted claims and decisions "
+                                       "with --comment ID before relying on them.")
+        output["unread_comment_pointers"] = len(pointers - by_id.keys())
+        if output["unread_comment_pointers"]:
+            output["unknown"].append({"field": "comment_pointers",
+                                      "reason": "Unexpanded body links may contain relevant evidence or PRs."})
+    elif comments:
         output["comment_discovery"] = "Recent comments and explicit selections only."
     output["older_comments_before_expansion"] = omitted
     output["older_comments_omitted"] = remaining
@@ -261,8 +271,9 @@ def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
             candidates.update(map(int, re.findall(
                 rf"https://github\.com/{re.escape(REPO)}/pull/(\d+)\b", text)))
         open_prs = api.paginate(f"{API}/pulls?state=open&per_page=100")
+        reference = re.compile(rf"(?<![\w/])(?:#{number}(?!\d)|{re.escape(WEB)}/issues/{number}\b)")
         for pr in open_prs:
-            if re.search(rf"(?<![\w/])#{number}(?!\d)", pr.get("body") or ""):
+            if reference.search(pr.get("body") or ""):
                 candidates.add(pr["number"])
     if len(candidates) > 20:
         raise ValueError("More than 20 PR links; inspect the selected task's current scope")
@@ -909,8 +920,11 @@ def main():
                         help="bypass an unavailable candidate without changing its priority")
     read = commands.add_parser("context", help="bounded task context; missing access stays unknown")
     read.add_argument("issue", type=int)
-    read.add_argument("--comment", action="append", type=int, default=[], metavar="ID",
-                      help="replace body pointers with selected comment IDs, keeping recent comments")
+    selection = read.add_mutually_exclusive_group()
+    selection.add_argument("--comment", action="append", type=int, default=[], metavar="ID",
+                           help="replace body pointers with selected comment IDs, keeping recent comments")
+    selection.add_argument("--recent-comments", action="store_true",
+                           help="triage only: keep the latest ten comments without expanding body pointers")
     read.add_argument("--pr", action="append", type=int, default=[], metavar="NUMBER",
                       help="replace automatic PR discovery with selected PR numbers")
     read.add_argument("--defer-closed-ci", action="store_true",
@@ -955,7 +969,7 @@ def main():
             result = next_work.candidates(api, args.limit, args.skip)
         elif args.command == "context":
             result = context(api, args.issue, args.comment, args.pr,
-                             defer_closed_ci=args.defer_closed_ci)
+                             defer_closed_ci=args.defer_closed_ci, recent_comments_only=args.recent_comments)
         elif args.command == "checkpoint":
             result = checkpoint(api, args.issue, args.session, args.body_file.read_text(),
                                 args.state, args.next_check, args.comment_id, args.expected_comment_sha)

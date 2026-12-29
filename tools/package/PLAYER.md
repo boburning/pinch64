@@ -225,11 +225,12 @@ there is no promise that every state will load. If the new version refuses an
 old state or stops offering **Continue where you left off**, use the game's
 own saves to pick up where you last saved.
 
-**Quick save** (F2 by default) replaces the selected state without asking,
-even if it couldn't load. To keep your old states, pause and open
-**Game progress…**. Choose **State slot** to cycle through the five slots.
-Use **Save state** in an **Empty** slot. If all five are full, save in the
-game until you're ready to replace a state.
+**Quick save** (F2 by default) replaces an unprotected state without asking,
+even if it couldn't load. To keep a state, pause and choose **Protect this
+state** in **Game progress…**. Quick save leaves a protected state alone.
+Choose **State slot** to cycle through the five slots. Use **Save state** in
+an **Empty** slot. If all five are full, save in the game until you're ready
+to replace a state.
 
 If saving needs attention, pause and keep the game open. Forcing it to
 exit can lose pending writes. If the pause menu says **Check saves**,
