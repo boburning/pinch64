@@ -4703,6 +4703,18 @@ wrapping, focus and held feedback. Match the host, fonts, viewport and theme
 when comparing renders. Use the assertions for regressions and inspect the
 affected journey in the native player for real input and presentation.
 
+For settings and the menu edges, substitute
+`surface_tests::visibility_tests::settings_align_the_name_and_value_but_keep_one_target`
+and
+`surface_tests::visibility_tests::the_resting_menu_shows_where_more_actions_remain`.
+Inspect `settings-columns.png` and `pause-middle-contrast.png`. At 420 × 400
+with double text, change a value and revisit it. Check both reading
+directions, the complete spoken name and a single focus stop. In Pause,
+try a list that fits, then shrink it. Check the cues at rest at the top,
+in the middle and at the bottom. Drag the thumb and use the wheel over a
+row. Compare Reset all keys with Done and Close report with Save report
+as focus moves, including system contrast and fractional display scale.
+
 For keyboard edits, use the same capture command with just
 `surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`
 and
