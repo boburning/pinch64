@@ -1395,8 +1395,35 @@ waits for takeover again. Reset replaces the session, while restore rewinds
 the machine including mutable storage. The host owns launch choices,
 renderer lifetime and durable storage. Neither operation writes save files.
 
-Full timing and device ordering, renderer integration,
-compiled RSP execution, replay and the public native trial remain open under
+### Check cartridge interrupts
+
+Run the [interrupt guests](../../research/pinch64-hybrid/src/cartridge_tests/events.rs)
+on the same Linux x86-64 host.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::events::
+```
+
+Each guest boots through IPL3 and requests takeover at the payload.
+Check the handler address, Cause, EPC, guest time and instruction effects
+at delivery. Compare the full state with one uninterrupted request on
+the ordinary [fast engine](../../docs/ARCHITECTURE.md#fast-engine).
+
+- Write Count and set Compare for the first increment. Check coincident
+  event, PC and budget stops before delivery. In a call, distinguish a
+  slot that retires with its branch from one left for the reference CPU.
+  A separate idle wait checks a caller deadline inside the slice.
+- Enabling a pending timer in Status gives one instruction a chance to
+  run, even after restore. A Compare write can cancel it. Unmasking a
+  pending SP interrupt in the MI ends the slice without that delay.
+- When the CPU next touches the SP, service a waiting BREAK interrupt
+  before the access. Check the semaphore in the handler. When the CPU
+  just loops, compare the next [video line](../../docs/ARCHITECTURE.md#cartridge-video-interface)
+  with the 3,072-tick slice limit. Program two line lengths to test both.
+
+These cases exercise the declared scheduling model. Wider timing and
+device coverage, renderer integration, compiled RSP execution, replay
+and the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 
