@@ -749,31 +749,50 @@ choice.
 
 ### December 29: one replaced-service experiment
 
-The owner authorized one bounded research experiment on December 29, 2026,
-[#2394](https://github.com/boburning/pinch64/issues/2394): RSP sound and graphics tasks run as whole
-native services, optionally on a second host thread, under a separately named research profile. In
-that profile a task reads RDRAM as it stood when the task started, its output becomes visible at the
-task's modelled end, and the CPU's memory traffic during a task is charged to drawing after it. The
-CPU's own timing rules and the rules for a task's length are the base runtime's.
+On December 29, 2026 the owner authorized one bounded research experiment,
+[#2394](https://github.com/boburning/pinch64/issues/2394), to answer this question: does running RSP
+sound and graphics tasks as whole native services, optionally on a second host thread, give the
+shared engine a worthwhile speed gain, at what cost in complexity, resources and behavior, and does
+it transfer to other games?
 
-The scope, budget and success measures are those [approved on the
-issue](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199193423), with the owner's
-[later change](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823) of the
-order and the stop rule. The profile is experimental, so the rules above for what a task sees and
-when its effects appear may change during the experiment, and a task also keeps the video registers
-of its start. The CPU's timing rules and the rules for a task's length don't change, and no rule is
-specific to one game. Each version is recorded on the issue. Threaded execution must equal
-single-thread execution under the same rules. Differences from current gameplay are reported
-separately, and a speed result with unresolved changes in behavior is not qualified for adoption.
-The experiment stops when the architecture proves unpromising or the approved budget of 24 agent
-session hours is used. It ends with the measured result and a recommendation to adopt, continue
-narrowly, defer or stop.
+The boundaries are:
 
-The experiment is off by default, outside the player and not part of `main`'s runtime. It changes no
-production runtime, default, timing or publication. A pass authorizes no adoption. The conditions
-for wider rollout, including a real speed gain from a native build, are unchanged. The result of
-[#2384](https://github.com/boburning/pinch64/issues/2384#issuecomment-8190022479) stands. No other
-library service, display-list renderer, game patch or timing profile is authorized.
+- **Budget.** The approved total of 24 agent session hours, first check and Steam Deck runs included.
+- **Isolation.** The work is off by default, outside the player and not part of `main`'s runtime. It
+  uses a separately named, experimental timing profile. No production runtime, default, timing or
+  publication changes.
+- **Scope.** Only RSP sound and graphics tasks: what such a task sees of the machine, when its
+  effects appear, and when the CPU's memory traffic during it is charged to drawing. The CPU's own
+  timing rules and the rules for a task's length are the base runtime's. No other library service,
+  display-list renderer, game patch or timing profile is authorized.
+- **No game-specific rule.** No rule, setting or exception is for one game.
+- **Separate adoption.** No result authorizes adoption, which needs its own decision. A speed result
+  with unresolved changes in behavior is not qualified for it.
+- **Two kinds of benefit.** A gain from the service also helps interpreted CPU code, so it is a
+  shared-engine benefit. It is reported apart from any gain of compiled CPU code and does not count
+  towards the condition that wider rollout needs a real speed gain from a native build. That
+  condition is unchanged, and the result of
+  [#2384](https://github.com/boburning/pinch64/issues/2384#issuecomment-8190022479) stands.
+
+The owner [approved the
+experiment](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199193423) in stages,
+then [freed the order and replaced the automatic
+stop](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823) with an
+evidence-based checkpoint. Later that day the owner [asked for this statement by question and
+boundaries](https://github.com/boburning/pinch64/issues/2394#issuecomment-8200225693). It replaces
+the earlier condition that the experiment stops when the architecture proves unpromising with the
+recommendation below, and leaves the provisional rules of the profile to the issue. The stop rules
+of the original proposal are targets and checkpoints now. The budget and the boundaries above bind.
+
+Within the boundaries the [research rules](WORK_SELECTION.md#research-and-effectiveness) apply. The
+issue holds the experiment record: the profile's current rules, comparison requirements, targets,
+changes and results. Threaded execution must equal single-thread execution under the same rules, and
+differences from current gameplay are reported separately.
+
+The experiment ends with the measured result and an evidence-based recommendation to adopt, continue
+narrowly, defer or stop. The recommendation says whether further investment in this design is
+worthwhile, under which tested conditions. Using up the budget ends the authorized spending, not the
+question. Any further work then needs the owner's decision.
 
 ## D34 delivery boundaries
 
