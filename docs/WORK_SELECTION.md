@@ -138,21 +138,25 @@ and a checkpoint or stop condition. Choose the smallest test that can change
 that decision. The approval that authorized the work sets its scope and budget.
 Existing D33/D34 approvals govern further experiments and product adoption.
 
-Within an approved scope and budget, the working agent owns the research
-question. It may change the implementation, the order of experiments and
-exploratory methods without another approval when the change can be undone, and
-records changes that affect how a result is read. Anything that lands in `main`
-still follows [Specify the change](DEVELOPMENT.md#specify-the-change) and
-independent review. Return to the owner to change the question, scope, budget or
-an explicit boundary, or for a step that cannot be undone.
+This applies to work whose outcome is genuinely uncertain. An ordinary fix needs
+no research phase. Within an approved scope and budget, the working agent owns
+the research question. It may refine follow-up questions, and change the
+implementation, the order of experiments and exploratory methods, without
+another approval when the change can be undone, and records changes that affect
+how a result is read. It picks the next test for the uncertainty it resolves and
+considers competing explanations. Parallel investigations share one budget with
+one owner accounting for it. Anything that lands in `main` still follows
+[Specify the change](DEVELOPMENT.md#specify-the-change) and independent review.
+Return to the owner to change the approved objective, scope, budget or an
+explicit boundary, or for a step that cannot be undone.
 
 Keep three kinds of work apart, and say which one a result comes from:
 
 | Work | Purpose | What it needs |
 | --- | --- | --- |
-| Exploration | Find causes, options and the next useful test | Freedom to change course. Its figures guide choices and support no consequential claim. |
-| Verification | Support a claim that a decision rests on | Comparison, inputs and measures fixed before the run, a frozen candidate, matched conditions, [independent expectations](TESTING.md#evidence-and-independent-expectations) and independent review. |
-| Production adoption | Change what `main`'s runtime or a player uses | Qualification and the authority that already applies: the owner where a decision such as D33 or D34 reserves it, otherwise ordinary independent review. A research result alone does not grant it. |
+| Exploration | Find causes, options and the next useful test | Freedom to change course. Its provisional findings may decide the next test and inform an investment checkpoint. Don't present them as confirmed or as qualifying adoption. |
+| Verification | Support a claim that a decision rests on | Comparison, inputs and measures fixed before the run, a frozen candidate, matched conditions, [independent expectations](TESTING.md#evidence-and-independent-expectations) and independent review that also questions the measuring method and the scope of positive and negative conclusions. |
+| Production adoption | Change what `main`'s runtime or a player uses | Qualification and the authority that already applies: the owner where a decision such as D33 or D34 reserves it, otherwise ordinary independent review. A research result alone does not grant it. A recommendation to adopt names a realistic consumer and the integration and maintenance costs. |
 
 Preserve earlier results and the rules they were run under. When rules change,
 add the change and its reason beside them, and don't reinterpret a finished run
@@ -162,8 +166,9 @@ Scope a negative conclusion to what was tested: the implementation, workload,
 device and conditions. Distinguish an invalid measurement, a failed
 implementation, and evidence against an approach under stated conditions; none
 alone changes the strategic objective. A negative result can complete an
-investigation. Link earlier findings and name new evidence or changed constraints
-before revisiting a stopped approach.
+investigation. Link earlier findings and name new evidence or changed
+constraints before revisiting a stopped approach. When parking work, keep useful
+partial results and the condition for revisiting it in the issue.
 
 A missed target or a used-up budget is a checkpoint. Report what was learned,
 the remaining discrepancy and its cause where known, the measured benefit, the
