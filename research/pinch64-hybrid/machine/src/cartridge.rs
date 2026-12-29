@@ -2,8 +2,8 @@
 
 //! A diagnostic on a real cartridge machine. Compiled only in the research
 //! copy of reference::fast. Use that copy's takeover, scheduling, reference
-//! steps and device handling, with C for CPU bursts and optionally for
-//! local RSP words. This is part of the interpreted base for the C2 trial.
+//! steps and device handling, with C for CPU bursts and optional C and
+//! prepared regions for local RSP words.
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
@@ -13,7 +13,7 @@ use crate::{
     RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, Snapshot,
     SnapshotError, VirtualAddress,
 };
-use pinch64_hybrid::{Access, Exit, Interpreter, Page};
+use pinch64_hybrid::{Access, Exit, Interpreter, Page, rsp::Prepared};
 
 /// Host observations of the C CPU interpreter. Fills and waits take
 /// guest time but do not retire instructions. A step request may also
@@ -34,7 +34,16 @@ pub(super) struct Cpu {
     interpreter: Interpreter,
     stats: InterpreterStats,
     inexact_missing: bool,
-    rsp_retired: Option<u64>,
+    rsp: Option<RspHost>,
+}
+
+// A host choice, outside guest state. A fresh attachment after reset or
+// restore starts cold even if the saved IMEM matches the current image.
+#[derive(Default)]
+struct RspHost {
+    code: Option<Box<Prepared>>,
+    interpreted: u64,
+    region_words: u64,
 }
 
 // None selects the original Rust path. Some(0) leaves the next word for
@@ -44,10 +53,11 @@ pub(super) fn rsp_words(
     rsp: &mut crate::rsp::Rsp,
     words: u64,
 ) -> Option<u64> {
-    let total = map?.research.as_mut()?.rsp_retired.as_mut()?;
-    let ran = rsp.interpret_cartridge(words);
-    *total += ran;
-    Some(ran)
+    let host = map?.research.as_mut()?.rsp.as_mut()?;
+    let ran = rsp.run_cartridge(words, host.code.as_deref());
+    host.interpreted += u64::from(ran.retired - ran.region_words);
+    host.region_words += u64::from(ran.region_words);
+    Some(u64::from(ran.retired))
 }
 
 // The exact machine still executes every refused instruction. Only an
@@ -263,14 +273,15 @@ impl CartridgeCpu {
             // After an active restore we cannot rule out an earlier
             // omission. This affects the read counter only, never FCSR.
             inexact_missing: machine.fast.is_some(),
-            rsp_retired: with_rsp.then_some(0),
+            rsp: with_rsp.then(RspHost::default),
         });
         machine.fast_map = Some(map);
     }
 
     /// Replace the session with a fresh exact IPL3 boot of the same image.
     /// The host supplies the complete new launch, including committed saves,
-    /// peripherals and a fresh renderer if selected. Keep the RSP choice.
+    /// peripherals and a fresh renderer if selected. Keep the RSP choice
+    /// and discard prepared code.
     /// Refuse a changed output mode, an outstanding draw or a running input
     /// without disturbing either machine.
     pub fn reset(&mut self, boot: Machine) -> Result<(), Box<Machine>> {
@@ -281,7 +292,7 @@ impl CartridgeCpu {
         {
             return Err(Box::new(boot));
         }
-        *self = Self::enter(boot, self.rsp_retired().is_some())?;
+        *self = Self::enter(boot, self.cpu().rsp.is_some())?;
         Ok(())
     }
 
@@ -303,7 +314,7 @@ impl CartridgeCpu {
     /// leaves the session, including any outstanding draw, untouched.
     /// On success the host must rebuild any renderer from [`Self::rdp_state`]
     /// before continuing. The destination's RSP choice and deferral policy
-    /// stay in force. Start fresh interpreter counters and translations.
+    /// stay in force. Discard prepared code, counters and translations.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), SnapshotError> {
         let bytes = bytes
             .strip_prefix(CHECKPOINT)
@@ -312,7 +323,7 @@ impl CartridgeCpu {
         if !saved.matches_cartridge_paks(&self.machine) || !self.accepts_output(saved.rdp_state()) {
             return Err(SnapshotError::Incompatible);
         }
-        let with_rsp = self.rsp_retired().is_some();
+        let with_rsp = self.cpu().rsp.is_some();
         self.machine.restore_owned(saved);
         Self::attach(&mut self.machine, with_rsp);
         Ok(())
@@ -375,10 +386,43 @@ impl CartridgeCpu {
         self.cpu().stats
     }
 
-    /// Words actually retired in the C RSP interpreter. Excludes reference
-    /// steps and skipped poll laps. None for a CPU-only request.
+    /// Live instruction bytes in guest order for [`Prepared::compile`].
+    /// Only available with [`Self::request_with_rsp`]. A host can take a
+    /// copy, compile off the execution thread and deliver the result later.
+    pub fn rsp_imem(&self) -> Option<&[u8; 4096]> {
+        self.cpu().rsp.as_ref()?;
+        let banks = self.machine.rsp.as_ref()?.local_memory().bytes();
+        Some(banks[4096..].try_into().expect("one IMEM bank"))
+    }
+
+    /// Supply or withdraw one region between requests. Returns false for
+    /// a CPU-only request, which keeps the Rust RSP. A successful delivery
+    /// need not match the current program. Every entry checks live IMEM.
+    #[must_use]
+    pub fn set_rsp_region(&mut self, code: Option<Prepared>) -> bool {
+        let cpu = self
+            .machine
+            .fast_map
+            .as_mut()
+            .and_then(|m| m.research.as_mut())
+            .expect("exclusive cartridge");
+        let Some(host) = &mut cpu.rsp else {
+            return false;
+        };
+        host.code = code.map(Box::new);
+        true
+    }
+
+    /// Words actually retired in the C RSP interpreter. Excludes region
+    /// words, reference steps and skipped poll laps. None for CPU-only.
     pub fn rsp_retired(&self) -> Option<u64> {
-        self.cpu().rsp_retired
+        Some(self.cpu().rsp.as_ref()?.interpreted)
+    }
+
+    /// Words retired in a prepared region, including calls to its vector
+    /// helpers. None for a CPU-only request.
+    pub fn rsp_region_words(&self) -> Option<u64> {
+        Some(self.cpu().rsp.as_ref()?.region_words)
     }
 
     pub fn observe_cpu(&self) -> CpuObservation {

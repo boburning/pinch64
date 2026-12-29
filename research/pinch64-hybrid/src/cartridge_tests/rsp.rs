@@ -4,6 +4,8 @@
 //! same scheduler with the Rust RSP as a control. Only guest operations
 //! write instructions, start transfers or read back the results.
 
+mod regions;
+
 use super::{
     CODE, CartridgeCpu, ExecutionExit, PhysicalAddress, STOP, boot, budget, stopped, until,
 };
@@ -106,10 +108,11 @@ fn a_semaphore_read_in_the_slot_keeps_the_link_and_target() {
         0xac01_008c,
         BREAK,
     ]);
-    start(&mut cpu, false);
+    let launch = start(&mut cpu, false);
     wait_for_halt(&mut cpu);
     cpu.extend([0x8d10_0080, 0x8d11_0084, 0x8d12_0088, 0x8d13_008c, STOP]);
     let c = compare(&cpu, 6);
+    regions::check(&cpu, launch, &[0, 20], 6, &c);
     assert_eq!(&c.observe_cpu().registers()[16..=19], &[0, 1, 12, 0x1234]);
 }
 
@@ -120,10 +123,11 @@ fn a_refused_jump_in_either_slot_stays_at_the_fault() {
     for branch in [0x1000_0002, 0x1400_0002] {
         // BEQ and BNE zero, zero
         let mut cpu = setup(&[branch, JAL, BREAK, BREAK, BREAK]);
-        start(&mut cpu, false);
+        let launch = start(&mut cpu, false);
         wait_for_halt(&mut cpu);
         cpu.push(STOP);
         let (mut rust, mut c) = pair(&cpu);
+        let before = c.snapshot_bytes().unwrap();
         let run = rust.run(budget(10_000));
         assert_eq!(run.exit, fault);
         assert_eq!(c.run(budget(10_000)), run);
@@ -135,6 +139,21 @@ fn a_refused_jump_in_either_slot_stays_at_the_fault() {
         let retry = c.run(budget(1));
         assert_eq!((retry.retired, retry.exit), (0, fault));
         assert_eq!(c.rsp_retired(), Some(1));
+        assert_eq!(c.state_digest(), at_fault);
+
+        c.restore(&before).unwrap();
+        let issued = c.run(until(CODE + launch as u64 * 4));
+        assert_eq!(issued.exit, ExecutionExit::ReachedPc);
+        assert!(c.set_rsp_region(Some(regions::prepare(&c, &[0, 4]))));
+        let tail = c.run(budget(10_000));
+        assert_eq!(
+            (issued.retired + tail.retired, tail.exit),
+            (run.retired, fault)
+        );
+        regions::counts(&c, 0, 1);
+        assert_eq!(c.state_digest(), at_fault);
+        assert_eq!(c.run(budget(1)), retry);
+        regions::counts(&c, 0, 1);
         assert_eq!(c.state_digest(), at_fault);
     }
 }
@@ -154,6 +173,7 @@ fn dpc_read_and_break_interrupt_stay_with_devices() {
         0x240c_012d,
         0xad2c_0010, // start with interrupt-on-break
     ]);
+    let launch = cpu.len() - 1;
     wait_for_halt(&mut cpu);
     cpu.extend([
         0x3191_0063, // HALT, BROKE, SSTEP and interrupt-on-break
@@ -171,6 +191,7 @@ fn dpc_read_and_break_interrupt_stay_with_devices() {
     ]);
     // Only the stable SP read and the two stores ran in C.
     let c = compare(&cpu, 3);
+    regions::check(&cpu, launch, &[0, 4], 3, &c);
     let state = c.observe_cpu();
     let current = state.registers()[16];
     assert_eq!(&state.registers()[17..=21], &[0x43, current, 0x40, 1, 0]);
@@ -200,7 +221,7 @@ fn dma_replaces_the_next_instruction_and_publishes_its_result() {
     ]);
     write(&mut cpu, 11, 0, &[0x2405_2468, 0xac05_0080]); // load 0x2468, SW
     write(&mut cpu, 11, 16, &[u32::MAX; 2]);
-    start(&mut cpu, false);
+    let launch = start(&mut cpu, false);
     wait_for_halt(&mut cpu);
     cpu.extend([
         0x8d70_0010, // LW s0, 16(t3)
@@ -212,6 +233,7 @@ fn dma_replaces_the_next_instruction_and_publishes_its_result() {
     // Six MTC0 steps and BREAK. The seven stable SP registers can be
     // read in C, including the DMA_BUSY read after the transfer.
     let c = compare(&cpu, 9);
+    regions::check(&cpu, launch, &[0, 8, 16, 24, 48], 3, &c);
     assert_eq!(
         &c.observe_cpu().registers()[16..=19],
         &[0x2468, 0, 0, 0x2405_2468]
@@ -227,13 +249,14 @@ fn single_step_halts_before_resuming_interpretation() {
         0xac01_0080, // only this SW can run in C
         BREAK,
     ]);
-    start(&mut cpu, true);
+    let launch = start(&mut cpu, true);
     wait_for_halt(&mut cpu);
     cpu.extend([0x3190_0023, 0x8d51_0000]); // SSTEP/BROKE/HALT, SP_PC
     start(&mut cpu, false);
     wait_for_halt(&mut cpu);
     cpu.extend([0x8d12_0080, 0x3193_0023, STOP]);
     let c = compare(&cpu, 1);
+    regions::check(&cpu, launch, &[0, 4], 1, &c);
     assert_eq!(&c.observe_cpu().registers()[16..=19], &[0x21, 4, 1, 3]);
 }
 
@@ -272,7 +295,7 @@ fn vector_flags_and_divider_halves_cross_reference_steps() {
         BREAK,
     ]);
     write(&mut cpu, 8, 0, &[1, 0x0002_8000, 0x1234_ffff, 0xc000_0020]);
-    start(&mut cpu, false);
+    let launch = start(&mut cpu, false);
     wait_for_halt(&mut cpu);
     cpu.extend([
         0x8d10_0080,
@@ -286,6 +309,10 @@ fn vector_flags_and_divider_halves_cross_reference_steps() {
         STOP,
     ]);
     let c = compare(&cpu, 24);
+    // A slice cuts the 15-word tail seven words in. Without that
+    // boundary the block cannot fit. Splitting it admits both parts.
+    regions::check(&cpu, launch, &[0, 36, 44], 9, &c);
+    regions::check(&cpu, launch, &[0, 36, 44, 72], 24, &c);
     assert_eq!(
         &c.observe_cpu().registers()[16..=23],
         &[
@@ -314,6 +341,7 @@ fn a_task_started_before_takeover_finishes_without_restarting() {
     wait_for_halt(&mut cpu);
     cpu.extend([0x8d12_0080, STOP]);
     let (mut rust, mut c) = pair_at(&cpu, at);
+    let pending = c.snapshot_bytes().unwrap();
     let before = c.observe_cpu().register(16).unwrap();
     assert!(before > 0);
     let run = rust.run(budget(10_000));
@@ -325,6 +353,17 @@ fn a_task_started_before_takeover_finishes_without_restarting() {
     assert!(first >= before && first < 4 * 257);
     assert_eq!(c.rsp_retired(), Some(258 - first / 4));
     assert_eq!(c.observe_cpu().register(18), Some(256));
+    assert_eq!(c.state_digest(), rust.state_digest());
+
+    // Supply an entry for every possible PC while still on the exact
+    // clock. No part of the running task may be issued twice.
+    c.restore(&pending).unwrap();
+    let entries: Vec<_> = (0..258).map(|i| 4 * i).collect();
+    assert!(c.set_rsp_region(Some(regions::prepare(&c, &entries))));
+    assert_eq!(c.takeover(), None);
+    regions::counts(&c, 0, 0);
+    assert_eq!(c.run(budget(10_000)), run);
+    regions::counts(&c, 0, 258 - first / 4);
     assert_eq!(c.state_digest(), rust.state_digest());
 }
 
