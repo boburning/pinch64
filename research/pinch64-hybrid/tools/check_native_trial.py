@@ -107,6 +107,7 @@ class PublicTrial(unittest.TestCase):
             receipt = read("recording/identity")
             self.assertEqual(receipt, outcome["recording"])
             self.assertEqual(receipt["at"], last["at"])
+            self.assertEqual(receipt["contract"], outcome["contract"])
             self.assertEqual((receipt["starts"], receipt["checkpoints"]), (1, 2))
             log = work / "recording/bus.log"
             self.assertEqual(log.exists(), full)
@@ -114,6 +115,8 @@ class PublicTrial(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(log.read_bytes()).digest(), bytes(receipt["sha256"]))
             replay = read("replay")
             self.assertEqual(outcome["replay_ran"], replay)
+            self.assertEqual(replay["execution"], "untimed")
+            self.assertEqual(replay["recording"], receipt)
             self.assertEqual((replay["faults"], replay["checkpoints"]), (4, 2))
             self.assertEqual(sum(replay[k] for k in ("compiled", "interpreted", "stepped")), retired)
             self.assertEqual(replay["compiled"] > replay["interpreted"], full)

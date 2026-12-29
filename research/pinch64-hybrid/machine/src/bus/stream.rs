@@ -6,7 +6,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::BusEvent;
+use super::{BusEvent, BusTiming};
 use crate::{
     CpuObservation, Machine, Position, cop0::Cop0, cop1::Cop1, cpu_stall::CpuStall, machine::HiLo,
 };
@@ -14,14 +14,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
-const TAG: &[u8] = b"pinch64/hybrid-bus/v1\0";
+const TAG: &[u8] = b"pinch64/hybrid-bus/v2\0";
 const MAX_FRAME: usize = 1 << 24; // larger than a full 8 MiB start
 const PAGE: usize = 4096;
 
 /// Keep this separately from the recording. A shorter, internally valid
 /// log or one with a substituted start must not pass for the same run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BusIdentity {
+    /// One recording profile for all starts, including restores and resets.
+    pub contract: BusTiming,
     pub at: Position,
     pub starts: u64,
     pub checkpoints: u64,
@@ -54,6 +57,7 @@ impl CpuState {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Entry {
     Start {
+        contract: BusTiming,
         state: Box<CpuState>,
         ram: Vec<u8>,
     },
@@ -100,6 +104,7 @@ impl Record {
 
     fn identity(self) -> BusIdentity {
         BusIdentity {
+            contract: BusTiming,
             at: self.at,
             starts: self.starts,
             checkpoints: self.checkpoints,
@@ -141,6 +146,7 @@ impl Recorder {
         self.write(
             at,
             Entry::Start {
+                contract: BusTiming,
                 state: CpuState::of(machine),
                 ram,
             },

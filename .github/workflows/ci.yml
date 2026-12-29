@@ -105,6 +105,7 @@ jobs:
           python3 -I -B -m unittest discover -v -s research/pinch64-hybrid/tools 2>&1 | tee "$RUNNER_TEMP/native-tools.log"
           grep -Fxq 'test_rounding_cannot_admit_a_near_miss (test_native_trial.Verdict.test_rounding_cannot_admit_a_near_miss) ... ok' "$RUNNER_TEMP/native-tools.log"
           grep -Fxq 'test_one_workload_with_fresh_code_and_no_inherited_options (test_native_trial.Command.test_one_workload_with_fresh_code_and_no_inherited_options) ... ok' "$RUNNER_TEMP/native-tools.log"
+          grep -Fxq 'test_require_recorded_timing_and_untimed_replay_of_the_same_log (test_native_trial.Command.test_require_recorded_timing_and_untimed_replay_of_the_same_log) ... ok' "$RUNNER_TEMP/native-tools.log"
           grep -Fxq 'test_faulty_controls_never_change_the_verdict (test_native_trial.Command.test_faulty_controls_never_change_the_verdict) ... ok' "$RUNNER_TEMP/native-tools.log"
       - name: Check the public site generator
         run: python3 -I -B -m unittest discover -s tools/site
@@ -386,6 +387,7 @@ jobs:
           grep -Fxq 'test cartridge_tests::bus::an_overwritten_dma_is_visible_before_the_first_cpu_access ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::cartridge_and_pif_transfers_precede_the_next_processor_read ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::commands_and_replies_are_ordered_by_retirement ... ok' "$RUNNER_TEMP/hybrid.log"
+          grep -Fxq 'test cartridge_tests::bus::identity::a_restored_segment_must_name_the_same_timing_even_after_rehashing ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::identity::failed_writes_or_flush_never_give_an_identity_or_perturb_the_guest ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::identity::frame_checks_and_eof_are_independent_of_the_external_digest ... ok' "$RUNNER_TEMP/hybrid.log"
           grep -Fxq 'test cartridge_tests::bus::identity::internally_complete_alternatives_are_not_the_same_recording ... ok' "$RUNNER_TEMP/hybrid.log"
@@ -438,6 +440,7 @@ jobs:
           python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
           python3 -I -B research/pinch64-hybrid/tools/check_native_run.py target/debug/pinch64-hybrid -v 2>&1 | tee "$RUNNER_TEMP/cartridge.log"
           grep -Fxq 'test_kernel_fields_recording_and_replay (__main__.CartridgeRun.test_kernel_fields_recording_and_replay) ... ok' "$RUNNER_TEMP/cartridge.log"
+          grep -Fxq 'test_refuse_a_receipt_with_other_recording_timing_before_compiling (__main__.CartridgeRun.test_refuse_a_receipt_with_other_recording_timing_before_compiling) ... ok' "$RUNNER_TEMP/cartridge.log"
           grep -Fxq 'test_wrong_receipt_and_truncated_log (__main__.CartridgeRun.test_wrong_receipt_and_truncated_log) ... ok' "$RUNNER_TEMP/cartridge.log"
           grep -Fxq 'test_refuse_bad_requests_and_preserve_existing_files (__main__.CartridgeRun.test_refuse_bad_requests_and_preserve_existing_files) ... ok' "$RUNNER_TEMP/cartridge.log"
           grep -Fxq 'test_an_idle_wait_and_a_stalled_exception_are_distinct (__main__.CartridgeRun.test_an_idle_wait_and_a_stalled_exception_are_distinct) ... ok' "$RUNNER_TEMP/cartridge.log"

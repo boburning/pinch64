@@ -216,7 +216,7 @@ impl BusIdentity {
 
 impl Player {
     fn consume(&mut self, segment: u64, at: Position, entry: Entry) -> Result<(), ReplayFailure> {
-        if let Entry::Start { state, ram } = entry {
+        if let Entry::Start { state, ram, .. } = entry {
             self.segment = segment;
             self.at = at;
             self.pc = Some(state.cpu.pc);

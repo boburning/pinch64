@@ -76,7 +76,7 @@ fn internally_complete_alternatives_are_not_the_same_recording() {
 
 #[test]
 fn frame_checks_and_eof_are_independent_of_the_external_digest() {
-    const TAG: &[u8] = b"pinch64/hybrid-bus/v1\0";
+    const TAG: &[u8] = b"pinch64/hybrid-bus/v2\0";
     let (id, mut log) = run(3, false, false);
     assert!(log.starts_with(TAG));
     let frame = TAG.len() + 32;
@@ -126,6 +126,58 @@ fn frame_checks_and_eof_are_independent_of_the_external_digest() {
         log[frame..frame + 4].copy_from_slice(&length.to_le_bytes());
         reject(&log);
     }
+}
+
+#[test]
+fn a_restored_segment_must_name_the_same_timing_even_after_rehashing() {
+    let mut c = payload(&[0x2410_0001, 0x2610_0001, STOP]);
+    let sink = record(&mut c);
+    assert_eq!(c.run(budget(1)).retired, 1);
+    c.restore(&c.snapshot_bytes().unwrap()).unwrap();
+    assert_eq!(c.run(budget(1)).retired, 1);
+    let (mut id, mut bytes, trace) = finish(&mut c, sink);
+    assert!(trace.is_empty());
+    assert_eq!((id.starts, id.checkpoints), (2, 2));
+
+    // Two starts, each followed by a checkpoint, then End. Each
+    // checkpoint begins the interval which the next digest covers.
+    let mut frame = vec![b"pinch64/hybrid-bus/v2\0".len() + 32];
+    for i in 0..5 {
+        let at = frame[i];
+        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        frame.push(at + 4 + len as usize);
+    }
+    assert_eq!(frame[5], bytes.len());
+    let key = b"line_fill_ticks";
+    for start in [frame[0], frame[2]] {
+        let i = bytes[start..start + 160]
+            .windows(key.len())
+            .position(|s| s == key)
+            .expect("recorded line fill cost");
+        let cost = start + i + key.len();
+        assert_eq!(bytes[cost], 44);
+        if start == frame[2] {
+            bytes[cost] = 43;
+        }
+    }
+    for (begin, stop, end) in [
+        (frame[1], frame[3], frame[4]),
+        (frame[3], frame[4], frame[5]),
+    ] {
+        let hash = Sha256::digest(&bytes[begin..stop]);
+        bytes[end - 32..end].copy_from_slice(&hash);
+    }
+    id.sha256 = Sha256::digest(&bytes).into();
+
+    // The first checkpoint still passes. Do not deliver the next
+    // start, even when the recording and all its digests agree.
+    assert!(id.verify(&bytes[..], |_, _, _| {}).is_err());
+    let failure = id.replay(&bytes[..]).unwrap_err();
+    assert_eq!((failure.segment, failure.matched_checkpoints), (1, 1));
+    assert!(matches!(
+        failure.failure,
+        pinch64_hybrid_machine::ReplayFailure::Recording(_)
+    ));
 }
 
 #[test]
