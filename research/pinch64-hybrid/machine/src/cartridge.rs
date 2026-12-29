@@ -7,8 +7,9 @@
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
-use crate::BusIdentity;
+use crate::fallback::Capture;
 use crate::reference::{InstructionFlow, Step};
+use crate::{BusIdentity, FallbackRecord};
 use crate::{
     CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RdpCapture,
     RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, Snapshot,
@@ -58,6 +59,9 @@ pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
     let before = m.begin_bus_step();
     let result = m.step::<false, false>(None);
     if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut()) {
+        if let Some(capture) = &mut cpu.fallback {
+            capture.step(inside, matches!(result, Ok(Step::Retired { .. })));
+        }
         let position = &mut m.fast.as_mut().expect("active scheduler").position;
         match result {
             Ok(Step::Retired { .. }) => {
@@ -136,6 +140,7 @@ pub(super) struct Cpu {
     interpreter: Interpreter,
     stats: InterpreterStats,
     share: CpuShare,
+    fallback: Option<Box<Capture>>,
     inexact_missing: bool,
     rsp: Option<RspHost>,
 }
@@ -163,13 +168,31 @@ pub(super) fn rsp_words(
     Some(u64::from(ran.retired))
 }
 
+pub(super) fn idle(m: &mut Machine, ticks: u64, charged: u64) {
+    if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut())
+        && let Some(capture) = &mut cpu.fallback
+    {
+        capture.idle(ticks, charged);
+    }
+}
+
 // The exact machine still executes every refused instruction. Only an
 // active research cartridge applies the kernel's Inexact rule afterward.
 pub(in crate::reference) fn reference(
     m: &mut Machine,
     word: u32,
 ) -> Result<InstructionFlow, ExecutionExit> {
-    if m.fast.is_none() || word >> 26 != 0x11 {
+    if m.fast.is_none() {
+        return m.execute(word);
+    }
+    // Save the fetched word before a possible self-store. Only step()
+    // commits it, after the machine confirms retirement.
+    if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut())
+        && let Some(capture) = &mut cpu.fallback
+    {
+        capture.fetched = Some((m.cpu.pc.0, word));
+    }
+    if word >> 26 != 0x11 {
         return m.execute(word);
     }
     let before = m.cop1.fcsr();
@@ -251,7 +274,10 @@ impl Cpu {
             budget: b.left.try_into().expect("positive, slice-bounded budget"),
             single,
         };
-        let report = self.interpreter.run(&mut guest);
+        let report = match &mut self.fallback {
+            Some(capture) => capture.run(&mut self.interpreter, &mut guest),
+            None => self.interpreter.run(&mut guest),
+        };
         if report.retired > 0 {
             self.stats.first_pc.get_or_insert(VirtualAddress(b.pc));
         }
@@ -385,6 +411,7 @@ impl CartridgeCpu {
             interpreter: interpreter(bytes, code),
             stats: InterpreterStats::default(),
             share: CpuShare::default(),
+            fallback: None,
             // After an active restore we cannot rule out an earlier
             // omission. This affects the read counter only, never FCSR.
             inexact_missing: machine.fast.is_some(),
@@ -523,6 +550,31 @@ impl CartridgeCpu {
     /// guest pointers or match results. Reset and restore discard this choice.
     pub fn set_cpu_functions(&mut self, code: Option<Arc<CpuFunctions>>) {
         self.cpu_mut().interpreter = interpreter(self.machine.ram.len(), code);
+        self.cpu_mut().fallback = None;
+    }
+
+    /// Install a fresh CPU build and record actual fallback retirements
+    /// from takeover. Start only before takeover, with no recorder already
+    /// armed and a limit in 1..=MAX_FALLBACK_PAIRS. Changing the build,
+    /// a successful reset or a successful restore discards the record.
+    pub fn start_fallback_record(&mut self, code: Arc<CpuFunctions>, limit: usize) -> bool {
+        if self.takeover().is_some() || self.cpu().fallback.is_some() {
+            return false;
+        }
+        // The last branch can complete its slot beyond the slice budget.
+        let Some(capture) = Capture::new(limit, super::SLICE as usize + 1) else {
+            return false;
+        };
+        self.set_cpu_functions(Some(code));
+        self.cpu_mut().fallback = Some(Box::new(capture));
+        true
+    }
+
+    /// Finish the record for the current position without removing code.
+    /// No result before takeover or if any path count fails to reconcile.
+    pub fn finish_fallback_record(&mut self) -> Option<FallbackRecord> {
+        let share = self.cpu_share()?;
+        self.cpu_mut().fallback.take()?.finish(share)
     }
 
     /// Counts across all installations since takeover. No report before

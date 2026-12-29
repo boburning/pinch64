@@ -92,13 +92,12 @@ typedef struct Ctx {
   // Reads of FCSR while an Inexact that was kept out of it is missing.
   u32 inexact_missing;
   u64 inexact_reads;
-  // The observed interpreter only. `call` is `CALL` with the target while
-  // the word to retire next is a call that it took.
-  void (*observe)(void *, u32 pc, u32 word, u64 call);
-  void *observe_with;
-  u64 call;
+  // Optional interpreter output for one burst. Each row is the original
+  // 64-bit PC and the word as fetched. No generated entry writes here.
+  u64 (*fallback)[2];
+  u64 fallback_limit;
+  u64 fallback_count;
 } Ctx;
-#define CALL (1ull << 32)
 
 AI u64 sx(u32 v) { return (u64)(s64)(s32)v; }
 AI u32 be32(const u8 *p) {
