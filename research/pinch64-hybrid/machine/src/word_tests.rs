@@ -48,6 +48,7 @@ fn fast(case: &Sample) -> (bool, State) {
         fill: &mut |_| panic!("unexpected translation"),
         clear: &|_, _, _| true,
         publish: None,
+        turn: None,
         fetched: &mut [0; FETCH_LINES],
         data: &mut case.data(),
         fills: 0,

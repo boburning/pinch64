@@ -82,7 +82,23 @@ pub(super) struct Burst<'a> {
     /// An access must wait for the deferred RDP output at this physical
     /// address. Whether it is a store. `None` at the start.
     pub publish: Option<(u32, bool)>,
+    /// The last short loop's turn. `None` at the start.
+    pub turn: Option<Turn>,
 }
+
+/// Where a short loop branched back, and the counts at that time.
+#[derive(Clone, Copy)]
+pub(super) struct Turn {
+    branch: u64,
+    spent: i64,
+    left: i64,
+    stalls: u64,
+    /// A lap of this loop can differ from the one before.
+    differs: bool,
+}
+
+/// The most instructions before the branch in a loop that [`Turn`] follows.
+const SHORT_LOOP: u64 = 6;
 
 /// Why a burst ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -331,6 +347,9 @@ impl Burst<'_> {
                         spent += 1;
                         let before = pc;
                         pc = target;
+                        if open && before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
+                            spent = self.pass_laps(before, pc, at, spent);
+                        }
                         at = at & !0xfff | pc as u32 & 0xffc;
                         (pc ^ before) & !0xffc != 0
                     }
@@ -345,6 +364,77 @@ impl Burst<'_> {
         };
         self.left -= spent;
         (exit, pc)
+    }
+
+    /// After a branch back to `target` and its slot, pass the laps that a
+    /// short loop would repeat until the burst's time is over. Returns the
+    /// time taken and not yet in `left`.
+    ///
+    /// Games wait like this for a flag that an interrupt handler or a DMA
+    /// sets. Neither happens within a burst. Only host time changes.
+    #[inline(never)]
+    fn pass_laps(&mut self, branch: u64, target: u64, at: u32, mut spent: i64) -> i64 {
+        let mut turn = Turn {
+            branch,
+            spent,
+            left: self.left,
+            stalls: self.stalls,
+            differs: false,
+        };
+        // From its own branch, a loop that repeats comes straight back here.
+        if let Some(last) = self.turn
+            && last.branch == branch
+        {
+            if last.differs {
+                return spent;
+            }
+            let (lap, waits) = (spent - last.spent, self.stalls - last.stalls);
+            // Another way here takes longer than the loop and its slot.
+            let words = (branch - target).cast_signed() / 4 + 2;
+            if !self.repeats(branch, target, at) {
+                turn.differs = true;
+            } else if last.left == self.left && lap - waits.cast_signed() == words {
+                // The last lap filled no line, so none after it will.
+                let laps = (self.left - spent).max(0) / lap;
+                spent += laps * lap;
+                self.stalls += laps.cast_unsigned() * waits;
+            }
+        }
+        self.turn = Some(turn);
+        spent
+    }
+
+    /// Whether every lap from `target` through the slot of the branch, at
+    /// `at` in RDRAM, does the same: it only loads and sets registers, and no
+    /// value comes from the lap before.
+    fn repeats(&self, branch: u64, target: u64, at: u32) -> bool {
+        let first = at.wrapping_sub((branch - target) as u32);
+        let page = at & !0xfff;
+        if first & !0xfff != page || (at + 4) & !0xfff != page {
+            return false;
+        }
+        let words = || {
+            (first..=at + 4)
+                .step_by(4)
+                .map(|place| (place, self.word(place)))
+        };
+        let writes = |place: u32, word: Word| if place == at { 0 } else { 1_u32 << word.rt() };
+        let all = words().fold(0, |all, (place, word)| all | writes(place, word)) & !1;
+        let mut done = 0;
+        words().all(|(place, word)| {
+            let sources = match word.opcode() {
+                // The branch was just taken on what a whole lap left.
+                _ if place == at => 0,
+                0 if word.0 == 0 => 0,
+                // ADDIU, SLTI, SLTIU, ANDI, ORI, XORI, LUI, DADDIU and the
+                // loads of whole values.
+                0x09..=0x0f | 0x19 | 0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37 => 1 << word.rs(),
+                _ => return false,
+            };
+            let own = sources & all & !done == 0;
+            done |= writes(place, word);
+            own
+        })
     }
 
     /// On a page with deferred RDP output, whether the word after PC can be
