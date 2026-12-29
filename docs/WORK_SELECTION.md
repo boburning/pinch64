@@ -173,11 +173,14 @@ partial results and the condition for revisiting it in the issue.
 A missed target or a used-up budget is a checkpoint. Report what was learned,
 the remaining discrepancy and its cause where known, the measured benefit, the
 likely cost of resolving what is open, and whether further investment is
-worthwhile. A stop rule in a decision or an approval, or declared on the owning
-issue before the work, still binds. It changes only through the authority or
-procedure that governs it, never by the working agent after a miss. Where no
-such rule applies, work may continue after a missed target within the remaining
-budget when the evidence supports it. A used-up budget ends spending until its
+worthwhile. Explicit limits and stop rules imposed by the owner or an accepted
+decision remain binding until their governing authority or procedure changes
+them. Within delegated scope and budget, the working agent may prospectively
+revise exploratory methods and self-imposed checkpoints, including after a miss,
+when the evidence supports another useful test. Record the new test, its reason
+and the original result. Changing a method or checkpoint cannot retroactively
+turn a failed confirmation into a pass; apply
+[validation integrity](TESTING.md#validation-integrity). A used-up budget ends spending until its
 governing procedure or the owner allows more; it does not show that the approach
 fails.
 
