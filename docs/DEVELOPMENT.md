@@ -1399,10 +1399,13 @@ equivalent required hosted evidence. Broaden checks for a concrete interaction o
 required gate. Native/device evidence follows [TESTING.md](TESTING.md); a passing
 compile or synthetic diagnostic does not finish unrelated platform qualification.
 
-Cancel superseded automatic revisions of the same PR or `main`. Keep manual
-qualification independent. A canceled run cannot verify its commit or supply
-a baseline for the next push. Failed integration requires repair or revert
-and combined-source verification before further dependent delivery.
+Cancel superseded automatic revisions of the same PR and superseded scheduled
+runs. Let in-progress automatic `main` push verification finish. Keep GitHub's
+default single pending run so newer pushes replace pending work, without queuing
+every intermediate merge. Keep manual qualification independent. A canceled run
+cannot verify its commit or supply a baseline for the next push. Failed integration
+requires repair or revert and combined-source verification before further
+dependent delivery.
 
 Freeze the candidate during final checks. Retry a failed job on unchanged inputs
 only for a diagnosed transient; avoid rerunning successful independent work.
@@ -2019,8 +2022,8 @@ exact commit:
 - The commit is on `main`.
 - `Required` passed on it in a `main` push run. A pull request's run tested its
   merge ref instead. For a pushed tag, the workflow waits up to 40 minutes for
-  a run in progress; CI cancels superseded `main` runs, so an older tagged
-  commit may first need its CI run again.
+  its push run. Newer pushes can replace a pending `main` run, so an older
+  tagged commit whose run was canceled may first need its CI run again.
 - No open issue carries `release-blocker`. While one does, a plan to build
   fails before packaging. Publication checks again immediately before upload.
 - Both cores and both players rebuild byte-identically offline from their
