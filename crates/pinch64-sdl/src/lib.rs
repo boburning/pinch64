@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod appearance;
 mod bindings;
 pub mod display;
 pub mod favorites;

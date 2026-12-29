@@ -44,6 +44,7 @@ pub use pinch64_room::{
     Asked, Code as RoomCode, Invite, MAX_DELAY, NotAnInvite, Reason as Departure,
     Search as RoomSearch, own_addresses,
 };
+pub use pinch64_sdl::appearance::Appearance;
 pub use pinch64_sdl::display::{
     Lines as TelevisionLines, Settings as DisplaySettings, Size as PictureSize,
 };
