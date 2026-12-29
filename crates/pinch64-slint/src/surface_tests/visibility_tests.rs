@@ -5920,6 +5920,7 @@ fn read_a_warning_clipped_above_volume_with_the_controller() {
     ui.set_screen(Screen {
         home: true,
         volume: 100,
+        text_size_editable: true,
         ..Default::default()
     });
     let warning = "Check the\nprofile\nfolder.";
@@ -5963,6 +5964,9 @@ fn read_a_warning_clipped_above_volume_with_the_controller() {
     assert!(requests.borrow().is_empty());
     route(Activate);
     assert_eq!(requests.take(), [Intent::Volume]);
+    route(ScrollDown);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::TextSize]);
     ui.hide().unwrap();
 }
 

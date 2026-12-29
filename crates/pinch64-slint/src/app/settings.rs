@@ -263,6 +263,9 @@ fn an_unreadable_appearance_stays_on_system_and_keeps_the_original_file() {
     let original = b"P64THM\x02\x01";
     std::fs::write(&file, original).unwrap();
     let (ui, app) = connect(folder.path(), false, None);
+    let warning = ui.get_settings_warning();
+    assert!(warning.contains("appearance.bin") && warning.contains("Appearance uses System"));
+    assert!(!warning.contains("other settings"));
     press(&ui, "Settings…");
     let row =
         ElementHandle::find_by_accessible_label(&ui, "Appearance · System (setting unreadable)")
@@ -276,6 +279,16 @@ fn an_unreadable_appearance_stays_on_system_and_keeps_the_original_file() {
     app.borrow_mut().closing = true;
     super::Desktop::finish(app).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), original);
+
+    let text = folder.path().join("text.bin");
+    std::fs::write(&text, b"?").unwrap();
+    let (ui, app) = connect(folder.path(), false, None);
+    let warning = ui.get_settings_warning();
+    assert!(warning.contains("other settings") && warning.contains("Appearance uses System"));
+    app.borrow_mut().closing = true;
+    super::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    assert_eq!(std::fs::read(&text).unwrap(), b"?");
 }
 
 #[test]

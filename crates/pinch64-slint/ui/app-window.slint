@@ -146,6 +146,11 @@ export global PlayerMessages {
         @tr("Pinch64 can’t write to its portable profile, so nothing would be saved. Move the application to a folder that you can write to. The profile is {}", folder)
     }
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
+    pure public function appearance-unreadable(other-settings: bool) -> string {
+        return other-settings
+            ? @tr("Couldn’t read {} and some other settings. Appearance uses System. Check the profile folder.", "appearance.bin")
+            : @tr("Couldn’t read {}. Appearance uses System. Check the profile folder.", "appearance.bin");
+    }
     out property <string> speed-unsynced: @tr("Setting updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> appearance-not-saved: @tr("Couldn’t save the appearance. This window kept its choice. Reopen Pinch64 to see what’s saved. If saving fails again, check the profile folder.");

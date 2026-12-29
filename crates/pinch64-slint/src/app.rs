@@ -431,7 +431,7 @@ impl Desktop {
             going_on: false,
         }));
 
-        let readable = settings.keyboard
+        let other_settings_readable = settings.keyboard
             && settings.pads
             && settings.sticks
             && settings.toggles
@@ -439,7 +439,6 @@ impl Desktop {
             && settings.display
             && settings.volume
             && settings.text_size
-            && settings.appearance
             && settings.launch
             && settings.layouts
             && settings.pad_order
@@ -447,8 +446,16 @@ impl Desktop {
             && settings.hardware
             && desktop.borrow().recents.readable()
             && desktop.borrow().library.readable();
-        if !readable && unwritable.is_none() {
-            ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
+        if unwritable.is_none() {
+            let messages = ui.global::<crate::PlayerMessages>();
+            if !settings.appearance {
+                // Keyboard and controller navigation skip the disabled row.
+                ui.set_settings_warning(
+                    messages.invoke_appearance_unreadable(!other_settings_readable),
+                );
+            } else if !other_settings_readable {
+                ui.set_settings_warning(messages.get_read_settings());
+            }
         }
         brand::connect(ui, launch.brand.as_deref());
         ui.on_line_gaps(video::line_gaps);
