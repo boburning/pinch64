@@ -24,7 +24,10 @@ Continue toolkit-independent emulator and host work.
 
 Check [Issues](https://github.com/boburning/pinch64/issues) and
 [Project #3](https://github.com/users/boburning/projects/3) for overlap,
-ownership, dependencies and acceptance. For [routine roadmap updates](docs/DEVELOPMENT.md#roadmap-updates),
+ownership, dependencies and acceptance. Use the shared
+[next-task selection](docs/WORK_SELECTION.md) when choosing work; refresh owner
+priorities at task boundaries and checkpoints.
+For [routine roadmap updates](docs/DEVELOPMENT.md#roadmap-updates),
 edit and verify the affected issues and cards directly. For repository changes,
 follow [startup](docs/DEVELOPMENT.md#start-or-resume) and
 [claim and handoff](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice).
