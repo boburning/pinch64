@@ -756,16 +756,22 @@ that profile a task reads RDRAM as it stood when the task started, its output be
 task's modelled end, and the CPU's memory traffic during a task is charged to drawing after it. The
 CPU's own timing rules and the rules for a task's length are the base runtime's.
 
-The scope, budget and success measures are those approved on the issue, with the owner's
-[later change](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823) of the order
-and the stop rule. The profile is experimental, so its timing rules may change during the
-experiment. Each version is recorded on the issue. Threaded execution must equal single-thread
-execution under the same rules. Differences from current gameplay are reported separately, and a
-speed result with unresolved changes in behavior is not qualified for adoption.
+The scope, budget and success measures are those [approved on the
+issue](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199193423), with the owner's
+[later change](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823) of the
+order and the stop rule. The profile is experimental, so the rules above for what a task sees and
+when its effects appear may change during the experiment, and a task also keeps the video registers
+of its start. The CPU's timing rules and the rules for a task's length don't change, and no rule is
+specific to one game. Each version is recorded on the issue. Threaded execution must equal
+single-thread execution under the same rules. Differences from current gameplay are reported
+separately, and a speed result with unresolved changes in behavior is not qualified for adoption.
+The experiment stops when the architecture proves unpromising or the approved budget of 24 agent
+session hours is used. It ends with the measured result and a recommendation to adopt, continue
+narrowly, defer or stop.
 
-The experiment is off by default and outside the player. It changes no production runtime, default,
-timing or publication. A pass authorizes no adoption. The conditions for wider rollout, including a
-real speed gain from a native build, are unchanged. The result of
+The experiment is off by default, outside the player and not part of `main`'s runtime. It changes no
+production runtime, default, timing or publication. A pass authorizes no adoption. The conditions
+for wider rollout, including a real speed gain from a native build, are unchanged. The result of
 [#2384](https://github.com/boburning/pinch64/issues/2384#issuecomment-8190022479) stands. No other
 library service, display-list renderer, game patch or timing profile is authorized.
 
