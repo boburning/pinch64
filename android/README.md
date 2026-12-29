@@ -268,6 +268,53 @@ same picture. Check `AudioTrack` routes, playback-head movement, short
 writes and underrun deltas within a single uninterrupted track. Record
 capture and input overhead, power, thermal status and process memory.
 
+### Tracing game controls
+
+With the [device lease](#optional-usb-smoke-check), record a short, private
+[Android app trace](https://perfetto.dev/docs/data-sources/atrace) for
+`io.github.boburning.pinch64`. Check that no one else is tracing. For
+example, pass this text config to `perfetto --txt -c - -o -` through the
+selected USB shell and save stdout locally. Let the recording finish and
+check that tracing stopped. Keep the raw trace off Git and public reports.
+
+```text
+buffers { size_kb: 4096 fill_policy: DISCARD }
+data_sources {
+  config {
+    name: "linux.ftrace"
+    ftrace_config {
+      atrace_apps: "io.github.boburning.pinch64"
+      ftrace_events: "ftrace/print"
+    }
+  }
+}
+duration_ms: 20000
+```
+
+Set the interaction budget before the run. Start at rest, then repeat
+taps during startup and try **Home** or **End game**. Test again once the
+game is drawing. Include Cancel, confirmed End and input just after
+dismissal. Check the same progress after reopening. Record focus or output
+changes separately when available. Use complete intervals without dropped
+events. Trace capture has a cost.
+
+* Pair the starts of `Pinch64.post.*` and `Pinch64.handle.*` in order.
+  One Slint thread sends to one worker. Require matching command kinds,
+  count the peak outstanding posts and check they drain. This measures
+  handoff including scheduling. It excludes touch delivery before Slint
+  and does not show when the guest polls a button.
+* Compare overlapping `Pinch64.request` sections. `field` includes synchronous
+  rendering. `save` covers the save check and any commit. `play` includes
+  JNI and the audio write. For each `audio.*` operation, the gap to the
+  nested `audio.locked` includes monitor acquisition and scheduling.
+* Check `onPause` on the Android thread independently of the Slint
+  `post.suspend`. Focus or surface loss can arrive first. Measure through
+  `pause` on the worker and match suspended and resumed guest ticks.
+  For End, measure through the return of `prompt` (dialog show, before
+  any guarantee of presentation). From `dismiss` measure separately to
+  `decision` and, on close, the end of `retire`, which includes dropping
+  the game. The `closed` log precedes that drop.
+
 ## Updating Gradle dependencies
 
 Gradle locks the resolved build-plugin classpath and the app's compile, runtime,

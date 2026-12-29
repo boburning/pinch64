@@ -7,7 +7,18 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Trace
 import android.util.Log
+
+// Synchronous Android app trace sections. Never span a coroutine suspension.
+internal inline fun <T> traceControl(name: String, action: () -> T): T {
+    Trace.beginSection(name)
+    try {
+        return action()
+    } finally {
+        Trace.endSection()
+    }
+}
 
 /** A request can register its listener before returning a denial or throwing.
  * Called under the same monitor as track creation and focus callbacks.
@@ -56,8 +67,14 @@ class GameAudio(private val manager: AudioManager) {
     private var queued = 0L
     private var dropped = 0L
 
-    @Synchronized
-    fun start(): Boolean {
+    // Keep the same reentrant monitor for the lifecycle check, track and
+    // focus changes. The gap before the inner section includes lock wait.
+    private inline fun <T> audio(name: String, action: () -> T): T = traceControl(name) {
+        synchronized(this) { traceControl("Pinch64.audio.locked", action) }
+    }
+
+    fun start(resumed: () -> Boolean): Boolean = audio("Pinch64.audio.start") {
+        if (!resumed()) return false
         stop()
         val rate = 48_000
         val mask = AudioFormat.CHANNEL_OUT_STEREO
@@ -90,8 +107,7 @@ class GameAudio(private val manager: AudioManager) {
         }
     }
 
-    @Synchronized
-    private fun changeFocus(request: AudioFocusRequest, change: Int) {
+    private fun changeFocus(request: AudioFocusRequest, change: Int): Unit = audio("Pinch64.audio.focus") {
         if (focus.current !== request) return
         val output = track ?: return
         try {
@@ -116,8 +132,7 @@ class GameAudio(private val manager: AudioManager) {
         }
     }
 
-    @Synchronized
-    fun write(samples: ShortArray): Int {
+    fun write(samples: ShortArray): Int = audio("Pinch64.audio.write") {
         val output = track ?: return AudioTrack.ERROR_INVALID_OPERATION
         if (interrupted) {
             dropped += samples.size / 2
@@ -150,8 +165,7 @@ class GameAudio(private val manager: AudioManager) {
         )
     }
 
-    @Synchronized
-    fun stop() {
+    fun stop(): Unit = audio("Pinch64.audio.stop") {
         val previous = track
         track = null
         interrupted = false

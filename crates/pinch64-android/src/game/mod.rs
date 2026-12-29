@@ -108,9 +108,12 @@ impl Game {
             y: axis(0x0800u16, 0x0400u16),
         };
         self.session.begin_controller_polls();
-        let outcome = self
-            .session
-            .run_field(gameplay_input(ControllerState::default(), keys));
+        let outcome = {
+            #[cfg(target_os = "android")]
+            let _field = android::trace("Pinch64.field");
+            self.session
+                .run_field(gameplay_input(ControllerState::default(), keys))
+        };
         if self.session.machine().cartridge_polls(0).is_some() {
             self.pressed = 0;
         }
@@ -166,6 +169,8 @@ impl Game {
 
     fn save(&mut self, closing: bool) -> Result<(), String> {
         if let Some(file) = &mut self.progress {
+            #[cfg(target_os = "android")]
+            let _save = android::trace("Pinch64.save");
             let bytes = self.session.save().ok_or("Missing cartridge save board.")?;
             file.commit(bytes, closing).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {

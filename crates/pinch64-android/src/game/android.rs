@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{End, Game, platform::Platform};
+use ndk::trace::{Section, is_trace_enabled};
 use pinch64_host::{Pacer, Scanout, pace_for};
 use slint::android::AndroidApp;
 use slint::android::android_activity::{MainEvent, PollEvent};
@@ -23,6 +24,38 @@ enum Command {
     Button(u16, bool),
     End,
     Quit,
+}
+
+pub(super) fn trace(name: &str) -> Option<Section> {
+    if is_trace_enabled() {
+        Section::new(name).ok()
+    } else {
+        None
+    }
+}
+
+impl Command {
+    // One Slint producer and one worker. Pair the two streams in FIFO
+    // order in a complete app trace. Never include keys or file details.
+    fn section(&self, phase: &str) -> Option<Section> {
+        if !is_trace_enabled() {
+            return None;
+        }
+        let kind = match self {
+            Self::Active(true) => "resume",
+            Self::Active(false) => "suspend",
+            Self::Choose { .. } => "choose",
+            Self::Button(..) => "button",
+            Self::End => "end",
+            Self::Quit => "quit",
+        };
+        Section::new(&format!("Pinch64.{phase}.{kind}")).ok()
+    }
+
+    fn post(self, sender: &mpsc::Sender<Self>) {
+        let _post = self.section("post");
+        let _ = sender.send(self);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -57,7 +90,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         let active = resumed && focused && surface;
         eprintln!("Pinch64: resumed={resumed} focus={focused} surface={surface}");
         if was_active != active {
-            let _ = events.send(Command::Active(active));
+            Command::Active(active).post(&events);
         }
     })?;
 
@@ -72,7 +105,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 "Choose a cartridge file.".into()
             });
-            let _ = actions.send(Command::Choose { shortcut });
+            Command::Choose { shortcut }.post(&actions);
         }
     });
     let actions = sender.clone();
@@ -80,12 +113,12 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     ui.on_end_game(move || {
         if let Some(view) = view.upgrade() {
             view.set_busy(true);
-            let _ = actions.send(Command::End);
+            Command::End.post(&actions);
         }
     });
     let actions = sender.clone();
     ui.on_button(move |mask, down| {
-        let _ = actions.send(Command::Button(mask as u16, down));
+        Command::Button(mask as u16, down).post(&actions);
     });
 
     let view = ui.as_weak();
@@ -95,7 +128,8 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             play(root, platform, view, requests);
         })?;
     let result = ui.run();
-    let _ = sender.send(Command::Quit);
+    Command::Quit.post(&sender);
+    let _join = trace("Pinch64.join");
     worker.join().map_err(|_| "cartridge worker stopped")?;
     result?;
     Ok(())
@@ -222,12 +256,14 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
         } else {
             requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
+        let _handle = request.as_ref().ok().and_then(|cmd| cmd.section("handle"));
         match request {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Command::Active(value)) => {
                 active = value;
                 if !active {
                     if let Some(game) = &mut game {
+                        let _pause = trace("Pinch64.pause");
                         game.pause();
                         eprintln!("Pinch64: suspended ticks={}", game.ticks());
                     }
@@ -264,7 +300,10 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 if waiting {
                     continue;
                 }
-                let end = current.prepare_end();
+                let end = {
+                    let _prepare = trace("Pinch64.prepareEnd");
+                    current.prepare_end()
+                };
                 if matches!(end, Ok(End::Writing)) {
                     // Do not spin the machine to complete a pending operation.
                     // Keep the same mount and continue at its normal pace.
@@ -318,6 +357,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     }
                 };
                 let requested = confirming.take().unwrap();
+                let _decision = trace("Pinch64.decision");
                 let current = game.as_mut().unwrap();
                 if let Err(error) = current.recheck_end(requested, close) {
                     stopped = true;
@@ -326,6 +366,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
                 stopped = false;
                 if close {
+                    let _retire = trace("Pinch64.retire");
                     eprintln!("Pinch64: closed ticks={}", current.ticks());
                     let eligible = current.saw_field && current.session.halted().is_none();
                     let _ = platform.game_closed(eligible);
@@ -343,6 +384,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     Err(_) => Err("Could not receive the game.".into()),
                 };
                 choosing = false;
+                let _open = trace("Pinch64.open");
                 match choice.and_then(|bytes| Game::open(&root, bytes)) {
                     Err(error) => {
                         eprintln!("Pinch64: {error}");
@@ -362,6 +404,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
+                let _request = trace("Pinch64.request");
                 let game = game.as_mut().unwrap();
                 let start = game.ticks();
                 let began = Instant::now();
@@ -385,6 +428,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
                 stats.pcm += game.pcm.len();
                 if sound && !game.pcm.is_empty() {
+                    let _play = trace("Pinch64.play");
                     match platform.play(&game.pcm) {
                         Ok(n) if n >= 0 => stats.queued += n as usize / 2,
                         _ => {
