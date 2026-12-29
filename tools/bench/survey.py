@@ -32,6 +32,8 @@ import tempfile
 import zlib
 
 
+SWEEP = Path(__file__).with_name("sweep.py")
+audio_frames = runpy.run_path(str(SWEEP))["audio_frames"]
 ORDERS = {b"\x80\x37\x12\x40": 1, b"\x37\x80\x40\x12": 2, b"\x40\x12\x37\x80": 4}
 MAX_ROM_BYTES = 252 * 1024 * 1024
 REGIONS = {
@@ -41,6 +43,7 @@ REGIONS = {
 }
 SETTLED = ("passed", "failed")
 BOARDS = {"eeprom": "EEPROM", "sram": "SRAM", "flashram": "FlashRAM"}
+SAVE_BYTES = {"eeprom": (512, 2048), "sram": (32768, 98304, 131072), "flashram": (131072,)}
 A, B, Z, START, UP, DOWN, LEFT, RIGHT, L, R = (
     0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010)
 HOLD = 6
@@ -240,15 +243,40 @@ def digest(value):
     return value
 
 
-def check_request(report, args, script):
+def check_launch(report, card):
+    """Match the cold boot, erased cartridge save and four controller ports."""
+    if any(key in report for key in ("state", "cheats", "patches", "disk_drive", "pak_changes",
+                                     "voice_unit", "mouse", "snap_station")):
+        raise ValueError("unexpected launch options")
+    save = report["save"]
+    if save is not None:
+        size = count(save["bytes"])
+        if (size not in SAVE_BYTES[save["kind"]]
+                or save["initial_sha256"] != hashlib.sha256(b"\xff" * size).hexdigest()):
+            raise ValueError("unexpected save board or contents")
+    ports = report.get("paks", [None] * 4)
+    if not isinstance(ports, list) or ports[1:] != [None] * 3:
+        raise ValueError("unexpected controller ports")
+    first = ports[0]
+    if card is None:
+        if first is not None:
+            raise ValueError("unexpected Pak")
+    elif first["kind"] != "controller" or first["initial_sha256"] != hashlib.sha256(card).hexdigest():
+        raise ValueError("unexpected Controller Pak")
+
+
+def check_request(report, args, script, card):
     """Check the parts of the run contract this survey actually requested."""
     if (report["format"] != "pinch64-cartridge-run" or count(report["version"]) != 2
             or report["renderer"] != args.renderer or report["expansion_pak"] is not args.expansion_pak
             or count(report["requested_fields"]) != args.fields or report["input"]["source"] != "script"
             or report["input"]["script_sha256"] != hashlib.sha256(script).hexdigest()
             or report.get("engine", "reference") != "reference"
+            or count(report.get("render_scale", 1)) != 1
+            or report.get("vi_gamma_dither", True) is not True
             or report.get("draws_discarded", False) is not False):
         raise ValueError("unexpected run or renderer")
+    check_launch(report, card)
     # No resets, restores or engine changes on these cold-boot routes.
     timing = report["timing"]
     boot, = timing["effective"]
@@ -258,9 +286,6 @@ def check_request(report, args, script):
     for profile in (timing["requested"], boot["profile"]):
         if profile["name"] != "exact" or count(profile["version"]) != 1 or profile["costs"] != {}:
             raise ValueError("unexpected timing profile")
-    save = report["save"]
-    if save is not None and (save["kind"] not in BOARDS or not count(save["bytes"], 2**32 - 1)):
-        raise ValueError("unexpected save board")
 
 
 # The writer drains the core capture once per request. AI retains at most
@@ -271,12 +296,6 @@ SILENCE = memoryview(bytes(0x3fff8))
 @lru_cache(maxsize=128)
 def silent_digest(frames):
     return hashlib.sha256(SILENCE[:4 * count(frames, len(SILENCE) // 4)]).hexdigest()
-
-
-def check_audio(audio):
-    if audio["incomplete"] is not False:
-        raise ValueError("incomplete audio capture")
-    return count(audio["frames"]), digest(audio["pcm_sha256"])
 
 
 def picture(row):
@@ -322,7 +341,8 @@ def classify(report, fields):
     halt = report["halt"]
     first, tail, gap = windows(fields)
     lit, clean, drawn, audible, streak, longest = False, [], [], [], 0, 0
-    total = ticks = 0
+    total = ticks = batches = 0
+    last_pcm = None
     silence = hashlib.sha256()
     for index, row in enumerate(rows):
         final_halt = halt is not None and index == len(rows) - 1
@@ -337,16 +357,22 @@ def classify(report, fields):
         if row["audio"] is None:
             audible.append(False)
         else:
-            frames, pcm = check_audio(row["audio"])
+            # The sweep reader checks complete segments, their clock rates
+            # and their sum before the frame count can select a silence hash.
+            frames = audio_frames(row["audio"])
             if not frames:
                 raise ValueError("empty audio batch")
             total += frames
-            audible.append(pcm != silent_digest(frames))
+            batches += 1
+            last_pcm = row["audio"]["pcm_sha256"]
+            audible.append(last_pcm != silent_digest(frames))
             silence.update(SILENCE[:4 * frames])
         streak = streak + 1 if index >= first and row["outcome"] != "field" else 0
         longest = max(longest, streak)
-    frames, pcm = check_audio(report["audio"])
-    if frames != total or (pcm != silence.hexdigest()) != any(audible):
+    audio = report["audio"]
+    pcm = digest(audio["pcm_sha256"])
+    if (audio["incomplete"] is not False or count(audio["frames"]) != total
+            or (pcm != silence.hexdigest()) != any(audible) or batches == 1 and pcm != last_pcm):
         raise ValueError("inconsistent audio summary")
     if halt is not None:
         if (halt["kind"] not in GUEST_STOPS or count(halt["ticks"]) != ticks
@@ -384,9 +410,10 @@ def attempt(args, rom, work, route, expected):
                "--input", str(source)]
     if args.expansion_pak:
         command.append("--expansion-pak")
-    if pak:
+    contents = formatted_pak() if pak else None
+    if contents is not None:
         card = work / f"{name}.pak"
-        card.write_bytes(formatted_pak())
+        card.write_bytes(contents)
         command += ["--controller-pak", str(card)]
     try:
         result = subprocess.run([*command, str(rom)], capture_output=True, timeout=args.timeout)
@@ -407,7 +434,7 @@ def attempt(args, rom, work, route, expected):
                     or report["outcome"] != "error" or count(report["requests_attempted"]) != 0):
                 raise ValueError("unconfirmed boot refusal")
             return "failed", "The image was refused at boot before any request.", None
-        check_request(report, args, script)
+        check_request(report, args, script, contents)
         passed, detail = classify(report, args.fields)
         # The headless CLI can print a complete report before reporting a failed
         # observation on stderr. A reported guest halt has an expected nonzero exit.
@@ -517,7 +544,7 @@ def run(args):
     if args.out.exists():
         sys.exit("--out must name a new file")
     args.executable = args.executable.absolute()
-    sources = [Path(__file__), args.executable]
+    sources = [Path(__file__), SWEEP, args.executable]
     hashes = [fingerprint(path) for path in sources]
     # The date stays out of the key, so a resumed survey keeps each record's own test date.
     recipe = [hashes, args.fields, args.expansion_pak, args.renderer, args.build, args.host]

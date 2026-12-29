@@ -4371,14 +4371,15 @@ image pending for retry. Use a fresh cache directory to repeat settled runs.
 `--out` must be a new file.
 
 The survey checks a version 1 boot refusal or a version 2 run against
-the exit status. A run must match the image, input script, renderer,
-memory size, exact timing and requested field sequence. Renderer failures,
+the exit status. A run must match the image, input script, accessories,
+erased save, renderer, memory size, exact timing and requested field sequence.
+The survey uses the same audio segment checks as paired sweeps. Renderer failures,
 unknown stops, missing digests and incomplete audio leave the route
 unsettled. A capture that lost samples cannot establish sound or silence
 for this survey. The VI probe exception below still applies.
 
-Checkpoints include the survey script's fingerprint. Editing the reader
-therefore starts a new set of checks. An older exported summary alone
+Checkpoints include fingerprints of `survey.py`, `sweep.py` and the executable.
+Editing either reader starts a new set of checks. An older exported summary alone
 cannot establish that its inputs passed these checks. Before publishing
 an affected observation, verify the matching original reports and exit
 statuses independently or rerun the image. Keep old records intact.

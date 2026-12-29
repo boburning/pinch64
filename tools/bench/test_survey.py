@@ -40,6 +40,7 @@ def image(title, code=b"NXXE", version=0, width=1):
 def report(rom, pictures=lambda index: index, audible=lambda index: True, no_field=(), halt=None,
            save=None, renderer="driver 1", draws=lambda index: 0, control=PLAIN, fields=FIELDS):
     rows = []
+    rate = {"clock_hz": 48681818, "clocks_per_sample": 1104}
     for index in range(fields if halt is None else halt):
         picture = pictures(index)
         missing = index in no_field
@@ -48,7 +49,7 @@ def report(rom, pictures=lambda index: index, audible=lambda index: True, no_fie
             "scanout": None if missing or picture is None else {
                 "capture_stage": "renderer_scanout", "width": 640, "height": 240,
                 "rgb_sha256": hashlib.sha256(str(picture).encode()).hexdigest()},
-            "audio": {"frames": 735, "incomplete": False,
+            "audio": {**rate, "frames": 735, "incomplete": False, "segments": [{**rate, "frames": 735}],
                       "pcm_sha256": "a" * 64 if audible(index) else SILENT},
             "rdp_draws": {"targets": [{"physical": "0x00100000", "width": 320, "bytes_per_pixel": 2,
                                        "triangles": int(draws(index)), "texture_rectangles": 0,
@@ -69,6 +70,8 @@ def report(rom, pictures=lambda index: index, audible=lambda index: True, no_fie
     frames = 735 * (fields if halt is None else halt)
     exact = {"name": "exact", "version": 1, "costs": {}}
     sound = any(r["audio"] and r["audio"]["pcm_sha256"] != SILENT for r in rows)
+    if save:
+        save["initial_sha256"] = hashlib.sha256(b"\xff" * save["bytes"]).hexdigest()
     return {"format": "pinch64-cartridge-run", "version": 2, "renderer": renderer, "halt": stop,
             "expansion_pak": False, "requested_fields": fields, "timing_contract": "exact",
             "timing": {"schema": 1, "requested": exact,
@@ -336,6 +339,9 @@ class Survey(unittest.TestCase):
         else:
             result = report(rom, save={"kind": "eeprom", "bytes": 512}, fields=fields)
         result["input"] = {"source": "script", "script_sha256": hashlib.sha256(script).hexdigest()}
+        if pak:
+            result["paks"] = [{"kind": "controller", "initial_sha256": hashlib.sha256(card).hexdigest()},
+                              None, None, None]
         result["expansion_pak"] = "--expansion-pak" in command
         result = self.change(command, result) or result
         failed = result.get("halt") is not None or result.get("format") == "pinch64-cartridge-startup"
@@ -545,7 +551,7 @@ class Survey(unittest.TestCase):
                 with self.subTest(pak=pak, reason=reason):
                     def mixed(command, result):
                         if ("--controller-pak" in command) != pak:
-                            return dict(report(self.easy, halt=7), input=result["input"])
+                            return {**result, **report(self.easy, halt=7)}
                         if reason == "timed out":
                             raise subprocess.TimeoutExpired(command, 10)
                         result["fields"].pop()
@@ -580,7 +586,7 @@ class Survey(unittest.TestCase):
 
     def test_missing_pcm_cannot_turn_silence_into_boots(self):
         def silent(command, result):
-            return dict(report(self.easy, audible=lambda _: False), input=result["input"])
+            return {**result, **report(self.easy, audible=lambda _: False)}
 
         self.change = silent
         (record,), _, _ = self.run_survey(self.easy)
@@ -606,6 +612,10 @@ class Survey(unittest.TestCase):
             (("version",), 3), (("version",), 2.0), (("requested_fields",), FIELDS - 1),
             (("expansion_pak",), True), (("expansion_pak",), 0),
             (("input", "source"), "default"), (("input", "script_sha256"), "a" * 64),
+            (("render_scale",), 2), (("vi_gamma_dither",), False), (("engine",), "fast"),
+            (("cheats",), {"codes": 1}), (("state",), {}), (("pak_changes",), [{}]),
+            (("save", "bytes"), 2**50), (("save", "initial_sha256"), hashlib.sha256(bytes(512)).hexdigest()),
+            (("paks",), [{"kind": "rumble"}, None, None, None]),
             (("timing_contract",), "mixed"), (("timing", "schema"), True),
             (("timing", "requested", "costs"), {"other": 1}),
             (("timing", "effective", 0, "profile", "name"), "other"),
@@ -618,7 +628,8 @@ class Survey(unittest.TestCase):
             (("fields", -1, "rdp_draws", "omitted"), -1),
             (("fields", -1, "rdp_draws", "targets", 0, "triangles"), True),
             (("fields", -1, "audio", "frames"), 65535),
-            (("fields", -1, "audio", "frames"), True),
+            (("fields", -1, "audio", "frames"), True), (("fields", -1, "audio", "segments"), []),
+            (("fields", 0, "audio", "clocks_per_sample"), 0),
             (("fields", -1, "audio", "pcm_sha256"), "a" * 63),
             (("fields", 0, "audio", "incomplete"), True),
             (("audio", "frames"), 0), (("audio", "incomplete"), True),
@@ -634,12 +645,52 @@ class Survey(unittest.TestCase):
                 self.change = replace
                 self.assert_retryable(f"bad-run-{index}")
 
+    def test_late_silence_requires_consistent_audio_segments(self):
+        def inconsistent(command, result):
+            value = report(self.easy, audible=lambda i: i < FIELDS // 2)
+            value["fields"][-1]["audio"]["frames"] += 1
+            value["audio"]["frames"] += 1
+            return {**result, **value}
+
+        self.change = inconsistent
+        self.assert_retryable("inconsistent")
+
+    def test_one_capture_must_have_the_summary_digest(self):
+        def single(command, result):
+            for row in result["fields"][:-1]:
+                row["audio"] = None
+            result["audio"]["frames"] = 735
+            result["audio"]["pcm_sha256"] = summary
+
+        self.change = single
+        summary = "f" * 64
+        self.assert_retryable("different")
+        summary = "a" * 64
+        (record,), _, _ = self.run_survey(self.easy)
+        self.assertEqual(record["observations"][0]["level"], "Boots")
+
+    def test_second_route_requires_the_original_formatted_card_on_one_port(self):
+        for case in ("missing", "initial", "other-port"):
+            def wrong_card(command, result):
+                if "--controller-pak" not in command:
+                    result["version"] = 0
+                elif case == "missing":
+                    del result["paks"]
+                elif case == "initial":
+                    result["paks"][0]["initial_sha256"] = "0" * 64
+                else:
+                    result["paks"][1] = {"kind": "rumble"}
+
+            self.change = wrong_card
+            with self.subTest(case=case):
+                self.assert_retryable(case)
+
     def test_only_recognized_guest_stops_can_fail_a_route(self):
         for index, changes in enumerate(({"kind": "render"}, {"kind": "other"},
                                          {"kind": "stalled_unknown_delivered"},
                                          {"pc": "private"}, {"ticks": 7}, {"ticks": 8.0})):
             def stop(command, result):
-                value = dict(report(self.easy, halt=7), input=result["input"])
+                value = {**result, **report(self.easy, halt=7)}
                 value["halt"].update(changes)
                 return value
 
@@ -650,7 +701,7 @@ class Survey(unittest.TestCase):
     def test_valid_second_route_can_pass_after_a_host_error(self):
         def retry(command, result):
             if "--controller-pak" not in command:
-                value = dict(report(self.easy, halt=0), input=result["input"])
+                value = {**result, **report(self.easy, halt=0)}
                 value["halt"]["kind"] = "render"
                 return value
             result["future"] = 1
@@ -668,7 +719,7 @@ class Survey(unittest.TestCase):
 
     def test_guest_halt_before_the_first_field(self):
         def stopped(command, result):
-            value = dict(report(self.easy, halt=0), input=result["input"])
+            value = {**result, **report(self.easy, halt=0)}
             value["halt"]["kind"] = "stalled_tlb_fault_delivered"
             return value
 
@@ -691,18 +742,19 @@ class Survey(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
     def test_old_reader_cannot_supply_a_checkpoint(self):
-        reader = Path(survey["__file__"])
         original = Path.read_bytes
 
         def old_read(path):
             return b"earlier reader" if path == reader else original(path)
 
-        with patch.object(Path, "read_bytes", old_read):
-            self.run_survey(self.easy)
-        self.assertEqual(len(list(self.cache.iterdir())), 1)
+        for reader in (Path(survey["__file__"]), survey["SWEEP"]):
+            with patch.object(Path, "read_bytes", old_read):
+                self.run_survey(self.easy, out=reader.name + ".json")
+            self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(list(self.cache.iterdir())), 2)
         self.run_survey(self.easy, out="new.json")
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(len(list(self.cache.iterdir())), 2)
+        self.assertEqual(len(list(self.cache.iterdir())), 3)
 
     def test_invalid_boot_refusals_remain_retryable(self):
         refusal = {"format": "pinch64-cartridge-startup", "version": 1, "outcome": "error",
@@ -726,7 +778,7 @@ class Survey(unittest.TestCase):
     def test_second_route_cannot_hide_a_wrong_cartridge(self):
         def mismatch(command, result):
             if "--controller-pak" not in command:
-                return dict(report(self.easy, halt=7), input=result["input"])
+                return {**result, **report(self.easy, halt=7)}
 
         self.change = mismatch
         records, _, error = self.run_survey(self.menu, status=1)
