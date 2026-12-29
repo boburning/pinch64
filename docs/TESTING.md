@@ -108,6 +108,11 @@ open. Record missing checks with the owning issue.
 
 ## Optional Android development on the PC
 
+For the [default diagnostic](../android/README.md#checks) and the
+[optional Slint cartridge journey](../android/README.md#optional-cartridge-player),
+report the actual APK, host and execution path separately. Only the latter
+exercises guest rendering and ordinary cartridge progress on Android.
+
 The owner approved documenting this optional route on December 7, 2026. Android
 Studio's [Android Emulator](https://developer.android.com/studio/run/emulator)
 and Android Virtual Devices (AVDs) can support M1-04 preparation, later M3-06

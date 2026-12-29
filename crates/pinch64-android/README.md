@@ -1,10 +1,12 @@
 # pinch64-android
 
-Native side of the thin Android adapter for the M1 direct-load diagnostic
+The default Android adapter runs the M1 direct-load diagnostic
 ([M1-04](https://github.com/boburning/pinch64/issues/24)). It builds
 `libpinch64_android.so` (`cdylib`), which the Kotlin app in
 [`android/`](../../android/README.md) loads, and an `rlib` of the same
 JNI-free adapter logic for host tests.
+
+## Diagnostic
 
 The guest machine, guest time and snapshot contents belong to `pinch64-core`;
 the session (load, reset, one field per request, state envelope) belongs to
@@ -25,6 +27,30 @@ tests on Linux, so it is a normal workspace member: `cargo test` runs its unit
 tests, and `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1
 sequence through `Instance` alongside the desktop and libretro adapters. Those
 host runs cover the adapter logic, not Android.
+
+## Optional cartridge session
+
+With `game`, the debug app adds a Slint NativeActivity. Android owns
+the picker, activity lifetime, native confirmation dialog and audio sink.
+A dedicated Rust worker owns one `CartridgeSession`, its renderer, input,
+resampler, pacing and the lifetime lock for ordinary cartridge progress.
+It publishes owned images through a single replaceable slot. The Slint
+thread owns the window. Surface replacement cannot invalidate a borrowed
+frame or force a second boot. Suspension clears input and host audio.
+Only resumed, focused play with a surface advances the machine.
+
+The normalized cartridge digest selects the app-private `.sav` file.
+This shares `SaveHistory` and the stable-write rule with the desktop
+player. The worker checks the mounted bytes against disk before replacing
+them and at End, including after confirmation. Errors retain the session
+for retry. A game with no file can start with an empty board. Recovery
+generations without a primary require attention. This path never opens
+the diagnostic `m1.state`.
+
+See the [build and device journey](../../android/README.md#optional-cartridge-player)
+for the scope, checks and limitations.
+
+## Building
 
 The Android libraries are built by the app's Gradle build through
 [cargo-ndk](https://github.com/bbqsrc/cargo-ndk); see

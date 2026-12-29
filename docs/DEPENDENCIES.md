@@ -135,7 +135,7 @@ Reconsider one of them if it adds that together with one total memory limit.
 ### Standalone player
 
 `pinch64-player` owns the session, controller, progress and audio services.
-Only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
+On desktop only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
 `--features player` to select the reference CPU and native RSP.
 The workspace includes a
 headless binary with the same filename, so select the package explicitly.
@@ -184,7 +184,7 @@ the portal's `org.freedesktop.appearance` contrast preference on Linux and
 the system contrast setting and palette on Windows. These subscriptions
 are optional. Without a settings service, the player keeps its ordinary
 light or dark colors. Keep the renderer and SDL builds and their notices.
-The production graph excludes Qt, the Slint
+The desktop production graph excludes Qt, the Slint
 interpreter, the testing backend, MCP, live preview and Skia. The lock and
 all-target audit include additional platform code, including the Apple
 Skia path. The small `tiny-skia` Rust rasterizer is a separate dependency.
@@ -223,6 +223,26 @@ Retain the license texts of the files actually distributed. The
 identifies the Linux and Windows archives and the original workflow pins.
 See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations).
 
+### Android cartridge player
+
+The [optional debug launcher](../android/README.md#optional-cartridge-player)
+uses the same Slint version and GPLv3 choice. Its
+[Android activity backend](https://docs.rs/slint/1.19.1/slint/android/)
+uses `android-activity` 0.6.2, a NativeActivity subclass, and Skia for
+the Android window. It has no Winit or desktop UI requirement. The guest
+still uses the shared Vulkan renderer. Keep the diagnostic build independent
+of this optional graph.
+
+For a renderer or toolkit update, check the resolved features separately
+for both Android targets. Review the publisher's asset digests, the unpacked
+key, license and native inputs for each ABI. Update the pinned binding and
+[archive hashes](../android/skia.sha256) together. Rebuild both the default
+and game APK, check their separate entry points, and exercise return from
+DocumentsUI, focus and surface replacement on the device. The prebuilt
+archives are outside Cargo and Gradle dependency verification. Preserve
+their `LICENSE_SKIA`, binding, bundled dependency and NDK notices. Recheck
+source availability and the complete set of notices before distribution.
+
 ### Cargo graph
 
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
@@ -230,6 +250,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host`; `pinch64-rdp` build and driver example | Renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.1 (exact) | `pinch64-native`, optional `pinch64-hybrid` | Compile and run RSP blocks (default in the desktop, libretro and standalone player builds) and opt-in research regions | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
+| `slint` 1.19.1 | `pinch64-android` | Optional debug game UI on Android | No defaults. `std`, `compat-1-18`, `backend-android-activity-06` | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/) |
+| `skia-bindings` 0.157.0 (exact) | `pinch64-android` | Require Slint's Android Skia bindings from the verified local archives | No defaults. Unify `no-compile` with the renderer's features to prevent a fallback source build | MIT | [rust-skia](https://github.com/rust-skia/rust-skia/tree/0.157.0/skia-bindings) |
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers | No defaults; `xdg-portal`, `wayland` on Linux | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
@@ -680,6 +702,7 @@ execution.
 | Gradle | Wrapper 9.9.4. `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256. The committed `gradle-wrapper.jar` matches the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
 | Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
+| Android Skia binaries | [0.157.0](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0), [two SHA-256 pins](../android/skia.sha256), Skia BSD-3-Clause and binding MIT notices | GitHub Releases, rust-skia/skia-binaries | Optional debug game launcher only, checked from local files before `cargo ndk` |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `2084333` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
