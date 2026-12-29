@@ -238,6 +238,13 @@ component Action inherits WrappedButton {
     changed has-focus => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
 }
 
+// Keep the same spoken counts used in the related seat announcements.
+component SeatCount inherits Action {
+    in property <int> count;
+    value: "\{root.count}";
+    accessible-label: @tr("{}: {}", root.caption, root.count);
+}
+
 export component RoomPanel inherits PanelSurface {
     in property <RoomPanelView> room;
     in property <[string]> found;
@@ -482,12 +489,13 @@ export component RoomPanel inherits PanelSurface {
                     root.action(RoomAction.host, "");
                 }
             }
-            if root.choosing : Action {
+            if root.choosing : SeatCount {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: @tr("Players on this computer: {}", root.room.here);
+                caption: @tr("Players on this computer");
+                count: root.room.here;
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
                 clicked => {
@@ -495,12 +503,13 @@ export component RoomPanel inherits PanelSurface {
                     root.action(RoomAction.here, "");
                 }
             }
-            if root.choosing : Action {
+            if root.choosing : SeatCount {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: @tr("Other computers: {}", root.room.computers);
+                caption: @tr("Other computers");
+                count: root.room.computers;
                 description: @tr("For a game that you host. With more than one, one player plays on each of them.");
                 enabled: root.enabled;
                 private property <bool> several: root.room.computers > 1;
@@ -513,12 +522,13 @@ export component RoomPanel inherits PanelSurface {
                     root.action(RoomAction.computers, "");
                 }
             }
-            if root.choosing && root.room.computers <= 1 : Action {
+            if root.choosing && root.room.computers <= 1 : SeatCount {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: @tr("Players on the other computer: {}", root.room.there);
+                caption: @tr("Players on the other computer");
+                count: root.room.there;
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
                 changed has-focus => { root.on-there = self.has-focus; }
@@ -532,9 +542,10 @@ export component RoomPanel inherits PanelSurface {
                 reveal(position, size) => { scroll.reveal(position, size); }
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
-                caption: root.room.begin == RoomBegin.save ? @tr("Start from · Your save")
-                    : root.room.begin == RoomBegin.beginning ? @tr("Start from · The beginning")
-                    : @tr("Start from · Your last game together");
+                caption: @tr("Start from");
+                value: root.room.begin == RoomBegin.save ? @tr("Your save")
+                    : root.room.begin == RoomBegin.beginning ? @tr("The beginning")
+                    : @tr("Your last game together");
                 description: @tr("For a game that you host.") + " " + root.begins;
                 enabled: root.enabled;
                 clicked => { root.action(RoomAction.start, ""); }

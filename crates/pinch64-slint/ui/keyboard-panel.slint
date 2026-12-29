@@ -387,7 +387,8 @@ export component KeyboardPanel inherits FocusScope {
                 for name[index] in root.names : MappingButton {
                     viewport: scroll.bounds;
                     reveal(position, size) => { root.reveal(position, size); }
-                    text: Bindings.row(name, root.keyboard.keys[index]);
+                    text: name;
+                    value: Bindings.key-name(root.keyboard.keys[index]);
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
                     description: root.result && root.source == KeyboardAction.choose && index == root.source-index ? root.message : "";
                     private property <bool> selected: root.keyboard.capture == index + 1;
