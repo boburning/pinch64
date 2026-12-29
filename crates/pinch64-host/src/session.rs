@@ -69,6 +69,8 @@ use pinch64_core::TimingProfile;
 use crate::movie::{Cartridge, Render, Timing};
 use crate::script::Start;
 
+/// Change `pinch64-room`'s protocol version with it, which tells players that
+/// the other one has another version.
 const MAGIC: &str = "pinch64-session-contract 4";
 
 const HOST_BUILD: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/host_build.rs"));

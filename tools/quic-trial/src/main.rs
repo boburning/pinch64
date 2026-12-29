@@ -938,7 +938,7 @@ fn machine_thread(
             .restore_owned(snapshot)
             .map_err(|error| format!("the host's state: {error:?}"))?;
         // The driver checks the restored state against the plain run.
-        if give_state.send(digest(&session).to_vec()).is_err() {
+        if give_state.send(digest(&mut session).to_vec()).is_err() {
             return Ok(());
         }
     }
@@ -960,7 +960,7 @@ fn machine_thread(
                     kept.keep(ran, snapshot);
                     digest
                 } else {
-                    digest(&session)
+                    digest(&mut session)
                 };
                 if machine_done
                     .send((digest, start.elapsed().as_nanos()))
@@ -1003,7 +1003,7 @@ fn boot(bytes: &[u8]) -> CartridgeSession {
     session
 }
 
-fn digest(session: &CartridgeSession) -> [u8; 32] {
+fn digest(session: &mut CartridgeSession) -> [u8; 32] {
     let snapshot = session
         .snapshot()
         .expect("a request boundary without RDP output");
@@ -1048,7 +1048,7 @@ fn plain(
                 }
             }
             run(&mut session, ports);
-            digest(&session)
+            digest(&mut session)
         })
         .collect()
 }

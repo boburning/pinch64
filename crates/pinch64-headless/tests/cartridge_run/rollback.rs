@@ -251,7 +251,6 @@ fn a_rollback_session_reports_the_plain_runs_trace() {
     check_layouts("rollback", &history_image(false), 16, &[], &LAYOUTS);
 }
 
-/// Repairs restore checkpoints from before and after the change of engine.
 #[test]
 fn a_rollback_session_on_the_fast_engine_reports_its_plain_runs_trace() {
     check_layouts("fast", &history_image(false), 16, &["--fast"], &LAYOUTS);

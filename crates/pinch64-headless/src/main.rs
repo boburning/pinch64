@@ -346,22 +346,22 @@ enum CartridgeAction {
     /// Run a controller script as a rollback session would, where some
     /// ports' entries arrive late, and report the confirmed timeline.
     ///
-    /// Boots the image as `cartridge run` does, with the reference CPU
-    /// engine. Each --late port's entry for a request becomes known that many
-    /// requests later; until then the session repeats the port's last known
-    /// state. When an entry contradicts the state a request ran with, the
-    /// session restores the latest in-memory checkpoint at or before that
-    /// request and runs the requests again with what it now knows. After
-    /// the last request every entry is known and the remaining predictions
-    /// are repaired. Each request reports the replay trace line of its last
-    /// execution, which a correct session shares with `cartridge run
-    /// --replay-trace` on the same script (under --render, replayed fields
-    /// lack pictures unless --replay-pictures), and the report adds rollback
-    /// counts and host times. Audio, the save and Rumble Pak motor states
-    /// are published only from confirmed requests, and so are Controller Pak
-    /// bytes, each port's to its own --pak-out. Exits 0 when every request
-    /// ran, every prediction was repaired, rerun published requests matched
-    /// and every --save-out and --pak-out was written; otherwise 1.
+    /// Boots the image as `cartridge run` does. Each --late port's entry for
+    /// a request becomes known that many requests later; until then the
+    /// session repeats the port's last known state. When an entry contradicts
+    /// the state a request ran with, the session restores the latest
+    /// in-memory checkpoint at or before that request and runs the requests
+    /// again with what it now knows. After the last request every entry is
+    /// known and the remaining predictions are repaired. Each request reports
+    /// the replay trace line of its last execution, which a correct session
+    /// shares with `cartridge run --replay-trace` on the same script and
+    /// engine (under --render, replayed fields lack pictures unless
+    /// --replay-pictures), and the report adds rollback counts and host
+    /// times. Audio, the save and Rumble Pak motor states are published only
+    /// from confirmed requests, and so are Controller Pak bytes, each port's
+    /// to its own --pak-out. Exits 0 when every request ran, every prediction
+    /// was repaired, rerun published requests matched and every --save-out
+    /// and --pak-out was written; otherwise 1.
     Rollback {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,

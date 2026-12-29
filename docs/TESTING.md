@@ -4015,8 +4015,8 @@ build (`pinch64-host`'s sources and features, with the renderer boundary's
 Rust sources in `rdp` builds), the render setting, the renderer build
 (`none`, or the SHA-256 of the native sources the renderer was compiled
 from after the pinned patches), the requested timing profile, the RSP
-engine, what the core
-resolved from the image, the canonical SHA-256 of the image that boots,
+engine, what the core resolved from the image, the canonical SHA-256 of the
+image that boots,
 each `--patch` file's SHA-256 in order, the cheat codes (always `none`
 here), the script's `start boot` line
 (memory, EEPROM mode, save, clock and each port's Pak by content), the
