@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Typing } from "typing.slint";
 import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
@@ -113,6 +114,8 @@ export component SessionPanel inherits FocusScope {
     function stop-naming() {
         if (!root.naming) { return; }
         root.naming = false;
+        // Another control keeps the focus that it has.
+        if (!root.name-held) { return; }
         if (root.can-name) {
             root.name-back = true;
         } else if (root.paused && progress.showing && !root.asking) {
@@ -125,6 +128,9 @@ export component SessionPanel inherits FocusScope {
     private property <int> named-slot: progress.slot;
     changed named-slot => { root.stop-naming(); }
     init => { root.naming = false; }
+    // Whether the field, its button or its keyboard on the screen has the
+    // focus.
+    private property <bool> name-held;
     // The field is gone, and its button has the focus again.
     private property <bool> name-back;
     // Resume can clear waiting before Slint removes this panel. Keep
@@ -779,11 +785,16 @@ export component SessionPanel inherits FocusScope {
                         }
                     }
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.naming = true; }
+                    clicked => {
+                        root.naming = true;
+                        root.name-held = true;
+                    }
                 }
                 if root.naming : naming := FocusScope {
                     focus-on-click: false;
                     focus-on-tab-navigation: false;
+                    private property <bool> held: Typing.open || field.focused || save-name.has-focus;
+                    changed held => { root.name-held = self.held; }
                     private property <string> limit: StateSlotText.name-fits(field.text)
                         ? "" : @tr("This name is too long. Its end won’t be kept.");
                     function save() {

@@ -178,6 +178,29 @@ fn a_state_gets_its_name_from_a_field() {
     assert!(there("Name of this state"));
     press(&ui, Key::Escape);
 
+    // The slot's own row keeps the focus, also when the next slot is empty.
+    for has_state in [true, false] {
+        ui.set_progress(plain.clone());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        start("Name this state…");
+        assert!(there("Name of this state"));
+        for _ in 0..3 {
+            press(&ui, Key::Backtab);
+        }
+        requests.borrow_mut().clear();
+        press(&ui, Key::Return);
+        assert_eq!(*requests.borrow(), [Intent::StateSlot]);
+        ui.set_progress(ProgressView {
+            slot: 3,
+            has_state,
+            ..plain.clone()
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        assert!(!there("Name of this state"));
+        press(&ui, Key::Return);
+        assert_eq!(*requests.borrow(), [Intent::StateSlot; 2], "{has_state}");
+    }
+
     // A question and the pause menu, which come while the press is handled,
     // keep the focus on their own button.
     for (row, shown, expected) in [
