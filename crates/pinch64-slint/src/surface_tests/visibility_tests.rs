@@ -5640,7 +5640,7 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
             "Appearance · System",
             "Picture size · Fit",
         ]
-            .map(|label| (label, button(&ui, label)));
+        .map(|label| (label, button(&ui, label)));
         ui.set_screen(Screen {
             muted: true,
             text_size: 125,
@@ -5667,7 +5667,11 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
                     let at = line * image.width() as usize + start;
                     image.as_slice()[at..at + span] != changed.as_slice()[at..at + span]
                 });
-                assert_eq!(different, label != "Appearance · System" && left == rtl, "{label}, rtl={rtl}, left={left}");
+                assert_eq!(
+                    different,
+                    label != "Appearance · System" && left == rtl,
+                    "{label}, rtl={rtl}, left={left}"
+                );
             }
         }
         ui.set_screen(screen.clone());
