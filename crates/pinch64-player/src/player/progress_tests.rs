@@ -3196,6 +3196,261 @@ fn a_paused_game_undoes_a_save_in_the_current_slot() {
     player.finish().unwrap();
 }
 
+#[test]
+fn a_protected_state_stays_in_its_slot() {
+    let scratch = Scratch::new("protect");
+    let open = || boot(&scratch.0, "count.z64", counting_game());
+    let mut active = open();
+    save_at_next_step(&mut active, [1; 4]);
+    let kept = save_at_next_step(&mut active, [2; 4]);
+    // The same point in another slot is not protected with it.
+    assert_eq!(active.capture_state(1), StateResult::Captured);
+    assert_eq!(active.state_files.protect(0, true), StateResult::Protected);
+    let files = first_slot(&scratch.0).map(|path| fs::read(path).unwrap());
+    let unchanged = || first_slot(&scratch.0).map(|path| fs::read(path).unwrap()) == files;
+    for _ in 0..2 {
+        step(&mut active);
+        assert_eq!(active.capture_state(0), StateResult::SlotProtected);
+        assert_eq!(active.state_files.kept().undo(0), UndoSave::Nothing);
+        assert_ne!(active.undo_save(0), StateResult::SaveUndone);
+        assert_eq!(active.capture_state(1), StateResult::Captured);
+        active.state_files.finish();
+        assert!(unchanged());
+        assert_eq!(load_first(&mut active), kept);
+        // Also in the next session.
+        drop(active);
+        active = open();
+    }
+    assert_eq!(
+        active.state_files.protect(0, false),
+        StateResult::Unprotected
+    );
+    assert_eq!(active.state_files.kept().undo(0), UndoSave::Undo);
+    let next = save_at_next_step(&mut active, [3; 4]);
+    assert_eq!(load_first(&mut active), next);
+    active.state_files.finish();
+    // The new state is not protected, and the one before it can come back.
+    assert_eq!(active.state_files.kept().protection(0), Protection::Off);
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(load_first(&mut active), kept);
+}
+
+#[test]
+fn windows_respect_what_another_one_protected() {
+    let scratch = Scratch::new("protect-windows");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    save_at_next_step(&mut active, [1; 4]);
+    save_at_next_step(&mut active, [2; 4]);
+    active.state_files.finish();
+    let [slot, _] = first_slot(&scratch.0);
+    let kept = fs::read(&slot).unwrap();
+    let mut other = StateFiles::new(&active.progress, &active.session);
+    assert_eq!(other.protect(0, true), StateResult::Protected);
+
+    // This window's undo and a write already on its way come too late.
+    assert_eq!(active.state_files.kept().undo(0), UndoSave::Undo);
+    assert_eq!(active.undo_save(0), StateResult::SlotChanged);
+    step(&mut active);
+    let late = Arc::new(active.point().unwrap());
+    active.state_files.write(0, late, None);
+    active.state_files.finish();
+    assert_ne!(active.state_files.failed()[0].load(Ordering::Relaxed), 0);
+    assert_eq!(active.capture_state(0), StateResult::SlotProtected);
+    assert_eq!(fs::read(&slot).unwrap(), kept);
+
+    // A choice for a state that is no longer there changes nothing.
+    let mut stale = StateFiles::new(&active.progress, &active.session);
+    assert_eq!(other.protect(0, false), StateResult::Unprotected);
+    step(&mut active);
+    let newer = Arc::new(active.point().unwrap());
+    other.write(0, newer, None);
+    other.finish();
+    for _ in 0..2 {
+        // Asking again doesn't help until the window shows what is there.
+        assert_eq!(stale.protect(0, true), StateResult::SlotChanged);
+        assert!(!other.protects(0));
+        stale.protects(0);
+    }
+    stale.show(0);
+    assert_eq!(stale.protect(0, true), StateResult::Protected);
+    assert!(other.protects(0));
+}
+
+#[test]
+fn states_stay_when_nobody_can_tell_which_are_protected() {
+    let scratch = Scratch::new("protect-unreadable");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    save_at_next_step(&mut active, [1; 4]);
+    assert_eq!(active.capture_state(1), StateResult::Captured);
+    assert_eq!(active.state_files.protect(0, true), StateResult::Protected);
+    let file = first_slot(&scratch.0)[0].with_extension("protected");
+    let good = fs::read(&file).unwrap();
+    let protection = |active: &Active| {
+        [0, 1, 2].map(|slot| {
+            active.state_files.protects(slot);
+            active.state_files.kept().protection(slot)
+        })
+    };
+    assert_eq!(
+        protection(&active),
+        [Protection::On, Protection::Off, Protection::Off]
+    );
+
+    // An empty slot can still take a state.
+    fs::write(&file, &good[..good.len() / 2]).unwrap();
+    assert_eq!(
+        protection(&active),
+        [Protection::Unknown, Protection::Unknown, Protection::Off]
+    );
+    for slot in [0, 1] {
+        assert_eq!(active.capture_state(slot), StateResult::SlotProtected);
+    }
+    // The player gives up one of them, which protects the other.
+    assert_eq!(
+        active.state_files.protect(1, false),
+        StateResult::Unprotected
+    );
+    assert_eq!(
+        protection(&active),
+        [Protection::On, Protection::Off, Protection::Off]
+    );
+
+    // A choice that can't be written leaves things as they are.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(
+        active.state_files.protect(0, false),
+        StateResult::SlotFailed
+    );
+    assert_eq!(active.capture_state(0), StateResult::SlotProtected);
+}
+
+#[test]
+fn a_paused_game_protects_the_current_slot() {
+    let (scratch, mut player) = advancing_player("protect-row", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    assert!(player.request(Action::CaptureState));
+    wait_for(&mut player, &idle);
+    assert!(
+        !player.request(Action::ProtectState(true)),
+        "not during play"
+    );
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &idle);
+    for (on, protection, result) in [
+        (true, Protection::On, StateResult::Protected),
+        (false, Protection::Off, StateResult::Unprotected),
+    ] {
+        assert!(player.request(Action::ProtectState(on)));
+        let view = wait_for(&mut player, &idle);
+        assert_eq!(
+            (view.phase, view.state_result, view.protection),
+            (Phase::Paused, result, protection)
+        );
+    }
+    // Another window changes this slot, and saves and protects a state in the
+    // next one. Only the second one shows here: this window still has its own
+    // state for the first.
+    let paths = fs::read_dir(scratch.0.join("states")).unwrap();
+    let path = paths
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|kind| kind == "state"))
+        .unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[7] = if bytes[7] == b'0' { b'1' } else { b'0' };
+    let digest = String::from_utf8(bytes[7..71].to_vec()).unwrap();
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let next = path.with_file_name(format!("{name}-2.state"));
+    let old = SystemTime::now() - Duration::from_secs(400 * 24 * 3600);
+    for path in [&path, &next] {
+        fs::write(path, &bytes).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    let list = format!("Pinch64 protected states 1\n2 {digest}\nend\n");
+    fs::write(path.with_extension("protected"), list).unwrap();
+    let saved = player.observe(false).state_saved;
+    assert!(player.request(Action::ProtectState(true)));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(view.state_result, StateResult::SlotTaken);
+    assert_eq!(view.state_saved, saved);
+    assert!(player.next_state_slot());
+    assert!(!player.observe(false).has_state);
+    assert!(player.request(Action::CaptureState));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(
+        (view.state_result, view.protection, view.has_state),
+        (StateResult::SlotProtected, Protection::On, true)
+    );
+    assert_eq!(view.state_saved, saved_at(old));
+    // There is nothing to protect in an empty slot.
+    assert!(player.next_state_slot());
+    assert!(!player.request(Action::ProtectState(true)));
+    player.finish().unwrap();
+}
+
+#[test]
+fn protection_is_for_the_state_that_the_window_shows() {
+    let scratch = Scratch::new("protect-shown");
+    let player = Player::new(|| {}).unwrap();
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let own = save_at_next_step(&mut active, SHOWN[0]);
+    active.state_files.finish();
+    step(&mut active);
+    let newer = active.session.machine().state_digest();
+    let point = Arc::new(active.point().unwrap());
+    let mut other = StateFiles::new(&active.progress, &active.session);
+    for slot in [0, 1] {
+        other.write(slot, point.clone(), shown(SHOWN[1]));
+        other.finish();
+        assert_eq!(other.protect(slot, true), StateResult::Protected);
+    }
+    let mut active = opened(active).publish(&mut player.exchange.output.lock().unwrap());
+    // This window may have the only copy of its state, so no choice drops it.
+    assert_eq!(active.capture_state(0), StateResult::SlotProtected);
+    for on in [false, true] {
+        let refused = (StateResult::SlotTaken, false);
+        assert_eq!(active.protect_state(0, on), refused);
+        assert_eq!(load_first(&mut active), own);
+        assert!(other.protects(0));
+    }
+    // Neither does an undo after that, now that the other window has two
+    // states there.
+    assert_eq!(other.protect(0, false), StateResult::Unprotected);
+    step(&mut active);
+    let third = Arc::new(active.point().unwrap());
+    other.write(0, third, None);
+    other.finish();
+    assert_eq!(
+        active.protect_state(0, true),
+        (StateResult::SlotTaken, false)
+    );
+    assert_eq!(active.undo_save(0), StateResult::SlotChanged);
+    assert_eq!(load_first(&mut active), own);
+    // A slot that was empty when this window looked.
+    assert_eq!(active.capture_state(1), StateResult::SlotProtected);
+    let picture = active.state_files.pictures().get(1).unwrap();
+    assert_eq!(picture.rgba()[..4], SHOWN[1]);
+    let done = (StateResult::Unprotected, false);
+    assert_eq!(active.protect_state(1, false), done);
+    // Once this window loaded it, the choice is for that one, even if the
+    // earlier one is back.
+    assert_eq!(active.capture_state(2), StateResult::Captured);
+    active.state_files.finish();
+    active.states[2] = None;
+    let mut other = StateFiles::new(&active.progress, &active.session);
+    other.write(2, point, None);
+    other.finish();
+    assert_eq!(active.load_state(2), StateResult::Loaded);
+    assert_eq!(active.session.machine().state_digest(), newer);
+    assert_eq!(other.undo_save(2), StateResult::SaveUndone);
+    assert_eq!(
+        active.protect_state(2, true),
+        (StateResult::SlotTaken, false)
+    );
+}
+
 /// The states and pictures of three points, by the color in the picture.
 struct Points([(PathBuf, Vec<u8>, Vec<u8>); 3]);
 

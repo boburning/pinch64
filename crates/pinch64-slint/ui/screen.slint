@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
-    progress, save-details, back, state-slot, capture, load, undo-load, undo-save, restart, gamepads, keyboard, controls, setup, paks, cheats,
+    progress, save-details, back, state-slot, capture, load, undo-load, undo-save, protect, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background, resume-games, reopen-last, game-start, starting, switch-games, settings,
     picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing, picture-resolution, picture-delete,
     quick-save, quick-load, continue-game, next-slot, previous-slot, previous-game, screenshot,
@@ -24,7 +24,7 @@ export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, undone, unavailable, save-pending,
     protect-progress, failed, recover, recovered, protect-pak, different-paks, take-pak-out, restarted, restart-failed, restart-stopped,
     captured-unkept, other-version, other-memory, unreadable, restart-pak-busy, loaded-other-version,
-    other-game, save-undone, save-redone, slot-changed, slot-failed, earlier-unreadable,
+    other-game, save-undone, save-redone, slot-changed, slot-taken, slot-failed, slot-protected, protected, unprotected, earlier-unreadable,
     went-wrong,
     unnoted,
 }
@@ -57,9 +57,10 @@ export global TextSizeText {
 }
 // How a state slot reads in Game progress and in notices.
 export global StateSlotText {
-    pure public function label(slot: int, slots: int, saved: string, unkept: bool) -> string {
+    pure public function label(slot: int, slots: int, saved: string, unkept: bool, protected: bool) -> string {
         return saved == "" ? @tr("State slot {} of {} · Empty", slot, slots)
             : unkept ? @tr("State slot {} of {} · Saved {}, only until you end the game", slot, slots, saved)
+            : protected ? @tr("State slot {} of {} · Saved {} · Protected", slot, slots, saved)
             : @tr("State slot {} of {} · Saved {}", slot, slots, saved);
     }
 }
@@ -88,6 +89,10 @@ export struct ProgressView {
     // The same for the last save in the slot.
     undo-save: bool,
     redo-save: bool,
+    // Whether saving must leave the slot's state, and whether only because
+    // the player's choice can't be read.
+    protected: bool,
+    protection-unknown: bool,
     programming: bool,
     copies: bool,
     copy-end: bool,

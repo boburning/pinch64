@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RewindStop, RoomProblem, StatePicture, StateResult, Unusable,
+    Problem, Protection, RewindStop, RoomProblem, StatePicture, StateResult, Unusable,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -1156,6 +1156,7 @@ impl Desktop {
                         | Intent::Load
                         | Intent::UndoLoad
                         | Intent::UndoSave
+                        | Intent::Protect
                         | Intent::Restart
                 )
             || !self.progress.offers_setting(intent)
@@ -1308,7 +1309,9 @@ impl Desktop {
             }
             Intent::Capture if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Capture;
-                if self.view.has_state {
+                if self.view.protection != Protection::Off {
+                    false
+                } else if self.view.has_state {
                     self.progress.ask(Question::Replace, &self.view)
                 } else {
                     self.request_shown(Action::CaptureState)
@@ -1325,6 +1328,11 @@ impl Desktop {
             Intent::UndoSave if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::UndoSave;
                 self.player.request(Action::UndoSave)
+            }
+            Intent::Protect if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::Protect;
+                let on = self.view.protection == Protection::Off;
+                self.player.request(Action::ProtectState(on))
             }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
@@ -2496,6 +2504,8 @@ fn a_page_accepts_only_its_rows() {
         (progress::Page::SaveDetails, Intent::UndoLoad, false),
         (progress::Page::Progress, Intent::UndoSave, true),
         (progress::Page::SaveDetails, Intent::UndoSave, false),
+        (progress::Page::Progress, Intent::Protect, true),
+        (progress::Page::SaveDetails, Intent::Protect, false),
         (progress::Page::Speed, Intent::Rewind, true),
         (progress::Page::Speed, Intent::PictureCrop, false),
         (progress::Page::Speed, Intent::EndGame, false),

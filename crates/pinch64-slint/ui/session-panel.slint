@@ -158,9 +158,13 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.undone ? @tr("Load undone. Resume from the pause menu.")
         : progress.status == PointStatus.save-undone ? @tr("Slot {} has its earlier state again. Your game didn’t change.", progress.slot)
         : progress.status == PointStatus.save-redone ? @tr("Slot {} has its newer state again.", progress.slot)
-        : progress.status == PointStatus.slot-changed ? @tr("Another window changed slot {}, so nothing was undone yet. Check the slot, then choose again.", progress.slot)
+        : progress.status == PointStatus.slot-changed ? @tr("Another window changed slot {}, so nothing was changed yet. Check the slot, then choose again.", progress.slot)
+        : progress.status == PointStatus.slot-taken ? @tr("Another window changed slot {}, but this one still has its own state. To keep that, load it and save it in another slot. The other one shows once you open the game again.", progress.slot)
         : progress.status == PointStatus.earlier-unreadable ? @tr("The earlier state of slot {} is damaged or can’t be read. The slot’s own state was kept.", progress.slot)
         : progress.status == PointStatus.slot-failed ? @tr("Slot {} couldn’t be changed. Its state was kept.", progress.slot)
+        : progress.status == PointStatus.slot-protected ? @tr("Nothing was saved. The state in slot {} is protected.", progress.slot)
+        : progress.status == PointStatus.protected ? @tr("Saving won’t replace the state in slot {} now.", progress.slot)
+        : progress.status == PointStatus.unprotected ? @tr("Saving can replace the state in slot {} again.", progress.slot)
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
         : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new state to keep your current progress.")
@@ -673,7 +677,7 @@ export component SessionPanel inherits FocusScope {
                 if !root.asking && root.progress.showing : current-slot := VerticalLayout {
                     spacing: root.save-feedback != "" ? 4px : 8px;
                     MenuButton {
-                        caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
+                        caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept, root.progress.protected);
                         enabled: root.paused;
                         preferred: root.progress.focus == Intent.state-slot;
                         viewport: scroll.bounds;
@@ -686,10 +690,17 @@ export component SessionPanel inherits FocusScope {
                             text: root.save-feedback;
                             color: Theme.text;
                         }
+                        if root.progress.protected : Explanation {
+                            text: root.progress.unkept
+                                ? @tr("The state kept in this slot is protected. To save, choose another slot.")
+                                : root.progress.protection-unknown
+                                ? @tr("Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it.")
+                                : @tr("To save, choose another slot or stop protecting this state.");
+                        }
                         MenuButton {
                             caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");
                             description: root.save-feedback;
-                            enabled: root.paused;
+                            enabled: root.paused && !root.progress.protected;
                             preferred: root.progress.focus == Intent.capture;
                             viewport: scroll.bounds;
                             // A successful retry can shorten the slot label
@@ -731,6 +742,14 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.undo-save); }
+                }
+                if !root.asking && root.progress.showing && root.progress.has-state : MenuButton {
+                    caption: root.progress.protected ? @tr("Stop protecting this state") : @tr("Protect this state");
+                    enabled: root.paused && !root.progress.unkept;
+                    preferred: root.progress.focus == Intent.protect;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.protect); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: @tr("Restart game…");

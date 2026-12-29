@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::{
     EditResult,
+    protection::Protection,
     settings::{Change, SettingsWrite},
     state_picture::{Pictures, StatePicture},
     states::{
@@ -185,13 +186,22 @@ pub enum StateResult {
     /// The slot has its newest state again.
     SaveRedone,
     /// Another window saved in the slot since this one last looked, so
-    /// nothing moved.
+    /// nothing changed.
     SlotChanged,
     /// The state that the slot's newest one replaced can't be read, or is
     /// damaged.
     EarlierUnreadable,
-    /// The slot's files couldn't change places.
+    /// Another window changed the slot, but this one still has the state that
+    /// it shows there. Nothing changed.
+    SlotTaken,
+    /// The slot's files couldn't change.
     SlotFailed,
+    /// Nothing was saved, because the slot has a protected state.
+    SlotProtected,
+    /// Saving can't replace the slot's state from now on.
+    Protected,
+    /// Saving can replace the slot's state again.
+    Unprotected,
     Restarted,
     /// Still paused so the game can finish writing its Controller Pak on resume.
     RestartPakBusy,
@@ -666,6 +676,8 @@ pub struct Observation {
     pub undo_load: UndoLoad,
     /// Whether the current slot's last save can be undone or redone.
     pub undo_save: UndoSave,
+    /// Whether saving can replace the current slot's state.
+    pub protection: Protection,
     /// When the game ended last, if [`Action::Continue`] can go on from
     /// there. Decided at the open and at each pause.
     pub left_off: Option<Arc<str>>,
@@ -851,6 +863,9 @@ pub enum Action {
     /// Give the current slot back the state that its newest one replaced, or
     /// the newest one again. The game stays where it is.
     UndoSave,
+    /// Protect the current slot's state from replacement, or stop that. The
+    /// game stays where it is.
+    ProtectState(bool),
     /// Go on from where this game ended last.
     Continue,
     /// While playing, hold timed play, or run one guest request if already
@@ -1424,6 +1439,10 @@ impl Output {
             return UndoSave::Nothing;
         }
         self.states_kept.undo(self.state_slot)
+    }
+
+    fn protection(&self) -> Protection {
+        self.states_kept.protection(self.state_slot)
     }
 
     fn finish_state_action(&mut self, result: StateResult, halted: bool) {
@@ -2603,6 +2622,11 @@ impl Player {
             {
                 Pending::CapturingState
             }
+            (Action::ProtectState(_), Phase::Paused, Pending::None)
+                if output.states[output.state_slot].is_some() =>
+            {
+                Pending::CapturingState
+            }
             (Action::Continue, Phase::Paused, Pending::None) if output.left_off.is_some() => {
                 Pending::LoadingState
             }
@@ -3169,6 +3193,7 @@ impl Player {
                     slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
                         != 0,
                     undo_save: output.undo_save(),
+                    protection: output.protection(),
                     state_picture: output.state_pictures.get(output.state_slot),
                     state_result: output.state_result,
                     pak_result: output.pak_result,
@@ -4734,6 +4759,12 @@ impl Active {
     }
 
     fn capture_state(&mut self, slot: usize) -> StateResult {
+        if self.state_files.protects(slot) {
+            if self.states[slot].is_none() {
+                self.state_files.show(slot);
+            }
+            return StateResult::SlotProtected;
+        }
         let Some(state) = self.point() else {
             return StateResult::CaptureUnavailable;
         };
@@ -4798,6 +4829,23 @@ impl Active {
                 self.undo = Some((state, picture));
                 refused
             }
+        }
+    }
+
+    /// Protect the state that the slot shows, or stop that. If another window
+    /// changed the slot, it shows that one's state now, which is the second
+    /// result, but not while this window has its own in memory. That can be
+    /// the only copy.
+    fn protect_state(&mut self, slot: usize, on: bool) -> (StateResult, bool) {
+        match self.state_files.protect(slot, on) {
+            StateResult::SlotChanged if self.states[slot].is_some() => {
+                (StateResult::SlotTaken, false)
+            }
+            StateResult::SlotChanged => {
+                self.state_files.show(slot);
+                (StateResult::SlotChanged, true)
+            }
+            result => (result, false),
         }
     }
 
@@ -5940,6 +5988,19 @@ fn run(
                     output.pending = Pending::None;
                 }
             }
+            Action::ProtectState(on) => {
+                if let Some(active) = &mut active {
+                    // The slot can't change while the request is pending.
+                    let slot = exchange.output.lock().unwrap().state_slot;
+                    let (result, shows) = active.protect_state(slot, on);
+                    let mut output = exchange.output.lock().unwrap();
+                    if shows {
+                        output.states[slot] = active.state_files.saved(slot);
+                    }
+                    output.finish_state_action(result, false);
+                    output.pending = Pending::None;
+                }
+            }
             Action::CaptureState | Action::LoadState | Action::UndoLoad | Action::Continue => {
                 if let Some(active) = &mut active {
                     // A step can halt the game after a capture was admitted
@@ -5951,6 +6012,9 @@ fn run(
                         (!live, output.state_slot, output.shown.take())
                     };
                     active.see(shown);
+                    // Then a refused save and a load show what is in the file.
+                    // Another window may have saved there.
+                    let empty = active.states[slot].is_none();
                     let result = match action {
                         Action::CaptureState if stopped || active.session.halted().is_some() => {
                             StateResult::CaptureUnavailable
@@ -5980,6 +6044,10 @@ fn run(
                     // Saving can only add one. A refused file stays.
                     if result == StateResult::Captured {
                         output.states[slot] = Some(saved_at(SystemTime::now()));
+                    } else if empty
+                        && (result == StateResult::SlotProtected || active.states[slot].is_some())
+                    {
+                        output.states[slot] = active.state_files.saved(slot);
                     }
                     output.finish_state_action(result, active.session.halted().is_some());
                     output.undo_load = active.undo_load;
