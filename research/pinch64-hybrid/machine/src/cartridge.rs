@@ -14,7 +14,9 @@ use crate::{
     RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, Snapshot,
     SnapshotError, VirtualAddress,
 };
-use pinch64_hybrid::{Access, Exit, Interpreter, Page, rsp::Prepared};
+use pinch64_hybrid::{
+    Access, Exit, Interpreter, Page, compile::Prepared as CpuFunctions, rsp::Prepared,
+};
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -196,6 +198,13 @@ fn permission(entry: u32, denied: u32, guarded: u32) -> Access {
     }
 }
 
+fn interpreter(bytes: usize, code: Option<Arc<CpuFunctions>>) -> Interpreter {
+    match code {
+        Some(code) => Interpreter::with_functions(bytes, code),
+        None => Interpreter::new(bytes),
+    }
+}
+
 impl Cpu {
     // Both a TLB change and a change of deferred pages forget translations
     // in the scheduler. Discard the C interpreter's entries at the same
@@ -361,7 +370,7 @@ impl CartridgeCpu {
         {
             return Err(Box::new(machine));
         }
-        Self::attach(&mut machine, with_rsp);
+        Self::attach(&mut machine, with_rsp, None);
         machine.set_engine(Engine::Fast);
         Ok(Self {
             machine,
@@ -369,11 +378,11 @@ impl CartridgeCpu {
         })
     }
 
-    fn attach(machine: &mut Machine, with_rsp: bool) {
+    fn attach(machine: &mut Machine, with_rsp: bool, code: Option<Arc<CpuFunctions>>) {
         let bytes = machine.ram.len();
         let mut map = Box::new(PageMap::new(bytes));
         map.research = Some(Cpu {
-            interpreter: Interpreter::new(bytes),
+            interpreter: interpreter(bytes, code),
             stats: InterpreterStats::default(),
             share: CpuShare::default(),
             // After an active restore we cannot rule out an earlier
@@ -435,7 +444,7 @@ impl CartridgeCpu {
         let with_rsp = self.cpu().rsp.is_some();
         let log = self.machine.take_bus_log();
         self.machine.restore_owned(saved);
-        Self::attach(&mut self.machine, with_rsp);
+        Self::attach(&mut self.machine, with_rsp, None);
         self.machine.bus_log = log;
         self.machine.begin_bus_segment();
         Ok(())
@@ -512,12 +521,8 @@ impl CartridgeCpu {
 
     /// Supply a fresh build, or withdraw it, between requests. Never install
     /// guest pointers or match results. Reset and restore discard this choice.
-    pub fn set_cpu_functions(&mut self, code: Option<Arc<pinch64_hybrid::compile::Prepared>>) {
-        let bytes = self.machine.ram.len();
-        self.cpu_mut().interpreter = match code {
-            Some(code) => Interpreter::with_functions(bytes, code),
-            None => Interpreter::new(bytes),
-        };
+    pub fn set_cpu_functions(&mut self, code: Option<Arc<CpuFunctions>>) {
+        self.cpu_mut().interpreter = interpreter(self.machine.ram.len(), code);
     }
 
     /// Counts across all installations since takeover. No report before

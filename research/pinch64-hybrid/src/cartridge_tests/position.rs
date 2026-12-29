@@ -101,6 +101,11 @@ fn a_slot_fault_and_nested_syscalls_share_one_retirement_count() {
         ),
         (4, 5, 3)
     );
+    let build = super::functions::prepare(super::LOAD, &words);
+    let replay = id.replay_with_functions(&bytes[..], build).unwrap();
+    assert!(replay.compiled > 0);
+    assert_eq!(replay.compiled + replay.interpreted + replay.stepped, 4);
+    assert_eq!((replay.faults, replay.checkpoints), (5, 3));
     c.restore(&exact).unwrap();
     assert_eq!(c.position(), at(0, 0));
     c.restore(&first).unwrap();
