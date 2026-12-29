@@ -215,7 +215,7 @@ pub struct AudioHealth {
     pub recovery_silence_frames: u64,
     pub dropped_frames: u64,
     pub peak_frames: u64,
-    /// Sound played twice because the guest fell behind.
+    /// Sound played twice because the queue ran low.
     pub repeated_frames: u64,
     pub unavailable_batches: u64,
     pub low_at_step_start: u64,
@@ -291,7 +291,6 @@ impl Mixer {
     fn guest_silent(&mut self) {
         self.resampler.reset();
         self.started = false;
-        self.splicer.reset();
         self.stretch.reset();
     }
 
@@ -370,6 +369,7 @@ impl Mixer {
     /// While the worker repays pacing lag, guest PCM arrives faster than
     /// the device plays it. Leave out the oldest frames above the steering
     /// target and the latest pull, so a repaid burst leaves no lasting latency.
+    /// Up to 20 ms of them can stay, for the steering to drain.
     pub(crate) fn cap_backlog(&self, buffer: &AudioBuffer) {
         let mut queue = buffer.queue.lock().unwrap();
         let keep = Sound::TARGET_QUEUE as usize + queue.last_request;
@@ -386,11 +386,12 @@ impl Mixer {
     ///
     /// Pulls and deliveries don't take even turns, so a queue that is at its
     /// target on average varies by half a pull either way. The limit is halfway
-    /// from there to where the next pull comes up short.
+    /// from there to where the next pull comes up short. For pulls so large
+    /// that this is no margin, it is only somewhat below that range.
     fn behind(&self, queued: usize, request: usize) -> bool {
         let steady = Sound::TARGET_QUEUE as usize + self.output.len();
         let least = steady.saturating_sub(request / 2);
-        request != 0 && queued + self.output.len() < (least + request) / 2
+        request != 0 && queued + self.output.len() < ((least + request) / 2).min(least * 7 / 8)
     }
 
     fn convert(&mut self, buffer: &AudioBuffer, batches: &[AudioBatch], tempo: Option<f64>) {
@@ -408,7 +409,7 @@ impl Mixer {
             max_deviation: QueueSteering::DEFAULT_MAX_DEVIATION,
         };
         for batch in batches {
-            let (queued, request) = {
+            let (queued, request, short) = {
                 let mut queue = buffer.queue.lock().unwrap();
                 if !buffer.available() {
                     self.health.unavailable_batches += 1;
@@ -419,7 +420,11 @@ impl Mixer {
                 if std::mem::take(&mut queue.reset) {
                     self.guest_silent();
                 }
-                (queue.frames.len() as u32, queue.last_request)
+                (
+                    queue.frames.len() as u32,
+                    queue.last_request,
+                    queue.short_since_delivery,
+                )
             };
             let plan = QueuePlan::new(Some(queued), self.started, steering);
             self.output.clear();
@@ -447,7 +452,7 @@ impl Mixer {
                     .process(&self.output[startup_silence..], tempo, &mut self.stretched);
                 std::mem::swap(&mut self.output, &mut self.stretched);
             } else {
-                if self.started && self.behind(queued as usize, request) {
+                if self.started && !short && self.behind(queued as usize, request) {
                     let repeated = self.splicer.lengthen(&mut self.output);
                     self.health.repeated_frames += repeated as u64;
                 }

@@ -142,11 +142,6 @@ impl Splicer {
         }
     }
 
-    /// Forget what played: the next piece starts a new timeline.
-    pub fn reset(&mut self) {
-        self.before.clear();
-    }
-
     /// Remember `piece`, as it plays, for [`Self::lengthen`].
     pub fn played(&mut self, piece: &[[i16; 2]]) {
         let new = &piece[piece.len().saturating_sub(self.longest)..];
@@ -157,15 +152,8 @@ impl Splicer {
 
     /// Play 5 to 20 ms before the end of `piece` again, some of which can have
     /// played before it. The piece still ends as it did. Returns the frames
-    /// that it grew by, or 0 if it is too short or nothing played before.
+    /// that it grew by, or 0 if there is too little sound to repeat.
     pub fn lengthen(&self, piece: &mut Vec<[i16; 2]>) -> usize {
-        let all: Vec<_> = self
-            .before
-            .iter()
-            .chain(&*piece)
-            .copied()
-            .map(real)
-            .collect();
         let Some(join) = piece.len().checked_sub(self.overlap) else {
             return 0;
         };
@@ -174,6 +162,8 @@ impl Splicer {
         let Some(seek) = (join_in_all - first).checked_sub(self.shortest) else {
             return 0;
         };
+        let played = self.before.iter().chain(&*piece);
+        let all: Vec<_> = played.copied().map(real).collect();
         let end = &all[join_in_all..];
         let again = first + best_match(end, &all[first..], seek + 1);
         piece.truncate(join);
@@ -182,17 +172,22 @@ impl Splicer {
         join_in_all - again
     }
 
-    /// Leave out at least `count` frames at the start of `queue`, and at most
-    /// 20 ms more, so that it goes on from its first frame as well as it can.
-    /// Returns how many, or 0 if the queue is too short for that.
+    /// Leave out at most `count` frames at the start of `queue`, and up to
+    /// 20 ms less, so that it goes on from its first frame as well as it can.
+    /// Returns how many, or 0 if the count is less than 20 ms or the queue too
+    /// short.
     pub fn leave_out(&self, queue: &mut VecDeque<[i16; 2]>, count: usize) -> usize {
-        let needed = count + self.longest + self.overlap + LANES;
+        let needed = count + self.overlap + LANES;
+        let Some(least) = count.checked_sub(self.longest) else {
+            return 0;
+        };
         if queue.len() < needed {
             return 0;
         }
         let start: Vec<_> = queue.range(..needed).copied().map(real).collect();
         let old = &start[..self.overlap];
-        let left_out = count + best_match(old, &start[count..], self.longest + 1);
+        let least = least.max(self.shortest);
+        let left_out = least + best_match(old, &start[least..], count - least + 1);
         let mut join = Vec::with_capacity(self.overlap);
         crossfade(old, &start[left_out..], &mut join);
         queue.drain(..left_out);
@@ -484,10 +479,13 @@ mod tests {
                 let whole = [before, &longer].concat();
                 assert!(steepest(&whole) <= allowed, "{hertz} Hz, {length} longer");
             }
-            for count in [1, 700, 5_000] {
+            for count in [960, 1_700, 5_000] {
                 let mut queue: VecDeque<_> = sound.iter().copied().collect();
                 let left_out = splicer.leave_out(&mut queue, count);
-                assert!((count..=count + 960).contains(&left_out), "{left_out}");
+                assert!(
+                    (count - 960..=count).contains(&left_out) && left_out >= 240,
+                    "{left_out}"
+                );
                 assert_eq!(queue.len() + left_out, sound.len());
                 let queue = Vec::from(queue);
                 assert_eq!(queue[384..], sound[left_out + 384..]);
@@ -509,11 +507,12 @@ mod tests {
         }
         splicer.played(&sine(440.0, 5_000));
         assert_eq!(splicer.before.len(), 960);
-        splicer.reset();
-        assert!(splicer.before.is_empty());
-        for (length, shrinks) in [(1_357, false), (1_358, true)] {
+        for (length, count, shrinks) in
+            [(5_000, 959, false), (1_347, 960, false), (1_348, 960, true)]
+        {
             let mut queue = VecDeque::from(sine(440.0, length));
-            assert_eq!(splicer.leave_out(&mut queue, 10) != 0, shrinks, "{length}");
+            let left_out = splicer.leave_out(&mut queue, count);
+            assert_eq!(left_out != 0, shrinks, "{count} of {length}");
         }
     }
 }
