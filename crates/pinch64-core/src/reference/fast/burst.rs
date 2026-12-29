@@ -18,6 +18,15 @@ pub(super) const UNFILLED: u32 = 4;
 pub(super) const GUARD_READ: u32 = NO_READ << 3;
 pub(super) const GUARD_WRITE: u32 = NO_WRITE << 3;
 
+/// The Inexact enable in FCSR. Its cause and flag are bits 12 and 2.
+const INEXACT_ENABLE: u32 = 1 << 7;
+
+/// Whether FCSR asks for nearest rounding and leaves Inexact disabled.
+#[inline(always)]
+pub(super) fn has_fast_fp(fcsr: u32) -> bool {
+    fcsr & (3 | INEXACT_ENABLE) == 0
+}
+
 /// In a data line record: the line was written since it was filled. Only
 /// CACHE looks at it.
 pub(super) const CHANGED: u32 = 1 << 30;
@@ -59,8 +68,13 @@ pub(super) struct Burst<'a> {
     /// Other time taken from `left` beyond one for each instruction.
     pub stalls: u64,
     pub cop1: bool,
-    /// Nearest rounding with Inexact not enabled.
+    /// What [`has_fast_fp`] says of `fcsr`, if COP1 is usable.
     pub fast_fp: bool,
+    /// This burst selected another rounding mode, in which it has converted
+    /// nothing yet. `false` at the start.
+    pub converts: bool,
+    /// The register that such a conversion wrote, and what was left after it.
+    pub converted: Option<(u8, i64)>,
     pub full_fpr: bool,
     /// An access must wait for the deferred RDP output at this physical
     /// address. Whether it is a store. `None` at the start.
@@ -91,6 +105,9 @@ enum Flow {
     Next,
     /// It read or wrote memory. Whether the next word waits for it.
     Transfer(bool),
+    /// It cost and recorded only what an exact step would. The register, if
+    /// any, that a later COP1 operation can wait for.
+    Stepped(Option<u8>),
     Branch {
         target: u64,
         /// The next word is a delay slot, not one that a likely branch skips.
@@ -247,6 +264,13 @@ impl Burst<'_> {
                     break 'burst End::Step;
                 };
                 let left_page = match flow {
+                    Flow::Stepped(fd) => {
+                        spent += 1;
+                        self.converted = fd.map(|fd| (fd, self.left - spent));
+                        pc = pc.wrapping_add(4);
+                        at += 4;
+                        pc & 0xffc == 0
+                    }
                     Flow::Next | Flow::Transfer(false) => {
                         spent += 1;
                         self.fetched(pc, at);
@@ -340,7 +364,7 @@ impl Burst<'_> {
     fn delay_slot(&mut self, word: Word) -> Done {
         match self.operate::<false>(word, 0, 0)? {
             Flow::Branch { .. } => Err(Refused),
-            Flow::Next | Flow::Transfer(_) => Ok(()),
+            Flow::Next | Flow::Transfer(_) | Flow::Stepped(_) => Ok(()),
         }
     }
 
@@ -819,6 +843,13 @@ impl Burst<'_> {
             0x11 => {
                 require(self.cop1)?;
                 match word.rs() {
+                    6 if PEEK => {
+                        self.write_fcsr(word)?;
+                        return Ok(Flow::Stepped(None));
+                    }
+                    16 | 17 if PEEK && self.converts && word.0 & 63 == 0x24 => {
+                        return self.convert_in_mode(word).map(|fd| Flow::Stepped(Some(fd)));
+                    }
                     0..8 => self.move_float(word, self.b(word))?,
                     8 => {
                         require(word.rt() & !3 == 0)?;
@@ -1192,6 +1223,40 @@ impl Burst<'_> {
         };
         self.finish_float(word, result, clocks);
         Ok(())
+    }
+
+    /// CTC1 to FCSR.
+    fn write_fcsr(&mut self, word: Word) -> Done {
+        let (fcsr, raises) = crate::cop1::Cop1::written_fcsr(self.b(word) as u32);
+        require(word.0 & 0xffff == 31 << 11 && !raises)?;
+        *self.fcsr = fcsr;
+        self.fast_fp = has_fast_fp(fcsr);
+        self.converts = !self.fast_fp && fcsr & INEXACT_ENABLE == 0;
+        Ok(())
+    }
+
+    /// CVT.W in the rounding mode that FCSR names. Compilers select one for
+    /// this alone, to convert to an unsigned integer, and then look at the
+    /// flags. As in the exact step, Inexact is kept. Returns fd.
+    fn convert_in_mode(&mut self, word: Word) -> Result<u8, Refused> {
+        let a = self.fpr[self.double(word.rd())];
+        require(word.rt() == 0)?;
+        let x = if word.rs() == 16 {
+            require(ordinary32(a as u32))?;
+            f32::from_bits(a as u32).into()
+        } else {
+            require(ordinary64(a))?;
+            f64::from_bits(a)
+        };
+        // ROUND.W, TRUNC.W, CEIL.W and FLOOR.W are in the order of the modes.
+        let result = to_integer(0x0c | *self.fcsr & 3, x)?;
+        self.finish_float(word, result, 4);
+        if f64::from(result as i32) != x {
+            *self.fcsr |= 1 << 12 | 1 << 2;
+        }
+        // The exact step has another one wait if it names this result.
+        self.converts = false;
+        Ok(word.sa() as u8)
     }
 }
 

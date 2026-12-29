@@ -742,6 +742,41 @@ pub fn loading_guest(distance: u32, invalidates: bool) -> Vec<u32> {
     words
 }
 
+/// Converts S1 quarters to an integer in each rounding mode in turn, as
+/// compilers do for an unsigned one. S2 sums the integers and the FCSR.
+pub fn rounding_guest() -> Vec<u32> {
+    let ctc1 = |register: u32| 0x44c0_f800 | register << 16;
+    let mut words = vec![
+        immediate(LUI, 0, T0, 0x2400), // CU1 and FR
+        mtc0(T0, STATUS),
+        immediate(LUI, 0, T0, 0x3e80),
+        0x4480_3000 | T0 << 16, // mtc1 t0, f6
+        immediate(ADDIU, 0, S1, 0),
+        immediate(ADDIU, 0, S2, 0),
+    ];
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        0x4480_1000 | S1 << 16, // mtc1 s1, f2
+        0x4680_1120,            // cvt.s.w f4, f2
+        0x4606_2102,            // mul.s f4, f4, f6
+        immediate(ANDI, S1, T1, 3),
+        ctc1(T1),
+        0x4600_2024, // cvt.w.s f0, f4
+        0x4600_2207, // neg.s f8, f4, which waits for f0 as its unused ft
+        ctc1(T1),
+        0x4600_2024,            // cvt.w.s f0, f4
+        0x4600_22a4,            // cvt.w.s f10, f4, which waits likewise
+        0x4440_f800 | T2 << 16, // cfc1 t2
+        addu(S2, S2, T2),
+        0x4400_5000 | T2 << 16, // mfc1 t2, f10
+        addu(S2, S2, T2),
+        ctc1(ZERO),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 /// Each pass submits a fill of 0x200000 to the RDP, waits a varying time, and
 /// reads and writes the filled memory, once in a jump's delay slot. A timer
 /// interrupt counts in S4. S2 sums Count, so any change of guest time shows.

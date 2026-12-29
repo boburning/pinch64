@@ -267,6 +267,27 @@ fn events_keep_their_order_around_drawing_pauses() {
     }
 }
 
+/// A conversion in another rounding mode runs in the burst that selected the
+/// mode and else as an exact step, so requests decide which. The next word can
+/// wait for its result.
+#[test]
+fn conversions_cost_the_same_in_a_burst_and_as_a_step() {
+    let digests = |request| {
+        let mut run = Run::new(Host {
+            guest: rounding_guest,
+            request,
+            ..Host::default()
+        });
+        let digests = run.digests();
+        assert!(run.register(S1) > 1000, "{} passes", run.register(S1));
+        digests
+    };
+    let expected = digests(None);
+    for request in [1, 2, 7, 97] {
+        assert_eq!(digests(Some(request)), expected, "request {request}");
+    }
+}
+
 /// When the host draws, how much it asks for and
 /// restoring a snapshot do not change where interrupts arrive.
 #[test]

@@ -4,7 +4,7 @@
 //! the hardware suite in `conformance/nemu64-test`. Expected values in the
 //! tests of times and cache lines are written by hand.
 
-use super::burst::CHANGED;
+use super::burst::{CHANGED, has_fast_fp};
 use super::*;
 
 const RAM: usize = 0x40000;
@@ -93,6 +93,7 @@ impl Rng {
     }
 }
 
+const CTC1_FCSR: u32 = 0x44c0_f800;
 /// The register that holds the program's first address throughout.
 const OWN_CODE: u32 = 20;
 /// CACHE operations that can change which lines are held, and two that cannot.
@@ -247,6 +248,15 @@ fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
                 _ => i(0x11, 8, rng.below(4), skip),
             });
         }
+        if floats && rng.below(12) == 0 {
+            // Mostly another rounding mode, else any enables and causes.
+            let fcsr = if rng.below(8) == 0 {
+                rng.next() as u32
+            } else {
+                rng.below(4)
+            };
+            words.extend([i(0x0d, 0, 5, fcsr), CTC1_FCSR | 5 << 16]);
+        }
         words.push(plain(rng, floats));
     }
     words.extend([0; 5]);
@@ -339,7 +349,7 @@ impl Bench {
 
     /// Returns the instructions run and the time left after them.
     fn burst(&mut self, probe: &mut Probe, left: i64) -> (End, i64, i64) {
-        let fast_fp = probe.fcsr & (3 | 1 << 7) == 0;
+        let fast_fp = has_fast_fp(probe.fcsr);
         let mut burst = Burst {
             gpr: &mut probe.gpr,
             fpr: &mut probe.fpr,
@@ -365,6 +375,8 @@ impl Bench {
             stalls: 0,
             cop1: self.status & CU1 != 0,
             fast_fp,
+            converts: false,
+            converted: None,
             full_fpr: self.status & FR != 0,
             publish: None,
         };
@@ -667,7 +679,11 @@ fn check_time(
                 }
             }
             let line = (probe.pc as u32 & 0x1fff_ffff) / 32;
-            if lines[line as usize % 512] != line + 1 {
+            // An exact step's words record nothing: CTC1 to FCSR, and CVT.W in
+            // another rounding mode than nearest.
+            let stepped = word & 0xffe0_ffff == CTC1_FCSR
+                || word & 0xffc0_003f == 0x4600_0024 && probe.fcsr & 3 != 0;
+            if !stepped && lines[line as usize % 512] != line + 1 {
                 lines[line as usize % 512] = line + 1;
                 left -= FILL;
             }
@@ -732,6 +748,44 @@ fn integer_code_matches_the_exact_step() {
 #[test]
 fn floating_point_matches_the_exact_step() {
     against_the_exact_step(true, 400, 10);
+}
+
+#[test]
+fn conversions_in_another_rounding_mode_stay_in_the_burst() {
+    // CTC1, CVT.W.S and CFC1, the same with CVT.W.D, and CTC1 of nearest.
+    let words = [
+        CTC1_FCSR | 5 << 16,
+        0x4600_0024 | 16 << 6,
+        0x4440_f800 | 6 << 16,
+        CTC1_FCSR | 5 << 16,
+        0x4620_0024 | 1 << 11 | 17 << 6,
+        0x4440_f800 | 7 << 16,
+        CTC1_FCSR,
+        2 << 26 | ((CODE + 28) >> 2) & 0x03ff_ffff,
+        0,
+    ];
+    let values = [0.0, 1.0, 1.5, 2.5, -0.25, -1.5, -7.0, 8_388_607.5];
+    for mode in 0..4 {
+        for value in values {
+            let mut first = blank(CODE);
+            write(&mut first.ram, CODE, &words);
+            first.gpr[5] = mode;
+            first.fpr[0] = u64::from((value as f32).to_bits());
+            first.fpr[1] = f64::to_bits(value);
+            let mut fast = first.clone();
+            let (end, count, _) = Bench::new().burst(&mut fast, 1000);
+            // Mode 0 is the ordinary one, which leaves out Inexact.
+            assert_eq!((end, count), (End::Idle, 7), "mode {mode}, {value}");
+            let mut exact = first;
+            exact.run_exact(CU1 | FR, 7);
+            if mode == 0 {
+                for fcsr in &mut exact.gpr[6..=7] {
+                    *fcsr &= !u64::from(INEXACT);
+                }
+            }
+            assert!(fast == exact, "mode {mode}, {value}");
+        }
+    }
 }
 
 const ADDIU: u32 = 9;
