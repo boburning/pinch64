@@ -111,8 +111,8 @@ const GAMESHARK_BUTTON: &CStr = c"pinch64_gameshark_button";
 
 const ENGINE: &CStr = c"pinch64_engine";
 
-/// The fast engine is qualified on x86-64 only (decision D34). Other hosts
-/// don't offer the choice.
+/// The fast engine is qualified on x86-64 only (decision D34), where it is the
+/// default. Other hosts run the accurate one and don't offer the choice.
 const FAST_ENGINE: bool = cfg!(target_arch = "x86_64");
 
 /// The core options for controller Paks, console memory, saves and input, with
@@ -171,7 +171,7 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 9 + FAST_ENGINE as usize] = [
     #[cfg(target_arch = "x86_64")]
     (
         ENGINE,
-        c"Engine (reload game, fast needs less CPU but times games less exactly); accurate|fast",
+        c"Engine (reload game, fast needs less CPU but times games less exactly); fast|accurate",
     ),
 ];
 
@@ -187,10 +187,10 @@ fn timing_report(chosen: pinch64_core::Engine, running: pinch64_core::Engine) ->
     }
 }
 
-/// The engine that the option asks for, read at load. Only an explicit
-/// `fast` leaves the accurate one.
+/// The engine that the option asks for, read at load. Where the choice is
+/// offered, only an explicit `accurate` leaves the fast one.
 fn engine() -> pinch64_core::Engine {
-    if FAST_ENGINE && option(ENGINE, |value| value == b"fast").unwrap_or(false) {
+    if FAST_ENGINE && option(ENGINE, |value| value != b"accurate").unwrap_or(true) {
         pinch64_core::Engine::Fast
     } else {
         pinch64_core::Engine::Exact
@@ -4433,6 +4433,43 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// What `engine_environment` answers for the engine option.
+    static ENGINE_VALUE: Mutex<Option<&'static CStr>> = Mutex::new(None);
+
+    unsafe extern "C" fn engine_environment(command: c_uint, data: *mut c_void) -> bool {
+        if command != sys::RETRO_ENVIRONMENT_GET_VARIABLE {
+            return false;
+        }
+        // SAFETY: the core passes a `retro_variable` with a valid key.
+        let variable = unsafe { &mut *data.cast::<sys::retro_variable>() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { CStr::from_ptr(variable.key) }, ENGINE);
+        let value = *ENGINE_VALUE.lock().unwrap();
+        variable.value = value.map_or(core::ptr::null(), CStr::as_ptr);
+        value.is_some()
+    }
+
+    #[test]
+    fn only_accurate_leaves_the_fast_engine_where_it_is_offered() {
+        use pinch64_core::Engine::{Exact, Fast};
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the instance lock serializes access to the frontend.
+        unsafe { retro_set_environment(Some(engine_environment)) };
+        let default = if FAST_ENGINE { Fast } else { Exact };
+        for (value, expected) in [
+            (None, default),
+            (Some(c""), default),
+            (Some(c"Accurate"), default),
+            (Some(c"fast"), default),
+            (Some(c"accurate"), Exact),
+        ] {
+            *ENGINE_VALUE.lock().unwrap() = value;
+            assert_eq!(engine(), expected, "{value:?}");
+        }
+        // SAFETY: as above.
+        unsafe { retro_set_environment(Some(plain_environment)) };
+    }
 
     #[cfg(feature = "rdp")]
     #[test]

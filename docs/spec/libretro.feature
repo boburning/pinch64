@@ -162,14 +162,21 @@ Feature: Play in a libretro frontend
         | pinch64_debug_boards     | off                                            |
         | pinch64_gameshark_button | off                                            |
         | pinch64_protect_saves    | enabled                                        |
-        | pinch64_engine           | accurate                                       |
+        | pinch64_engine           | fast on x86-64                                 |
 
     @implemented
-    Scenario: Choose the fast engine
-      Given an x86-64 build of the core and "pinch64_engine" is "fast"
+    Scenario Outline: Choose the engine
+      Given an x86-64 build of the core and "pinch64_engine" is <value>
       When a game loads
-      Then the fast engine takes over once the game's own code runs
+      Then the game's own code runs on the <engine> engine
       And a reset or a state load keeps that choice until the game is reloaded
+
+      Examples:
+        | value      | engine   |
+        | "fast"     | fast     |
+        | "accurate" | accurate |
+        | missing    | fast     |
+        | unknown    | fast     |
 
     @implemented
     Scenario Outline: States work with both engines

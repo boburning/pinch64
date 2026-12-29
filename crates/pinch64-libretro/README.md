@@ -16,6 +16,9 @@ A compatible older state can then replace newer progress. Before opening
 a game, turn off **Load State Automatically**. Then
 [check save protection for that game](#protect-saves-from-state-loads).
 
+On x86-64, versions after Preview 23 run games on the [fast engine](#engine)
+unless you choose otherwise. Earlier ones had only the accurate one.
+
 **Downloaded core.** Extract the RetroArch core ZIP for your operating system
 and architecture from [Releases](https://github.com/boburning/pinch64/releases).
 Install its core and `pinch64_libretro.info` using the destinations below; no
@@ -63,8 +66,8 @@ memory is supported independently of save states.
 
 ### CPU, RSP and states
 
-Games run on the accurate engine unless you choose the
-[fast one](#engine). Neither compiles CPU code. On x86-64 every build
+Games run on the fast engine on x86-64 unless you choose the
+[accurate one](#engine). Neither compiles CPU code. On x86-64 every build
 runs local RSP work as compiled blocks by default; set
 `PINCH64_NATIVE_RSP=0` before starting the frontend to keep the RSP on the
 interpreter when troubleshooting.
@@ -75,12 +78,11 @@ and its states together. Ordinary save files keep their [layout](#save-file-layo
 
 ### Engine
 
-**Engine** (`pinch64_engine`) defaults to **accurate**. If a game does not
-hold its speed on your PC, choose **fast**: it needs less CPU but times
-the game less exactly, so some games may behave differently. The standalone
-player already uses it. Close and reload the game to apply a change. Missing
-or unknown values select the accurate engine, and only x86-64 builds offer the
-choice.
+**Engine** (`pinch64_engine`) defaults to **fast**, the engine that the
+standalone player uses. It needs less CPU but times the game less exactly. If
+a game goes wrong, try **accurate**, which needed about twice the CPU in three
+measured games. Close and reload the game to apply a change. Missing or unknown values select the fast
+engine. Only x86-64 builds offer the choice; others run the accurate engine.
 
 The fast engine takes over once the game's own code runs, so every game starts
 on the accurate one. The log names the chosen engine at load. Ordinary saves
