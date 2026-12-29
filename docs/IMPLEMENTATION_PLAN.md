@@ -1351,8 +1351,11 @@ individual requests that miss the grid's deadlines. Rank fixes by time
 recoverable in play, severity and reach across games. Favor shared CPU,
 RSP and device work when it accounts for the loss. Follow other evidence
 when graphics, scheduling or handoff dominates.
-From December 28 only work that also helps the base runtime continues, under
-[D34](DECISIONS.md#d34-delivery-boundaries). The first two rows below wait, unless that runtime needs them.
+Prioritize the base runtime and shared improvements under
+[D34's December 29 performance policy](DECISIONS.md#d34-delivery-boundaries).
+Work only for the exact machine needs the bounded, measured justification there.
+The questions below do not reopen stopped recognizer or compiled-CPU experiments;
+reuse completed measurement evidence and track any selected work with its affected owner.
 
 | Question | Existing owner | What would justify a change? |
 | --- | --- | --- |
@@ -1453,7 +1456,7 @@ do not bring back the removed native CPU path.
 | When | Work and owners | Decision |
 | --- | --- | --- |
 | Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) | Follow the [current native-build order and separate base runtime gate](#december-23-status) under [D33](DECISIONS.md#d33-delivery-boundaries). The hybrid's [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824) is recorded on #4. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
-| Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Waits, unless the base runtime gains from it ([D34](DECISIONS.md#d34-delivery-boundaries)). Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
+| Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Prioritize base-runtime and shared gains; accurate-only work needs [D34's bounded, measured exception](DECISIONS.md#d34-delivery-boundaries). Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
 | Alongside native work | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), #5 and M5-01 [#38](https://github.com/boburning/pinch64/issues/38) | Exercise [partial RSP replacement and CPU invalidation](TESTING.md#compiled-code-replacement-cases) with authored guests. Test existing boundaries now and linked or pending code as those paths land. |
 | Next recurring failure | M2-07 [#454](https://github.com/boburning/pinch64/issues/454), #38 and M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | [Regroup and replay](AGENT_TESTING.md#reclassifying-a-failure) existing evidence. Retain only fields needed to reproduce or distinguish causes. |
 | A costly unexplained miss | M6-01 [#3](https://github.com/boburning/pinch64/issues/3), #454 and M3-09 [#7](https://github.com/boburning/pinch64/issues/7) | Compare [load history](EXECUTION_STRATEGY.md#learning-from-misses) with optional, provenance-checked symbols or sections from a matching revision. Treat N64Recomp maps as hints. Verify the active overlay and visible instructions before trusting an address. Keep a useful diagnostic independently. Adopt metadata for preparation only if it beats local observations after validation, unused work and [later displacement](https://github.com/boburning/pinch64/issues/3#issuecomment-7741510935). |
