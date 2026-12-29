@@ -1132,6 +1132,47 @@ control it executes SRL in place of SRA and requires the comparison to
 reject the truncated result. This checks those functions directly.
 Cartridge dispatch, full guest timing and gameplay need separate evidence.
 
+### Check retirement in generated CPU functions
+
+The [probe](../../research/pinch64-hybrid/src/native/tests/retirement.c) runs
+[authored functions](../../research/pinch64-hybrid/src/native/tests.rs)
+and the C interpreter from the same initial state. Run the headless test
+above on Linux x86-64, or just this comparison with Rust and Clang on Linux
+x86-64 or Arm64.
+
+```sh
+(
+  set -eu
+  cd research/pinch64-hybrid/src
+  work=$(mktemp -d)
+  trap 'rm -f "$work/functions" && rmdir "$work"' EXIT
+  printf '%s\n' 'mod native;' 'mod region;' |
+    rustc --edition 2024 --test - -o "$work/functions"
+  "$work/functions" --exact native::tests::whole_functions_match_the_interpreter_at_retirement
+)
+```
+
+Check the full PC and pending slot before any fallback, registers, RAM,
+hidden bits, written pages, line records, waits and time left. The two
+paths [share instruction behavior](../../research/pinch64-hybrid/csrc/sem.h),
+so the probe also checks explicit outcomes. For example, a displacement of
+−258 words from `0xffffffff80000400` adds −1,032 bytes to the address of
+the slot. Both the completed branch and a pending slot must keep
+`0xffffffff7ffffffc`. An untaken BLTZALL still writes the link, with no
+[slot retirement](../../docs/REFERENCE_DIAGNOSTICS.md).
+
+The [function helpers](../../research/pinch64-hybrid/csrc/native.h) count
+only completed words. `stepped` counts the subset executed by generated
+code that checks time one word at a time. A reference step happens outside
+that code. Only one request to publish deferred data may precede a retry.
+A store that invalidates code must stop the function before another word.
+
+The probe supplies readable KSEG0 code matching the fixed bits of each
+plan. It exercises halfword and jump relocations, an unknown word and a
+missing slot. Selection, checking mappings and code changes before entry,
+module loading and cartridge replay need their own evidence. Running the
+probe on Arm64 covers generated CPU functions only.
+
 ### Check the headless CPU interpreter
 
 On Linux x86-64 with `clang` on `PATH`, test the

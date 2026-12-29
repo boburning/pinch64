@@ -45,35 +45,6 @@ AI void retire(Ctx *c, u32 pc, const u8 *p) {
   fetched(c, pc, (u32)(p - c->ram));
 }
 
-// Give W, a transfer of KIND at PC, its effects and TARGET. Returns whether
-// its slot runs.
-AI int transfer(Ctx *c, u64 *r, u32 w, int kind, u64 pc, u64 *target) {
-  *target = pc + 8;
-  switch (kind) {
-    case COND:
-    case LIKELY:
-      if (!taken(c, r, w, pc)) return kind == COND;
-      *target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
-      return 1;
-    case JUMP:
-    case JUMP_LINK:
-      *target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
-      if (kind == JUMP_LINK) r[31] = pc + 8;
-      return 1;
-    default: {
-      *target = r[(w >> 21) & 31];
-      const u32 rd = (w >> 11) & 31;
-      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
-      return 1;
-    }
-  }
-}
-
-// Only these non-linking self-branches can idle with an empty slot.
-AI int may_idle(u32 w, int kind, u64 pc, u64 target) {
-  return target == pc && (w == 0x1000ffff || kind == JUMP);
-}
-
 // Run W, the word at PC and at P in RAM, with its delay slot. OPEN: nothing
 // guards its page.
 AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
