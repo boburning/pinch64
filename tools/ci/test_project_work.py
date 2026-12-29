@@ -848,16 +848,19 @@ class PendingStatus(unittest.TestCase):
         self.assertEqual(len(api.mutations()), 1)
         return api
 
+    def unconfirmed(self, api, phase):
+        argv = ["project_work.py", "request-status", str(controller.ISSUE), phase, "--wait", "0"]
+        with (patch.object(work.status, "GitHub", return_value=api),
+              patch("sys.argv", argv), patch("sys.stdout", new_callable=io.StringIO) as out):
+            self.assertEqual(work.main(), 1)
+        return json.loads(out.getvalue())
+
     def test_retries_preserve_the_original_request_and_unrelated_work(self):
         for phase in ("review", "verification"):
             with self.subTest(phase=phase):
                 api = self.lost_reply()
                 before = api.writes
-                argv = ["project_work.py", "request-status", str(controller.ISSUE), phase, "--wait", "0"]
-                with (patch.object(work.status, "GitHub", return_value=api),
-                      patch("sys.argv", argv), patch("sys.stdout", new_callable=io.StringIO) as out):
-                    self.assertEqual(work.main(), 1)
-                result = json.loads(out.getvalue())
+                result = self.unconfirmed(api, phase)
                 self.assertEqual(api.writes, before)
                 self.assertEqual((result["result"], result["event_id"]), ("unconfirmed", 1))
                 self.assertEqual(result["receipt"]["state"], "pending")
@@ -880,7 +883,7 @@ class PendingStatus(unittest.TestCase):
                 self.assertEqual((saved["event_id"], saved["state"]), (1, "applied"))
 
     def test_changed_or_unprovable_attempts_never_authorize_fresh_writes(self):
-        for case in ("changed", "archive", "competing", "closed", "reopened", "missing", "ambiguous"):
+        for case in ("changed", "archive", "competing", "closed", "reopened", "missing"):
             with self.subTest(case=case):
                 api = self.lost_reply()
                 if case == "changed":
@@ -895,20 +898,43 @@ class PendingStatus(unittest.TestCase):
                     api.append("reopened")
                 if case == "missing":
                     api.history.clear()
-                if case == "ambiguous":
-                    api.comments.append(dict(api.comments[0], id=71))
                 before = api.writes
-                if case in ("closed", "ambiguous", "missing"):
-                    with self.assertRaises((ValueError, work.status.StateChanged)):
-                        work.request_status(api, controller.ISSUE, "verification", 0)
-                else:
-                    blocked = work.request_status(api, controller.ISSUE, "verification", 0)
-                    self.assertEqual(blocked["result"], "unconfirmed")
-                    if case in ("competing", "reopened"):
-                        self.assertIn("repair", blocked["next"])
-                    with self.assertRaises(work.status.StateChanged):
-                        controller.apply(api)
+                blocked = self.unconfirmed(api, "verification")
+                self.assertEqual((blocked["result"], blocked["event_id"]), ("unconfirmed", 1))
+                self.assertEqual(blocked["receipt"]["comment_id"], 70)
+                self.assertEqual(blocked["receipt"]["run_url"], work.WEB + "/actions/runs/17")
+                if case in ("competing", "reopened", "missing", "closed"):
+                    self.assertIn("source", blocked["next"])
+                if case == "closed":
+                    self.assertIn("closed", blocked["next"])
+                with self.assertRaises(work.status.StateChanged):
+                    controller.apply(api)
                 self.assertEqual(api.writes, before)
+
+    def test_ambiguous_or_wrong_project_receipts_are_not_recovery_evidence(self):
+        for ambiguous in (True, False):
+            api = self.lost_reply()
+            if ambiguous:
+                api.comments.append(dict(api.comments[0], id=71))
+            else:
+                api.comments = [controller.comment(dict(controller.receipt(), state="pending", project_number=4))]
+            before = api.writes
+            with self.assertRaisesRegex((ValueError, RuntimeError), "Multiple|another Project"):
+                work.request_status(api, controller.ISSUE, "review", 0)
+            self.assertEqual(api.writes, before)
+
+    def test_interrupted_manual_repair_is_identified_without_an_issue_event(self):
+        api = ClientGitHub()
+        api.on_status_write = lambda _: (_ for _ in ()).throw(work.status.GitHubError("lost"))
+        with self.assertRaises(work.status.GitHubError):
+            controller.apply(api, {}, repair_status="Review", expected_status="Ready",
+                             run_url=work.WEB + "/actions/runs/23")
+        before = api.writes
+        result = self.unconfirmed(api, "verification")
+        self.assertEqual((result["result"], result["event_id"]), ("unconfirmed", None))
+        self.assertEqual(result["receipt"]["run_url"], work.WEB + "/actions/runs/23")
+        self.assertIn("manual repair", result["next"])
+        self.assertEqual(api.writes, before)
 
     def test_applied_and_legacy_labels_still_allow_an_intended_fresh_event(self):
         for applied in (True, False):

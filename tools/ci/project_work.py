@@ -93,12 +93,16 @@ def history(api, number):
     return api.paginate(f"{issue_path(number)}/events?per_page=100")
 
 
+def check_project(receipt):
+    if receipt and (receipt["project_owner"], receipt["project_number"]) != ("boburning", 3):
+        raise RuntimeError("Acknowledgement belongs to another Project")
+
+
 def checked_source(api, issue, receipt=None):
     number = issue["number"]
     source = status.validate_source(number, issue, history(api, number))
     if receipt:
-        if (receipt["project_owner"], receipt["project_number"]) != ("boburning", 3):
-            raise RuntimeError("Acknowledgement belongs to another Project")
+        check_project(receipt)
         status.validate_receipt_history(source, receipt)
     return source
 
@@ -363,28 +367,34 @@ def receipt_view(receipt):
     return {key: value for key, value in receipt.items() if key != "comment_body"}
 
 
-def pending_request(source, receipt):
+def pending_request(api, issue, receipt):
     """Only the controller can confirm the recorded write against the live card."""
+    check_project(receipt)
     try:
-        status.receipt_source(source, receipt)
-    except status.StateChanged:
-        action = "The source changed. Inspect the issue and card for guarded explicit repair."
+        status.receipt_source(checked_source(api, issue, receipt), receipt)
+    except (status.StateChanged, status.GitHubError, ValueError, OSError, subprocess.SubprocessError):
+        # A unique receipt still identifies the attempt even if its source
+        # is no longer verifiable. Never present that evidence as current.
+        action = "The source changed or is incomplete. Inspect the issue and card before any repair."
     else:
-        action = ("Inspect the original run, issue and card. Only the status workflow can confirm "
-                  "a matching result. A mismatch requires guarded explicit repair.")
+        action = "Inspect the original run, issue and card. A mismatch needs guarded recovery."
+    if issue["state"] == "closed":
+        action = "The issue is closed. " + action
+    if receipt["event"] == "repair":
+        action += " Do not replay the manual repair."
     return {"result": "unconfirmed", "event_id": receipt["event_id"],
             "receipt": receipt_view(receipt), "next": action + " Do not re-label the issue."}
 
 
 def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
     issue = read_issue(api, number)
+    receipt = status.read_receipt(api, REPO, number)
+    if receipt and receipt["state"] == "pending":
+        return pending_request(api, issue, receipt)
     if issue["state"] != "open" or phase not in PHASES:
         raise ValueError("Status requests require an open issue and a supported phase")
     label = "status:" + phase
-    receipt = status.read_receipt(api, REPO, number)
     source = checked_source(api, issue, receipt)
-    if receipt and receipt["state"] == "pending":
-        return pending_request(source, receipt)
     before = source["history"]
     if label in source["labels"]:
         api.rest(f"{issue_path(number)}/labels/{quote(label, safe='')}", "DELETE")
@@ -392,9 +402,9 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
         # recorded a pending attempt or the removal was not our only change.
         current = read_issue(api, number)
         observed = status.read_receipt(api, REPO, number)
-        after = checked_source(api, current, observed)
         if observed and observed["state"] == "pending":
-            return pending_request(after, observed)
+            return pending_request(api, current, observed)
+        after = checked_source(api, current, observed)
         if (observed != receipt
                 or status.source_signature(after, len(before)) != status.source_signature(source)
                 or len(after["history"]) != len(before) + 1
@@ -419,8 +429,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
                 raise RuntimeError("Acknowledgement disappeared or changed ownership")
         else:
             receipt = status.read_receipt(api, REPO, number)
-        if receipt and (receipt.get("project_owner"), receipt.get("project_number")) != ("boburning", 3):
-            raise RuntimeError("Acknowledgement belongs to another Project")
+        check_project(receipt)
         if receipt and receipt.get("state") == "applied" and receipt.get("event_id") == request_id:
             if receipt.get("label") != label or receipt.get("observed_status") != PHASES[phase]:
                 raise RuntimeError("Request acknowledgement contradicts the requested phase")

@@ -630,9 +630,16 @@ move. For an uncertain or failed mutation, first reread the issue, request and
 card. With a pending receipt, `request-status` returns `unconfirmed`
 and exits 1 before submitting a new request, even for a different phase.
 Inspect the original `event_id`, receipt and `run_url`. Leave the labels
-in place. A retry of the original workflow can confirm a matching result
-without replaying its Project mutation. A changed source or mismatched
-card requires guarded repair.
+in place. The receipt identifies the attempt even if the issue closed
+or its current history cannot be verified.
+
+For an issue event with an unchanged source, a retry of the original
+workflow can confirm a matching card without repeating its Project
+mutation. A pending manual repair has no issue event ID. Do not replay
+its dispatch. Establish the current source, card and intended outcome
+before considering a new guarded repair. If the card is archived and
+the attempt cannot be confirmed, leave the pending receipt intact and
+report the conflict on the issue for reconciliation.
 
 Once resolved, use `request-status` for an intended fresh move. It removes
 and re-adds a retained label when necessary. A retained label without a
