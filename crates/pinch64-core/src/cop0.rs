@@ -117,7 +117,7 @@ impl Cop0 {
     const CU3: u32 = 1 << 31;
     const FR: u32 = 1 << 26;
     const RE: u32 = 1 << 25;
-    const INTERRUPT_MASK: u32 = 0xff << 8;
+    pub(crate) const INTERRUPT_MASK: u32 = 0xff << 8;
     const SOFTWARE_DIAGNOSTIC_BITS: u32 = 7 << 16; // CH, CE, DE
     const STATUS_RESERVED_BIT_19: u32 = 1 << 19;
     const SOFT_RESET: u32 = 1 << 20;
@@ -321,13 +321,13 @@ impl Cop0 {
         status & (Self::IE | Self::EXL | Self::ERL) == Self::IE
     }
 
-    fn interrupt_ready_at(&self, status: u32, rcp_interrupt: bool) -> bool {
-        Self::interrupt_gate_open(status)
-            && status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
+    /// Whether an interrupt that Cause names is enabled in Status.
+    pub(crate) fn interrupt_enabled(status: u32, cause: u32) -> bool {
+        Self::interrupt_gate_open(status) && status & cause & Self::INTERRUPT_MASK != 0
     }
 
     pub(crate) fn interrupt_ready(&self, rcp_interrupt: bool) -> bool {
-        self.interrupt_ready_at(self.status, rcp_interrupt)
+        Self::interrupt_enabled(self.status, self.cause(rcp_interrupt))
     }
 
     fn written_status(&self, word: u32) -> Option<u32> {

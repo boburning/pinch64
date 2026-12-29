@@ -94,8 +94,17 @@ impl Rng {
 }
 
 const CTC1_FCSR: u32 = 0x44c0_f800;
+const MFC0_STATUS: u32 = 0x4000_6000;
+const MTC0_STATUS: u32 = 0x4080_6000;
+/// Status: interrupts are on, but not at the exception level.
+const IE: u32 = 1;
+const EXL: u32 = 2;
+/// The one interrupt that waits throughout, in Cause and in the mask of Status.
+const PENDING: u32 = 1 << 8;
 /// The register that holds the program's first address throughout.
 const OWN_CODE: u32 = 20;
+/// A register that only ever holds values fit for Status.
+const FOR_STATUS: u32 = 19;
 /// CACHE operations that can change which lines are held, and two that cannot.
 const CACHE_OPERATIONS: [u32; 11] = [
     0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x05,
@@ -257,6 +266,16 @@ fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
             };
             words.extend([i(0x0d, 0, 5, fcsr), CTC1_FCSR | 5 << 16]);
         }
+        if rng.below(12) == 0 {
+            // Mostly interrupts and their mask, once the exception level.
+            let change = rng.pick(&[0, IE, IE, 0xfe00 | IE, PENDING, 0xff00, EXL]);
+            words.extend([
+                MFC0_STATUS | FOR_STATUS << 16,
+                i(0x0e, FOR_STATUS, FOR_STATUS, change),
+                MTC0_STATUS | FOR_STATUS << 16,
+                MFC0_STATUS | rng.pick(&[0, 5, 6, 17]) << 16,
+            ]);
+        }
         words.push(plain(rng, floats));
     }
     words.extend([0; 5]);
@@ -273,6 +292,8 @@ struct Probe {
     hi: u64,
     lo: u64,
     fcsr: u32,
+    status: u32,
+    write_latch: u64,
     pc: u64,
     slot: Option<(u64, u64)>,
     ram: Vec<u8>,
@@ -280,14 +301,16 @@ struct Probe {
 }
 
 impl Probe {
-    /// Run `instructions` with the exact step under the given COP0 Status.
-    fn run_exact(&mut self, status: u32, instructions: u64) -> crate::RunReport {
+    /// Run `instructions` with the exact step.
+    fn run_exact(&mut self, instructions: u64) -> crate::RunReport {
         let mut machine = Machine::with_ram(VirtualAddress(self.pc), 0);
         machine.ram = std::mem::take(&mut self.ram).into_boxed_slice();
         let hidden = std::mem::take(&mut self.hidden).into_boxed_slice();
         machine.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(hidden));
         machine.cop0 = Some(Cop0 {
-            status,
+            status: self.status,
+            write_latch: self.write_latch,
+            cause: PENDING,
             ..Cop0::default()
         });
         machine.cpu.gpr = self.gpr;
@@ -312,6 +335,8 @@ impl Probe {
         (self.hi, self.lo) = (machine.hi_lo.hi, machine.hi_lo.lo);
         let (fpr, fcsr) = machine.cop1.registers_and_fcsr();
         (self.fpr, self.fcsr) = (*fpr, *fcsr);
+        let cop0 = machine.cop0.as_ref().expect("given above");
+        (self.status, self.write_latch) = (cop0.status, cop0.write_latch);
         self.pc = machine.cpu.pc.0;
         self.slot = machine
             .cpu
@@ -322,7 +347,6 @@ impl Probe {
 }
 
 struct Bench {
-    status: u32,
     /// A physical address that deferred RDP output would change.
     deferred: usize,
     written: Vec<u64>,
@@ -338,7 +362,6 @@ impl Bench {
             map[0x80000 + page as usize] = page << 12;
         }
         Self {
-            status: CU1 | FR,
             deferred: usize::MAX,
             written: vec![0; 1],
             map: map.try_into().unwrap(),
@@ -365,6 +388,9 @@ impl Bench {
                 let end = physical as usize + bytes;
                 !(physical as usize..end).contains(&self.deferred)
             },
+            status: probe.status,
+            write_latch: probe.write_latch,
+            cause: PENDING,
             pc: probe.pc,
             slot: probe.slot,
             left,
@@ -373,12 +399,12 @@ impl Bench {
             fills: 0,
             data_fills: 0,
             stalls: 0,
-            cop1: self.status & CU1 != 0,
+            cop1: probe.status & CU1 != 0,
             fast_fp,
             converts: false,
             converted: None,
             stepped_banks: 0,
-            full_fpr: self.status & FR != 0,
+            full_fpr: probe.status & FR != 0,
             publish: None,
             turn: None,
         };
@@ -388,6 +414,7 @@ impl Bench {
         let count = left - burst.left - waited;
         let left = burst.left;
         (probe.pc, probe.slot) = (burst.pc, burst.slot);
+        (probe.status, probe.write_latch) = (burst.status, burst.write_latch);
         (end, count, left)
     }
 }
@@ -399,6 +426,10 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
         *base = (DATA + 0x400 * index as u32) as i32 as u64;
     }
     gpr[OWN_CODE as usize] = entry as i32 as u64;
+    // Mostly the ordinary mode, sometimes paired registers or no COP1.
+    let status = rng.pick(&[CU1 | FR, CU1 | FR, CU1 | FR, CU1, CU1, FR])
+        | rng.pick(&[0, IE, PENDING, 0xfe00 | IE]);
+    gpr[FOR_STATUS as usize] = rng.next() << 32 | u64::from(status);
     Probe {
         gpr,
         fpr: std::array::from_fn(|index| match index / 8 {
@@ -410,6 +441,8 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
         lo: rng.value(),
         // Flush, with any rounding mode in a quarter of the runs.
         fcsr: 1 << 24 | if rng.below(4) == 0 { rng.below(4) } else { 0 },
+        status,
+        write_latch: rng.next(),
         pc: entry as i32 as u64,
         slot: None,
         ram: ram.to_vec(),
@@ -421,8 +454,6 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
 /// and the time it takes with [`check_time`].
 /// Returns whether it ran to its end without an exception.
 fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bool {
-    // Mostly the ordinary mode, sometimes paired registers or no COP1.
-    bench.status = rng.pick(&[CU1 | FR, CU1 | FR, CU1 | FR, CU1, CU1, FR]);
     let mut fast = first.clone();
     let mut retired = 0;
     // Lines of the program that an earlier one left, as well as others.
@@ -455,11 +486,16 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
             End::Time => {}
             End::Publish { .. } => unreachable!("nothing is deferred"),
             End::Step => {
-                let report = fast.run_exact(bench.status, 1);
+                let report = fast.run_exact(1);
                 if report.exit != ExecutionExit::BudgetExhausted {
                     break false;
                 }
                 retired += report.retired;
+                if fast.status & (IE | EXL | PENDING) == IE | PENDING {
+                    let report = fast.run_exact(1);
+                    assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
+                    break false;
+                }
             }
         }
         assert!(retired < 200, "the program ends");
@@ -468,7 +504,7 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
     let entry = first.pc as usize & 0x1fff_ffff;
     write(&mut expected.ram, entry as u32, &without_cache(words));
     // An exception ends both runs at the same instruction.
-    expected.run_exact(bench.status, retired + u64::from(!finished));
+    expected.run_exact(retired + u64::from(!finished));
     write(&mut expected.ram, entry as u32, words);
     for probe in [&mut fast, &mut expected] {
         probe.fcsr &= !INEXACT;
@@ -526,7 +562,10 @@ fn address(word: u32, probe: &Probe) -> Option<(Option<u32>, u32)> {
 
 /// Clocks beyond the first of an integer or floating-point operation, from
 /// NEC tables 3-12 and 7-14 and the core's measured short cases.
-fn operation_wait(word: u32, probe: &Probe, status: u32) -> i64 {
+fn operation_wait(word: u32, probe: &Probe) -> i64 {
+    if word >> 21 == MTC0_STATUS >> 21 {
+        return 1;
+    }
     if word >> 26 == 0 {
         return match word & 63 {
             0x18 | 0x19 => 4,  // MULT, MULTU
@@ -541,7 +580,7 @@ fn operation_wait(word: u32, probe: &Probe, status: u32) -> i64 {
         return 0;
     }
     let (ft, fs) = (word as usize >> 16 & 31, word as usize >> 11 & 31);
-    let source = probe.fpr[if status & FR != 0 { fs } else { fs & !1 }];
+    let source = probe.fpr[if probe.status & FR != 0 { fs } else { fs & !1 }];
     // A value's magnitude, and whether only its exponent is in use.
     let shape = |bits: u64| match format {
         16 => (u64::from(bits as u32 & 0x7fff_ffff), bits & 0x7f_ffff == 0),
@@ -621,7 +660,7 @@ fn check_time(
             assert!(left > 0 || index > 0 && probe.slot.is_some());
             let at = (probe.pc - first.pc) as usize / 4;
             let word = words[at];
-            left -= operation_wait(word, &probe, bench.status);
+            left -= operation_wait(word, &probe);
             // The word after a slot is not the one below it.
             if probe.slot.is_none() && probe.pc & 0xffc != 0xffc {
                 let next = words.get(at + 1).copied().unwrap_or_else(|| {
@@ -681,22 +720,22 @@ fn check_time(
                 }
             }
             let line = (probe.pc as u32 & 0x1fff_ffff) / 32;
-            // An exact step's words record nothing: CTC1 to FCSR, and CVT.W in
-            // another rounding mode than nearest.
-            let stepped = word & 0xffe0_ffff == CTC1_FCSR
+            // An exact step's words record nothing: moves of Status, CTC1 to
+            // FCSR, and CVT.W in another rounding mode than nearest.
+            let stepped = matches!(word & 0xffe0_ffff, MFC0_STATUS | MTC0_STATUS | CTC1_FCSR)
                 || word & 0xffc0_003f == 0x4600_0024 && probe.fcsr & 3 != 0;
             if !stepped && lines[line as usize % 512] != line + 1 {
                 lines[line as usize % 512] = line + 1;
                 left -= FILL;
             }
             left -= 1;
-            probe.run_exact(bench.status, 1);
+            probe.run_exact(1);
         }
         assert_eq!(left, burst.after);
         match burst.exit {
             End::Time => assert!(left <= 0),
             End::Step => {
-                probe.run_exact(bench.status, 1);
+                probe.run_exact(1);
             }
             _ => {}
         }
@@ -789,7 +828,7 @@ fn conversions_in_another_rounding_mode_stay_in_the_burst() {
             // Mode 0 is the ordinary one, which leaves out Inexact.
             assert_eq!((end, count), (End::Idle, 7), "mode {mode}, {value}");
             let mut exact = first;
-            exact.run_exact(CU1 | FR, 7);
+            exact.run_exact(7);
             if mode == 0 {
                 for fcsr in &mut exact.gpr[6..=7] {
                     *fcsr &= !u64::from(INEXACT);
@@ -797,6 +836,100 @@ fn conversions_in_another_rounding_mode_stay_in_the_burst() {
             }
             assert!(fast == exact, "mode {mode}, {value}");
         }
+    }
+}
+
+/// A machine on the fast engine, within a slice, that is about to run `word`
+/// from RDRAM with `status` in Status and in T0.
+fn at_a_word(word: u32, status: u32) -> Machine {
+    let mut machine = Machine::with_ram(VirtualAddress(CODE as i32 as u64), 0);
+    let mut ram = vec![0; RAM];
+    write(&mut ram, CODE, &[word]);
+    machine.ram = ram.into_boxed_slice();
+    let hidden = vec![0; RAM / 2].into_boxed_slice();
+    machine.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(hidden));
+    machine.cpu_stall = Some(crate::cpu_stall::CpuStall {
+        cop1_result: Some(3),
+        ..Default::default()
+    });
+    machine.cop0 = Some(Cop0 {
+        status,
+        cause: PENDING,
+        ..Cop0::default()
+    });
+    // The RSP asks for an interrupt too, which Cause does not hold.
+    let mut mi = crate::mi::MipsInterface::default();
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 2));
+    machine.mi = Some(mi);
+    let mut rsp = crate::rsp::Rsp::default();
+    assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 0x10));
+    machine.rsp = Some(rsp);
+    // The video output opened a row in the bank of the code.
+    let mut ri = crate::ri::RdramInterface::default();
+    ri.video_read(0);
+    machine.ri = Some(ri);
+    machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
+    machine.fast_state().slice_end = SLICE;
+    machine
+}
+
+/// A burst runs moves of Status as the exact step does.
+#[test]
+fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    };
+    let mode = CU1 | FR;
+    let cases = [
+        // Status before and after, and whether a burst can do that.
+        (mode, mode, true),
+        (mode, mode | IE, true),
+        (mode | IE | 0xfa00, mode, true),
+        // CU3, so that MFC0 extends a sign.
+        (mode | 1 << 31, mode | 1 << 31 | IE, true),
+        (mode | PENDING, mode | 0xff00, true),
+        (mode | EXL | IE, mode | EXL | IE | PENDING, true),
+        // It lets an interrupt in.
+        (mode | PENDING, mode | PENDING | IE, false),
+        (mode | IE, mode | PENDING | IE, false),
+        (mode, mode | 1 << 10 | IE, false),
+        // It changes more than interrupts.
+        (mode, mode | EXL, false),
+        (mode | IE, CU1 | IE, false),
+        (mode, mode | 0x80, false),
+    ];
+    for word in [MFC0_STATUS | 8 << 16, MFC0_STATUS, MTC0_STATUS | 8 << 16] {
+        for (before, after, possible) in cases {
+            let machine = || {
+                let mut machine = at_a_word(word, before);
+                machine.cpu.gpr[8] = 0x1234_5678 << 32 | u64::from(after);
+                machine
+            };
+            let name = format!("{word:08x} from {before:08x} to {after:08x}");
+            let mut burst = machine();
+            let progress = burst.burst_fast(&request, 0);
+            if word & MTC0_STATUS == MTC0_STATUS && !possible {
+                assert!(matches!(progress, Progress::Step { local: true }), "{name}");
+                assert_eq!(burst.state_digest(), machine().state_digest(), "{name}");
+                continue;
+            }
+            assert!(matches!(progress, Progress::Used(1)), "{name}");
+            let mut step = machine();
+            assert!(step.step::<false, false>(None).is_ok(), "{name}");
+            step.pay_fast_stall();
+            assert_eq!(burst.state_digest(), step.state_digest(), "{name}");
+        }
+    }
+    // DMFC0 and DMTC0 of Status, and the word moves of Cause.
+    for word in [0x4028_6000, 0x40a8_6000, 0x4008_6800, 0x4088_6800] {
+        let mut machine = at_a_word(word, mode);
+        machine.cpu.gpr[8] = mode.into();
+        let before = machine.state_digest();
+        let progress = machine.burst_fast(&request, 0);
+        assert!(matches!(progress, Progress::Step { .. }), "{word:08x}");
+        assert_eq!(machine.state_digest(), before, "{word:08x}");
     }
 }
 
@@ -828,6 +961,8 @@ fn blank(pc: u32) -> Probe {
         hi: 0,
         lo: 0,
         fcsr: 0,
+        status: CU1 | FR,
+        write_latch: 0,
         pc: pc as i32 as u64,
         slot: None,
         ram: vec![0; RAM],
@@ -1369,7 +1504,7 @@ fn passed_laps_leave_what_running_them_leaves() {
         1..200,
     );
     // The loop's first word replaces itself with a load, in a lap as long as
-    // any. Words 5 to 9 come first and fill the lines.
+    // any. Words 5 to 8 come first and fill the lines.
     let mut itself = blank(at(5));
     itself.gpr[1] = (DATA + 0x40) as i32 as u64;
     itself.gpr[4] = CODE as i32 as u64;
