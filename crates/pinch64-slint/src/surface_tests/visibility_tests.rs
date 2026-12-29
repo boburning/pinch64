@@ -5615,6 +5615,7 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
         volume: 100,
         text_size: 100,
         text_size_editable: true,
+        appearance_readable: true,
         ..Default::default()
     };
     ui.set_screen(screen.clone());
@@ -5633,7 +5634,12 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
     for rtl in [false, true] {
         ui.global::<Theme>().set_rtl(rtl);
         let image = ui.window().take_snapshot().unwrap();
-        let rows = ["Volume · 100%", "Text size · 100%", "Picture size · Fit"]
+        let rows = [
+            "Volume · 100%",
+            "Text size · 100%",
+            "Appearance · System",
+            "Picture size · Fit",
+        ]
             .map(|label| (label, button(&ui, label)));
         ui.set_screen(Screen {
             muted: true,
@@ -5654,13 +5660,14 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
                     has_ink(&image, start, y, span, height),
                     "{label}, rtl={rtl}"
                 );
-                // Only the trailing value changes. Ink on both edges
+                // Only the trailing values change. Appearance stays on
+                // System to avoid changing the palette. Ink on both edges
                 // alone would also accept a pair in the wrong order.
                 let different = (y..y + height).any(|line| {
                     let at = line * image.width() as usize + start;
                     image.as_slice()[at..at + span] != changed.as_slice()[at..at + span]
                 });
-                assert_eq!(different, left == rtl, "{label}, rtl={rtl}, left={left}");
+                assert_eq!(different, label != "Appearance · System" && left == rtl, "{label}, rtl={rtl}, left={left}");
             }
         }
         ui.set_screen(screen.clone());
@@ -5836,6 +5843,7 @@ fn the_keyboard_reaches_every_setting_on_home() {
         volume: 100,
         text_size: 100,
         text_size_editable: true,
+        appearance_readable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -5862,6 +5870,7 @@ fn the_keyboard_reaches_every_setting_on_home() {
         for intent in [
             Intent::Volume,
             Intent::TextSize,
+            Intent::Appearance,
             Intent::Background,
             Intent::ResumeGames,
             Intent::ReopenLast,
@@ -5921,6 +5930,7 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
         volume: 100,
         text_size: 100,
         text_size_editable: true,
+        appearance_readable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -5936,7 +5946,7 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
     ] {
         ui.set_text_size(text);
         ui.window().set_size(LogicalSize::new(width, height));
-        for steps in [0, 6, 7, 8, 14] {
+        for steps in [0, 2, 7, 8, 9, 15] {
             ui.set_screen(home.clone());
             ui.set_settings(SettingsView::default());
             draw(&ui);

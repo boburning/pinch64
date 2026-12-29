@@ -100,6 +100,22 @@ fn desktop_text() -> f32 {
     size.ok().flatten().map_or(12., |size| size.get())
 }
 
+// Slint 1.19's Fluent controls support a palette override. After the
+// override, Palette reports Unknown even as its brushes follow the desktop.
+// This binding tracks the same platform property as the stock widgets.
+pub(crate) fn connect_appearance(ui: &AppWindow) {
+    ui.global::<crate::Theme>().on_desktop_scheme(|| {
+        i_slint_backend_selector::with_global_context(|c| c.color_scheme(None)).unwrap_or_default()
+    });
+}
+
+// Apply on connection and on the worker's answer, outside the frame loop.
+// The service keeps the previous preference when replacement failed.
+fn apply_appearance(ui: &AppWindow, player: &Player) {
+    ui.global::<crate::Theme>()
+        .set_amoled(player.appearance() == pinch64_player::Appearance::Amoled);
+}
+
 pub struct Desktop {
     player: Player,
     view: Observation,
@@ -130,6 +146,7 @@ pub struct Desktop {
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
     text_size_readable: bool,
+    appearance_readable: bool,
     launch_readable: bool,
     reopen: reopen::Reopen,
     /// The game to switch to once the open one has ended.
@@ -319,10 +336,12 @@ impl Desktop {
             DEVICES.with(|_| ());
         }
         ui.on_desktop_text(desktop_text);
+        connect_appearance(ui);
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }
         let (mut player, settings) = Player::connect(&launch.profile, wakeup(ui.as_weak()))?;
+        apply_appearance(ui, &player);
         let view = player.observe(false);
         let window = window::Placement::load(&launch.profile);
         let window_readable = window.readable();
@@ -372,6 +391,7 @@ impl Desktop {
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
             text_size_readable: settings.text_size,
+            appearance_readable: settings.appearance,
             launch_readable: settings.launch,
             reopen,
             next: None,
@@ -419,6 +439,7 @@ impl Desktop {
             && settings.display
             && settings.volume
             && settings.text_size
+            && settings.appearance
             && settings.launch
             && settings.layouts
             && settings.pad_order
@@ -1227,6 +1248,15 @@ impl Desktop {
                 self.save_row(intent, accepted)
             }
             Intent::TextSize if self.text_size_editable() => self.change_text_size(),
+            Intent::Appearance
+                if self.settings.showing()
+                    && self.appearance_readable
+                    && self.row_saving.is_none() =>
+            {
+                let next = self.player.appearance().next();
+                let accepted = self.player.change_appearance(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
             Intent::GameStart if self.row_saving.is_none() => {
                 let accepted = self.player.change_game_start(&self.profile);
                 self.save_row(intent, accepted)
@@ -1677,6 +1707,9 @@ impl Desktop {
                 // A worker failure explains itself.
                 _ => {}
             }
+            if row == Intent::Appearance {
+                apply_appearance(ui, &self.player);
+            }
             self.progress.row_saved(next.edit_result);
         }
         let recents = self.recents.observe(&self.profile, &next);
@@ -1961,6 +1994,7 @@ impl Desktop {
             muted: view.volume.muted(),
             text_size: self.player.text_size().percent().into(),
             text_size_editable: self.text_size_editable(),
+            appearance_readable: self.appearance_readable,
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,

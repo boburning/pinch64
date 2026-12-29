@@ -542,7 +542,7 @@ export component AppWindow inherits Window {
     callback request(Intent);
     callback choose(string, int);
     callback observe(bool);
-    private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
+    private property <image> brand: Theme.dark-appearance ? root.dark-wordmark : root.light-wordmark;
     private property <bool> busy: root.screen.waiting || root.screen.modal;
     // Go to the next or previous control, as Tab does.
     callback move-focus(bool);

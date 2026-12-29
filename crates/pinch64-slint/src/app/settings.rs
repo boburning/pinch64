@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The settings for every game, on Home. The pause menu has the same rows.
+//! The settings for every game and the window appearance, on Home.
 
 use pinch64_player::{Observation, Pending, Phase, Problem};
 
@@ -19,6 +19,7 @@ pub(super) fn offers(intent: Intent) -> bool {
         Intent::Back
             | Intent::Volume
             | Intent::TextSize
+            | Intent::Appearance
             | Intent::Background
             | Intent::ResumeGames
             | Intent::ReopenLast
@@ -93,6 +94,9 @@ fn the_settings_for_every_game_change_on_home() {
     };
     // Only on its page.
     let volume = app.borrow().player.volume();
+    ui.invoke_request(Intent::Appearance);
+    assert!(app.borrow().row_saving.is_none());
+    assert!(!ui.global::<crate::Theme>().get_amoled());
     ui.invoke_request(Intent::Volume);
     assert_eq!(app.borrow().player.volume(), volume);
 
@@ -118,6 +122,7 @@ fn the_settings_for_every_game_change_on_home() {
     // The desktop's own size until the player chooses another.
     assert_eq!(ui.get_text_size(), 0.);
     for (before, after) in [
+        ("Appearance · System", "Appearance · AMOLED"),
         (
             "In another window · Pause",
             "In another window · Keep playing",
@@ -212,6 +217,18 @@ fn the_settings_for_every_game_change_on_home() {
     std::fs::remove_dir_all(&file).unwrap();
     std::fs::rename(&away, &file).unwrap();
 
+    // A different window restored System. A stale change must neither
+    // replace its setting nor switch the theme in this window.
+    use pinch64_player::Appearance::{self, Amoled, System};
+    assert!(ui.global::<crate::Theme>().get_amoled());
+    System.save(&profile, Amoled).unwrap();
+    press(&ui, "Appearance · AMOLED");
+    saved();
+    assert_eq!(ui.get_screen().status, messages.get_speed_not_saved());
+    assert!(ui.global::<crate::Theme>().get_amoled());
+    assert_eq!(Appearance::load(&profile).unwrap(), System);
+    Amoled.save(&profile, System).unwrap();
+
     press(&ui, "Back");
     assert!(!ui.get_settings().showing && ui.get_settings().return_focus);
     assert!(app.borrow().idle());
@@ -222,6 +239,7 @@ fn the_settings_for_every_game_change_on_home() {
     let (ui, app) = connect(&profile, false, None);
     app.borrow_mut().observe(&ui, false);
     assert_eq!(ui.get_text_size(), 15.);
+    assert!(ui.global::<crate::Theme>().get_amoled());
     {
         let player = &app.borrow().player;
         assert_eq!(player.volume(), volume);
@@ -231,6 +249,33 @@ fn the_settings_for_every_game_change_on_home() {
     }
     app.borrow_mut().closing = true;
     super::Desktop::finish(app).unwrap();
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn an_unreadable_appearance_stays_on_system_and_keeps_the_original_file() {
+    use super::setup::folder::tests::{connect, press};
+    use i_slint_backend_testing::ElementHandle;
+    use slint::ComponentHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("appearance.bin");
+    let original = b"P64THM\x02\x01";
+    std::fs::write(&file, original).unwrap();
+    let (ui, app) = connect(folder.path(), false, None);
+    press(&ui, "Settings…");
+    let row =
+        ElementHandle::find_by_accessible_label(&ui, "Appearance · System (setting unreadable)")
+            .next()
+            .unwrap();
+    assert_eq!(row.accessible_enabled(), Some(false));
+    ui.invoke_request(Intent::Appearance);
+    assert!(app.borrow().row_saving.is_none());
+    assert!(!ui.global::<crate::Theme>().get_amoled());
+    press(&ui, "Back");
+    app.borrow_mut().closing = true;
+    super::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), original);
 }
 
 #[test]

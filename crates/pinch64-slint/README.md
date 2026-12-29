@@ -647,6 +647,12 @@ opens**, keeps them. If a setting can't be saved, the page says so and nothing c
 that a new volume lasts until you close Pinch64. **Back**, Escape or the
 gamepad's Back returns to Home. A dropped file opens only on Home itself.
 
+On Home, choose **Settings…** and press **Appearance** to switch between
+**System** (the default) and **AMOLED**. AMOLED uses black backgrounds
+in Pinch64, including the space around the game. Your profile remembers
+the choice. System high contrast takes priority while it is on. The game
+picture, screenshots of the game and your desktop’s file chooser are unchanged.
+
 **Text size** makes the text of Pinch64's own pages, menus and notices up to
 twice as large as the desktop's, in steps, and after 200% goes back to 100%. The
 game's picture and the text in the game stay as they are. It is in **Settings…**
