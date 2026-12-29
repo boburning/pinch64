@@ -61,6 +61,7 @@ export component SettingsPanel inherits PanelSurface {
             text: root.problem;
         }
         scroll := ActionList {
+            retain-focus: true;
             edge-padding: rows.padding;
             vertical-stretch: 1;
             // A message in the list comes first.
@@ -143,6 +144,8 @@ export component SettingsPanel inherits PanelSurface {
             MenuButton {
                 width: 320px;
                 caption: @tr("Back");
+                // A pointer click on a setting can leave focus here.
+                viewport: { retain-focus: true };
                 enabled: root.enabled;
                 clicked => { root.request(Intent.back); }
             }

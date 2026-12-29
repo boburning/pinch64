@@ -2840,6 +2840,71 @@ fn automatic_resume_restores_game_focus_after_window_activation() {
 }
 
 #[test]
+fn a_return_during_a_save_keeps_the_same_home_setting_ready() {
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let mut screen = Screen {
+        home: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        speed_editable: true,
+        ..Default::default()
+    };
+    ui.window().set_size(LogicalSize::new(800., 600.));
+    ui.set_screen(screen.clone());
+    ui.set_settings(SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    window_activation(&ui, true);
+    settle();
+    tap_key(&ui, Key::Tab);
+    for return_early in [true, false] {
+        settle();
+        tap_key(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::TextSize]);
+        screen.waiting = true;
+        ui.set_screen(screen.clone());
+        settle();
+        window_activation(&ui, false);
+        if return_early {
+            window_activation(&ui, true);
+        }
+        screen.waiting = false;
+        screen.text_size += 25;
+        ui.set_screen(screen.clone());
+        settle();
+        if !return_early {
+            window_activation(&ui, true);
+        }
+        // A repeat or release from the first press cannot change the value.
+        let text = Key::Return.into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert!(requests.take().is_empty());
+        tap_key(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::TextSize]);
+    }
+    tap_key(&ui, Key::Tab);
+    settle();
+    tap_key(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::Background]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn resuming_retires_the_preferred_pause_action() {
     use slint::platform::{Key, WindowEvent};
 

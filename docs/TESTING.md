@@ -4709,7 +4709,10 @@ and
 `surface_tests::visibility_tests::the_resting_menu_shows_where_more_actions_remain`.
 Inspect `settings-columns.png` and `pause-middle-contrast.png`. At 420 × 400
 with double text, change a value and revisit it. Check both reading
-directions, the complete spoken name and a single focus stop. In Pause,
+directions, the complete spoken name and a single focus stop. Try a
+window switch during the save, as in
+`surface_tests::a_return_during_a_save_keeps_the_same_home_setting_ready`.
+Only a fresh press should activate the row when it is ready. In Pause,
 try a list that fits, then shrink it. Check the cues at rest at the top,
 in the middle and at the bottom. Drag the thumb and use the wheel over a
 row.

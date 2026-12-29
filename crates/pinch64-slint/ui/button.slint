@@ -12,6 +12,7 @@ export global Activation {
 
 export struct ActionViewport {
     scrollable: bool,
+    retain-focus: bool,
     top: length,
     height: length,
     // Unless 0, the focused row comes into view when this changes, such as
@@ -39,6 +40,8 @@ export component ActionList inherits ScrollView {
     // Tab can stop at a fully visible row without scrolling through the
     // padding that follows. Signal actual content, not that empty margin.
     in property <length> edge-padding;
+    // A settings save temporarily disables all the rows.
+    in property <bool> retain-focus;
 
     // These children scroll with the content. Cancel that displacement
     // to keep each cue at the end of the viewport it describes.
@@ -65,6 +68,7 @@ export component ActionList inherits ScrollView {
     out property <bool> notice-overflow: root.has-notice && root.notice-bottom > root.visible-height + 1px;
     out property <ActionViewport> bounds: {
         scrollable: true,
+        retain-focus: root.retain-focus,
         top: root.absolute-position.y,
         height: root.visible-height,
         follow: root.follow,
@@ -125,6 +129,7 @@ export component ReleaseScope inherits FocusScope {
     // Reactivating the window keeps the same target, even after a wheel
     // scroll. Keep the first-press guard below for that case.
     focus-gained(reason) => {
+        root.restore = false;
         if ((reason == FocusReason.tab-navigation || reason == FocusReason.programmatic)
             && root.viewport.scrollable && root.height <= root.viewport.height) {
             self.ensure-visible(ScrollBehavior.instant);
@@ -144,7 +149,24 @@ export component ReleaseScope inherits FocusScope {
     public function cancel() { root.held = ""; }
     changed available => { if (!root.available) { root.cancel(); } }
     changed revision => { if (root.held-revision != root.revision) { root.cancel(); } }
-    focus-lost => { root.cancel(); }
+    // Slint remembers the focused row when the window loses focus. If
+    // we return while disabled it cannot accept FocusIn and Slint skips
+    // a later focus() on the same item. Reacquire only in that case.
+    private property <bool> restore;
+    focus-lost(reason) => {
+        root.cancel();
+        root.restore = root.viewport.retain-focus && !root.enabled && reason == FocusReason.window-activation;
+    }
+    private property <bool> reenabled: root.restore && root.enabled;
+    changed reenabled => {
+        if (root.reenabled) {
+            root.restore = false;
+            if (Activation.window-active && !root.has-focus) {
+                root.clear-focus();
+                root.focus();
+            }
+        }
+    }
     capture-key-pressed(event) => {
         if (!root.active) { return reject; }
         if (event.text != Key.Return && (root.enter-only || event.text != Key.Space)) {
