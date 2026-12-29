@@ -237,11 +237,14 @@ export component SessionPanel inherits FocusScope {
             scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -next * line));
             return accept;
         }
-        // If neither launch preference is readable, only the first
-        // setting and Back can take focus. Read the disabled section
-        // between them and keep navigation at either end.
-        let skipped = root.starting-page && !root.screen.launch-editable
-            && root.screen.game-start == GameStart.unreadable;
+        // The launch defaults and per-game choice can all be skipped.
+        // On Speed and Picture, Back can be the only enabled action.
+        // Let the D-pad read those rows and the reason they are off.
+        let skipped = (root.starting-page && !root.screen.launch-editable
+                && root.screen.game-start == GameStart.unreadable)
+            || (root.speed-page && !root.screen.speed-editable)
+            || (root.picture-page && !root.screen.display-editable
+                && root.screen.picture-scope == PictureScope.unreadable);
         if (root.idle && (scroll.has-notice || root.settings-page) && !event.modifiers.control
                 && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
                 && (event.text == Key.PageUp || event.text == Key.PageDown

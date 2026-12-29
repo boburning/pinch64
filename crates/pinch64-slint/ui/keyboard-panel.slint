@@ -112,7 +112,7 @@ export component ControlsPanel inherits FocusScope {
                 GuideText { text: @tr("By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… on Home or in the pause menu."); }
                 GuideText { text: @tr("During play or on the first page of the pause menu"); font-weight: 700; }
                 GuideText { text: @tr("{} or Alt+Enter switches fullscreen.", root.keyboard.keys[25]); }
-                GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} goes to the next slot, and to the previous one with Shift.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
+                GuideText { text: @tr("Press {} to quick save or {} to quick load. Quick save replaces the current state without asking unless it’s protected. {} goes to the next slot, and to the previous one with Shift.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
                 GuideText { text: @tr("To quick save or load during frame advance or while running until a Pak change, pause first."); }
                 GuideText { text: @tr("{} saves the game picture in your profile’s screenshots folder.", root.keyboard.keys[24]); }
                 GuideText { text: @tr("Press {} for quieter, {} for louder or {} to mute. Only this computer’s sound changes.", root.keyboard.keys[29], root.keyboard.keys[30], root.keyboard.keys[28]); }

@@ -1337,8 +1337,9 @@ until you're ready to replace a state.
 
 Press F2 to quick save during play or on the pause menu's first page, and F1
 to quick load, as in DuckStation. A quick save replaces the state in the
-current slot without asking, and the game keeps running. If you didn't mean
-to, pause and choose **Undo save state** in **Game progress…**. A quick load from
+current slot without asking unless the state is protected. The game keeps
+running. To undo a replacement, pause and choose **Undo save state** in
+**Game progress…**. A quick load from
 play pauses briefly, loads and continues. With **Pause on disconnect** on, if
 gamepad 1 disconnects during that load, the game stays paused instead. "State
 saved in slot 1" or "State loaded from slot 1", with the slot used, shows over

@@ -4748,6 +4748,8 @@ launch setting and the explanation above a per-game reset. Up and Down
 on the keyboard and D-pad should reveal the rest before moving on.
 Try an unreadable setting too. Its explanation should stay reachable
 from either side, and the disabled action should still be skipped.
+In Picture and Speed and rewind, when Back is the only active control,
+the vertical D-pad should reach both ends without leaving Back.
 Tab and the horizontal D-pad still change rows directly.
 
 In Home Settings and in Picture, check the warning above Soften flashing.

@@ -3256,7 +3256,7 @@ fn quick_state_keys_and_notice() {
     // The guide has these below the game keys, in this order.
     for line in [
         "F11 or Alt+Enter switches fullscreen.",
-        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift.",
+        "Press F2 to quick save or F1 to quick load. Quick save replaces the current state without asking unless it’s protected. F3 goes to the next slot, and to the previous one with Shift.",
         "To quick save or load during frame advance or while running until a Pak change, pause first.",
         "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes.",
         "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",

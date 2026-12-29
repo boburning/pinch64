@@ -556,14 +556,28 @@ fn the_resting_menu_shows_where_more_actions_remain() {
         let image = ui.window().take_snapshot().unwrap();
         let bounds = list.size();
         let pos = list.absolute_position();
-        let x = (pos.x + bounds.width).round() as usize - 14;
-        let ink = |edge: f32| has_ink(&image, x, edge.round() as usize, 14, 14);
+        let scale = ui.window().scale_factor();
+        let side = (14. * scale).round() as usize;
+        let x = ((pos.x + bounds.width) * scale).round() as usize - side;
+        let ink = |edge: f32| has_ink(&image, x, (edge * scale).round() as usize, side, side);
         assert_eq!([ink(pos.y), ink(pos.y + bounds.height - 14.)], expected);
     };
-    for (dark, contrast) in [(true, false), (false, false), (false, true), (true, true)] {
-        ui.global::<Theme>().set_dark(dark);
-        ui.global::<Theme>().set_high_contrast(contrast);
-        check([false, true]);
+    for (scale_factor, width, height, text) in [(1.25, 420., 400., 28.), (1., 800., 520., 14.)] {
+        let size = LogicalSize::new(width, height);
+        // Slint 1.19's testing adapter stores the supplied size at 1×.
+        // Give the software buffer its physical extent, then the layout
+        // the logical viewport that a native resize would report.
+        ui.window().set_size(size.to_physical(scale_factor));
+        ui.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        ui.window().dispatch_event(WindowEvent::Resized { size });
+        ui.set_text_size(text);
+        draw(&ui);
+        for (dark, contrast) in [(true, false), (false, false), (false, true), (true, true)] {
+            ui.global::<Theme>().set_dark(dark);
+            ui.global::<Theme>().set_high_contrast(contrast);
+            check([false, true]);
+        }
     }
     // Automatic scrolling may leave just the empty padding offscreen.
     keystroke(&ui, Key::Backtab);
@@ -3934,6 +3948,13 @@ fn read_a_paused_games_reset_and_warning_before_acting() {
     let tail = || top() + row.size().height - list.size().height;
     assert!(list.size().height >= 100., "{}", list.size().height);
     assert!(top() >= -1.);
+    // Even a shortened setting name needs space beside the focus border.
+    capture(&ui, "starting-reset");
+    let position = row.absolute_position();
+    let image = ui.window().take_snapshot().unwrap();
+    let x = position.x.round() as usize;
+    let y = position.y.round() as usize;
+    assert!(!has_ink(&image, x + 6, y + 7, 4, 90));
     // A movement can read a covered line, never confirm a reset.
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Return.into(),
@@ -3978,6 +3999,79 @@ fn read_a_paused_games_reset_and_warning_before_acting() {
     route(Activate);
     assert_eq!(requests.take(), [Intent::GameStart]);
     ui.hide().unwrap();
+}
+
+#[test]
+fn a_controller_can_read_settings_when_only_back_is_enabled() {
+    use crate::SettingsPage;
+    testing_backend();
+    for (settings, first, last) in [
+        (
+            SettingsPage::Picture,
+            "Picture settings · Couldn’t use this game’s",
+            "Game resolution · Original",
+        ),
+        (
+            SettingsPage::Speed,
+            "Fast-forward limit · Unlimited",
+            "Rewind · Off",
+        ),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        ui.set_text_size(35.);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_screen(Screen {
+            paused: true,
+            picture_scope: crate::PictureScope::Unreadable,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings,
+            focus: Intent::Back,
+            ready: true,
+            ..Default::default()
+        });
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let route = |command| {
+            app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+            draw(&ui);
+        };
+        for (label, down) in [(last, true), (first, false)] {
+            let reached = || {
+                ElementHandle::find_by_accessible_label(&ui, label).any(|row| {
+                    assert_eq!(row.accessible_enabled(), Some(false));
+                    let y = row.absolute_position().y - list.absolute_position().y;
+                    if down {
+                        y + row.size().height <= list.size().height + 1.
+                    } else {
+                        y >= -1.
+                    }
+                })
+            };
+            assert!(!reached());
+            for _ in 0..48 {
+                route(if down {
+                    MenuCommand::ScrollDown
+                } else {
+                    MenuCommand::ScrollUp
+                });
+                if reached() {
+                    break;
+                }
+            }
+            assert!(reached(), "could not read {label}");
+        }
+        route(MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::Back]);
+        ui.hide().unwrap();
+    }
 }
 
 #[test]
@@ -5539,20 +5633,37 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
     for rtl in [false, true] {
         ui.global::<Theme>().set_rtl(rtl);
         let image = ui.window().take_snapshot().unwrap();
-        for label in ["Volume · 100%", "Text size · 100%", "Picture size · Fit"] {
-            let row = button(&ui, label);
+        let rows = ["Volume · 100%", "Text size · 100%", "Picture size · Fit"]
+            .map(|label| (label, button(&ui, label)));
+        ui.set_screen(Screen {
+            muted: true,
+            text_size: 125,
+            picture_size: crate::PictureSize::Whole,
+            ..screen.clone()
+        });
+        let changed = ui.window().take_snapshot().unwrap();
+        for (label, row) in rows {
             let pos = row.absolute_position();
             let x = pos.x.round() as usize + 7;
             let y = pos.y.round() as usize + 7;
             let width = row.size().width as usize - 14;
             let height = row.size().height as usize - 14;
-            for left in [x, x + width - width / 6] {
+            let span = width / 6;
+            for (left, start) in [(true, x), (false, x + width - span)] {
                 assert!(
-                    has_ink(&image, left, y, width / 6, height),
-                    "{label}, rtl={rtl}, x={left}"
+                    has_ink(&image, start, y, span, height),
+                    "{label}, rtl={rtl}"
                 );
+                // Only the trailing value changes. Ink on both edges
+                // alone would also accept a pair in the wrong order.
+                let different = (y..y + height).any(|line| {
+                    let at = line * image.width() as usize + start;
+                    image.as_slice()[at..at + span] != changed.as_slice()[at..at + span]
+                });
+                assert_eq!(different, left == rtl, "{label}, rtl={rtl}, left={left}");
             }
         }
+        ui.set_screen(screen.clone());
     }
     // A setting can change while the action is armed. Its value still
     // forms part of the identity checked on key release.
