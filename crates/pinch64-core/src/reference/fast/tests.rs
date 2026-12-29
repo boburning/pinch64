@@ -1516,6 +1516,39 @@ fn passed_laps_leave_what_running_them_leaves() {
         words.extend([i(LW, 4, 6, 0), i(LW, 1, 7, 0), jump(1), 0]);
         check_loop(&words, &itself, 1..300);
     }
+    // A register that counts the laps, near where a word overflows. DADDIU
+    // goes past it.
+    let mut counts = probe.clone();
+    counts.gpr[6] = 0x7fff_fff0;
+    for add in [ADDIU, 0x19] {
+        for step in [1, 0xffff, 0x7fff] {
+            let count = i(add, 6, 6, step);
+            check_loop(&[i(5, 8, 0, 0xffff), count], &counts, 1..200);
+            check_loop(&[count, i(LW, 1, 5, 0), back(2), 0], &counts, 1..200);
+            // Two counts, a count that another word reads, and one that the
+            // branch tests.
+            let second = i(add, 7, 7, 2);
+            check_loop(&[count, i(5, 8, 0, -2i32 as u32), second], &counts, 1..200);
+            let copy = i(ADDIU, 6, 7, 0);
+            check_loop(&[copy, i(5, 8, 0, -2i32 as u32), count], &counts, 1..200);
+            check_loop(&[count, i(5, 6, 0, -2i32 as u32), 0], &counts, 1..200);
+            // A branch that writes its return address there in each lap:
+            // BGEZAL, BGEZALL and JAL to r31 and JALR to r6.
+            let link = i(add, 31, 31, step);
+            let mut calls = counts.clone();
+            calls.gpr[10] = CODE as i32 as u64;
+            for (call, count) in [
+                (i(1, 0, 0x11, 0xffff), link),
+                (i(1, 0, 0x13, 0xffff), link),
+                (3 << 26 | CODE >> 2 & 0x3ff_ffff, link),
+                (r(9, 10, 0, 6, 0), count),
+            ] {
+                check_loop(&[call, count], &calls, 1..200);
+                let back = if call >> 26 == 1 { call - 1 } else { call };
+                check_loop(&[count, back, 0], &calls, 1..200);
+            }
+        }
+    }
     // A count in memory.
     let words = [
         i(LW, 1, 5, 0),
@@ -1532,8 +1565,9 @@ fn passed_laps_leave_what_running_them_leaves() {
                 let target = 5 + rng.below(4);
                 let source = rng.pick(&[0, 5, 6, 7, 8]);
                 let small = rng.below(8);
-                match rng.below(13) {
+                match rng.below(14) {
                     0 => 0,
+                    13 => i(rng.pick(&[ADDIU, 0x19]), target, target, 1 + small),
                     // Into the loop, or a new base.
                     12 if rng.below(2) == 0 => i(0x2b, 4, 9, 4 * small),
                     12 => i(ADDIU, 1 + rng.below(3), 1 + rng.below(3), 4 * small),
@@ -1553,11 +1587,13 @@ fn passed_laps_leave_what_running_them_leaves() {
         let slot = rng.pick(&[0, words[0], words[length - 1], i(ADDIU, 6, 5, 0)]);
         let taken = rng.pick(&[4, 5, 6, 7, 0x14, 0x15]);
         let other = if taken & 6 == 4 { rng.pick(&[0, 8]) } else { 0 };
-        words.push(if rng.below(10) == 0 {
-            2 << 26 | CODE >> 2 & 0x3ff_ffff
-        } else {
-            let source = 5 + rng.below(4);
-            i(taken, source, other, (length as u32 + 1).wrapping_neg())
+        let behind = (length as u32 + 1).wrapping_neg();
+        words.push(match rng.below(12) {
+            0 => 2 << 26 | CODE >> 2 & 0x3ff_ffff,
+            // BGEZAL, and JALR through a register that holds CODE.
+            1 => i(1, 0, 0x11, behind),
+            2 => r(9, 4, 0, 5 + rng.below(4), 0),
+            _ => i(taken, 5 + rng.below(4), other, behind),
         });
         words.extend([
             slot,
@@ -1592,6 +1628,24 @@ fn a_wait_for_a_flag_passes_its_laps() {
     let (end, count, left) = bench.burst(&mut probe, 2 * FILL + 4 * laps);
     assert_eq!((end, count, left), (End::Time, 3 * laps, 0));
     assert_eq!(probe.pc, CODE as i32 as u64);
+}
+
+/// An idle thread that measures itself. Running these laps would take hours.
+#[test]
+fn a_wait_that_counts_passes_its_laps() {
+    let mut bench = Bench::new();
+    let mut probe = blank(CODE);
+    write(
+        &mut probe.ram,
+        CODE,
+        &[i(4, 0, 0, 0xffff), i(0x19, 4, 4, 1)],
+    );
+    probe.gpr[4] = 7;
+    let laps = 1_i64 << 40;
+    let (end, count, left) = bench.burst(&mut probe, FILL + 2 * laps);
+    assert_eq!((end, count, left), (End::Time, 2 * laps, 0));
+    assert_eq!(probe.pc, CODE as i32 as u64);
+    assert_eq!(probe.gpr[4], 7 + laps.cast_unsigned());
 }
 
 /// The neighbor in RDRAM of a page is not the one in the address space.

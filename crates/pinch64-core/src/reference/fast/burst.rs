@@ -102,9 +102,10 @@ pub(super) struct Turn {
     spent: i64,
     left: i64,
     stalls: u64,
-    /// What [`Burst::repeats`] said of the loop as it was at that time. `false`
-    /// stays until another loop runs, to save host time.
-    repeats: bool,
+    /// What [`Burst::repeats`] said of the loop as it was at that time: the
+    /// word that counts its laps, empty if none does. `None` stays until
+    /// another loop runs, to save host time.
+    repeats: Option<Word>,
 }
 
 /// The most instructions before the branch in a loop that [`Turn`] follows.
@@ -358,7 +359,7 @@ impl Burst<'_> {
                         let before = pc;
                         pc = target;
                         if open && before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
-                            spent = self.pass_laps(before, pc, at, spent);
+                            spent = self.pass_laps(before, pc, link, at, spent);
                         }
                         at = at & !0xfff | pc as u32 & 0xffc;
                         (pc ^ before) & !0xffc != 0
@@ -376,30 +377,39 @@ impl Burst<'_> {
         (exit, pc)
     }
 
-    /// After a branch back to `target` and its slot, pass the laps that a
-    /// short loop would repeat until the burst's time is over. Returns the
-    /// time taken and not yet in `left`.
+    /// After a branch back to `target`, which wrote `link`, and its slot, pass
+    /// the laps that a short loop would repeat until the burst's time is over.
+    /// Returns the time taken and not yet in `left`.
     ///
     /// Games wait like this for a flag that an interrupt handler or a DMA
-    /// sets. Neither happens within a burst. Only host time changes.
+    /// sets. Neither happens within a burst. Some also count the laps, to
+    /// measure how idle they are. Only host time changes.
     #[inline(never)]
-    fn pass_laps(&mut self, branch: u64, target: u64, at: u32, mut spent: i64) -> i64 {
+    fn pass_laps(&mut self, branch: u64, target: u64, link: usize, at: u32, mut spent: i64) -> i64 {
         let mut repeats = None;
         if let Some(last) = self.turn
             && (last.branch, last.target) == (branch, target)
         {
             let (lap, waits) = (spent - last.spent, self.stalls - last.stalls);
             let words = branch.wrapping_sub(target).cast_signed() / 4 + 2;
-            if !last.repeats {
-                repeats = Some(false);
-            } else if last.left == self.left && lap - waits.cast_signed() == words {
+            if last.repeats.is_none() {
+                repeats = Some(None);
+            } else if let Some(count) = last.repeats
+                && last.left == self.left
+                && lap - waits.cast_signed() == words
+            {
                 // The loop has no other way back to its branch, so this lap
                 // ran it whole and as it was. No later lap fills a line,
                 // because this one filled none.
                 let laps = (self.left - spent).max(0) / lap;
                 spent += laps * lap;
                 self.stalls += laps.cast_unsigned() * waits;
-                repeats = Some(true);
+                let added = laps.cast_unsigned().wrapping_mul(count.immediate());
+                let sum = self.b(count).wrapping_add(added);
+                // ADDIU left a sign-extended word there in this lap.
+                let whole = count.opcode() == 0x19;
+                self.set(count.rt(), if whole { sum } else { sign(sum as u32) });
+                repeats = Some(last.repeats);
             }
         }
         self.turn = Some(Turn {
@@ -408,19 +418,21 @@ impl Burst<'_> {
             spent,
             left: self.left,
             stalls: self.stalls,
-            repeats: repeats.unwrap_or_else(|| self.repeats(branch, target, at)),
+            repeats: repeats.unwrap_or_else(|| self.repeats(branch, target, link, at)),
         });
         spent
     }
 
     /// Whether every lap from `target` through the slot of the branch, at
     /// `at` in RDRAM, does the same: it only loads and sets registers, and no
-    /// value comes from the lap before.
-    fn repeats(&self, branch: u64, target: u64, at: u32) -> bool {
+    /// value comes from the lap before. One register may count the laps if
+    /// nothing else in the loop names it or, as `link`, writes it. Returns the
+    /// ADDIU or DADDIU that counts, or an empty word.
+    fn repeats(&self, branch: u64, target: u64, link: usize, at: u32) -> Option<Word> {
         let first = at.wrapping_sub(branch.wrapping_sub(target) as u32);
         let page = at & !0xfff;
         if first & !0xfff != page || (at + 4) & !0xfff != page {
-            return false;
+            return None;
         }
         let words = || {
             (first..=at + 4)
@@ -428,23 +440,34 @@ impl Burst<'_> {
                 .map(|place| (place, self.word(place)))
         };
         let writes = |place: u32, word: Word| if place == at { 0 } else { 1_u32 << word.rt() };
+        let names = |word: Word| 1_u32 << word.rs() | 1 << word.rt();
         let all = words().fold(0, |all, (place, word)| all | writes(place, word)) & !1;
         let mut done = 0;
-        words().all(|(place, word)| {
-            let sources = match word.opcode() {
-                // Some branches have no second register. Naming one here only
-                // refuses more loops.
-                _ if place == at => 1 << word.rs() | 1 << word.rt(),
-                0 if word.0 == 0 => 0,
-                // ADDIU, SLTI, SLTIU, ANDI, ORI, XORI, LUI, DADDIU and the
-                // loads of whole values.
-                0x09..=0x0f | 0x19 | 0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37 => 1 << word.rs(),
-                _ => return false,
-            };
-            let own = sources & all & !done == 0;
-            done |= writes(place, word);
-            own
-        })
+        let mut count = Word(0);
+        words()
+            .all(|(place, word)| {
+                let sources = match word.opcode() {
+                    // Some branches have no second register. Naming one here
+                    // only refuses more loops.
+                    _ if place == at => names(word),
+                    0 if word.0 == 0 => 0,
+                    // ADDIU, SLTI, SLTIU, ANDI, ORI, XORI, LUI, DADDIU and the
+                    // loads of whole values.
+                    0x09..=0x0f | 0x19 | 0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37 => 1 << word.rs(),
+                    _ => return false,
+                };
+                let mut own = sources & all & !done == 0;
+                if !own && matches!(word.opcode(), 0x09 | 0x19) && word.rs() == word.rt() {
+                    let mut others = words().filter(|&(other, _)| other != place);
+                    own = count.0 == 0
+                        && word.rt() != link
+                        && others.all(|(_, other)| names(other) & sources == 0);
+                    count = word;
+                }
+                done |= writes(place, word);
+                own
+            })
+            .then_some(count)
     }
 
     /// On a page with deferred RDP output, whether the word after PC can be
