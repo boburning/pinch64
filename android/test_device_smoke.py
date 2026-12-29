@@ -78,12 +78,36 @@ class SmokeTest(unittest.TestCase):
 
     def test_replacement_requires_digest_check(self):
         phone = smoke.Phone(5037)
-        phone.adb = Mock(return_value=b"Success")
+        phone.install = Mock()
         phone.installed = Mock(side_effect=[False, False])
         with self.assertRaisesRegex(smoke.Unavailable, "installed APK mismatch"):
             phone.exercise({"apk_sha256": "apk"}, self.home)
-        phone.adb.assert_called_once_with("install", "-r", smoke.APK, timeout=180)
+        phone.install.assert_called_once()
         self.assertEqual(phone.installed.call_count, 2)
+
+    def test_bounded_upload_checks_bytes_and_removes_its_own_apk(self):
+        apk = self.home / "diagnostic.apk"
+        data = bytes(range(256)) * 300
+        apk.write_bytes(data)
+        for checksum in ("correct", "wrong"):
+            phone = smoke.Phone(5037)
+            phone.shell = Mock(side_effect=["", checksum + "  staged.apk", ""])
+            phone.adb = Mock(return_value=b"Success")
+            result = dict(apk_sha256="correct")
+            with patch.object(smoke, "APK", apk):
+                if checksum == "correct":
+                    phone.install(result, self.home)
+                    self.assertEqual(phone.adb.call_args.args,
+                                     ("shell", "pm", "install", "-r", result["staged_apk"]))
+                else:
+                    with self.assertRaisesRegex(smoke.Unavailable, "staged APK mismatch"):
+                        phone.install(result, self.home)
+                    self.assertEqual(phone.adb.call_count, 2)
+            chunks = [c.kwargs["data"] for c in phone.adb.call_args_list[:2]]
+            self.assertEqual(b"".join(chunks), data)
+            self.assertLessEqual(max(map(len, chunks)), 48 * 1024)
+            self.assertEqual(phone.shell.call_args.args, ("rm", "-f", result["staged_apk"]))
+            self.assertEqual(result["apk_cleanup"], "complete")
 
     def test_downloads_drawer_ignores_matching_toolbar_and_breadcrumb(self):
         phone = smoke.Phone(5037)

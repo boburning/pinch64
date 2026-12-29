@@ -34,8 +34,8 @@ def require(condition, reason):
         raise Unavailable(reason)
 
 
-def run(*args, timeout=20, cwd=ANDROID):
-    return subprocess.run(args, cwd=cwd, capture_output=True, check=True, timeout=timeout).stdout
+def run(*args, timeout=20, cwd=ANDROID, data=None):
+    return subprocess.run(args, cwd=cwd, input=data, capture_output=True, check=True, timeout=timeout).stdout
 
 
 def check_revision(revision):
@@ -81,8 +81,8 @@ class Phone:
         require(re.fullmatch(r"[A-Za-z0-9._-]+", serial), "invalid serial configuration")
         self.command = ["adb", "-H", "localhost", "-P", str(port), "-s", serial]
 
-    def adb(self, *args, timeout=20):
-        return run(*self.command, *args, timeout=timeout)
+    def adb(self, *args, timeout=20, data=None):
+        return run(*self.command, *args, timeout=timeout, data=data)
 
     def shell(self, *args):
         return self.adb("shell", *args).decode().strip()
@@ -148,11 +148,32 @@ class Phone:
         require(re.fullmatch(r"/data/app/[\w./=+~-]+/base\.apk", base), "unexpected package path")
         return self.shell("sha256sum", base).startswith(digest + " ")
 
-    def exercise(self, result, output):
+    def install(self, result, output):
+        # Large ADB streams can stall over forwarded USB. Bound both each
+        # transfer and the full upload, then check the assembled bytes.
+        remote = "/data/local/tmp/pinch64-" + secrets.token_hex(8) + ".apk"
+        self.shell("test", "!", "-e", remote)
+        result.update(staged_apk=remote, apk_cleanup="pending")
+        write_result(output, result)
+        try:
+            deadline = time.monotonic() + 120
+            with APK.open("rb") as apk:
+                while chunk := apk.read(48 * 1024):
+                    require(time.monotonic() < deadline, "APK upload timed out")
+                    self.adb("shell", "-T", "cat >> " + remote, data=chunk)
+            require(self.shell("sha256sum", remote).startswith(result["apk_sha256"] + " "),
+                    "staged APK mismatch")
+            require(self.adb("shell", "pm", "install", "-r", remote, timeout=60).strip() == b"Success",
+                    "install failed")
+        finally:
+            self.shell("rm", "-f", remote)
+            result["apk_cleanup"] = "complete"
+
+    def exercise(self, result, output, reinstall=False):
         result["stage"] = "verify or install APK"
-        result["reused_apk"] = self.installed(result["apk_sha256"])
+        result["reused_apk"] = not reinstall and self.installed(result["apk_sha256"])
         if not result["reused_apk"]:
-            require(b"Success" in self.adb("install", "-r", APK, timeout=180), "install failed")
+            self.install(result, output)
             require(self.installed(result["apk_sha256"]), "installed APK mismatch")
         name = "m1-" + secrets.token_hex(6) + ".bin"
         remote = "/sdcard/Download/" + name
@@ -194,7 +215,7 @@ def write_result(output, result):
     path.replace(output / "result.json")
 
 
-def main(revision, port):
+def main(revision, port, reinstall=False):
     os.umask(0o077)
     state = Path.home() / ".local/state/pinch64"
     state.mkdir(parents=True, exist_ok=True)
@@ -215,7 +236,7 @@ def main(revision, port):
             result["stage"] = "device readiness"
             result.update(apk_sha256=digest(APK), program_sha256=digest(PROGRAM))
             phone.inspect(result)
-            phone.exercise(result, output)
+            phone.exercise(result, output, reinstall)
         except (Unavailable, OSError, ValueError, ET.ParseError, subprocess.SubprocessError,
                 ImageCms.PyCMSError) as error:
             # Never publish command lines, UI dumps, device identifiers or local paths.
@@ -230,5 +251,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision", help="full commit ID of a trusted clean checkout")
     parser.add_argument("--port", type=int, default=5037)
+    parser.add_argument("--reinstall", action="store_true", help="also install a matching APK")
     args = parser.parse_args()
-    raise SystemExit(main(args.revision, args.port))
+    raise SystemExit(main(args.revision, args.port, args.reinstall))

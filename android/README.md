@@ -183,7 +183,11 @@ Never run unreviewed remote code on the device executor.
 The helper takes a nonblocking lease on
 `~/.local/state/pinch64/android-device.lock`, runs Gradle with `--offline` and checks
 the installed APK against the build's SHA-256. If missing or different, it
-installs the debug APK and verifies it again. It stages a unique copy
+installs the debug APK and verifies it again. Use `--reinstall` to exercise
+installation even when the digest matches. Large transfers stalled over
+forwarded USB, so the helper sends 48 KiB chunks, checks the staged APK
+before calling Android's package manager and removes the temporary APK.
+It stages a unique copy
 of the public program in Downloads. It opens that file through the picker,
 checks the running app's native loader log and samples the four quadrant
 centers in the 4:3 image. It stops the app and removes its temporary copy
