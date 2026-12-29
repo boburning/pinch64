@@ -62,7 +62,8 @@ const ABOVE_OVERLAP: [[u64; 2]; 2] = [[7, 36], [45, 45]];
 /// What the start of a line saves of the pixels it walks in front of the
 /// scissor, in pixels. Indexed the same way. The values are the study's. In
 /// N64Research ac4def44 `hw/v47_ntsc_001.txt` and `hw/v48_ntsc_001.txt` the
-/// saving depends on where the line lies: 0 to 17 for the first, 14 to 47
+/// saving against lines without a hidden part depends on where the line lies:
+/// -2 to 17 for the first, 14 to 47
 /// for the second and up to 34 for the last, in two cycles. Depth without
 /// image read was not measured.
 const WALK_OVERLAP: [[u64; 2]; 2] = [[0, 15], [6, 21]];
@@ -117,18 +118,22 @@ pub(super) fn extra_ticks(
     } else {
         0
     };
-    let drawn = triangle(edges, &clip, WALK_OVERLAP[depth][read]);
     // The pipeline takes a pixel in each RCP clock, or in two in two cycles.
-    // One a clock in copy cycle is assumed.
-    let rate = if cycle == 1 { 2 } else { 1 };
+    // Copy cycle takes the half of N64Research's model. It was not measured.
+    let (rate, overlap) = match cycle {
+        0 => (RCP_CLOCK, WALK_OVERLAP[depth][read]),
+        1 => (2 * RCP_CLOCK, WALK_OVERLAP[depth][read]),
+        _ => (RCP_CLOCK / 2, 0),
+    };
+    let drawn = triangle(edges, &clip, overlap);
     let above = if drawn.rows > 0 {
         (drawn.above * LINE_ABOVE).saturating_sub(ABOVE_OVERLAP[depth][read])
     } else {
         drawn.above * LINE_ABOVE
     };
-    let hidden = drawn.walked * rate + drawn.hidden * HIDDEN_LINE + above;
+    let hidden = drawn.walked * rate + (drawn.hidden * HIDDEN_LINE + above) * RCP_CLOCK;
     let shown = drawn.rows * cost.0 + drawn.pixels * cost.1 + drawn.covered * line;
-    ((shown + 8) / 16, (hidden * RCP_CLOCK + 8) / 16)
+    ((shown + 8) / 16, (hidden + 8) / 16)
 }
 
 /// The scissor in whole pixels, ends exclusive.
@@ -715,7 +720,9 @@ mod tests {
     fn edges_on_the_scissor_and_slanted_ones_take_console_time() {
         // The same log. Its cases outleft64_touch and outright64_touch, then
         // slant_cutleft64, slantneg_cutleft64 and slant_cutright64: RCP clocks
-        // with the major edge on the left and on the right.
+        // with the major edge on the left and on the right. The wide limits are
+        // for what is drawn: with nothing walked, blended slanted lines are up
+        // to 29% too long here and two-cycle ones with depth up to 38%.
         let scissor = [0xed00_0000 | (128 << 14), (512 << 14) | (480 << 2)];
         for (modes, percent, clocks) in [
             (
@@ -768,6 +775,19 @@ mod tests {
                 }
             }
         }
+        // A whole column in front of the scissor counts, a part of one does not.
+        let from = |left: i32| {
+            let edges = [
+                [0x0880_0000 | (72 * 4), ((72 * 4) << 16) | (64 * 4)],
+                [0; 2],
+                [left as u32, 0],
+                [144 << 16, 0],
+            ];
+            super::extra_ticks(&edges, RGBA16, OPAQUE, scissor).1
+        };
+        assert_eq!(from((128 << 16) + 0xe000), 0);
+        assert_eq!(from((127 << 16) + 0xe000), 12);
+        assert_eq!(from((126 << 16) + 0x2000), 24);
         // The start of a line is the outer end of the major edge. With 8 pixels
         // a line that is 6 beyond its first quarter line, or on it.
         for ([left, right, slope], pixels) in [

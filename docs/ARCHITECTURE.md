@@ -4619,22 +4619,25 @@ and image read, all taken from the state at the command.
   | Hidden part | Console | Pinch64 |
   | --- | ---: | ---: |
   | Each pixel between the major edge and the scissor, one cycle and two ([v47](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v47_ntsc_001.txt), [v48](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v48_ntsc_001.txt)) | 1.0 and 2.0 | 1 and 2 |
-  | Saved on such a line: opaque in one cycle, image read in one, depth too in two | 0 to 17, 14 to 47, 1 to 69 | 0, 15, 42 |
+  | Saved on such a line, against lines with nothing hidden: opaque in one cycle, image read in one, depth too in two | -2 to 17, 14 to 47, 1 to 69 | 0, 15, 42 |
   | Pixels beyond the scissor's other side | 0 | 0 |
   | A line wholly beside the scissor, at any width (v48) | 10.95 to 11.12 | 11 |
   | Each line above the scissor ([v50](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v50_ntsc_001.txt)) | 9.0 | 9 |
-  | Saved by the first line drawn after those, against the same lines without any above: opaque, image read, depth too | 6 to 9, 42 to 64, 8 to 71 | 7, 36, 45 |
+  | Saved by the first line drawn after those, for 8 lines inside, against none above: opaque, image read, depth too | 6 to 9, 42 to 64, 8 to 71 | 7, 36, 45 |
   | Lines below it | 0 | 0 |
 
   What is saved depends on where the triangle lies. The values are those of the
   study's model. Depth without image read was not measured, nor were copy cycle,
-  charged a clock for each pixel, and interlaced scissors. There the lines above
+  charged half a clock for each pixel as in that model, and interlaced scissors. There the lines above
   count for both fields. Large triangles of a background or a sky often reach far
   outside the screen. In one frame of
   [#2364](https://github.com/boburning/pinch64/issues/2364) the hidden parts take
   an eighth of all command work.
-- The hidden part takes no longer while the VI reads a picture. The study's model
-  does the same, because no RDRAM is used. That was not measured apart.
+- The hidden part uses no RDRAM and takes no longer here while the VI reads a
+  picture. In anti-aliasing modes 0, 1 and 3 the study's model does the same. In
+  mode 2 it slows the whole list by about 3%, the hidden part too. That was not
+  measured apart. What other RDRAM traffic takes from the RDP is charged the same
+  in the hidden part as in the rest.
 - A line starts where the major edge is farthest out on its four quarter lines,
   also on the first and last line of a triangle, which may have fewer. So steep
   small triangles on the screen take a few clocks more too.

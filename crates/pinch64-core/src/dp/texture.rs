@@ -630,6 +630,12 @@ mod tests {
             let ratio = end(draw, modes, Some(&vi)) as f64 / end(draw, modes, None) as f64;
             assert!(expected.contains(&ratio), "{draw:x?} {modes:x}: {ratio}");
         }
+        // Wholly beside the scissor nothing is drawn, so nothing is lost.
+        let hidden = [triangle[0], 0, 400 << 48, 528 << 48];
+        let modes = 0xef00_0000_0000_0000;
+        let alone = end(hidden, modes, None);
+        assert!(alone > end([0x2700_0000_0000_0000; 4], modes, None));
+        assert_eq!(end(hidden, modes, Some(&vi)), alone);
     }
 
     /// The service of one load command after its Set Texture Image, or `None`
