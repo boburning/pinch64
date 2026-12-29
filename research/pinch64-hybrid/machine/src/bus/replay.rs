@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// Work actually executed, summed across resets and rewinds. Stops that
 /// deliver no synchronous exception and retire nothing add no work.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct ReplayCounts {
     /// Words retired by prepared CPU functions during replay.
     pub compiled: u64,

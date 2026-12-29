@@ -1796,6 +1796,51 @@ trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 
+### Run and replay a cartridge from the research CLI
+
+Use the [Linux x86-64-v2 research setup](#load-fresh-cpu-functions)
+and an authored IPL3 cartridge. Set `private` to an existing private
+directory and `rom` and `plan` to local paths. Each `--record` directory
+must be new. Reserve space for the bus stream and keep all inputs,
+reports, identities, logs and diagnostics private.
+
+```sh
+umask 077
+cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+bin=target/debug/pinch64-hybrid
+python3 -I -B research/pinch64-hybrid/tools/check_native_run.py "$bin" -v
+"$bin" cartridge run --fields 2 "$rom" --record "$private/run" > "$private/control.json"
+"$bin" cartridge run --fields 2 "$rom" --plan "$plan" > "$private/candidate.json"
+"$bin" cartridge bus-replay --identity "$private/run/identity.json" \
+  --plan "$plan" "$private/run/bus.log" > "$private/replay.json"
+```
+
+Omit `--plan` on either command for the interpreter. Each process with
+a plan [builds fresh functions](#run-prepared-cpu-functions-on-a-cartridge).
+There is no command to load an existing module. Both live modes use
+the same fast timing, full drawing cost and RSP. Between CPU requests
+the runner prepares Cranelift code for a newly observed running IMEM
+image. Short tasks can finish entirely in the RSP interpreter. There is
+no renderer. An unsupported operation stops the command. A failed
+recording can leave partial files. Trust only a successful run and its
+own separate identity with the same build.
+
+Compare the complete `report` objects, including the final machine
+digest. Each entry in `fields` is one bounded request. It records the
+position since takeover, current guest tick and VI event tick. A null
+`event_tick` means the request budget expired. The CPU `share` counts
+actual retirements, excluding skipped idle laps. `by_word` is a subset
+of `compiled`. The separate `thread_cpu_ns` reading, when available,
+covers the field loop including RSP preparation and intermediate
+checkpoints. It excludes CPU compilation, the final checkpoint, close
+and final digest. Keep it out of the equality check.
+
+Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
+and prints its five counters as JSON. The executable tests use an
+authored kernel, two fields, real RSP work and a stale plan. These
+checks leave the [public trial](../../docs/audits/2026-12-26-native-runtime-inventory.md#public-trial-acceptance)
+and any performance conclusions open.
+
 ### Build a code map from retire records
 
 `map_build.py` builds the map that `map_share.py` scores. It reads the

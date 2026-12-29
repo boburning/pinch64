@@ -107,7 +107,7 @@ pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
 
 /// Retirements since takeover. The four paths partition the position.
 /// A step is inside only when its PC belongs to a matching function part.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct CpuShare {
     pub compiled: u64,
     pub interpreted: u64,
@@ -594,6 +594,15 @@ impl CartridgeCpu {
         self.cpu().rsp.as_ref()?;
         let banks = self.machine.rsp.as_ref()?.local_memory().bytes();
         Some(banks[4096..].try_into().expect("one IMEM bank"))
+    }
+
+    /// Sample a running task between requests. Return its PC in bytes
+    /// and full instruction image only after takeover, when the RSP can
+    /// use a prepared region. The live IMEM check still applies on entry.
+    pub fn running_rsp(&self) -> Option<(u16, &[u8; 4096])> {
+        self.takeover()?;
+        let pc = self.machine.rsp.as_ref()?.cartridge_entry()?;
+        Some((pc, self.rsp_imem()?))
     }
 
     /// Supply or withdraw one region between requests. Returns false for

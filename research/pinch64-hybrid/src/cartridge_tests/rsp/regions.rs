@@ -82,11 +82,17 @@ fn early_late_withdrawn_and_absent_code_keep_the_same_clock() {
         for late in [false, true] {
             c.restore(&bytes).unwrap();
             counts(&c, 0, 0);
+            assert!(c.running_rsp().is_none());
             if early {
                 assert!(c.set_rsp_region(Some(prepare(&c, &entries))));
             }
             assert_eq!(c.run(budget(2)).retired, 2);
             assert_eq!(c.observe_cpu().time.ticks() - at, 40);
+            let (pc, image) = c.running_rsp().unwrap();
+            assert_eq!(pc, 26 * 4);
+            for (bytes, word) in image.as_chunks::<4>().0.iter().zip(&imem) {
+                assert_eq!(*bytes, word.to_be_bytes());
+            }
             let first = if early { 26 } else { 0 };
             counts(&c, 26 - first, first);
             if early != late {
@@ -104,6 +110,7 @@ fn early_late_withdrawn_and_absent_code_keep_the_same_clock() {
             assert_eq!(tail, stopped(whole.retired - ready.retired - 4));
             let generated = first + if late { 40 } else { 0 };
             counts(&c, 66 - generated, generated);
+            assert!(c.running_rsp().is_none());
             assert_eq!(c.observe_cpu(), rust.observe_cpu());
             assert_eq!(c.state_digest(), rust.state_digest());
         }
