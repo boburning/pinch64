@@ -323,7 +323,22 @@ impl Machine {
                 continue;
             }
             // Integer IR keeps the single-step path.
-            if may_run && let Some(run) = self.run_resident(&request, retired) {
+            // While the fast engine waits, only code that it never takes
+            // over runs in a batch.
+            let run = if may_run {
+                self.run_resident(&request, retired)
+            } else if awaits_fast
+                && !deferred
+                && !displaced
+                && !watch_pending
+                && Self::precedes_fast(self.cpu.pc)
+                && !self.runs_ram()
+            {
+                self.run_vectors(&request, retired)
+            } else {
+                None
+            };
+            if let Some(run) = run {
                 retired += run.retired;
                 let completed = match run.completed_slot {
                     Ok(slot) => slot,
