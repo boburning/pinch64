@@ -302,37 +302,31 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 continue;
             }
             Err(RecvTimeoutError::Timeout) if confirming.is_some() => {
-                let decision = platform.end_decision().unwrap_or(-1);
-                if decision == 0 {
-                    continue;
-                }
-                let requested = confirming.take().unwrap();
-                if decision == 1 {
-                    // A modal dialog can outlive the original save check.
-                    let current = game.as_mut().unwrap();
-                    match current.prepare_end() {
-                        Ok(state) if state == requested => {
-                            eprintln!("Pinch64: closed ticks={}", current.ticks());
-                            game = None;
-                            pictures.slot.lock().unwrap().take();
-                            pictures = Pictures::default();
-                            stopped = false;
-                            status(&view, false, "Game closed.".into());
-                        }
-                        result => {
-                            stopped = true;
-                            let message = result
-                                .err()
-                                .unwrap_or_else(|| "Save status changed. Retry End game.".into());
-                            status(&view, true, message);
-                        }
+                let close = match platform.end_decision() {
+                    Ok(0) => continue,
+                    Ok(1) => true,
+                    Ok(-1) => false,
+                    _ => {
+                        confirming = None;
+                        stopped = true;
+                        status(&view, true, "Could not confirm. Retry End game.".into());
+                        continue;
                     }
+                };
+                let requested = confirming.take().unwrap();
+                let current = game.as_mut().unwrap();
+                if let Err(error) = current.recheck_end(requested, close) {
+                    stopped = true;
+                    status(&view, true, error);
                     continue;
                 }
-                if stopped {
-                    // Keep the error visible. A canceled confirmation never
-                    // revives a halted guest or discards its mounted save.
-                    let _ = view.upgrade_in_event_loop(|ui| ui.set_busy(false));
+                stopped = false;
+                if close {
+                    eprintln!("Pinch64: closed ticks={}", current.ticks());
+                    game = None;
+                    pictures.slot.lock().unwrap().take();
+                    pictures = Pictures::default();
+                    status(&view, false, "Game closed.".into());
                     continue;
                 }
             }

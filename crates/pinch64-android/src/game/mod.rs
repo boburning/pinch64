@@ -122,12 +122,16 @@ impl Game {
         self.save(false)?;
         match outcome {
             CartridgeField::Field => Ok((true, self.session.take_frame())),
-            CartridgeField::NoField if !self.saw_field && self.session.boot_refused() => {
+            CartridgeField::NoField if self.boot_refused() => {
                 Err("Boot code rejected the game.".into())
             }
             CartridgeField::NoField => Ok((false, None)),
             CartridgeField::Halted(reason) => Err(format!("Game stopped: {reason:?}")),
         }
+    }
+
+    fn boot_refused(&self) -> bool {
+        !self.saw_field && self.session.boot_refused()
     }
 
     // The field can end during an accepted EEPROM or FlashRAM operation.
@@ -141,6 +145,23 @@ impl Game {
         } else {
             End::Writing
         })
+    }
+
+    // A dialog can outlive a storage error or the checked destination.
+    // Cancel can resume a repaired mount, but cannot clear a guest halt.
+    fn recheck_end(&mut self, requested: End, close: bool) -> Result<(), String> {
+        if self.prepare_end()? != requested || requested == End::Writing {
+            return Err("Save status changed. Retry End game.".into());
+        }
+        if !close {
+            if let Some(reason) = self.session.halted() {
+                return Err(format!("Game stopped: {reason:?}"));
+            }
+            if self.boot_refused() {
+                return Err("Boot code rejected the game.".into());
+            }
+        }
+        Ok(())
     }
 
     fn save(&mut self, closing: bool) -> Result<(), String> {
@@ -175,6 +196,7 @@ mod tests {
             game.run().err().as_deref(),
             Some("Boot code rejected the game.")
         );
+        assert!(game.recheck_end(End::Ready, false).is_err());
         drop(game);
 
         let mut code = guest::vi_ntsc(0x2000);
@@ -189,6 +211,7 @@ mod tests {
             let outcome = game.run();
             if game.session.boot_refused() {
                 assert!(matches!(outcome, Ok((false, None))));
+                game.recheck_end(End::Ready, false).unwrap();
                 return;
             }
             outcome.unwrap();
@@ -225,11 +248,42 @@ mod tests {
         assert!(game.session.machine().cartridge_save_busy());
         let before = game.session.machine().state_digest();
         assert_eq!(game.prepare_end().unwrap(), End::HaltedWhileWriting);
+        assert!(game.recheck_end(End::HaltedWhileWriting, false).is_err());
+        assert!(game.recheck_end(End::Ready, true).is_err());
+        game.recheck_end(End::HaltedWhileWriting, true).unwrap();
         assert_eq!(game.session.machine().state_digest(), before);
         assert_eq!(
             game.progress.as_ref().unwrap().mounted().unwrap().as_ref(),
             &[0x31; 128 * 1024]
         );
+    }
+
+    #[test]
+    fn cancel_can_resume_a_repaired_mount_but_must_recheck_it_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
+        let mut game = Game::open(dir.path(), rom).unwrap();
+        game.run().unwrap();
+        let request = game.prepare_end().unwrap();
+        assert_eq!(request, End::Ready);
+        let before = game.ticks();
+        let save = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.extension().unwrap() == "sav")
+            .unwrap();
+        let hidden = dir.path().join("removed");
+        std::fs::rename(&save, &hidden).unwrap();
+        for close in [true, false] {
+            assert!(game.recheck_end(request, close).is_err());
+            assert!(!save.exists());
+        }
+        std::fs::rename(hidden, save).unwrap();
+        let retry = game.prepare_end().unwrap();
+        game.recheck_end(retry, false).unwrap();
+        assert_eq!(game.ticks(), before);
+        game.run().unwrap();
+        assert!(game.ticks() > before);
     }
 
     #[test]
@@ -308,7 +362,7 @@ mod tests {
         drop(game);
         assert!(Game::open(dir.path(), vec![0; 4096]).is_err());
         let mut swapped = rom;
-        for pair in swapped.chunks_exact_mut(2) {
+        for pair in swapped.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
         }
         let mut game = Game::open(dir.path(), swapped).unwrap();

@@ -144,6 +144,8 @@ APK. Record which one you actually ran.
 4. Change something specific, use the game's own save and wait for it to
    finish. Use End game or Back and cancel once. Then confirm End and
    require “Game closed.” A storage error retains the session for retry.
+   Once the destination is repaired, retry End and choose Cancel to
+   continue a runnable game. Both actions recheck storage.
    A busy save normally needs more foreground play. If the machine has
    halted during programming, only explicit confirmation abandons the
    unfinished operation. Earlier committed data stays in place.
