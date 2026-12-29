@@ -994,8 +994,11 @@ def main():
     parser.add_argument("records", type=Path, nargs="+", metavar="RECORD.json")
     args = parser.parse_args()
     try:
-        if args.out.exists() or args.out.is_symlink():
-            raise Refusal("could not create the map file")
+        try:
+            if args.out.exists() or args.out.is_symlink():
+                raise Refusal("could not create the map file")
+        except OSError:
+            raise Refusal("could not create the map file") from None
         try:
             data = routes["read_bytes"](args.image)
         except Refusal as error:

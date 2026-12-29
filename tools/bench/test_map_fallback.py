@@ -277,6 +277,11 @@ class Command(unittest.TestCase):
         self.invoke(*self.args(data, run), bad=True)
         self.assertFalse(self.out.exists())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX path length")
+    def test_oversized_destination_is_a_private_refusal(self):
+        self.out = self.root / ("private-name-" + "x" * 4096)
+        self.assertIn(b"could not create the map file", self.invoke(*self.args(*capture()), bad=True))
+
     def test_limits_and_private_destination(self):
         data, run = capture()
         args = self.args(data, run)
