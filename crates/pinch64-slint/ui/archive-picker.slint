@@ -1,12 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Button, ReleaseScope } from "button.slint";
+import { Activation, Button, ReleaseScope } from "button.slint";
 import { ListView } from "std-widgets.slint";
 import { PanelSurface, Theme } from "theme.slint";
+
+// The game, folder and import lists use the same frame. Keep the
+// scrollbar, row bounds and hit area independent of window activation.
+export component GameListFrame inherits Rectangle {
+    in property <bool> focused;
+    border-color: focused ? Theme.focus-ring
+        : Theme.high-contrast ? Theme.surface : Theme.control-line;
+    border-width: focused ? 2px : 1px;
+    border-radius: 8px;
+    VerticalLayout {
+        padding: Theme.high-contrast ? 2px : 3px;
+        @children
+    }
+}
 
 // Keep the model lazy. Rows may wrap to different heights, so selection
 // uses each selected row's actual laid-out position and height.
 component GameRows inherits ListView {
+    // A drop can open a picker while the source window still has the
+    // keyboard. Remember the target but wait to paint keyboard focus.
+    out property <bool> show-focus: root.has-focus && Activation.window-active;
     in property <[StandardListViewItem]> model;
     in property <string> request-key;
     out property <int> current-item: root.selection-key == root.request-key
@@ -143,7 +160,7 @@ component GameRows inherits ListView {
         // Tab to Open, then hover another row. The selected game still
         // needs a visible outline, distinct from the focused button.
         border-color: Theme.high-contrast ? Theme.selection-text
-            : root.has-focus ? Theme.focus-ring : Theme.secondary;
+            : root.show-focus ? Theme.focus-ring : Theme.secondary;
         border-width: self.selected ? 2px : 0px;
         border-radius: 6px;
         accessible-role: list-item;
@@ -284,23 +301,17 @@ export component ArchivePicker inherits PanelSurface {
                 accessible-role: text;
                 accessible-label: self.text;
             }
-            Rectangle {
+            GameListFrame {
                 vertical-stretch: 1;
-                border-color: list.has-focus ? Theme.focus-ring
-                    : Theme.high-contrast ? Theme.surface : Theme.control-line;
-                border-width: list.has-focus ? 2px : 1px;
-                border-radius: 8px;
-                VerticalLayout {
-                    padding: Theme.high-contrast ? 2px : 3px;
-                    list := GameList {
-                        accessible-description: root.warning;
-                        accessible-label: @tr("Games in this archive");
-                        model: root.members;
-                        request-key: root.request-key;
-                        min-height: 60px;
-                        min-width: 0px;
-                        open(index) => { root.choose(root.request-key, index); }
-                    }
+                focused: list.show-focus;
+                list := GameList {
+                    accessible-description: root.warning;
+                    accessible-label: @tr("Games in this archive");
+                    model: root.members;
+                    request-key: root.request-key;
+                    min-height: 60px;
+                    min-width: 0px;
+                    open(index) => { root.choose(root.request-key, index); }
                 }
             }
             FlexboxLayout {

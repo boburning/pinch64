@@ -2583,9 +2583,7 @@ fn recovery_actions() {
 // Mirror the native hook that runs before Slint dispatches the event.
 // Deliberately give change handlers no turn between losing and regaining focus.
 fn window_activation(ui: &AppWindow, active: bool) {
-    if !active {
-        ui.invoke_cancel_activation();
-    }
+    ui.invoke_window_focus_changed(active);
     ui.window()
         .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Announcement } from "announcement.slint";
-import { GameList } from "archive-picker.slint";
+import { GameList, GameListFrame } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { PanelSurface, Theme } from "theme.slint";
@@ -259,34 +259,28 @@ export component LibraryPanel inherits LibraryPage {
                     vertical-stretch: 1;
                     min-height: self.wide ? max(frame.min-height, 160px + cover-button.height + 10px)
                         : frame.min-height + cover-button.height + 10px;
-                    frame := Rectangle {
+                    frame := GameListFrame {
                         x: Theme.rtl && parent.wide ? parent.width - self.width : 0px;
                         y: 0px;
                         width: parent.wide ? parent.width - parent.side - 10px : parent.width;
                         height: parent.wide ? parent.height : parent.height - cover-button.height - 10px;
-                        border-color: list.has-focus ? Theme.focus-ring
-                            : Theme.high-contrast ? Theme.surface : Theme.control-line;
-                        border-width: list.has-focus ? 2px : 1px;
-                        border-radius: 8px;
-                        VerticalLayout {
-                            padding: Theme.high-contrast ? 2px : 3px;
-                            list := GameList {
-                                accessible-label: @tr("Games in this folder");
-                                accessible-description: root.status;
-                                model: root.rows;
-                                request-key: root.key;
-                                min-height: max(100px, 4rem);
-                                preferred-height: self.min-height;
-                                changed has-focus => {
-                                    if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
-                                }
-                                min-width: 0px;
-                                changed current-item => {
-                                    if (self.current-item >= 0) { root.selected(self.current-item, root.key); }
-                                }
-                                open(index) => {
-                                    if (root.enabled) { root.action(LibraryAction.open, index, root.key); }
-                                }
+                        focused: list.show-focus;
+                        list := GameList {
+                            accessible-label: @tr("Games in this folder");
+                            accessible-description: root.status;
+                            model: root.rows;
+                            request-key: root.key;
+                            min-height: max(100px, 4rem);
+                            preferred-height: self.min-height;
+                            changed has-focus => {
+                                if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
+                            }
+                            min-width: 0px;
+                            changed current-item => {
+                                if (self.current-item >= 0) { root.selected(self.current-item, root.key); }
+                            }
+                            open(index) => {
+                                if (root.enabled) { root.action(LibraryAction.open, index, root.key); }
                             }
                         }
                     }

@@ -7,6 +7,7 @@ import { Theme } from "theme.slint";
 // one event batch, before changed has-focus runs on a nested control.
 export global Activation {
     in-out property <int> generation;
+    in-out property <bool> window-active: true;
 }
 
 export struct ActionViewport {

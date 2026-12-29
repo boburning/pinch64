@@ -50,6 +50,63 @@ fn chooser(rows: &[String]) -> AppWindow {
 }
 
 #[test]
+fn a_picker_opened_in_an_inactive_window_waits_to_show_focus() {
+    let ui = chooser(&["Signal".into()]);
+    ui.window().set_size(LogicalSize::new(740., 620.));
+    let picker = ui.get_screen();
+    let theme = ui.global::<Theme>();
+    for (contrast, importing) in [(false, false), (true, true)] {
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        theme.set_high_contrast(contrast);
+        ui.set_recovery(crate::RecoveryView {
+            importing,
+            ..Default::default()
+        });
+        draw(&ui);
+        // A drop opens the list while the source window keeps the keyboard.
+        window_activation(&ui, false);
+        ui.set_screen(picker.clone());
+        draw(&ui);
+        let list = ElementHandle::find_by_accessible_label(&ui, "Games in this archive")
+            .next()
+            .unwrap();
+        let pos = list.absolute_position();
+        let x = (pos.x + list.size().width / 2.).round() as usize;
+        let y = pos.y.round() as usize - 2;
+        let check = |focused| {
+            draw(&ui);
+            let image = ui.window().take_snapshot().unwrap();
+            let pixel = image.as_slice()[y * image.width() as usize + x];
+            let expected = if focused {
+                theme.get_focus_ring()
+            } else {
+                theme.get_surface()
+            };
+            assert_eq!(
+                [pixel.r, pixel.g, pixel.b],
+                [expected.red(), expected.green(), expected.blue()]
+            );
+        };
+        check(false);
+        window_activation(&ui, true);
+        check(true);
+        key(&ui, Key::DownArrow);
+        window_activation(&ui, false);
+        check(false);
+        let row = ElementHandle::find_by_accessible_label(&ui, "1 of 1. Signal")
+            .next()
+            .unwrap();
+        assert_eq!(row.accessible_item_selected(), Some(true));
+        window_activation(&ui, true);
+        check(true);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_selected_game_stays_visible_when_focus_and_hover_move_away() {
     let ui = chooser(&["Same".into(), "Same".into()]);
     ui.window().set_size(LogicalSize::new(740., 520.));

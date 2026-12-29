@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { GameList } from "archive-picker.slint";
+import { GameList, GameListFrame } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { PanelSurface, Theme } from "theme.slint";
 
@@ -118,28 +118,22 @@ export component FolderPanel inherits PanelSurface {
                     accessible-live-region: root.folders.status == FolderStatus.reading
                         ? AccessibleLiveness.off : AccessibleLiveness.polite;
                 }
-                Rectangle {
+                GameListFrame {
                     vertical-stretch: 1;
-                    border-color: list.has-focus ? Theme.focus-ring
-                        : Theme.high-contrast ? Theme.surface : Theme.control-line;
-                    border-width: list.has-focus ? 2px : 1px;
-                    border-radius: 8px;
-                    VerticalLayout {
-                        padding: Theme.high-contrast ? 2px : 3px;
-                        list := GameList {
-                            accessible-label: root.folders.title;
-                            accessible-description: root.status;
-                            model: root.rows;
-                            request-key: root.key;
-                            min-height: max(100px, 4rem);
-                            preferred-height: self.min-height;
-                            min-width: 0px;
-                            changed has-focus => {
-                                if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
-                            }
-                            open(index) => {
-                                if (root.enabled) { root.action(FolderAction.enter, index, root.key); }
-                            }
+                    focused: list.show-focus;
+                    list := GameList {
+                        accessible-label: root.folders.title;
+                        accessible-description: root.status;
+                        model: root.rows;
+                        request-key: root.key;
+                        min-height: max(100px, 4rem);
+                        preferred-height: self.min-height;
+                        min-width: 0px;
+                        changed has-focus => {
+                            if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
+                        }
+                        open(index) => {
+                            if (root.enabled) { root.action(FolderAction.enter, index, root.key); }
                         }
                     }
                 }

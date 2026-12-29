@@ -4720,6 +4720,9 @@ For the archive and folder lists, capture
 In `archive-selection.png`, distinguish the selected second game, pointer
 over the first and keyboard focus on Cancel. Try Tab to a folder action
 and back with two similar filenames and check which one would open.
+Drop a multi-game archive from another window. If the source stays
+active, the list frame should stay neutral. Activate the player, check
+for the focus ring and press Escape to return to Open game.
 
 For keyboard edits, use the same capture command with just
 `surface_tests::visibility_tests::a_key_conflict_stays_visible_with_its_mapping`

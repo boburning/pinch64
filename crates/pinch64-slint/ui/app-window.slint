@@ -513,7 +513,10 @@ export component AppWindow inherits Window {
     // Below the header, which fullscreen hides.
     out property <length> picture-top: stage.absolute-position.y;
     callback game-focus-changed(bool);
-    public function cancel-activation() { Activation.generation += 1; }
+    public function window-focus-changed(active: bool) {
+        Activation.window-active = active;
+        if (!active) { Activation.generation += 1; }
+    }
     public function focus-game() {
         // On window activation during an automatic pause, Slint remembers
         // the game but the disabled scope refuses focus. Slint skips a
