@@ -489,6 +489,93 @@ fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     ui.hide().unwrap();
 }
 
+// The first pixel in each region is unmarked surface or button fill.
+// Count a patch of contrasting ink, independent of its precise shape.
+fn has_ink(
+    image: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> bool {
+    // WCAG relative luminance with the contrast ratio's 0.05 offset.
+    let light = |pixel: &slint::Rgba8Pixel| {
+        let [r, g, b] = [pixel.r, pixel.g, pixel.b].map(|c| {
+            let s = f32::from(c) / 255.;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let mut pixels = image
+        .as_slice()
+        .chunks_exact(image.width() as usize)
+        .skip(y)
+        .take(height)
+        .flat_map(|line| &line[x..x + width]);
+    let background = light(pixels.next().unwrap());
+    pixels
+        .filter(|pixel| {
+            let value = light(pixel);
+            value.max(background) >= 3. * value.min(background)
+        })
+        .nth(7)
+        .is_some()
+}
+
+#[test]
+fn the_resting_menu_shows_where_more_actions_remain() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(800., 520.));
+    ui.on_desktop_text(|| 14.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        text_size: 100,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ready: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    // Look for contrasting ink in each arrow position, away from the
+    // thumb. Don't depend on individual antialiased pixels or text metrics.
+    let check = |expected: [bool; 2]| {
+        let image = ui.window().take_snapshot().unwrap();
+        let bounds = list.size();
+        let pos = list.absolute_position();
+        let x = (pos.x + bounds.width).round() as usize - 14;
+        let ink = |edge: f32| has_ink(&image, x, edge.round() as usize, 14, 14);
+        assert_eq!([ink(pos.y), ink(pos.y + bounds.height - 14.)], expected);
+    };
+    for (dark, contrast) in [(true, false), (false, false), (false, true), (true, true)] {
+        ui.global::<Theme>().set_dark(dark);
+        ui.global::<Theme>().set_high_contrast(contrast);
+        check([false, true]);
+    }
+    wheel(&ui, &list, false, -80.);
+    check([true, true]);
+    capture(&ui, "pause-middle-contrast");
+    wheel(&ui, &list, false, -10_000.);
+    check([true, false]);
+    ui.window().set_size(LogicalSize::new(1280., 1080.));
+    draw(&ui);
+    within_scroll(&ui, "SessionPanel", "Resume");
+    within_scroll(&ui, "SessionPanel", "Diagnostics…");
+    check([false, false]);
+    ui.hide().unwrap();
+}
+
 #[test]
 fn pause_shows_gamepads_with_the_reconnect_hint() {
     testing_backend();
