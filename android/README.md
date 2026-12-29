@@ -219,6 +219,8 @@ persisted permission and rejects changed content before sending any
 bytes to the game worker. The shared loader still identifies the
 normalized game and selects its progress. If a document moved, access
 expired or the file changed, use **Open game** to choose a file again.
+Moving a file back may leave the grant revoked. Forget the old entry
+before remembering the new selection.
 **File shortcut → Forget** releases the shortcut's persisted permission
 and removes the entry. Android can keep temporary picker access until
 the activity finishes. Game saves stay on the device.
@@ -233,14 +235,19 @@ profile. Check that Cancel and a failed Open cannot create a shortcut.
 After a clean End, cancel Remember once, then confirm. Verify exactly
 one new persisted read permission and no persisted write access. Check
 the same entry and progress after process exit and an in-place debug
-APK update. Move the test copy aside, retry while missing, then put a
-different valid cartridge at its URI. Both attempts must stay at Home
-without mounting new progress. Restore the test copy, open it through
-the shortcut and verify progress in the game. End, Forget and check
-the previous grant inventory and save bytes after process exit. This
-checks Android's reported permissions across app processes. It does
-not qualify abrupt device power loss. Never
-remove existing user grants to prepare this test.
+APK update. Open it through the shortcut and verify progress in the
+game. End, Forget and check the previous grant inventory and save bytes
+after process exit.
+
+Separately remember a disposable copy. With the grant still present,
+substitute a different valid cartridge at the same URI. Require a
+changed-file refusal. Restore the test bytes, then move the document
+aside and check that a missing document or revoked permission also
+keeps the player at Home. Verify no progress changes on either refusal.
+Restore the copy, check the grant again, Forget the entry and retry
+through the picker. Never remove existing user grants to prepare these
+checks. Android's reported permissions across app processes do not
+qualify abrupt device power loss.
 
 ### Reading a run
 
