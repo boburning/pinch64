@@ -237,11 +237,11 @@ impl Dpc {
                     for (edge, word) in edges.iter_mut().zip(command) {
                         *edge = *word;
                     }
-                    let cost = raster::extra_ticks(&edges, color, modes, scissor);
+                    let (cost, hidden) = raster::extra_ticks(&edges, color, modes, scissor);
                     let light = opcode < 0x10 && raster::light_triangle(modes);
                     let cost = drawn(cost, plan.through, color[1], light);
                     let start = plan.through;
-                    plan.through = plan.through.checked_add(cost)?;
+                    plan.through = plan.through.checked_add(cost + hidden)?;
                     if opcode < 0x10 && raster::plain_triangle(modes) {
                         super::contention::plan_plain(&mut plan.plain, start..plan.through);
                     }
@@ -258,6 +258,7 @@ impl Dpc {
                             modes,
                             scissor,
                         )
+                        .0
                     };
                     let cost = drawn(cost, plan.through, color[1], false);
                     plan.through = plan.through.checked_add(cost)?;
@@ -629,6 +630,12 @@ mod tests {
             let ratio = end(draw, modes, Some(&vi)) as f64 / end(draw, modes, None) as f64;
             assert!(expected.contains(&ratio), "{draw:x?} {modes:x}: {ratio}");
         }
+        // Wholly beside the scissor nothing is drawn, so nothing is lost.
+        let hidden = [triangle[0], 0, 400 << 48, 528 << 48];
+        let modes = 0xef00_0000_0000_0000;
+        let alone = end(hidden, modes, None);
+        assert!(alone > end([0x2700_0000_0000_0000; 4], modes, None));
+        assert_eq!(end(hidden, modes, Some(&vi)), alone);
     }
 
     /// The service of one load command after its Set Texture Image, or `None`

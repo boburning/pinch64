@@ -4580,7 +4580,11 @@ and image read, all taken from the state at the command.
   ([v51](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v51_ntsc_001.txt)),
   which helped choose the extras. Of the 36 parts 22 are within 10%. The rest
   go from 0.76 to 1.44. Those over 1.10 are mostly small triangles, or have
-  many that fail the depth test.
+  many that fail the depth test. All of these are without the hidden parts
+  below. With them, two of the frames go from 1.00 and 0.99 to 1.02 and 1.03,
+  and of the 24 parts of two frames 18 are within 10%, not 16. The lowest, a
+  part with large triangles that reach outside the screen, goes from 0.76 to
+  0.92.
 - Single triangles at random places cost more than those of games. Blended
   depth triangles up to 8 pixels wide that pass (v22) take 0.68 to 0.92 of
   the console's time at 2 to 16 lines and 0.57 to 0.64 at one line. Upright,
@@ -4597,7 +4601,7 @@ and image read, all taken from the state at the command.
   image read with depth on, it gives 33% less at 16 lines and 31% less at 4.
   Their color and depth images share a megabyte, which v24 also finds slower.
   Their own placements differ by about 11%.
-- Lines and widths are clipped to the scissor, including its interlace
+- Lines and widths drawn are clipped to the scissor, including its interlace
   field. The RDP walks a triangle's edges on each quarter line and draws from
   the leftmost to the rightmost place they reach in the line. A slope of
   eight pixels a line makes a line six pixels wider in the model. At the
@@ -4609,6 +4613,42 @@ and image read, all taken from the state at the command.
   [pilot values](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/src/rdp/rdp_zero_width.inc),
   of Accu64's
   [zero-width edges](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#zero-width-edge-service-by-height).
+- What the scissor hides of a triangle takes time too. N64Research timed it
+  with the VI off, in RCP clocks:
+
+  | Hidden part | Console | Pinch64 |
+  | --- | ---: | ---: |
+  | Each pixel between the major edge and the scissor, one cycle and two ([v47](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v47_ntsc_001.txt), [v48](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v48_ntsc_001.txt)) | 1.0 and 2.0 | 1 and 2 |
+  | Saved on such a line, against lines with nothing hidden: opaque in one cycle, image read in one, depth too in two | -2 to 17, 14 to 47, 1 to 69 | 0, 15, 42 |
+  | Pixels beyond the scissor's other side | 0 | 0 |
+  | A line wholly beside the scissor, at any width (v48) | 10.95 to 11.12 | 11 |
+  | Each line above the scissor ([v50](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v50_ntsc_001.txt)) | 9.0 | 9 |
+  | Saved by the first line drawn after those, for 8 lines inside, against none above: opaque, image read, depth too | 6 to 9, 42 to 64, 8 to 71 | 7, 36, 45 |
+  | Lines below it | 0 | 0 |
+
+  What is saved depends on where the triangle lies. The values are those of the
+  study's model. Depth without image read was not measured, nor were copy cycle,
+  charged half a clock for each pixel as in that model, and interlaced scissors. There the lines above
+  count for both fields. Large triangles of a background or a sky often reach far
+  outside the screen. In one frame of
+  [#2364](https://github.com/boburning/pinch64/issues/2364) the hidden parts take
+  an eighth of all command work.
+- The hidden part uses no RDRAM and takes no longer here while the VI reads a
+  picture. In anti-aliasing modes 0, 1 and 3 the study's model does the same. In
+  mode 2 it slows the whole list by about 3%, the hidden part too. That was not
+  measured apart. What other RDRAM traffic takes from the RDP is charged the same
+  in the hidden part as in the rest.
+- A line starts where the major edge is farthest out on its four quarter lines,
+  also on the first and last line of a triangle, which may have fewer. So steep
+  small triangles on the screen take a few clocks more too.
+- The RDP counts a line's pixels from the major edge in 12 bits. Where the edges
+  cross just outside the scissor, a line can end behind its start, and the RDP
+  walks 4,096 pixels without drawing one. The study's
+  [report](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md)
+  finds 9 such lines among 1,634 game triangles in
+  [task_timing v48](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v48_ntsc_001.txt).
+  In two cycles each takes 8,106 to 8,289 clocks more than its model without
+  them. The model here takes about 8,200.
 
 Without the pixels, the model cannot tell which depth tests fail and charges
 each as a pass. Of the modeled time, the cases that fail all of them mostly
@@ -4618,8 +4658,9 @@ blended triangles that fail are charged up to 38% too much at 3 to 8 lines
 Update-only depth is charged as compare and update. That is 15 to 17% too
 much for small triangles in v24. In one cycle, for rectangles and without
 image read, compare-only depth is too. 4- and 8-bit color images are charged as
-16-bit. Lines outside the scissor, or whose edges cross by a quarter pixel
-or more on all their quarter lines, are charged nothing, which was not measured. In fill cycle,
+16-bit. Lines whose edges cross by a quarter pixel or more on all their quarter
+lines are charged nothing, which was not measured. A triangle wholly below
+the scissor takes 67 to 76 clocks in v50 and is charged nothing. In fill cycle,
 triangles and texture rectangles still take only issue time. What the
 picture and other RDRAM traffic take is added separately (below).
 
