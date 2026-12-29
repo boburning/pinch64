@@ -1125,8 +1125,37 @@ Keep each sealed image and library handle alive with its functions.
 Closing a library can leave its code resident. The loader skips occupied
 descriptor paths and checks a build-specific symbol on the handle before
 accepting any entry. Even a previous build of the same plan must fail
-that identity check. A live machine must still verify mapped guest words
-and handle writes to code.
+that identity check.
+
+### Run mixed CPU bursts
+
+Use the [same Linux host](#load-fresh-cpu-functions) to exercise the
+[dispatcher](../../research/pinch64-hybrid/src/ffi/loader/dispatch.rs)
+with [authored guests](../../research/pinch64-hybrid/src/cpu_tests/dispatch.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cpu_tests::dispatch::
+```
+
+`Interpreter::with_functions` takes the RAM size and a shared `Prepared`
+build. Each machine indexes the parts that fit entirely in its RAM. Each
+entry requires an aligned, sign-extended KSEG0 PC, readable direct mappings
+on every page and a match for every fixed bit of the part. A page waiting
+for drawing stays with the interpreter, which requests publication only
+when needed. Call `invalidate` after mapping or permission changes, as
+for an interpreted burst.
+
+A store to a prepared physical line stops generated code after the store
+retires, even through an alias or in a slot. Entry always checks the words
+again. A missing part or an unknown word takes a normal live step, including
+waits and any slot. A single step or a pending slot runs in the interpreter.
+
+`Report::retired` counts all completed words in the burst. Its
+`native.retired` subset counts only words executed by compiled code.
+`native.by_word` counts the part of that subset checked one word at a time.
+A call can retire nothing. On a request for a reference step,
+`native.step_inside` identifies a PC covered by a matching part. Only
+the caller knows whether that step went on to retire.
 
 ### Compare CPU instructions across engines
 
@@ -1142,8 +1171,10 @@ cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch6
 
 Each line names the engine, instruction word, case, retirement or refusal,
 and outcome. The C interpreter runs both its normal burst and its single
-step. The exact CPU executes the setup and the word separately.
-The tests compare registers, PC and memory effects before any fallback.
+step. The dispatcher runs the same cases with a fresh plan, checking
+that each matching entry was actually called. The exact CPU executes the
+setup and the word separately. The tests compare registers, PC and memory
+effects before any fallback.
 For CACHE a guest load fills a clean data line. Hit Invalidate D must
 remove it and every unlisted selector must leave it in place.
 
@@ -1199,9 +1230,9 @@ A store that invalidates code must stop the function before another word.
 
 The probe supplies readable KSEG0 code matching the fixed bits of each
 plan. It exercises halfword and jump relocations, an unknown word and a
-missing slot. Selection, checking mappings and code changes before entry
-and cartridge replay need their own evidence. Running the probe on Arm64
-covers generated CPU functions only.
+missing slot. [Mixed bursts](#run-mixed-cpu-bursts) check live selection,
+mappings and code changes separately. Running this probe on Arm64 covers
+generated CPU functions only.
 
 ### Check the headless CPU interpreter
 

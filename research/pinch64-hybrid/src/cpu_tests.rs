@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Exercise the CPU from the headless feature graph, with no cartridge,
-//! prepared code or ordinary-machine state.
+//! ordinary-machine state or prepared code unless the test opts in.
 
 use pinch64_hybrid::{Access, Burst, Exit, Interpreter, Page, Report};
 
+mod dispatch;
 mod timing;
 
 const START: u64 = 0xffff_ffff_8000_0000;
@@ -62,6 +63,7 @@ fn blocked(report: Report, exit: Exit) {
             exit,
             left: 1,
             retired: 0,
+            native: Default::default(),
             fills: 0,
             data_fills: 0,
             stalls: 0,
@@ -215,6 +217,7 @@ fn an_alias_store_replaces_the_very_next_word() {
             Report {
                 exit: Exit::Quantum,
                 retired: 2,
+                native: Default::default(),
                 left: 0,
                 fills: 1,
                 data_fills: 1,

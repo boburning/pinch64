@@ -40,6 +40,17 @@ fn a_transfer_at_the_split_keeps_its_slot() {
         parts[1].to_line(),
         "80000ffc 0c000004j,24020001,03e00008,00000000"
     );
+    // The new part crosses a page. All 26 target bits can change,
+    // including the two in the first byte. Every slot bit is fixed.
+    let tail = &parts[1];
+    assert_eq!(tail.physical(), 0xffc..0x100c);
+    let mut live = [
+        0x0f, 0xff, 0xff, 0xff, 0x24, 2, 0, 1, 3, 0xe0, 0, 8, 0, 0, 0, 0,
+    ];
+    assert!(tail.matches(&live));
+    assert!(!tail.matches(&live[..15]));
+    live[7] ^= 1;
+    assert!(!tail.matches(&live));
 }
 
 #[test]

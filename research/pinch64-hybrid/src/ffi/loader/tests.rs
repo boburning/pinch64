@@ -48,7 +48,7 @@ fn check(module: &Module, index: usize, immediate: u16) {
         budget: 46,
         single: false,
     };
-    let result = with_context(&mut cpu, &mut b, |c| {
+    let result = with_context(&mut cpu, &mut b, |c, _| {
         // SAFETY: This is the checked entry above, with both authored words
         // present on the one direct, readable RAM page. The module and the
         // complete context live for the call. No store or branch is possible.

@@ -6,18 +6,22 @@
 use super::Exit;
 use super::words::{Sample, State, samples};
 use pinch64_host::sha256_hex;
-use pinch64_hybrid::{Access, Burst, Interpreter, Page};
+use pinch64_hybrid::{Access, Burst, Interpreter, Page, compile::Prepared};
 use std::fmt::Write;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::process::Command;
+use std::sync::Arc;
 
 impl Sample {
-    fn interpreted(&self, single: bool) -> (bool, State) {
+    fn run(&self, single: bool, functions: Option<&Arc<Prepared>>) -> (bool, State) {
         let mut actual = self.before;
         let mut ram = self.ram();
         let initial = ram;
-        let mut cpu = Interpreter::new(ram.len());
+        let mut cpu = match functions {
+            Some(code) => Interpreter::with_functions(ram.len(), Arc::clone(code)),
+            None => Interpreter::new(ram.len()),
+        };
         // Exercise the base runtime's tail-call chain as well as its
         // single-word diagnostic entry. The cold fetch ends the burst.
         let budget = if single { 512 } else { 1 };
@@ -69,6 +73,11 @@ impl Sample {
             }
             other => panic!("{}: {other:?}", self.name),
         };
+        if functions.is_some() {
+            assert_eq!(report.native.calls, 1, "{}", self.name);
+            assert_eq!(report.native.retired, report.retired, "{}", self.name);
+            assert_eq!(report.native.step_inside, !retired, "{}", self.name);
+        }
         self.check_lines(retired, b.fetched, b.data);
         actual.pc = b.pc;
         (retired, actual)
@@ -233,8 +242,28 @@ fn interpreter_and_loaded_functions_observe_each_word() {
     println!("negative control: loaded SRL retired, rejected in place of SRA");
 
     for (case, actual) in samples.iter().zip(native) {
-        case.compare("C2 base", case.interpreted(false)).unwrap();
-        case.compare("C2 single", case.interpreted(true)).unwrap();
+        case.compare("C2 base", case.run(false, None)).unwrap();
+        case.compare("C2 single", case.run(true, None)).unwrap();
         case.compare("C2 loaded", actual).unwrap();
+    }
+}
+
+#[test]
+fn dispatch_observes_each_word_before_reference_fallback() {
+    let samples = samples();
+    let mut plan = String::new();
+    for case in &samples {
+        writeln!(
+            plan,
+            "{:08x} {:08x}",
+            case.before.pc as u32,
+            case.instruction()
+        )
+        .unwrap();
+    }
+    let code = Arc::new(Prepared::compile(&plan).unwrap());
+    for case in &samples {
+        case.compare("C2 dispatch", case.run(false, Some(&code)))
+            .unwrap();
     }
 }

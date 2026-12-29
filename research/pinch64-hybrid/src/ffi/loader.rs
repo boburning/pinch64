@@ -13,6 +13,9 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 
+mod dispatch;
+pub(crate) use dispatch::Index;
+
 #[cfg(test)]
 mod tests;
 

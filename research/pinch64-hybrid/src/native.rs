@@ -98,6 +98,23 @@ impl Function {
         self.start >> 29 == 4 && u64::from(self.start) + 4 * self.len() as u64 <= 0xa000_0000
     }
 
+    /// Physical byte range of a whole KSEG0 part.
+    pub(crate) fn physical(&self) -> std::ops::Range<usize> {
+        assert!(self.in_kseg0());
+        let start = (self.start & 0x1fff_ffff) as usize;
+        start..start + 4 * self.len()
+    }
+
+    pub(crate) fn matches(&self, bytes: &[u8]) -> bool {
+        let (words, tail) = bytes.as_chunks::<4>();
+        tail.is_empty()
+            && words.len() == self.len()
+            && self.words.iter().zip(words).all(|(word, &bytes)| {
+                let live = u32::from_be_bytes(bytes);
+                (live ^ word.bits) & !word.free == 0
+            })
+    }
+
     pub(crate) fn to_line(&self) -> String {
         let words: Vec<_> = self
             .words

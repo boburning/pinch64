@@ -17,7 +17,9 @@ pub mod rsp;
 pub mod timing;
 
 const PAGE: usize = 4096;
-const REFUSE: u32 = 1 | 2;
+const NO_READ: u32 = 1;
+const NO_WRITE: u32 = 2;
+const REFUSE: u32 = NO_READ | NO_WRITE;
 const UNFILLED: u32 = REFUSE | 4;
 
 /// The caller can withhold an access altogether, or for deferred drawing.
@@ -52,7 +54,7 @@ impl Page {
         if !self.physical.is_multiple_of(PAGE as u32) || self.physical >= bytes {
             return REFUSE;
         }
-        self.physical | self.read.flags(1) | self.write.flags(2)
+        self.physical | self.read.flags(NO_READ) | self.write.flags(NO_WRITE)
     }
 }
 
@@ -104,12 +106,27 @@ pub enum Exit {
     },
 }
 
+/// Work inside prepared CPU functions during this burst. A call can
+/// return without retiring a word, for instance at a refused operation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Native {
+    pub calls: u64,
+    /// Part of `Report::retired` that ran in generated code.
+    pub retired: u64,
+    /// Part of the compiled count checked one word at a time.
+    pub by_word: u64,
+    /// On Exit::Step only, the next PC belongs to a matching part.
+    /// The caller must still check if the reference step retires.
+    pub step_inside: bool,
+}
+
 /// Counts for this request only. Retirements exclude fills and waits.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Report {
     pub exit: Exit,
     pub left: i64,
     pub retired: u64,
+    pub native: Native,
     pub fills: u64,
     pub data_fills: u64,
     pub stalls: u64,
@@ -120,7 +137,9 @@ pub struct Report {
 pub struct Interpreter {
     bytes: u32,
     map: Box<[u32]>,
-    no_code: Box<[u8]>,
+    code_pages: Box<[u8]>,
+    code_lines: Box<[u8]>,
+    functions: Option<ffi::loader::Index>,
 }
 
 impl Interpreter {
@@ -131,10 +150,23 @@ impl Interpreter {
         Self {
             bytes: bytes as u32,
             map: vec![UNFILLED; 1 << 20].into_boxed_slice(),
-            // sem.h checks page and line flags before every store. There is
-            // no prepared code. Both tables can share immutable zeros.
-            no_code: vec![0; bytes / 32].into_boxed_slice(),
+            code_pages: vec![0; bytes / PAGE].into_boxed_slice(),
+            code_lines: vec![0; bytes / region::LINE].into_boxed_slice(),
+            functions: None,
         }
+    }
+
+    /// Allow a fresh build on this machine. Each entry still checks the
+    /// current mapping and all fixed bits. Sharing the build shares no guest
+    /// state, translations or match results.
+    pub fn with_functions(bytes: usize, code: std::sync::Arc<compile::Prepared>) -> Self {
+        let mut cpu = Self::new(bytes);
+        cpu.functions = Some(ffi::loader::Index::new(
+            code,
+            &mut cpu.code_pages,
+            &mut cpu.code_lines,
+        ));
+        cpu
     }
 
     /// Forget cached translations, including refusals. Call after restoring
@@ -143,9 +175,11 @@ impl Interpreter {
         self.map.fill(UNFILLED);
     }
 
-    /// Interpret live words. The callbacks must not panic or change mappings
-    /// within a request. The RAM and its side tables must describe the same
-    /// installation as at construction.
+    /// Run live words, interpreting single steps, pending slots and misses.
+    /// The callbacks must not panic or change mappings within a request.
+    /// With prepared code, fill can be queried for any page of a candidate
+    /// part. Only actual interpreter or data accesses can ask for publication.
+    /// RAM and its side tables must describe the installation at construction.
     pub fn run(&mut self, burst: &mut Burst<'_>) -> Report {
         ffi::run(self, burst)
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Interpreter from 35781b48. Only live words run here. There is no prepared
-// dispatcher, visit counting or observer. The compiler shares sem.h.
+// Interpreter from 35781b48. The optional dispatcher supplies a checked
+// function or asks for a live step. The compiler shares sem.h.
 #include "sem.h"
 #include <stddef.h>
 
@@ -204,6 +204,39 @@ int hybrid_interpret(Ctx *c, int single) {
   else if (c->slot && !run_slot_alone(c)) why = STEP;
   else why = turn(c, c->r, c->pc, 0, 0, 0);
   c->interpreted = completed(c) - start;
+  return c->publish ? PUBLISH : why;
+}
+
+// Hand control back at the next entry opportunity. INTERPRET leaves the
+// current word for a normal live step, including its waits and any slot.
+// run_single would omit the waits and could split the pair.
+int hybrid_piece(Ctx *c, int (*run)(Ctx *)) {
+  if (run) {
+    const u64 before = completed(c);
+    c->stale = 0;
+    int why = run(c);
+    c->native += completed(c) - before;
+    c->native_calls++;
+    if (c->publish) return PUBLISH;
+    if (why != INTERPRET) return why;
+    if (c->left <= 0) return QUANTUM;
+  }
+
+  const u64 before = completed(c);
+  int why;
+  if (c->slot) {
+    why = run_slot_alone(c) ? NEXT : STEP;
+  } else {
+    u64 pc = c->pc;
+    s64 spent = 0;
+    const u8 *p = fetch(c, pc);
+    if (!p) return c->publish ? PUBLISH : STEP;
+    const int open = !(c->map[(u32)pc >> 12] & NO_READ);
+    why = step(c, c->r, &pc, be32(p), p, &spent, open);
+    leave(c, pc, spent, why);
+    if (why == NEXT_WORD || why == JUMPED) why = NEXT;
+  }
+  c->interpreted += completed(c) - before;
   return c->publish ? PUBLISH : why;
 }
 
