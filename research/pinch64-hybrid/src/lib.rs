@@ -8,8 +8,11 @@
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("the research interpreters require Linux x86-64");
 
+pub mod compile;
 #[allow(unsafe_code)]
 mod ffi;
+mod native;
+mod region;
 pub mod rsp;
 pub mod timing;
 

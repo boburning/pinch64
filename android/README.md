@@ -1,13 +1,16 @@
-# Pinch64 Android diagnostic app
+# Pinch64 on Android
 
-The thin Android shell for the M1 direct-load diagnostic
+The default build runs the M1 diagnostic. The [optional debug
+player](#optional-cartridge-player) adds a Slint launcher for local cartridge
+tests. Neither build is a qualified Android release.
+
+## Diagnostic ownership
+
+The Kotlin shell for the M1 direct-load diagnostic
 ([M1-04](https://github.com/boburning/pinch64/issues/24)). It loads a
 diagnostic program, such as
 [`cases/m1-input-video-audio/program.bin`](../cases/m1-input-video-audio/README.md),
-runs one guest field per paced tick and draws each new scanout. This is an
-early portability check, not the Android product UI.
-
-## Ownership
+runs one guest field per paced tick and draws each new scanout.
 
 | Owner | Owns |
 | --- | --- |
@@ -74,6 +77,104 @@ The `cargoNdk` task builds `libpinch64_android.so` for `arm64-v8a` and
 `x86_64` with `cargo ndk -P 26 build --locked --release -p pinch64-android`,
 and the APK packages them. It places Cargo intermediates and final libraries
 in `app/build/cargo-ndk/target/`, under this checkout's Gradle build directory.
+
+## Optional cartridge player
+
+This local debug build adds a second launcher for the [early Android
+proof](https://github.com/boburning/pinch64/issues/12). It shares the app
+ID, data directory and signing identity with the diagnostic. Back up
+important data before testing. Keep the existing signer and use a normal
+update. Stop on a mismatch. Never uninstall or clear storage to make an
+update work.
+
+In addition to the requirements above, initialize the renderer submodule
+in the checkout. Fetch the two [rust-skia 0.157.0 release
+assets](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0)
+listed in [skia.sha256](skia.sha256). From the repository root on Linux, run
+
+```sh
+git submodule update --init --depth 1 third_party/parallel-rdp-standalone
+mkdir -p .local/skia
+(
+    set -eu
+    cd .local/skia
+    while read -r digest name; do
+        curl --fail --location --output "$name" \
+            "https://github.com/rust-skia/skia-binaries/releases/download/0.157.0/$name"
+    done < ../../android/skia.sha256
+    sha256sum -c ../../android/skia.sha256
+)
+cd android
+./gradlew --dependency-verification=strict -Ppinch64.game=true \
+    :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+```
+
+Gradle checks both digests before calling Cargo. This build disables the
+release variant. The default build still includes only the diagnostic.
+Add the [host library property](#checks) to run the JNI tests. Without it
+the three host JNI tests are skipped.
+For the authored guest tests run
+`cargo test --locked -p pinch64-android --features game` on a host with
+the [renderer prerequisites](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
+
+### Device journey
+
+Use the [same exclusive lease and data precautions](#optional-usb-smoke-check)
+for the whole batch. Check the installed bytes against this checkout's
+`android/app/build/outputs/apk/debug/app-debug.apk`. Launch
+`io.github.boburning.pinch64/.CartridgeActivity`. The diagnostic still
+uses `.MainActivity`. The neutral smoke workflow normally builds its own
+APK. Record which one you actually ran.
+
+1. Cancel Open, retry and choose a **local raw cartridge** you may use.
+   Android grants read access to that document. There is no library scan,
+   remembered grant or write to the source. Pipes, archives and clock
+   cartridges are unsupported. The byte limit is the smaller of 64 MiB and
+   a quarter of the app heap limit. The shared loader still validates
+   the image, normalizes byte order and chooses launch hardware.
+2. Record a named scene and a repeatable input with an observable result.
+   Touch one control at a time. Arrows move the stick. A, B, Z and Start
+   cover the initial route. Check actual sound by [listening or assessing
+   the real output](../docs/TESTING.md#compatibility-evidence-levels). Write counts cannot
+   establish audibility.
+3. Press Home during play and return. Compare the suspension and resume
+   ticks and verify that input works afterwards. Look for both loss and
+   recreation of the surface. Also rotate and check the controls and
+   image. A resize alone does not demonstrate a new surface.
+4. Change something specific, use the game's own save and wait for it to
+   finish. Use End game or Back and cancel once. Then confirm End and
+   require “Game closed.” A storage error retains the session for retry.
+   Once the destination is repaired, retry End and choose Cancel to
+   continue a runnable game. Both actions recheck storage.
+   A busy save normally needs more foreground play. If the machine has
+   halted during programming, only explicit confirmation abandons the
+   unfinished operation. Earlier committed data stays in place.
+5. After a clean End, stop the app, verify process exit, start a fresh
+   process and select the document again. Check the saved change through
+   ordinary in-game loading. Keep saves, captures and private inputs out
+   of public evidence. Restore temporary settings and remove staged copies.
+
+Only cartridge saves are mounted. Controller Pak progress, diagnostic
+snapshots in games, automatic resume and process-death recovery are outside
+this build. Use the APK only with isolated test progress.
+
+### Reading a run
+
+In a private, process-filtered log, record the exact revision, APK digest,
+ABI, page size, OS, driver and renderer profile at open. The Android window
+uses Slint and Skia. The guest uses the host renderer on the system Vulkan
+driver, including the [32-bit storage fallback](../crates/pinch64-rdp/generated/README.md#android-storage32)
+where selected. This path uses the exact machine.
+
+For consecutive uninterrupted `Pinch64` reports, check that tick ranges
+join. Divide their total tick delta by 93,750,000 and by the sum of
+`wall_ms` in seconds. The intervals include pacing. They exclude boot
+setup, suspension and save confirmation. Report VI fields, scanouts, Slint
+submissions, actual presentations and distinct game frames separately.
+A newer scanout can replace a waiting one. Several fields may contain the
+same picture. Check `AudioTrack` routes, playback-head movement, short
+writes and underrun deltas within a single uninterrupted track. Record
+capture and input overhead, power, thermal status and process memory.
 
 ## Updating Gradle dependencies
 
@@ -239,6 +340,12 @@ If cleanup is interrupted, retain the backup until recovery is verified.
 
 ## Android evidence and limits
 
+- The [early game journeys](https://github.com/boburning/pinch64/issues/12#issuecomment-8176256278)
+  cover one ARM64 device and system driver. They include a real document
+  selection, rendered play, touch input, surface loss and return, retained
+  cartridge saves and cold reopening. The exact machine ran below real time
+  with frequent audio underruns. The linked evidence separates speaker
+  routing from listening, and VI fields from actual presentations.
 - On a physical ARM64 phone running Android 17 (API 37, 4 KB pages), the
   debug build at `d217580841d0637070fd8c32c2042ad0b56b6d90` loaded the
   ARM64 library and displayed the expected neutral M1 picture through

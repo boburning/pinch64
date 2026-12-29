@@ -725,8 +725,21 @@ removed one. Ordinary review can tighten them. Loosening them returns to the own
 - **Repeated cause.** If the cost log shows the same main cause in two or more games, the guide or
   the tools are improved before another game is started.
 
-Nothing else is authorized. The gate in the body of #2299 is unchanged until it is restated for the
-target device there.
+Nothing else is authorized.
+
+Results of December 29, not an owner decision. The base runtime was
+[measured on the Steam Deck](https://github.com/boburning/pinch64/issues/2299#issuecomment-8178082225):
+with the speed limiter off it averages above full speed on four of the five routes and reaches
+about half speed on the fifth. A pacing model, not a measurement, has two of the five hold full speed throughout. The gate
+of #2299 was then
+[restated for that device](https://github.com/boburning/pinch64/issues/2299#issuecomment-8178713435).
+Three changes were tried, none of them on the device. Smaller code and compiling fewer functions,
+both tried before the gate was restated, gave some savings but did not reach the gate. A direct
+hand-off between functions, screened on the cloud machine, showed no gain worth a run on the
+device. The item therefore
+[stopped by its own rule](https://github.com/boburning/pinch64/issues/2299#issuecomment-8183422876).
+No new mark for a looser timing profile has been set. What follows for compiled code is the owner's
+choice.
 
 ## D34 delivery boundaries
 

@@ -4,9 +4,9 @@
 //!
 //! Bounded bursts of ordinary instructions run over this machine's registers
 //! and RDRAM in [`burst`]. Anything that a burst does not implement, including
-//! every device register, COP0 operation, exception and unusual arithmetic
-//! case, goes to [`Machine::step`]. Nothing recognizes a title, a library or a
-//! routine.
+//! every device register, exception, unusual arithmetic case and COP0 operation
+//! but the usual moves of Status, goes to [`Machine::step`]. Nothing recognizes
+//! a title, a library or a routine.
 //!
 //! The timing differs from the exact engine's and is part of the guest's
 //! state, as [`PROFILE`]:
@@ -25,9 +25,9 @@
 //! * line fills delay the RDP's work as the exact engine's do, once for all
 //!   fills since the last time the devices caught up;
 //! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
-//!   and the CVT.W after one that selects another rounding mode. Those two run
-//!   in a burst only to save host time, and cost and record what an exact step
-//!   would;
+//!   and the CVT.W after one that selects another rounding mode. Those two, and
+//!   the moves of Status, run in a burst only to save host time, and cost and
+//!   record what an exact step would;
 //! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
@@ -867,6 +867,7 @@ impl Machine {
         if !self.can_burst() {
             return Progress::Step { local: false };
         }
+        let rcp_interrupt = self.rcp_interrupt_requested();
         let pc = self.cpu.pc.0;
         let now = self.cpu.time.ticks();
         // A burst can end one instruction late, after a delay slot.
@@ -937,6 +938,9 @@ impl Machine {
             stepped_banks: 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
+            status: cop0.status,
+            write_latch: cop0.write_latch,
+            cause: cop0.cause(rcp_interrupt),
             publish: None,
             turn: None,
         };
@@ -946,6 +950,7 @@ impl Machine {
             .converted
             .and_then(|(fd, left)| (left == burst.left).then_some(fd));
         let stepped_banks = burst.stepped_banks;
+        let (status, write_latch) = (burst.status, burst.write_latch);
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time - (burst.fills + burst.data_fills) * u64::from(LINE_FILL) - burst.stalls;
@@ -960,7 +965,9 @@ impl Machine {
             resume_pc: VirtualAddress(resume),
         });
         if count != 0 {
-            self.cop0.as_mut().expect("checked").tlb.advance_by(count);
+            let cop0 = self.cop0.as_mut().expect("checked");
+            (cop0.status, cop0.write_latch) = (status, write_latch);
+            cop0.tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = result;
             if stepped_banks != 0
                 && let Some(ri) = &mut self.ri

@@ -15,11 +15,13 @@ import java.io.InputStream
 const val MAX_PROGRAM_BYTES = 4 * 1024 * 1024
 
 /** Reads the whole stream if it holds at most [limit] bytes; otherwise returns null. */
-fun readBounded(stream: InputStream, limit: Int): ByteArray? {
+fun readBounded(stream: InputStream, limit: Int, checkActive: () -> Unit = {}): ByteArray? {
     val out = java.io.ByteArrayOutputStream()
     val buffer = ByteArray(64 * 1024)
     while (true) {
+        checkActive()
         val count = stream.read(buffer)
+        if (count == 0) throw IOException("Document stream made no progress")
         if (count < 0) return out.toByteArray()
         if (out.size() + count > limit) return null
         out.write(buffer, 0, count)

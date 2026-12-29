@@ -3,11 +3,13 @@
 //! A burst: an interpreter for ordinary instructions over live RDRAM words.
 //!
 //! Each word either completes with the exact architectural result (less the
-//! FPU Inexact flag, see [`Burst::convert_in_mode`]) or is refused before any effect, and then goes to the
-//! exact step. Refused are every device address, COP0 word, exception,
-//! subnormal, NaN, infinity and reserved encoding.
+//! FPU Inexact flag, see [`Burst::convert_in_mode`]) or is refused before any
+//! effect, and then goes to the exact step. Refused are every device address,
+//! exception, subnormal, NaN, infinity and reserved encoding, and every COP0
+//! word but the moves of Status that [`Burst::write_status`] allows.
 
 use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
+use crate::cop0::Cop0;
 
 pub(super) const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
@@ -39,6 +41,12 @@ pub(super) struct Burst<'a> {
     pub hi: &'a mut u64,
     pub lo: &'a mut u64,
     pub fcsr: &'a mut u32,
+    /// COP0's Status and the last value written to any COP0 register. The
+    /// caller puts them back.
+    pub status: u32,
+    pub write_latch: u64,
+    /// COP0's Cause, which nothing in a burst changes.
+    pub cause: u32,
     pub ram: &'a mut [u8],
     /// Hidden RDRAM values and the written-page bitmap, kept as
     /// `hidden_rdram::transfer` does for each store.
@@ -75,8 +83,8 @@ pub(super) struct Burst<'a> {
     pub converts: bool,
     /// The register that such a conversion wrote, and what was left after it.
     pub converted: Option<(u8, i64)>,
-    /// A bit for each MiB of RDRAM, a bank, from which such a conversion or
-    /// CTC1 came. An exact step's fetch closes the bank's row.
+    /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1
+    /// or a move of Status came. An exact step's fetch closes the bank's row.
     pub stepped_banks: u8,
     pub full_fpr: bool,
     /// An access must wait for the deferred RDP output at this physical
@@ -936,6 +944,15 @@ impl Burst<'_> {
             0x0e => (word.rt(), self.a(word) ^ u64::from(word.0 as u16)),
             0x0f => (word.rt(), sign(word.0 << 16)),
             0x19 => (word.rt(), self.a(word).wrapping_add(word.immediate())),
+            // Games turn interrupts off and on around much of what they do.
+            0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
+                match word.rs() {
+                    0 => self.set(word.rt(), sign(self.status)),
+                    4 => self.write_status(self.b(word))?,
+                    _ => return Err(Refused),
+                }
+                return Ok(Flow::Stepped(None));
+            }
             0x11 => {
                 require(self.cop1)?;
                 match word.rs() {
@@ -1318,6 +1335,18 @@ impl Burst<'_> {
             }
         };
         self.finish_float(word, result, clocks);
+        Ok(())
+    }
+
+    /// MTC0 to Status that only enables or disables interrupts. One that lets an
+    /// interrupt in goes to the exact step, which ends the slice for it.
+    fn write_status(&mut self, value: u64) -> Done {
+        let status = value as u32;
+        let others = !(Cop0::IE | Cop0::INTERRUPT_MASK);
+        require((status ^ self.status) & others == 0)?;
+        require(!Cop0::interrupt_enabled(status, self.cause))?;
+        (self.status, self.write_latch) = (status, value);
+        self.stall(1);
         Ok(())
     }
 
