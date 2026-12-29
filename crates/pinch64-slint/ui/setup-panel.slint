@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ActionList, ActionViewport, ButtonFace, ButtonPointer, ReleaseScope } from "button.slint";
+import { ActionLabel, ActionList, ActionViewport, ButtonFace, ButtonPointer, ReleaseScope } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
@@ -129,18 +129,19 @@ export component Detail inherits Text {
 // captured on press so the controller rejects a stale release.
 export component Setting inherits ReleaseScope {
     in property <string> text;
+    in property <string> value;
     in property <string> note;
     in property <bool> chosen;
     in property <string> key;
     callback clicked(string);
     accessible-role: button;
-    accessible-label: root.chosen ? @tr("{} · Selected", root.text) : root.text;
+    accessible-label: root.chosen ? @tr("{} · Selected", label.full-name) : label.full-name;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.cancel(); root.clicked(root.key); } }
     revision: root.key;
     activate => { root.clicked(root.key); }
     min-width: 0px;
-    height: max(36px, label.preferred-height + 16px);
+    height: max(36px, label.text-height + 16px);
     face := ButtonFace {
         enabled: root.enabled;
         focused: root.has-focus;
@@ -159,16 +160,14 @@ export component Setting inherits ReleaseScope {
             stroke: face.ink;
             stroke-width: self.width / 7;
         }
-        label := Text {
-            width: parent.width - (root.chosen ? 2 * (face.mark + 14px) : 18px);
+        label := ActionLabel {
+            width: parent.width - (root.chosen ? 2 * (face.mark + 14px) : root.value != "" ? 24px : 18px);
             y: face.offset;
             height: parent.height;
-            color: face.ink;
-            text: root.note == "" ? root.text : @tr("{}\n{}", root.text, root.note);
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
-            accessible-role: none;
+            ink: face.ink;
+            text: root.text;
+            value: root.value;
+            display-text: root.note == "" ? root.text : @tr("{}\n{}", root.text, root.note);
         }
     }
     pointer := ButtonPointer {
@@ -651,7 +650,8 @@ export component SetupPanel inherits FocusScope {
                 }
                 if root.overview && !root.setup.game : Setting {
                     enabled: !root.busy;
-                    text: @tr("Console memory · {}", root.label(root.setup.memory, 0));
+                    text: @tr("Console memory");
+                    value: root.label(root.setup.memory, 0);
                     preferred: root.focus-target == SetupAction.memory;
                     viewport: root.viewport;
                     accessible-description: message.text;
@@ -669,8 +669,8 @@ export component SetupPanel inherits FocusScope {
                     // Reveal both return targets before Slint can start scrolling.
                     // Otherwise a large last port can finish above the viewport.
                     Setting {
-                        text: root.setup.available ? @tr("Controller {} · {}", index + 1, root.label(group.seat.mode, 0))
-                            : @tr("Controller {} · Unavailable", index + 1);
+                        text: @tr("Controller {}", index + 1);
+                        value: root.setup.available ? root.label(group.seat.mode, 0) : @tr("Unavailable");
                         enabled: !root.busy && root.setup.available;
                         preferred: root.focus-target == SetupAction.connection && root.seat == index;
                         focus-gained => { self.request-view(); }
@@ -681,9 +681,8 @@ export component SetupPanel inherits FocusScope {
                         clicked(token) => { root.action(SetupAction.connection, index, SetupChoice.auto, token); }
                     }
                     Setting {
-                        text: root.setup.available
-                            ? @tr("Pak {} · {}", index + 1, root.pak-name(group.seat))
-                            : @tr("Pak {} · Unavailable", index + 1);
+                        text: @tr("Pak {}", index + 1);
+                        value: root.setup.available ? root.pak-name(group.seat) : @tr("Unavailable");
                         enabled: !root.busy && root.setup.available && (root.setup.game || group.seat.mode != SetupChoice.empty);
                         preferred: root.focus-target == SetupAction.accessory && root.seat == index;
                         focus-gained => { self.request-view(); }
@@ -706,7 +705,8 @@ export component SetupPanel inherits FocusScope {
                 }
                 if root.overview && !root.setup.game : Setting {
                     enabled: !root.busy;
-                    text: root.setup.pause-on-disconnect ? @tr("Pause on disconnect · On") : @tr("Pause on disconnect · Off");
+                    text: @tr("Pause on disconnect");
+                    value: root.setup.pause-on-disconnect ? @tr("On") : @tr("Off");
                     viewport: root.viewport;
                     accessible-description: @tr("{} {}", root.disconnect-hint, message.text);
                     reveal(top, size) => { root.reveal(top, size); }

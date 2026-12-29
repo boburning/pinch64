@@ -225,10 +225,59 @@ export component ButtonFace inherits Rectangle {
     }
 }
 
+// Paint a single action or a setting with a value. A long pair stacks in
+// reading order at its actual font size. It is still one accessible action.
+export component ActionLabel inherits Rectangle {
+    in property <string> text;
+    in property <string> value;
+    // A short alternative or a second line of help changes only the paint.
+    in property <string> display-text: root.text;
+    out property <string> full-name: root.value == "" ? root.text : @tr("{} · {}", root.text, root.value);
+    in property <bool> wrap: true;
+    in property <bool> emphasize;
+    in property <color> ink;
+    private property <bool> paired: root.value != "";
+    private property <bool> stacked: root.paired && root.unwrapped-width > root.width;
+    out property <length> unwrapped-width: name.preferred-width
+        + (root.paired ? 16px + current.preferred-width : 0px);
+    out property <length> text-height: !root.paired ? name.preferred-height
+        : root.stacked ? name.preferred-height + 2px + current.preferred-height
+        : max(name.preferred-height, current.preferred-height);
+    name := Text {
+        x: 0px;
+        y: root.stacked ? (parent.height - root.text-height) / 2 : 0px;
+        width: parent.width;
+        height: root.stacked ? self.preferred-height : parent.height;
+        text: root.display-text;
+        color: root.ink;
+        font-weight: root.emphasize ? 600 : 400;
+        horizontal-alignment: root.paired ? Theme.reading : TextHorizontalAlignment.center;
+        vertical-alignment: center;
+        wrap: root.wrap ? TextWrap.word-wrap : TextWrap.no-wrap;
+        accessible-role: none;
+    }
+    current := Text {
+        visible: root.paired;
+        x: 0px;
+        y: root.stacked ? name.y + name.height + 2px : 0px;
+        width: parent.width;
+        height: root.stacked ? self.preferred-height : parent.height;
+        text: root.value;
+        color: root.ink;
+        font-weight: 600;
+        horizontal-alignment: root.stacked ? Theme.reading
+            : Theme.rtl ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
 // The visible action owns both focus and accessibility. Painting a second
 // control at zero opacity can still allocate an offscreen layer in FemtoVG.
 export component Button inherits ReleaseScope {
     in property <string> text;
+    in property <string> value;
     in property <string> description;
     in property <bool> primary;
     in property <bool> quiet;
@@ -241,13 +290,13 @@ export component Button inherits ReleaseScope {
     callback reveal(length, length);
     callback clicked();
 
-    revision: root.text;
+    revision: label.full-name;
     // Slint 1.19 delivers AccessKit focus requests as pointer focus.
     // Leave that enabled even though ButtonPointer handles actual clicks.
     request-view => { root.reveal(root.absolute-position.y, root.height); }
     activate => { root.clicked(); }
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: label.full-name;
     accessible-description: root.description;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.cancel(); root.clicked(); } }
@@ -265,9 +314,9 @@ export component Button inherits ReleaseScope {
     private property <length> natural-height: root.wrap-label ? 32px : max(32px, single-line.preferred-height + 10px);
     min-height: root.natural-height;
     preferred-height: root.natural-height;
-    out property <length> wrapped-height: max(36px, label.preferred-height + 12px);
+    out property <length> wrapped-height: max(36px, label.text-height + 12px);
     // The width that keeps a wrapping label on one line.
-    out property <length> unwrapped-width: label.preferred-width + 24px;
+    out property <length> unwrapped-width: label.unwrapped-width + 24px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     face := ButtonFace {
@@ -278,20 +327,19 @@ export component Button inherits ReleaseScope {
         hovered: root.hovered;
         down: root.armed || (root.pressed && root.hovered);
     }
-    label := Text {
+    label := ActionLabel {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 + face.offset;
         width: max(1px, parent.width - (root.wrap-label && root.short-label == "" ? 24px : 8px));
         height: parent.height - (root.wrap-label ? 12px : 4px);
-        text: root.wrap-label && root.short-label != "" ? root.short-label : root.text;
-        color: face.ink;
+        text: root.text;
+        display-text: root.wrap-label && root.short-label != "" ? root.short-label : root.text;
+        ink: face.ink;
+        value: root.value;
         // Compact alternatives and single-line controls reserve space at
         // normal weight. Only emphasize labels the layout measures in full.
-        font-weight: root.primary && root.wrap-label && root.short-label == "" ? 600 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
-        accessible-role: none;
+        emphasize: root.primary && root.wrap-label && root.short-label == "";
+        wrap: root.wrap-label;
     }
     pointer := ButtonPointer {
         enabled: root.enabled;

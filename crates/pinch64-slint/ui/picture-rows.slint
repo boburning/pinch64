@@ -49,10 +49,11 @@ export component PictureRows inherits VerticalLayout {
     spacing: 8px;
 
     if root.scoped : MenuButton {
-        caption: root.screen.picture-scope == PictureScope.this-game ? @tr("Picture settings · This game")
-            : root.screen.picture-scope == PictureScope.every-game || root.screen.picture-scope == PictureScope.own-kept ? @tr("Picture settings · Every game")
-            : root.repairable ? @tr("Picture settings · Repair this game’s…")
-            : @tr("Picture settings · Couldn’t use this game’s");
+        caption: @tr("Picture settings");
+        value: root.screen.picture-scope == PictureScope.this-game ? @tr("This game")
+            : root.screen.picture-scope == PictureScope.every-game || root.screen.picture-scope == PictureScope.own-kept ? @tr("Every game")
+            : root.repairable ? @tr("Repair this game’s…")
+            : @tr("Couldn’t use this game’s");
         enabled: root.enabled && (root.problem == "" || root.repairable);
         description: root.note;
         preferred: root.preferred == Intent.picture-scope;
@@ -79,9 +80,10 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-delete); }
     }
     MenuButton {
-        caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")
-            : root.screen.picture-size == PictureSize.whole ? @tr("Picture size · Whole multiple")
-            : @tr("Picture size · Stretch");
+        caption: @tr("Picture size");
+        value: root.screen.picture-size == PictureSize.fit ? @tr("Fit")
+            : root.screen.picture-size == PictureSize.whole ? @tr("Whole multiple")
+            : @tr("Stretch");
         enabled: root.enabled && root.screen.display-editable;
         preferred: root.preferred == Intent.picture-size;
         viewport: root.viewport;
@@ -89,23 +91,26 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-size); }
     }
     MenuButton {
-        caption: root.screen.crop == 0 ? @tr("Crop edges · Off") : @tr("Crop edges · {}%", root.screen.crop);
+        caption: @tr("Crop edges");
+        value: root.screen.crop == 0 ? @tr("Off") : @tr("{}%", root.screen.crop);
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-crop); }
     }
     MenuButton {
-        caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
+        caption: @tr("Picture scaling");
+        value: root.screen.sharp ? @tr("Sharp") : @tr("Smooth");
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-scaling); }
     }
     MenuButton {
-        caption: root.screen.lines == TelevisionLines.off ? @tr("Television lines · Off")
-            : root.screen.lines == TelevisionLines.light ? @tr("Television lines · Light")
-            : @tr("Television lines · Strong");
+        caption: @tr("Television lines");
+        value: root.screen.lines == TelevisionLines.off ? @tr("Off")
+            : root.screen.lines == TelevisionLines.light ? @tr("Light")
+            : @tr("Strong");
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
@@ -122,8 +127,9 @@ export component PictureRows inherits VerticalLayout {
         accessible-label: self.text;
     }
     MenuButton {
-        caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
-            : @tr("Soften flashing · Off");
+        caption: @tr("Soften flashing");
+        value: root.screen.soften-flashing ? @tr("On")
+            : @tr("Off");
         description: root.flashing-note;
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
@@ -131,11 +137,12 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-flashing); }
     }
     if root.resolution : MenuButton {
-        caption: root.screen.resolution == GameResolution.original ? @tr("Game resolution · Original")
-            : root.screen.resolution == GameResolution.double ? @tr("Game resolution · Double")
-            : root.screen.resolution == GameResolution.original-next ? @tr("Game resolution · Original when reopened")
-            : root.screen.resolution == GameResolution.double-next ? @tr("Game resolution · Double when reopened")
-            : @tr("Game resolution · Double couldn’t start");
+        caption: @tr("Game resolution");
+        value: root.screen.resolution == GameResolution.original ? @tr("Original")
+            : root.screen.resolution == GameResolution.double ? @tr("Double")
+            : root.screen.resolution == GameResolution.original-next ? @tr("Original when reopened")
+            : root.screen.resolution == GameResolution.double-next ? @tr("Double when reopened")
+            : @tr("Double couldn’t start");
         description: @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;

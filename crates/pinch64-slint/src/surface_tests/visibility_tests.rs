@@ -5104,6 +5104,73 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
 }
 
 #[test]
+fn settings_align_the_name_and_value_but_keep_one_target() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1280., 800.));
+    ui.set_text_size(14.);
+    let screen = Screen {
+        home: true,
+        display_editable: true,
+        speed_editable: true,
+        launch_editable: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        ..Default::default()
+    };
+    ui.set_screen(screen.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        return_focus: false,
+    });
+    draw(&ui);
+    capture(&ui, "settings-columns");
+    // Sample the outer sixths of the interior, away from the focus ring.
+    // The accessible name must remain complete and unique.
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        let image = ui.window().take_snapshot().unwrap();
+        for label in ["Volume · 100%", "Text size · 100%", "Picture size · Fit"] {
+            let row = button(&ui, label);
+            let pos = row.absolute_position();
+            let x = pos.x.round() as usize + 7;
+            let y = pos.y.round() as usize + 7;
+            let width = row.size().width as usize - 14;
+            let height = row.size().height as usize - 14;
+            for left in [x, x + width - width / 6] {
+                assert!(
+                    has_ink(&image, left, y, width / 6, height),
+                    "{label}, rtl={rtl}, x={left}"
+                );
+            }
+        }
+    }
+    // A setting can change while the action is armed. Its value still
+    // forms part of the identity checked on key release.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    ui.set_screen(Screen {
+        muted: true,
+        ..screen
+    });
+    draw(&ui);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(requests.borrow().is_empty());
+    within_scroll(&ui, "SettingsPanel", "Volume · Muted");
+    keystroke(&ui, Key::Space);
+    assert_eq!(requests.take(), [Intent::Volume]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_keyboard_reaches_every_setting_on_home() {
     use crate::SettingsView;
     testing_backend();

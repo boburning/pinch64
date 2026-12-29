@@ -84,10 +84,11 @@ export component SettingsPanel inherits Rectangle {
                     text: root.warning;
                 }
                 Line {
-                    text: @tr("For every game. The pause menu has these settings too.");
+                    text: @tr("For every game. Also in the pause menu.");
                 }
                 MenuButton {
-                    caption: VolumeText.row(root.screen.volume, root.screen.muted);
+                    caption: VolumeText.name;
+                    value: VolumeText.value(root.screen.volume, root.screen.muted);
                     enabled: root.enabled;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
@@ -95,7 +96,8 @@ export component SettingsPanel inherits Rectangle {
                     clicked => { root.request(Intent.volume); }
                 }
                 MenuButton {
-                    caption: TextSizeText.row(root.screen.text-size);
+                    caption: TextSizeText.name;
+                    value: TextSizeText.value(root.screen.text-size);
                     enabled: root.enabled && root.screen.text-size-editable;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }

@@ -45,14 +45,16 @@ export struct CardWarning {
 }
 // The row that changes the volume, in either pause menu.
 export global VolumeText {
-    pure public function row(level: int, muted: bool) -> string {
-        return muted ? @tr("Volume · Muted") : @tr("Volume · {}%", level);
+    out property <string> name: @tr("Volume");
+    pure public function value(level: int, muted: bool) -> string {
+        return muted ? @tr("Muted") : @tr("{}%", level);
     }
 }
 // The text size's row in the pause menu and the settings on Home.
 export global TextSizeText {
-    pure public function row(percent: int) -> string {
-        return @tr("Text size · {}%", percent);
+    out property <string> name: @tr("Text size");
+    pure public function value(percent: int) -> string {
+        return @tr("{}%", percent);
     }
 }
 // How a state slot reads in Game progress and in notices.

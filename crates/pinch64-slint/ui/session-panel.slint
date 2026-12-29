@@ -575,14 +575,16 @@ export component SessionPanel inherits FocusScope {
                 }
                 if root.pause-menu : Rectangle { height: items.spacing; }
                 if root.pause-menu : MenuButton {
-                    caption: VolumeText.row(root.screen.volume, root.screen.muted);
+                    caption: VolumeText.name;
+                    value: VolumeText.value(root.screen.volume, root.screen.muted);
                     enabled: root.idle;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.volume); }
                 }
                 if root.pause-menu : MenuButton {
-                    caption: TextSizeText.row(root.screen.text-size);
+                    caption: TextSizeText.name;
+                    value: TextSizeText.value(root.screen.text-size);
                     enabled: root.idle && root.screen.text-size-editable;
                     preferred: !root.returning && root.progress.focus == Intent.text-size;
                     viewport: scroll.bounds;
