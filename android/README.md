@@ -240,6 +240,53 @@ comments are discarded. The AAPT2 entries cover Linux, Windows, and macOS.
 
 ## Checks
 
+### Check a revision on Linux
+
+Run this local check for changes to the Android adapter, its Kotlin or
+Rust interfaces, or the inputs to either APK. Include changes to the
+shared machine, cartridge session, renderer, save handling, toolchain,
+dependency locks and verification metadata that can reach Android. When
+unsure, run both configurations with the same command. The check needs
+neither a phone nor an emulator. PC CI remains independent.
+
+Use a clean, trusted Linux x86-64 checkout with Python 3.10+ and
+`ANDROID_HOME`. Prepare the [build tools](#building) including SDK build
+tools 36.0.0, the [renderer and both Skia archives](#optional-cartridge-player)
+and the pinned Gradle distribution first. Use an isolated development
+profile with verified Gradle and Cargo inputs already cached. The wrapper
+can fetch its distribution before Gradle processes offline options.
+From the repository root run
+
+```sh
+python3 -B android/test_check_build.py
+python3 -I android/check_build.py "$(git rev-parse HEAD)"
+```
+
+The second command checks the revision before and after the run. It builds
+the Linux JNI library, then runs strict offline Gradle builds with output
+caching disabled in fresh temporary directories under `android/app/build`.
+It leaves the normal APK outputs alone. For each debug configuration,
+it runs lint and the JVM suite including the host JNI tests below.
+It checks the recorded test names so filtered reports cannot silently
+lose coverage. Review changes to `REQUIRED_TESTS` in [the checker](check_build.py)
+when adding, renaming or retiring cases.
+It checks the diagnostic debug and unsigned release APKs and the game
+debug APK for the expected launchers, ARM64 and x86-64 libraries and
+exports, and [16 KiB ZIP and ELF alignment](https://developer.android.com/guide/practices/page-sizes).
+
+Keep the exit status and JSON on standard output with the verification
+evidence outside the checkout. Build logs go to standard error. Require
+exit 0 and `"outcome": "pass"` for the intended commit. Missing tools,
+absent reports, skipped tests and failed commands leave the check
+incomplete or failed. Record the revision, APK and per-ABI hashes, lint
+results, JVM counts and JNI cases that ran. This covers packaging and
+Linux execution. Device behavior and 16 KiB runtime coverage need
+separate checks. For dependency changes also follow the
+[toolchain checks](https://github.com/boburning/pinch64/issues/12#issuecomment-7784582029)
+and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
+
+### Individual checks
+
 - **Rust (no Android SDK needed).**
   - `cargo test -p pinch64-android` checks the adapter logic:
     - the README pictures as opaque ARGB;

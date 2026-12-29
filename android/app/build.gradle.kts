@@ -11,6 +11,12 @@ val minSdkVersion = 26
 // Only the optional game build needs the renderer submodule and Slint.
 val game = providers.gradleProperty("pinch64.game").orNull == "true"
 val repositoryRoot = rootDir.parentFile
+// The local build check gives each configuration a fresh directory. Never
+// reuse its test reports or replace the APK used for a USB session.
+providers.gradleProperty("pinch64.checkDir").orNull?.let { name ->
+    require(name.matches(Regex("check-[a-z0-9_]+")))
+    layout.buildDirectory.set(file("build/$name"))
+}
 val nativeLibraries = layout.buildDirectory.dir(
     if (game) "cargo-ndk/game/jniLibs" else "cargo-ndk/jniLibs",
 )
