@@ -108,6 +108,8 @@ def observation(report):
 
     audio = counters(session["audio_producer"], "batches unavailable_batches dry_restarts "
                      "startup_silence_frames recovery_silence_frames dropped_frames peak_queued_frames")
+    if "repeated_frames" in session["audio_producer"]:
+        audio.update(counters(session["audio_producer"], "repeated_frames"))
     pulls = counters(session["audio_callback"], "requests short_pulls low_after_pull missing_frames "
                      "failed_writes failed_write_frames low_at_step_start")
     if scope == SLINT or "trimmed_frames" in session["audio_callback"]:

@@ -850,6 +850,16 @@ clears the queue. Use session totals to examine earlier demand.
 | `dry_restarts` | Continuing batches planned with fewer than 16 frames queued. A full pull can drain the queue exactly. |
 | `startup_silence_frames` | Silence queued on the first delivery of an interval, including a partial top-up if frames remain. |
 | `recovery_silence_frames` | Reserve added after a short pull. Several short pulls before the next delivery trigger a single refill of 2,400 frames (50 ms). |
+| `repeated_frames` | Sound that played twice because the game fell behind. See below. |
+
+When the game falls behind for a moment, 1x sound goes on at its pitch
+instead of breaking off. While the queue is lower than ordinary turns of
+pulls and deliveries make it, each delivery plays 5 to 20 ms of the newest
+sound a second time, joined where it fits best. This adds no latency. It
+covers short stretches down to about 0.8 times real time. In a slower or
+longer one the queue can still run dry, and a refill follows. A stretch
+below real time stays one: `worker_pacing` and `worker_window` count it as
+before, and `repeated_frames` says how much sound filled it.
 
 A dry restart alone does not trigger a refill. Pause, a break in guest
 batches, a state load or device reset starts a fresh interval on the next
@@ -892,9 +902,10 @@ on a new game.
   trim pending. Clearing the queue cancels it. After a 1x step finishes late without
   a rebase, the next paced step first drops the oldest queued frames
   above the 2,400-frame target plus the latest pull, before adding its own
-  field. A repaid burst then skips audio, often the recovery silence it
-  caused, instead of leaving it delayed. Those frames count here too, so
-  they can overlap `recovery_silence_frames`.
+  field, and up to 20 ms more so that the sound joins well. A repaid burst
+  then skips audio, often about as much as was repeated or refilled before,
+  instead of leaving it delayed. Those frames count here too, so they can
+  overlap `recovery_silence_frames`.
 - `failed_writes` and `failed_write_frames` count rejected submissions
   to the SDL stream and the frames offered in them, including silence.
   These counters can include the final drain. A device recovery keeps

@@ -198,22 +198,29 @@ fn unavailable_device_counts_each_batch_and_resets_playback() {
 #[test]
 fn a_repaid_lag_keeps_the_target_and_latest_pull_of_newest_pcm() {
     let buffer = available_buffer();
+    let mixer = Mixer::default();
     let target = Sound::TARGET_QUEUE as usize;
     let mut queue = buffer.queue.lock().unwrap();
     queue.last_request = 480;
     queue.frames.extend((0..9_000).map(|i| [i as i16, 0]));
     drop(queue);
-    buffer.cap_backlog();
+    mixer.cap_backlog(&buffer);
     let queue = buffer.queue.lock().unwrap();
-    assert_eq!(queue.frames.len(), target + 480);
-    assert_eq!(queue.frames.back(), Some(&[8_999, 0]));
-    assert_eq!(queue.pulls.trimmed_frames, (9_000 - target - 480) as u64);
+    // The join can take up to 20 ms more.
+    let kept = queue.frames.len();
+    assert!(
+        (target + 480 - 960..=target + 480).contains(&kept),
+        "{kept}"
+    );
+    let newest = (9_000 - kept as i16 + 384..9_000).map(|i| [i, 0]);
+    assert!(queue.frames.iter().skip(384).copied().eq(newest));
+    assert_eq!(queue.pulls.trimmed_frames, (9_000 - kept) as u64);
     drop(queue);
     // Within the reserve nothing is dropped.
-    buffer.cap_backlog();
+    mixer.cap_backlog(&buffer);
     assert_eq!(
         buffer.snapshot().pulls.trimmed_frames,
-        (9_000 - target - 480) as u64
+        (9_000 - kept) as u64
     );
 }
 
@@ -991,4 +998,97 @@ fn the_device_gets_the_current_volume() {
     assert_eq!(fill(0.5), (995, [500, -500]));
     assert_eq!(fill(0.5), (500, [500, -500]));
     assert_eq!(fill(0.0), (495, [0, 0]));
+}
+
+/// Play a tone to a device that pulls `request` frames at a time, with each
+/// field at its host time in microseconds and whether it repays lag. Returns
+/// what the device gets, with silence for what is missing.
+fn paced(
+    mixer: &mut Mixer,
+    buffer: &AudioBuffer,
+    request: usize,
+    fields: &[(u64, bool)],
+) -> Vec<[i16; 2]> {
+    let mut played = Vec::new();
+    for (index, &(at, repaying)) in fields.iter().enumerate() {
+        while played.len() as u64 * 1_000 / 48 <= at {
+            let mut pull = pull_frames(buffer, request);
+            pull.resize(request, [0, 0]);
+            played.extend(pull);
+        }
+        if repaying {
+            mixer.cap_backlog(buffer);
+        }
+        mixer.deliver(buffer, &[tone(index * 800, 800)]);
+    }
+    played
+}
+
+/// Ten seconds of fields. Those from the third second take `1 / speed` periods
+/// each, for a second. The lag is then repaid at twice full speed.
+fn slow_second(speed: f64) -> Vec<(u64, bool)> {
+    let period = 1e6 / 60.0;
+    let slow = 180..180 + (60.0 * speed) as u32;
+    let mut now = 0.0;
+    (0..600)
+        .map(|index| {
+            let due = f64::from(index) * period;
+            let late = now > due;
+            let start = f64::max(now, due);
+            let speed = if slow.contains(&index) { speed } else { 2.0 };
+            now = start + period / speed;
+            (start as u64, late)
+        })
+        .collect()
+}
+
+#[test]
+fn sound_goes_on_at_its_pitch_through_a_slow_second() {
+    for request in [256, 480, 1_024, 1_600] {
+        for speed in [0.95, 0.9, 0.8] {
+            let name = format!("pulls of {request} at {speed}");
+            let buffer = available_buffer();
+            let mut mixer = Mixer::default();
+            let played = paced(&mut mixer, &buffer, request, &slow_second(speed));
+            let pulls = buffer.snapshot().pulls;
+            assert_eq!(pulls.short_pulls, 0, "{name}");
+            assert_eq!(mixer.health.recovery_silence_frames, 0, "{name}");
+            // What was missing played twice, and then as much was left out.
+            let lag = (1.0 - speed) * 48_000.0;
+            let repeated = mixer.health.repeated_frames as f64;
+            assert!((repeated - lag).abs() < 2_600.0, "{name}: {repeated}");
+            assert!(pulls.trimmed_frames as f64 <= repeated + 1_600.0, "{name}");
+            assert!(buffer.snapshot().queued_frames < 5_000, "{name}");
+            // No join is steeper than the tone, after the startup silence.
+            let sound = &played[4_800..];
+            let steepest = sound
+                .windows(2)
+                .map(|pair| (i32::from(pair[1][0]) - i32::from(pair[0][0])).abs())
+                .max()
+                .unwrap();
+            assert!(steepest <= 465, "{name}: {steepest}");
+            let frequency = frequency(sound);
+            assert!((frequency - 440.0).abs() < 1.0, "{name}: {frequency} Hz");
+        }
+    }
+}
+
+/// A host that keeps up, but delivers its fields up to 8 ms late in turns.
+#[test]
+fn uneven_delivery_repeats_and_leaves_out_nothing() {
+    for request in [256, 480, 1_024, 1_600] {
+        for late in [0, 3_000, 8_000] {
+            let fields: Vec<_> = (0..1_200)
+                .map(|index| (index * 50_000 / 3 + index % 3 * late / 2, false))
+                .collect();
+            let buffer = available_buffer();
+            let mut mixer = Mixer::default();
+            paced(&mut mixer, &buffer, request, &fields);
+            assert_eq!(buffer.snapshot().pulls.short_pulls, 0);
+            assert_eq!(
+                mixer.health.repeated_frames, 0,
+                "pulls of {request}, {late} us late"
+            );
+        }
+    }
 }

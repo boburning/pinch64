@@ -4178,8 +4178,8 @@ Instructions preserved at a pre-cutover revision cover
 [Windows profile training and holdout](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/tools/bench/README.md#windows-qt-player-profile-training-and-holdout)
 and [Linux profile-guided builds](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/tools/bench/README.md#profile-guided-qt-builds-on-linux).
 Keep the original host, toolkit, feature and training scope with each
-result. Older reports can omit `trimmed_frames`. A trim difference
-requires the counter in both reports.
+result. Older reports can omit `trimmed_frames` and `repeated_frames`. A
+difference requires the counter in both reports.
 
 ## Profile
 

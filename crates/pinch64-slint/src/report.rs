@@ -271,6 +271,7 @@ fn audio(session: &mut Value, view: &Observation, queue: QueueHealth) {
         "dry_restarts": audio.dry_restarts,
         "startup_silence_frames": audio.startup_silence_frames,
         "recovery_silence_frames": audio.recovery_silence_frames,
+        "repeated_frames": audio.repeated_frames,
         "dropped_frames": audio.dropped_frames,
         "peak_queued_frames": audio.peak_frames,
         "unavailable_batches": audio.unavailable_batches,

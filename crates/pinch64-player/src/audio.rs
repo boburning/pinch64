@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::AudioBatch;
-use pinch64_host::{OUTPUT_RATE, QueueSteering, Resampler, TimeStretch};
+use pinch64_host::{OUTPUT_RATE, QueueSteering, Resampler, Splicer, TimeStretch};
 use pinch64_sdl::{QueuePlan, Sound};
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
 use sdl3::event::Event;
@@ -126,17 +126,6 @@ impl AudioBuffer {
         self.paced_position.store(requests << 1, Ordering::Relaxed);
     }
 
-    /// While the worker repays pacing lag, guest PCM arrives faster than
-    /// the device plays it. Drop the oldest frames above the steering target
-    /// and the latest pull, so a repaid burst leaves no lasting latency.
-    pub(crate) fn cap_backlog(&self) {
-        let mut queue = self.queue.lock().unwrap();
-        let keep = Sound::TARGET_QUEUE as usize + queue.last_request;
-        let trim = queue.frames.len().saturating_sub(keep);
-        queue.frames.drain(..trim);
-        queue.pulls.trimmed_frames += trim as u64;
-    }
-
     fn pull(&self, queue: &mut Queue, requested: usize, output: &mut Vec<[i16; 2]>) {
         // A device can open long before its first pull, or go silent while
         // still open. After losing a full reserve without any demand, skip
@@ -226,6 +215,8 @@ pub struct AudioHealth {
     pub recovery_silence_frames: u64,
     pub dropped_frames: u64,
     pub peak_frames: u64,
+    /// Sound played twice because the guest fell behind.
+    pub repeated_frames: u64,
     pub unavailable_batches: u64,
     pub low_at_step_start: u64,
 }
@@ -236,6 +227,8 @@ pub(crate) struct Mixer {
     resampler: Resampler,
     output: Vec<[i16; 2]>,
     started: bool,
+    /// Joins 1x sound where the guest falls behind and catches up.
+    splicer: Splicer,
     /// Fast-forward sound, shortened to the measured guest speed.
     stretch: TimeStretch,
     stretched: Vec<[i16; 2]>,
@@ -282,6 +275,7 @@ impl Default for Mixer {
             resampler: Resampler::new(OUTPUT_RATE),
             output: Vec::with_capacity(Sound::MAX_QUEUE as usize),
             started: false,
+            splicer: Splicer::new(OUTPUT_RATE),
             stretch: TimeStretch::new(OUTPUT_RATE),
             stretched: Vec::new(),
             fast: None,
@@ -297,6 +291,7 @@ impl Mixer {
     fn guest_silent(&mut self) {
         self.resampler.reset();
         self.started = false;
+        self.splicer.reset();
         self.stretch.reset();
     }
 
@@ -372,6 +367,32 @@ impl Mixer {
         self.convert(buffer, batches, None);
     }
 
+    /// While the worker repays pacing lag, guest PCM arrives faster than
+    /// the device plays it. Leave out the oldest frames above the steering
+    /// target and the latest pull, so a repaid burst leaves no lasting latency.
+    pub(crate) fn cap_backlog(&self, buffer: &AudioBuffer) {
+        let mut queue = buffer.queue.lock().unwrap();
+        let keep = Sound::TARGET_QUEUE as usize + queue.last_request;
+        let trim = queue.frames.len().saturating_sub(keep);
+        if trim != 0 {
+            let left_out = self.splicer.leave_out(&mut queue.frames, trim);
+            queue.pulls.trimmed_frames += left_out as u64;
+        }
+    }
+
+    /// Whether the queue, with `queued` frames and the converted batch, is so
+    /// short that the guest must be behind, for a device that last pulled
+    /// `request` frames.
+    ///
+    /// Pulls and deliveries don't take even turns, so a queue that is at its
+    /// target on average varies by half a pull either way. The limit is halfway
+    /// from there to where the next pull comes up short.
+    fn behind(&self, queued: usize, request: usize) -> bool {
+        let steady = Sound::TARGET_QUEUE as usize + self.output.len();
+        let least = steady.saturating_sub(request / 2);
+        request != 0 && queued + self.output.len() < (least + request) / 2
+    }
+
     fn convert(&mut self, buffer: &AudioBuffer, batches: &[AudioBatch], tempo: Option<f64>) {
         if batches.is_empty() {
             if self.started {
@@ -387,7 +408,7 @@ impl Mixer {
             max_deviation: QueueSteering::DEFAULT_MAX_DEVIATION,
         };
         for batch in batches {
-            let queued = {
+            let (queued, request) = {
                 let mut queue = buffer.queue.lock().unwrap();
                 if !buffer.available() {
                     self.health.unavailable_batches += 1;
@@ -398,7 +419,7 @@ impl Mixer {
                 if std::mem::take(&mut queue.reset) {
                     self.guest_silent();
                 }
-                queue.frames.len() as u32
+                (queue.frames.len() as u32, queue.last_request)
             };
             let plan = QueuePlan::new(Some(queued), self.started, steering);
             self.output.clear();
@@ -425,6 +446,12 @@ impl Mixer {
                 self.stretch
                     .process(&self.output[startup_silence..], tempo, &mut self.stretched);
                 std::mem::swap(&mut self.output, &mut self.stretched);
+            } else {
+                if self.started && self.behind(queued as usize, request) {
+                    let repeated = self.splicer.lengthen(&mut self.output);
+                    self.health.repeated_frames += repeated as u64;
+                }
+                self.splicer.played(&self.output);
             }
             let mut queue = buffer.queue.lock().unwrap();
             if queue.reset || !buffer.available() {
