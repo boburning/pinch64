@@ -4,7 +4,7 @@
 //! desktop notifications and assistive technology require separate exercises.
 
 use super::*;
-use crate::surface_tests::{capture, has_ink};
+use crate::surface_tests::{capture, has_ink, setting_edges};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use slint::platform::{Key, WindowEvent};
 use slint::{Color, LogicalSize, ModelRc, StandardListViewItem, VecModel};
@@ -579,7 +579,17 @@ fn true_black_preserves_system_contrast_and_returns_to_the_live_desktop() {
     let focused = button_outline(&ui, "Appearance · True black");
     assert_eq!(focused[2], [255, 208, 106]);
     capture(&ui, "settings-true-black");
-    readable(&ui, "Appearance · True black");
+    let check_choice = |name: &str| {
+        readable(&ui, name);
+        let row = find(&ui, name);
+        let image = ui.window().take_snapshot().unwrap();
+        for (part, [x, y, width, height]) in
+            ["caption", "value"].into_iter().zip(setting_edges(&row))
+        {
+            assert!(has_ink(&image, x, y, width, height), "{name} {part}");
+        }
+    };
+    check_choice("Appearance · True black");
     theme.set_high_contrast(true);
     settle();
     assert_eq!(theme.get_background(), white);
@@ -596,7 +606,7 @@ fn true_black_preserves_system_contrast_and_returns_to_the_live_desktop() {
         highlighted_text: black,
     });
     assert_eq!(theme.get_surface(), window);
-    readable(&ui, "Appearance · True black when high contrast is off");
+    check_choice("Appearance · True black when high contrast is off");
     theme.set_high_contrast(false);
     settle();
     assert_eq!(theme.get_surface(), black);

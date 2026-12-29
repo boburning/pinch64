@@ -5649,13 +5649,9 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
         });
         let changed = ui.window().take_snapshot().unwrap();
         for (label, row) in rows {
-            let pos = row.absolute_position();
-            let x = pos.x.round() as usize + 7;
-            let y = pos.y.round() as usize + 7;
-            let width = row.size().width as usize - 14;
-            let height = row.size().height as usize - 14;
-            let span = width / 6;
-            for (left, start) in [(true, x), (false, x + width - span)] {
+            for (left, [start, y, span, height]) in
+                [true, false].into_iter().zip(setting_edges(&row))
+            {
                 assert!(
                     has_ink(&image, start, y, span, height),
                     "{label}, rtl={rtl}"
