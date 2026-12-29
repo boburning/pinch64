@@ -128,6 +128,13 @@ class CartridgeRun(unittest.TestCase):
             error = self.invoke(*args, status=1)
             self.assertIn("recording timing", error)
             self.assertNotIn(str(self.root), error)
+        # The positional forms carry the right values but lose field names.
+        refuse(json.dumps(list(receipt.values())))
+        refuse(json.dumps(receipt | {"contract": [fast, 100]}))
+        refuse(json.dumps(receipt | {"contract": contract | {"timing": ["fast", 1, costs]}}))
+        refuse(json.dumps(receipt | {"at": list(receipt["at"].values())}))
+        refuse(json.dumps(receipt | {"at": receipt["at"] | {"other": 1}}))
+        refuse(json.dumps(receipt) + " " * 4096)
         refuse(json.dumps({k: v for k, v in receipt.items() if k != "contract"}))
         refuse(json.dumps(receipt | {"contract": contract | {"drawing_percent": 50}}))
         for other in (
@@ -153,6 +160,8 @@ class CartridgeRun(unittest.TestCase):
         receipt["sha256"][0] ^= 1
         self.identity.write_text(json.dumps(receipt))
         self.invoke(*args, "--plan", self.plan, status=1)
+        self.identity.write_text(json.dumps(json.loads(original), sort_keys=True, indent=2))
+        self.assertEqual(self.invoke(*args)["recording"], json.loads(original))
         self.identity.write_bytes(original)
         os.truncate(self.bus, self.bus.stat().st_size - 1)
         self.invoke(*args, status=1)

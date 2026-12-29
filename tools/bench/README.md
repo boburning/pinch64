@@ -1883,8 +1883,9 @@ checkpoints. It excludes CPU compilation, the final checkpoint, close
 and final digest. Keep it out of the equality check.
 
 Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
-and prints its five counters as JSON. The command checks the receipt's
-contract before preparing functions. On success `recording` gives the
+and prints its five counters as JSON. The command requires a named JSON
+receipt of at most 4 KiB. Whitespace and member order can vary. It checks
+the contract before preparing functions. On success `recording` gives the
 complete receipt including the recorded timing and `execution` is
 `"untimed"`. The replay CPU consumes logged inputs without advancing
 a device clock. Its work counters describe execution across all starts.
