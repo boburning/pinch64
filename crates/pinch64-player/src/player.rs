@@ -8793,6 +8793,8 @@ mod tests {
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
         assert!(!buffer.available());
+        #[cfg(target_os = "linux")]
+        io.audio.as_mut().unwrap().check_alsa_release(&io.sdl);
         io.audio.as_mut().unwrap().check_init_retry(&io.sdl);
         assert!(buffer.available());
         io.open_audio(Arc::clone(&buffer));
