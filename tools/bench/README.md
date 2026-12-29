@@ -1790,11 +1790,10 @@ the PC when available, and the input, stop or checkpoint differences.
 Keep these diagnostics private with the recording.
 
 This checks a CPU run against its recording. It cannot establish that a
-live device supplied the correct data or that two engines agree. Wider
-timing and device coverage, renderer integration and the public native
-trial remain open under
-[#2127](https://github.com/boburning/pinch64/issues/2127) and
-[D33](../../docs/DECISIONS.md#december-26-committed-direction).
+live device supplied the correct data or that two engines agree. The
+[public trial](#run-the-public-native-trial) compares the live paths on
+one workload. Wider device and performance claims require separate
+evidence under [D33](../../docs/DECISIONS.md#december-26-committed-direction).
 
 ### Run and replay a cartridge from the research CLI
 
@@ -1838,8 +1837,66 @@ and final digest. Keep it out of the equality check.
 Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
 and prints its five counters as JSON. The executable tests use an
 authored kernel, two fields, real RSP work and a stale plan. These
-checks leave the [public trial](../../docs/audits/2026-12-26-native-runtime-inventory.md#public-trial-acceptance)
-and any performance conclusions open.
+checks complement the [public trial](#run-the-public-native-trial).
+
+### Run the public native trial
+
+Use the [same research setup](#run-and-replay-a-cartridge-from-the-research-cli).
+From the repository root run the tool tests and the real public workload.
+
+```sh
+tools=research/pinch64-hybrid/tools
+python3 -I -B -m unittest discover -v -s "$tools"
+cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+python3 -I -B "$tools/check_native_trial.py" target/debug/pinch64-hybrid -v
+```
+
+The [public check](../../research/pinch64-hybrid/tools/check_native_trial.py)
+packages the authored guest from the CLI tests as a big-endian MIPS ELF
+with the [production IPL3](../../crates/pinch64-core/tests/fixtures/README.md#libdragon-ipl3-production-image).
+Its own exception handler returns from four syscalls. The CPU runs a
+compute loop alongside an RSP task. Expect two VI fields, generated RSP
+work and all nine conditions true. Leaving the compute function out of
+the map must preserve the guest reports and fail both coverage checks.
+Both trials generate their cartridges, maps, plans and recordings in
+temporary storage. CI runs them on Linux x86-64.
+
+For a separate local trial choose an existing private parent, a symbol
+map and the big-endian image that supplies its bytes. The boot cartridge
+can differ from the [image used for planning](#derive-an-image-from-guest-memory).
+Use a new work directory for each invocation.
+
+```sh
+umask 077
+python3 -I -B "$tools/native_trial.py" --binary target/debug/pinch64-hybrid \
+  --map "$map" --image "$image" --work "$private/trial" --fields 2 "$rom"
+```
+
+Keep the JSON, inputs and work directory private. The tool removes
+`PINCH64*` settings from child environments and invokes `native_plan.py`
+once. It records the interpreter, runs the same workload with fresh CPU
+functions and replays the recording with a fresh build of that plan.
+Each live report must declare Fast v1 with full drawing cost, 3 half
+ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
+quarter ticks) per burst instruction. The tool keeps the receipt and
+private diagnostics. Add `--keep-log` to keep the bus stream after replay.
+
+The [trial](../../research/pinch64-hybrid/tools/native_trial.py) preserves
+[the nine conditions](../../docs/audits/2026-12-26-native-runtime-inventory.md#public-trial-acceptance).
+Both live commands must succeed, their nonempty final state digests must
+match, their entire reports must match and retired and fault counts
+must agree with the receipt. Replay must match every checkpoint and
+execute more compiled than interpreted instructions. Require one
+recorded start, a positive retirement count partitioned across the
+four live paths and at least 95% compiled live. The comparison uses
+integer counts before any display rounding.
+
+Exit 0 means all nine passed, 1 means at least one failed and 2 means
+the trial could not produce a verdict. See `conditions` in the version 2
+JSON. A separate interpreter run without logging can supply a thread
+CPU time ratio only for matching successful runs with positive samples.
+Its failure leaves the verdict intact. A single ratio on this authored
+workload cannot qualify performance, adoption or a release.
 
 ### Build a code map from retire records
 

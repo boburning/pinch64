@@ -100,7 +100,12 @@ jobs:
       - name: Check benchmark result comparisons
         run: python3 -I -B -m unittest discover -s tools/bench
       - name: Check the headless native build tools
-        run: python3 -I -B -m unittest discover -v -s research/pinch64-hybrid/tools
+        shell: bash
+        run: |
+          python3 -I -B -m unittest discover -v -s research/pinch64-hybrid/tools 2>&1 | tee "$RUNNER_TEMP/native-tools.log"
+          grep -Fxq 'test_rounding_cannot_admit_a_near_miss (test_native_trial.Verdict.test_rounding_cannot_admit_a_near_miss) ... ok' "$RUNNER_TEMP/native-tools.log"
+          grep -Fxq 'test_one_workload_with_fresh_code_and_no_inherited_options (test_native_trial.Command.test_one_workload_with_fresh_code_and_no_inherited_options) ... ok' "$RUNNER_TEMP/native-tools.log"
+          grep -Fxq 'test_faulty_controls_never_change_the_verdict (test_native_trial.Command.test_faulty_controls_never_change_the_verdict) ... ok' "$RUNNER_TEMP/native-tools.log"
       - name: Check the public site generator
         run: python3 -I -B -m unittest discover -s tools/site
       - name: Check the desktop control runner's process deadline
@@ -422,6 +427,9 @@ jobs:
           grep -Fxq 'test_refuse_bad_requests_and_preserve_existing_files (__main__.CartridgeRun.test_refuse_bad_requests_and_preserve_existing_files) ... ok' "$RUNNER_TEMP/cartridge.log"
           grep -Fxq 'test_an_idle_wait_and_a_stalled_exception_are_distinct (__main__.CartridgeRun.test_an_idle_wait_and_a_stalled_exception_are_distinct) ... ok' "$RUNNER_TEMP/cartridge.log"
           grep -Fxq 'test_stop_during_live_execution_gives_no_receipt (__main__.CartridgeRun.test_stop_during_live_execution_gives_no_receipt) ... ok' "$RUNNER_TEMP/cartridge.log"
+          python3 -I -B research/pinch64-hybrid/tools/check_native_trial.py target/debug/pinch64-hybrid -v 2>&1 | tee "$RUNNER_TEMP/trial.log"
+          grep -Fxq 'test_all_nine_on_production_ipl3 (__main__.PublicTrial.test_all_nine_on_production_ipl3) ... ok' "$RUNNER_TEMP/trial.log"
+          grep -Fxq 'test_equal_reports_can_miss_both_coverage_checks (__main__.PublicTrial.test_equal_reports_can_miss_both_coverage_checks) ... ok' "$RUNNER_TEMP/trial.log"
       - name: Run the workspace tests
         # Keep the player in the workspace graph. Ask Cargo whether selecting
         # just its library reuses the test executable we ran, without Slint.
