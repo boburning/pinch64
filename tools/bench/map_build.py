@@ -22,6 +22,9 @@ counts.
 4. Sweep. Code between two functions, and near the ends of a section, is
    cut into functions where each begins after the last one ended.
 
+`--check-sweep` lists a start of step 4 only where two signs of code
+agree, and `--no-sweep` leaves step 4 out.
+
 The reader excludes a function when a retired call went to an
 instruction inside it that is the function's code. A call into another
 overlay at the same address starts no function here. Where this overlay
@@ -73,6 +76,10 @@ MISSES, RUN_GAP = 8, 0x10000
 ROUNDS = 200
 # The longest function, and how far past retired code a sweep looks.
 LONGEST, REACH = 0x40000, 0x40000
+# `--check-sweep` trusts a section where calls gave at least this many
+# starts, and at least one in this many of all its starts. A swept start
+# there must take a stack frame within this many words.
+ENTERED, ENTERED_SHARE, FRAME_WORDS = 20, 4, 8
 # A relocated word joins a section when placed code lies this near.
 NEAR = 0x20
 # How many words an address half may lie after the `lui` of its base.
@@ -826,13 +833,36 @@ def relocation(section, pc):
     return low(word) & U32
 
 
-def render(sections):
-    """The map as TOML, and its functions as `(section, start, end, basis)`."""
+def takes_frame(section, start):
+    """Whether the function lowers the stack pointer at its start."""
+    for pc in range(start, start + 4 * FRAME_WORDS, 4):
+        word = section.code(pc)
+        if word is None or word == JR_RA:
+            return False
+        if word >> 15 == FRAME:
+            return True
+    return False
+
+
+def checked(section, functions):
+    """The functions without the swept ones that lack a sign of code: calls
+    into their section, and a stack frame."""
+    called = sum(1 for *_, found in functions if found[2] in CALLED)
+    trusted = called >= ENTERED and called * ENTERED_SHARE >= len(functions)
+    return [function for function in functions if function[2][2] != "after_function"
+            or trusted and takes_frame(section, function[0])]
+
+
+def render(sections, check=False):
+    """The map as TOML, and its functions as `(section, start, end, basis)`.
+    With `check` a swept function is listed only when it passes `checked`."""
     text = ["# A code map built by tools/bench/map_build.py.\n"]
     listed = []
     for section in sections:
         functions = [(start, end, section.starts[start])
                      for start, end in sorted(section.ends().items())]
+        if check:
+            functions = checked(section, functions)
         if not functions:
             continue
         low, high = functions[0][0], max(end for _, end, _ in functions)
@@ -856,9 +886,10 @@ def render(sections):
     return "".join(text), listed
 
 
-def build(values, data, derived=False, swept=True):
+def build(values, data, derived=False, swept=True, check=False):
     """The map of `data` from the retire records `values`, and its counts.
-    Without `swept` no start comes from the sweep."""
+    Without `swept` no start comes from the sweep. With `check` only those
+    that `checked` keeps do."""
     data = share["big_endian"](data)
     digest = hashlib.sha256(data).hexdigest()
     counts, targets, skipped, cartridge = read_records(values, digest, derived)
@@ -884,7 +915,7 @@ def build(values, data, derived=False, swept=True):
     while rounds < ROUNDS and swept and sweep(sections):
         grow(sections)
         rounds += 1
-    text, listed = render(sections)
+    text, listed = render(sections, check)
 
     # The share of these same records inside the map, by the reader's rules.
     retired = sum(counts.values())
@@ -913,6 +944,7 @@ def build(values, data, derived=False, swept=True):
         # Whether sweeping stopped because nothing more was found.
         "settled": rounds < ROUNDS,
         "swept": swept,
+        "sweep_checked": swept and check,
         "call_targets": {"recorded": len(targets), "unplaced": unplaced_targets},
         "sections": {"mapped": len({id(section) for section, *_ in listed}),
                      "relocated": len({id(section) for section, *_ in listed if section.relocs})},
@@ -940,9 +972,13 @@ def main():
     parser.add_argument("--derived-image", action="store_true",
                         help="map an image that is not the cartridge the records name; "
                              "nothing verifies how it was derived")
-    parser.add_argument("--no-sweep", action="store_true",
-                        help="list no start that only the sweep gives: every start then "
-                             "comes from a call or from retired code")
+    sweeping = parser.add_mutually_exclusive_group()
+    sweeping.add_argument("--no-sweep", action="store_true",
+                          help="list no start that only the sweep gives: every start then "
+                               "comes from a call or from retired code")
+    sweeping.add_argument("--check-sweep", action="store_true",
+                          help="list a start that only the sweep gives where calls reach its "
+                               "section and it takes a stack frame")
     parser.add_argument("image", type=Path, metavar="IMAGE")
     parser.add_argument("records", type=Path, nargs="+", metavar="RECORD.json")
     args = parser.parse_args()
@@ -959,7 +995,8 @@ def main():
                 values.append(routes["load"](path))
             except Refusal as error:
                 raise Refusal(f"record: {error}") from None
-        text, summary = build(values, data, args.derived_image, not args.no_sweep)
+        text, summary = build(values, data, args.derived_image, not args.no_sweep,
+                              args.check_sweep)
         try:
             with open(args.out, "x", encoding="utf-8") as file:
                 file.write(text)

@@ -1629,6 +1629,22 @@ happened to cover, loses the reader's credit. No word that a rule placed
 does. Code that first runs on another route is then outside the map
 unless a call in mapped code names it.
 
+`--check-sweep` runs the sweep and then lists a swept start only where two
+signs of code agree. The first is in the section: calls (`call` and
+`call_in_code`) gave at least 20 of its starts, and at least a quarter of
+all its starts, swept ones included. The second is in the function: an
+`addiu sp, sp, -N` is among its first eight words, before any `jr ra`. Use
+it to find functions that no recorded run reached. Each such start is still
+`inferred`, and a map that must hold nothing doubtful still needs
+`--no-sweep`. The check was measured on five games with a public list of
+their functions, on two of them with the rule fixed beforehand. Of the
+swept starts that it kept, at most 1.37% in any game were not on the list,
+against 6.93% to 77.45% without the check. The limit is 5%. The maps held
+25% to 92% of the listed functions, against 17% to 83% without the sweep
+([first three games](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177296591),
+[two more](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177930285)).
+The two options exclude each other.
+
 It serves gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md)
 and [#1890](https://github.com/boburning/pinch64/issues/1890). It works
@@ -1734,7 +1750,8 @@ the reader prints them. `inside_unplaced` is the part that no rule above placed:
 word that the image also holds where a function of the map lies. A large
 value means the map is credited for code it does not describe. `settled`
 is `false` when the build stopped after 200 rounds of sweeping with more
-to find. `swept` is `false` with `--no-sweep`.
+to find. `swept` is `false` with `--no-sweep`, and `sweep_checked` is
+`true` with `--check-sweep`.
 
 Known limits:
 

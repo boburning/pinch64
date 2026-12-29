@@ -402,7 +402,9 @@ press and one for the release:
 [map build](../../tools/bench/README.md#build-a-code-map-from-retire-records).
 
 **Run long explorations detached.** One has taken from 40 minutes to 2 hours
-or more. The explorer **does not resume**: a restart or a failed run loses it.
+or more. After a restart or a failed run, repeat the identical command with
+`--resume`: the same binary, tool and arguments
+([explore](../../tools/bench/README.md#explore-a-cartridge-from-snapshots)).
 Start each one so that it outlives the shell and writes its exit status to its
 own file:
 
@@ -486,8 +488,13 @@ python3 -I tools/bench/derived_image.py --out $WORK/DERIVED.z64 $IMAGE \
   NAME.bin OTHER.bin
 ```
 
-- Use `--no-sweep`. Swept starts are guesses about code that did not run and
-  they failed the key check in round one.
+- Use `--no-sweep` for the kit's map. Swept starts are guesses about code that
+  did not run and they failed the key check in round one.
+- To look for functions that no run reached, build a second map with
+  `--check-sweep`. It keeps a guess only where two signs of code agree. The
+  check stayed under the 5% limit in five games, two of them with the rule
+  fixed beforehand
+  ([#2233](https://github.com/boburning/pinch64/issues/2233#issuecomment-8177930285)).
 - Expect a summary of counts, with `own_records` near 100%. That is not the
   score: the scorer measures on runs the builder never saw.
 
@@ -840,7 +847,7 @@ Then record the outcome row. Corrections are added, not written over.
 | A summary says a clause holds "on every reading" and it does not | Not every way of counting was computed | Compute each. Recompute independently | [#1895](https://github.com/boburning/pinch64/issues/1895) |
 | Cost totals miss reruns | Work was timed by estimate afterwards | Log start and stop by clock | Round one |
 | Cargo fails: cannot read `config.mk` | The renderer submodule is missing | Run the `git submodule update` of 4.0 | Round two |
-| Exploration is gone after a restart | The explorer does not resume | Run it detached with a status file. Start again in a new directory | Round two |
+| Exploration stops at a restart | The container restarted | Repeat the identical command with `--resume`, and run it detached with a status file | Round two, [#2273](https://github.com/boburning/pinch64/pull/2273) |
 | Exploration adds no functions in play | Random input cannot survive or cannot pass a step | Add scripted survival records and menu walks | Round two |
 | A later-started exploration adds nothing | The same limit holds from there | Check what scripted play adds | Round two |
 | A mode adds few functions but runs much code outside the map | Function count does not measure reach | Score a short record of each mode | Round two |
@@ -888,7 +895,6 @@ The sources do not document these. Do not guess. Raise them.
 - How much exploration is enough, and how to reach later areas that need play
   with a purpose. The second round's explorations mostly stayed in opening
   areas. Survival scripts are written by hand for each game.
-- How to resume an exploration. The explorer cannot.
 - Public tools for the phase copy, for finding the menu presses that a start
   script needs, and for scripted survival input.
 - Which marks in moving play hold on another runtime, beyond marking
