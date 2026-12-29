@@ -121,6 +121,10 @@ pub struct Renderer {
     /// The latest field's picture instead of `frame`, while `pend_pictures`.
     pending: Option<PendingScanout>,
     pend_pictures: bool,
+    /// The write targets of the commands that the renderer draws while the
+    /// guest runs ([`Machine::send_rdp_output`]), and whether the read mirror
+    /// differed from raw storage when they were sent.
+    sent: Option<(Vec<Range<usize>>, bool)>,
     readback: readback::Readback,
     /// Where this renderer runs, so a replacement can run there too. On a
     /// frontend's device each field start is scanned out to an image there
@@ -201,6 +205,7 @@ impl Renderer {
             frame: None,
             pending: None,
             pend_pictures: false,
+            sent: None,
             readback: readback::Readback::default(),
             device,
             image: None,
@@ -539,6 +544,10 @@ impl Renderer {
         if self.publications_in_context == PUBLICATIONS_PER_CONTEXT {
             self.rotate_frame_context()?;
         }
+        self.publish_sent(machine)?;
+        if !machine.rdp_output_pending() {
+            return Ok(RdpDrawProgress::default());
+        }
         let capture = Self::take_capture(machine)?;
         let load_only = draw_budget.is_some() && capture.loads_only();
         let budget = draw_budget.filter(|&budget| {
@@ -564,11 +573,15 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets, filtered)?;
-        self.publications_in_context += 1;
-        if let Some(draws) = &mut self.draws {
-            draws.publications += 1;
-        }
         Ok(progress)
+    }
+
+    /// Publish what [`Self::scan_out`] sent, after waiting for its drawing.
+    pub(crate) fn publish_sent(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        if let Some((targets, filtered)) = self.sent.take() {
+            self.publish(machine, targets, filtered)?;
+        }
+        Ok(())
     }
 
     fn take_capture(machine: &mut Machine) -> Result<RdpCapture, RenderError> {
@@ -798,6 +811,10 @@ impl Renderer {
             self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
         }
         self.synced = true;
+        self.publications_in_context += 1;
+        if let Some(draws) = &mut self.draws {
+            draws.publications += 1;
+        }
         Ok(())
     }
 
@@ -836,6 +853,10 @@ impl Renderer {
     /// Scan out the field that just started. Without `picture`, submit the
     /// scanout so that later ones continue exactly, but wait for none of it
     /// and leave no frame or image.
+    ///
+    /// Output that the machine still defers is drawn first, without waiting
+    /// for it. It stays unpublished until the guest needs it or the next field
+    /// starts.
     pub(crate) fn scan_out(
         &mut self,
         machine: &mut Machine,
@@ -848,9 +869,19 @@ impl Renderer {
             .expect("a cartridge machine has a VI");
         let mut repeat = false;
         let factor = self.rdp.scale().factor();
-        self.sync_before_upload(machine, |before, after| {
+        let filtered = self.sync_before_upload(machine, |before, after| {
             repeat = picture && readback.matches(registers, factor, before, after);
         })?;
+        if let Some(capture) = machine.send_rdp_output() {
+            if capture.incomplete {
+                return Err(RenderError::IncompleteCapture);
+            }
+            // The mirrors don't hold the new drawing yet.
+            repeat = false;
+            readback.submitted();
+            let targets = self.enqueue_capture(&capture)?;
+            self.sent = Some((targets, filtered));
+        }
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp
                 .set_vi_register(register, value)

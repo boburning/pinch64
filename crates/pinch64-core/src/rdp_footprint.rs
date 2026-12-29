@@ -189,6 +189,14 @@ impl RdpFootprint {
         }
     }
 
+    /// Leave this footprint empty and return what it wrote. Its reads are
+    /// over once the host has taken the commands and the memory they load.
+    pub(crate) fn take_writes(&mut self) -> Self {
+        let mut taken = std::mem::replace(self, Self::new(self.ram_bytes));
+        taken.read.fill(0);
+        taken
+    }
+
     pub(crate) fn ram_bytes(&self) -> usize {
         self.ram_bytes
     }

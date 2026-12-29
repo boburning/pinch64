@@ -1126,6 +1126,8 @@ pub struct CartridgeSession {
     #[cfg(feature = "rdp")]
     pending_pictures: bool,
     #[cfg(feature = "rdp")]
+    draw_ahead: bool,
+    #[cfg(feature = "rdp")]
     prepared_pipelines: bool,
     /// Diagnostic: RDP submissions complete without drawing anything.
     #[cfg(feature = "rdp")]
@@ -1308,6 +1310,8 @@ impl CartridgeSession {
             pictures: true,
             #[cfg(feature = "rdp")]
             pending_pictures: false,
+            #[cfg(feature = "rdp")]
+            draw_ahead: std::env::var_os("PINCH64_DRAW_AHEAD").is_some(),
             #[cfg(feature = "rdp")]
             prepared_pipelines: false,
             #[cfg(feature = "rdp")]
@@ -2074,8 +2078,14 @@ impl CartridgeSession {
 
     fn present(&mut self) -> CartridgeField {
         #[cfg(feature = "rdp")]
-        if let Err(halted) = self.publish_deferred() {
-            return halted;
+        if !self.draw_ahead || self.discard_draws || !self.pictures {
+            if let Err(halted) = self.publish_deferred() {
+                return halted;
+            }
+        } else if let Some(renderer) = self.renderer.as_mut()
+            && let Err(error) = renderer.publish_sent(&mut self.machine)
+        {
+            return self.halt(Halt::Render(error));
         }
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut()
