@@ -672,7 +672,8 @@ requires M4-05. M4-07 is optional.
 
 ### M5 — Compatibility expansion and beta qualification
 
-**Outcome:** an evidence-backed release with a clear support envelope.
+**Outcome:** a coherent, dependable beta with demonstrated useful product value
+and a clear support envelope under the [beta criteria](#11-beta-acceptance-criteria).
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
@@ -1245,7 +1246,9 @@ assessments preserve earlier evidence.
 
 When PC release qualification is scheduled, use the following candidate and
 evidence procedure. All [beta criteria](#11-beta-acceptance-criteria) still apply;
-native research success is not an additional prerequisite for release.
+beta nomination includes the useful integrated product-value requirement.
+Qualified previews continue independently, and no particular research
+experiment must succeed.
 
 **Use the integrated Slint player for standalone trials.**
 Coordinate shared contracts with one integration owner. Shared service and
@@ -1693,6 +1696,22 @@ Preserve coverage and confirm that the intended backend actually ran.
 
 ## 11. Beta acceptance criteria
 
+Reserve the first beta for a coherent, dependable product that gives its
+intended players a practical reason to choose Pinch64 through a useful,
+integrated capability from the long-term native-execution and reusable
+program-understanding direction. Demonstrate that value through normal use of
+the installed product and show what transfers beyond its first implementation
+workload. A headless result or a promise of later value does not establish beta
+readiness.
+
+Timing and product scope follow demonstrated usefulness and readiness, without
+an arbitrary release date, title quota or feature quota. Qualified previews
+continue under their existing publication and announcement conditions. This
+does not require the complete catalogue, every planned feature or platform,
+compiled-only execution or success of a particular compiler experiment.
+Research stop rules, adoption approvals and the concrete requirements below
+remain in force.
+
 The combined PC beta covers Windows and native Linux through the standalone
 player and a named real libretro frontend, with separate qualification for all
 four OS/frontend combinations. A narrower platform-specific beta may be
@@ -1708,11 +1727,14 @@ Android lifecycle, resource rebuilding, recovery, thermals and power.
 Agents may perform every check under the [validation operator rule](TESTING.md#validation-operators).
 Required endpoint observations and independent review remain part of acceptance.
 Keep one concise candidate acceptance record on [M5-04 / #15](https://github.com/boburning/pinch64/issues/15):
-source and package identities, qualified configurations, the small named cohort
-and objectives, predeclared windows and budgets, linked evidence, each gate's
+source and package identities, the intended player task and benefit, a relevant
+comparison and question-specific success condition, qualified configurations,
+the declared representative cohort and objectives, predeclared windows and budgets,
+linked evidence, each gate's
 result and the owner of remaining work. Link #41's package record and #39's
 compatibility evidence instead of copying their results. Carry forward unaffected
 evidence with its applicability explained; rerun affected paths when inputs change.
+Choose coverage from the claimed capabilities and risks, not a product-size target.
 
 Record an accepted limitation with its scenario, consequence, affected claim and
 decision. It neither supplies missing evidence nor promotes a compatibility level.
@@ -1735,11 +1757,14 @@ needs the same explicit scope decision as other changes to accepted requirements
 | Compatibility and updates | M5-02 reports scoped compatibility and changes against comparable releases. Resolve blockers in the declared default workflows and conformance cases, including regressions and defects that threaten progress. If an unresolved defect requires containment, qualify only the explicitly bounded scope with the affected claim removed under the tradeoff policy. |
 | Diagnostic completion | Each required case reaches its declared completion, passes its required comparisons, and exercises the actual selected backend. Failures, unsupported cases, timeouts, harness errors, skips and fallback-only runs leave the affected requirement pending. |
 | A reproducible, explainable release | M5-05 verifies install, play, save, applicable upgrade or incompatibility handling, and recovery from the shipped artifact. Test whether representative failures let a player identify an action without editing technical settings. Supply accessible local guidance, deliberate privacy-preserving diagnostic export, and documented package inputs. |
-| Measured product value | M5-03 and M5-04 reuse applicable comparisons to show where Pinch64 improves or falls short on matched player journeys and like-for-like accuracy/performance workloads. Record concrete differences in settings, stalls, timing, persistence or control behavior, including remaining limitations. Competitive superiority and a new external benchmark campaign are not release prerequisites. |
+| Useful, distinctive product value | Demonstrate a useful, repeatable benefit through the normal installed player and explain why it gives the intended player a reason to choose Pinch64 for the declared task. M6-01/#3 and M6-02/#4 identify the capability, evidence of transfer, and remaining manual or title-specific work. M5-03/M5-04 assess the delivered benefit against a relevant alternative or baseline for that task, including preparation, first use, sustained use, resource and maintenance costs where applicable. Reuse matching evidence and disclose limitations; an internal technique or an unintegrated proof alone does not qualify. Broad competitive superiority and a new external benchmark campaign are not prerequisites. |
 
-Persistent compiled caches, broader AOT, native-service experiments/exports,
-rewind, netplay, automatic quality, higher internal resolution and live
-internal-resolution switching remain outside the first beta requirements. Online mode claims use the
+Completion of persistent compiled caches, broader AOT, native-service experiments
+or exports, rewind, netplay, automatic quality, higher internal resolution or live
+internal-resolution switching is not individually required. A capability selected
+to establish the beta's product value needs its applicable qualification and
+adoption decision; this criterion authorizes none of those implementations or
+changes to their existing boundaries. Online mode claims use the
 [multiplayer qualification](TESTING.md#multiplayer-qualification) envelope.
 A published evidence level is scoped to the tested scenario and configuration. See
 [compatibility evidence levels](TESTING.md#compatibility-evidence-levels).
