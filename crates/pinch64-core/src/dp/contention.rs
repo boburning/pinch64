@@ -32,7 +32,7 @@
 //! and AI DMA, and the time that Fill I, writebacks without a fill, uncached
 //! accesses and RSP DMA wait for the RDP.
 
-use super::{Dpc, freeze::Hold};
+use super::{Dpc, edges::Edge, freeze::Hold};
 
 /// CPU ticks for one 16-byte data cache fill.
 pub(crate) const DATA_FILL: u32 = 16;
@@ -97,6 +97,15 @@ const MAX_PLAIN: usize = (1 << 24) / 32;
 pub(super) struct Plain {
     start: u64,
     end: u64,
+}
+
+impl Edge for Plain {
+    fn later(self, ticks: u64) -> Self {
+        Self {
+            start: self.start.wrapping_add(ticks),
+            end: self.end.wrapping_add(ticks),
+        }
+    }
 }
 
 /// Adds a plain triangle's service. In a run only their issue separates the
@@ -258,12 +267,12 @@ impl Dpc {
     pub(super) fn retire_plain(&mut self, now: u64) {
         let at = self.scheduled(now);
         while self.plain.front().is_some_and(|plain| plain.end <= at) {
-            self.plain.pop_front();
+            self.plain.drop_front(1);
         }
     }
 
     pub(super) fn shift_plain(&mut self, shift: impl Fn(u64) -> u64) {
-        for plain in &mut self.plain {
+        for plain in self.plain.edit() {
             *plain = Plain {
                 start: shift(plain.start),
                 end: shift(plain.end),
@@ -314,7 +323,7 @@ impl Dpc {
         self.load_through = self.delayed_end(delay);
         // The triangle in work moves as a whole, so that it stays in work.
         self.retire_plain(delay.now);
-        self.shift_plain(|tick| tick + u64::from(delay.debt.work));
+        self.plain.delay(0, delay.works());
         for due in &mut self.syncs {
             *due = delay.sync(*due);
         }
@@ -350,11 +359,11 @@ impl Dpc {
     /// Makes the work draw plain triangles in `run`.
     #[cfg(test)]
     pub(crate) fn draw_plain(&mut self, run: std::ops::Range<u64>) {
-        self.plain = [Plain {
+        self.plain.clear();
+        self.plain.push_back(Plain {
             start: run.start,
             end: run.end,
-        }]
-        .into();
+        });
     }
 
     /// What the work in progress owes.
@@ -765,7 +774,7 @@ mod tests {
         let list = triangles(PLAIN);
         let dp = drawing(&list);
         // The triangles are one run between the state and the fill.
-        let plain = dp.plain[0];
+        let plain = dp.plain.get(0).unwrap();
         assert_eq!((dp.plain.len(), plain.start), (1, 4 * 4));
         let takes = |dp: &Dpc, at| dp.clone().contend(at, DATA_FILL);
         assert_eq!(takes(&dp, plain.start - 1), 16);
@@ -804,7 +813,7 @@ mod tests {
         assert_eq!([takes(&dp, end - 1), takes(&dp, end)], [4, 16]);
         // Finished work leaves nothing behind.
         finish(&mut dp);
-        assert!(dp.plain.is_empty());
+        assert!(dp.plain.len() == 0);
     }
 
     #[test]
@@ -817,7 +826,7 @@ mod tests {
         };
         let list = [&triangles(PLAIN)[..], &triangles(PLAIN)].concat();
         let start = drawing(&list);
-        let first = start.plain[0];
+        let first = start.plain.get(0).unwrap();
         for at in [first.end - 1, first.end, first.end + 1] {
             let mut dp = start.clone();
             let mut restored = dp.snapshot(GuestTime::from_ticks(at));
@@ -842,14 +851,14 @@ mod tests {
     fn a_sync_moves_the_plain_triangles_after_it() {
         let list = [&SCREEN[..], &triangles(PLAIN)].concat();
         let mut dp = drawing(&list);
-        let plain = dp.plain[0];
+        let plain = dp.plain.get(0).unwrap();
         for _ in 0..10 {
             assert_eq!(dp.contend(100, DATA_FILL), 16);
         }
         finish(&mut dp);
         assert_eq!(dp.owed(), 0);
         let (start, end) = (plain.start + 160, plain.end + 160);
-        assert_eq!(dp.plain, [Plain { start, end }]);
+        assert!(dp.plain.iter().eq([Plain { start, end }]));
         let takes = |at| dp.clone().contend(at, DATA_FILL);
         assert_eq!([start - 1, start, end - 1, end].map(takes), [16, 4, 4, 16]);
     }
@@ -860,7 +869,7 @@ mod tests {
         let dp = drawing(&triangles(PLAIN));
         let mut without = dp.clone();
         without.plain.clear();
-        let end = dp.plain[0].end;
+        let end = dp.plain.get(0).unwrap().end;
         let digest = |dp: &Dpc, at| {
             let mut hash = sha2::Sha256::new();
             dp.hash_state(&mut hash, GuestTime::from_ticks(at));
@@ -868,11 +877,11 @@ mod tests {
         };
         assert_ne!(digest(&dp, end - 1), digest(&without, end - 1));
         assert_eq!(digest(&dp, end), digest(&without, end));
-        assert!(dp.snapshot(GuestTime::from_ticks(end)).plain.is_empty());
+        assert!(dp.snapshot(GuestTime::from_ticks(end)).plain.len() == 0);
 
         // A state with a triangle past the end of the work is refused.
         let mut broken = dp.clone();
-        broken.plain[0].end = broken.load_through + 1;
+        broken.plain.edit()[0].end = broken.load_through + 1;
         assert!(dp.valid_completion(1) && !broken.valid_completion(1));
     }
 
