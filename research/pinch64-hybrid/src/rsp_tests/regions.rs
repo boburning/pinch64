@@ -83,7 +83,7 @@ fn a_loop_spends_whole_blocks_and_interprets_each_short_tail() {
             let total = words.min(22);
             let generated = if words >= 22 { 22 } else { words / 3 * 3 };
             assert_eq!(b.run_prepared(words, &code), ran(total, generated));
-            assert_eq!(b.registers[1], (total.min(21) + 2) / 3);
+            assert_eq!(b.registers[1], total.min(21).div_ceil(3));
             assert_eq!(b.registers[3], total / 3 * 5);
             if total == 22 {
                 assert_eq!((b.pc, b.memory[2]), (16, 35));

@@ -158,7 +158,7 @@ fn check(label: u32, tail: &[u32], skipped: usize, prepared: bool) {
         if prepared {
             // The ordinary machine ran the report. The region must stop
             // exactly there, even with enough budget for another word.
-            for word in b.memory[4096 + words.len() * 4..].chunks_exact_mut(4) {
+            for word in b.memory[4096 + words.len() * 4..].as_chunks_mut::<4>().0 {
                 word.copy_from_slice(&0x0000_000du32.to_be_bytes());
             }
             super::regions::each_budget(b, count as u32, label);
