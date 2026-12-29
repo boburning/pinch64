@@ -256,7 +256,7 @@ source availability and the complete set of notices before distribution.
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers | No defaults; `xdg-portal`, `wayland` on Linux | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
-| `zbus` 5.19.1 | `pinch64-slint` | Linux desktop contrast preference and change notifications, and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.1/zbus/) |
+| `zbus` 5.19.2 | `pinch64-slint` | Linux desktop contrast preference and change notifications, and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.2/zbus/) |
 | `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
 | `async-io` 2.7.0, `x11rb` 0.14.0, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad | Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
 | `windows` and `windows-core` 0.101.0 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_SystemServices`, `Win32_System_Threading`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
@@ -634,8 +634,10 @@ RUSTFLAGS="-W unused-crate-dependencies" cargo check --locked --workspace --all-
 ```
 
 The Linux player, Slint, AccessKit Unix and both AT-SPI callers still
-require zbus 5. They share 5.19.1, the first 5.x release with the fix for
-[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+require zbus 5. They share 5.19.2 with zvariant 5.15.2, the first 5.x releases
+with the fixes for
+[RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html) and
+[RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html).
 Track the move to zbus 6 in [#2200](https://github.com/boburning/pinch64/pull/2200).
 The desktop player also carries the [rfd 0.18.0 cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
 for the native Wayland export lifetime defect (#2261) and registry reuse
@@ -677,7 +679,7 @@ No vulnerability, unsoundness or yanked release is exempted.
 | Notice | Dependency at adoption | Why present and what to recheck |
 | --- | --- | --- |
 | [0192](https://rustsec.org/advisories/RUSTSEC-2026-0192) | `ttf-parser` 0.25.1 | Wayland window titles through sctk-adwaita, ab_glyph and owned_ttf_parser. Follow the font stack's parser update. |
-| [0370](https://rustsec.org/advisories/RUSTSEC-2026-0370), [0371](https://rustsec.org/advisories/RUSTSEC-2026-0371), [0372](https://rustsec.org/advisories/RUSTSEC-2026-0372) | `zvariant` and `zvariant_derive` 5.15.1, `zbus_names` 4.3.5 | Desktop settings and AT-SPI use the zbus 5 types and macros. Follow the coordinated zbus 6 migration and test both accessibility and desktop behavior. |
+| [0370](https://rustsec.org/advisories/RUSTSEC-2026-0370), [0371](https://rustsec.org/advisories/RUSTSEC-2026-0371), [0372](https://rustsec.org/advisories/RUSTSEC-2026-0372) | `zvariant` 5.15.2, `zvariant_derive` 5.15.1, `zbus_names` 4.3.5 | Desktop settings and AT-SPI use the zbus 5 types and macros. Follow the coordinated zbus 6 migration and test both accessibility and desktop behavior. |
 | [0441](https://rustsec.org/advisories/RUSTSEC-2026-0441) | `pin-utils` 0.1.1 | Slint tools depend on spin_on. Check for a move to standard pinning. |
 | [0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) | `chrono` 0.4.46 | Slint calendar controls use host dates. Follow the toolkit's time dependency separately from guest time. |
 
