@@ -520,7 +520,9 @@ class ProfileGuided(TemporaryFiles):
                 Path(env["LLVM_PROFILE_FILE"]).write_bytes(b"raw")
                 return json.dumps({"engine": "fast"} if "--fast" in cmd and fast else {})
             elif cmd[1:2] == ["merge"]:
-                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"merged")
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(
+                    b"merged\nunreached\n# Func Hash:\n7\n# Num Counters:\n1\n"
+                    b"# Counter Values:\n0\n\n")
             elif cmd[1:2] == ["--version"]:
                 return "LLVM (http://llvm.org/):\n  LLVM version 23.1.5-rust\n"
             return ""
@@ -569,9 +571,7 @@ class ProfileGuided(TemporaryFiles):
         self.assertIn("--text", merge)
         self.assertIn("--num-threads=1", merge)
         exclude = next(a for a in merge if a.startswith("--no-function="))
-        # Renderer functions have no counts in training and are not cold.
-        self.assertEqual(exclude, "--no-function=cranelift|RandomState|"
-                                  "pinch64_host6render|pinch64_rdp")
+        self.assertEqual(exclude, "--no-function=cranelift|RandomState")
         self.assertEqual([Path(f).name for f in merge[merge.index("-o") + 2:]],
                          [f"{image}-{engine}.profraw" for image in ("a", "b", "training")
                           for engine in ("fast", "exact")])
@@ -579,7 +579,7 @@ class ProfileGuided(TemporaryFiles):
         self.assertEqual(index[1:], ["merge", "-o", str(merged), str(text)])
         self.assertEqual(merged, self.root / "player.profdata")
         self.assertEqual(info["inputs"], ["a.z64", "b.z64", "training.z64"])
-        self.assertEqual(info["profile_text_sha256"], hashlib.sha256(b"merged").hexdigest())
+        self.assertEqual(info["profile_text_sha256"], hashlib.sha256(b"merged\n").hexdigest())
         self.assertEqual(info["llvm_profdata"], "LLVM version 23.1.5-rust")
         # The source-archive rebuild is offline; its manifest must still match.
         with tempfile.TemporaryDirectory() as other, \
@@ -609,6 +609,26 @@ class ProfileGuided(TemporaryFiles):
             path.write_bytes(profile % broken)
             with self.assertRaises(player.Failure):
                 player.drop_generated_targets(path)
+
+    def test_training_drops_functions_it_never_entered(self):
+        def function(name, *counts, values=b""):
+            return b"%s\n# Func Hash:\n7\n# Num Counters:\n%d\n# Counter Values:\n%s%s\n" % (
+                name, len(counts), b"".join(b"%d\n" % n for n in counts), values)
+
+        calls = (b"# Num Value Kinds:\n1\n# ValueKind = IPVK_IndirectCallTarget:\n0\n"
+                 b"# NumValueSites:\n1\n%s")
+        header = b"# IR level Instrumentation Flag\n:ir\n"
+        entered = [function(b"file.rs:entered", 0, 0, 3), function(b"early", 5, 0),
+                   function(b"calls", 0, 2, values=calls % b"1\nnamed:2\n")]
+        unreached = [function(b"first", 0), function(b"file.rs:cold", 0, 0),
+                     function(b"site", 0, values=calls % b"0\n")]
+        path = self.root / "player.proftext"
+        for newline in (b"\n", b"\r\n"):
+            mixed = [f for pair in zip(unreached, entered) for f in pair] + unreached[1:]
+            path.write_bytes((header + b"".join(mixed)).replace(b"\n", newline))
+            player.drop_unreached(path)
+            self.assertEqual(path.read_bytes(),
+                             (header + b"".join(entered)).replace(b"\n", newline))
 
     def test_training_refuses_a_graph_that_changes_player_features(self):
         changed = TREE.replace("native-rsp (*)", "native-rsp,rdp-output-window") + \
