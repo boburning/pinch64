@@ -294,6 +294,19 @@ source availability and the complete set of notices before distribution.
   [build script](../research/pinch64-hybrid/machine/build.rs) reads the
   checked-out core sources and gives both snapshot fingerprints a separate
   domain. This keeps the research adapter out of the ordinary core graph.
+- **Research CPU functions.** The [compiler](../research/pinch64-hybrid/src/compile.rs)
+  shares `sha2` and `serde` with the research machine. It uses
+  [tempfile](https://github.com/Stebalien/tempfile) (MIT or Apache-2.0,
+  defaults off) for a private build. The [loader](../research/pinch64-hybrid/src/ffi/loader.rs)
+  uses [rustix](https://github.com/bytecodealliance/rustix) with `fs`
+  (MIT, Apache-2.0 or Apache-2.0 with the LLVM exception) to seal each
+  image in memory and [libloading](https://github.com/nagisa/rust_libloading)
+  (ISC) for local, eager resolution on Linux x86-64-v2. It uses
+  [libc](https://github.com/rust-lang/libc) (MIT or Apache-2.0, defaults
+  off) for the system loader's `RTLD_NOLOAD` flag. Keep the compiler,
+  system libraries and temporary root trusted. The research workspace
+  uses versions already in the main lockfile. The ordinary headless
+  executable has no dependency on the research library.
 - **Research RSP regions.** The [opt-in library](../research/pinch64-hybrid/Cargo.toml)
   uses the same five exact Cranelift pins and features as
   [`pinch64-native`](../crates/pinch64-native/Cargo.toml). Its

@@ -4134,8 +4134,14 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "libc",
+ "libloading",
  "quote",
+ "rustix 1.1.7",
+ "serde",
+ "sha2",
  "syn 3.0.10",
+ "tempfile",
 ]
 
 [[package]]

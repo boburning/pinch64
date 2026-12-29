@@ -38,7 +38,7 @@ struct Word {
     free: u32,
 }
 
-#[derive(Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Function {
     start: u32,
     words: Vec<Word>,

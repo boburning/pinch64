@@ -147,6 +147,11 @@ fn loaded(samples: &[Sample], wrong: usize) -> Vec<(bool, State)> {
     let version = dirs.next().unwrap().unwrap();
     assert!(dirs.next().is_none());
     let dir = version.path();
+    let profile = pinch64_hybrid_machine::Engine::Fast.timing_profile();
+    assert_eq!(
+        fs::read_to_string(dir.join("profile")).unwrap(),
+        format!("{} {}\n", profile.name, profile.version)
+    );
     let manifest = format!("{}\n{plan}", version.file_name().to_str().unwrap());
     let stem = sha256_hex(manifest.as_bytes());
     let library = format!("./{stem}.so");
