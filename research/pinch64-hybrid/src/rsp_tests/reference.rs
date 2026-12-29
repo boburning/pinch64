@@ -120,7 +120,7 @@ fn compare(b: &Burst<'_>, m: &Machine, label: u32) {
 
 // Load reachable state through the same words in both interpreters. Include
 // edge values alongside a deterministic spread of lane bits and addresses.
-fn check(label: u32, tail: &[u32], skipped: usize) {
+fn check(label: u32, tail: &[u32], skipped: usize, prepared: bool) {
     let mut words = Vec::new();
     for i in 0..32 {
         words.push(0xc800_2000 | i << 16 | i); // LQV
@@ -155,6 +155,16 @@ fn check(label: u32, tail: &[u32], skipped: usize) {
         imem(b, words.len() * 4, &output);
         let end = 4096 + (words.len() + output.len()) * 4;
         let m = reference(&b.memory[..end], count, output.len());
+        if prepared {
+            // The ordinary machine ran the report. The region must stop
+            // exactly there, even with enough budget for another word.
+            for word in b.memory[4096 + words.len() * 4..].chunks_exact_mut(4) {
+                word.copy_from_slice(&0x0000_000du32.to_be_bytes());
+            }
+            super::regions::each_budget(b, count as u32, label);
+            compare(b, &m, label);
+            return;
+        }
         let pending = machine(|whole| {
             whole.memory.copy_from_slice(b.memory);
             assert_eq!(whole.run(count as u32), Ok(count as u32), "case {label:#x}");
@@ -175,6 +185,15 @@ fn check(label: u32, tail: &[u32], skipped: usize) {
 
 #[test]
 fn live_words_match_the_reference() {
+    cases(|label, tail, skipped| check(label, tail, skipped, false));
+}
+
+#[test]
+fn prepared_words_match_each_budget_and_the_reference() {
+    cases(|label, tail, skipped| check(label, tail, skipped, true));
+}
+
+fn cases(check: impl Fn(u32, &[u32], usize)) {
     // Distinct destinations expose every element selection, including
     // aliased inputs, accumulator carry chains and flags crossing calls.
     for function in 0..64 {

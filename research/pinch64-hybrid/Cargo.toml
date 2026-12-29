@@ -11,5 +11,15 @@ autobins = false
 members = ["machine"]
 resolver = "3"
 
+[dependencies]
+# The region compiler uses the same backend as pinch64-native.
+cranelift-codegen = { version = "=0.139.1", default-features = false, features = ["host-arch", "std"] }
+cranelift-frontend = { version = "=0.139.1", default-features = false, features = ["std"] }
+cranelift-jit = "=0.139.1"
+cranelift-module = "=0.139.1"
+cranelift-native = "=0.139.1"
+
 [build-dependencies]
 cc = "1.2"
+quote = "1.0.47"
+syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing"] }

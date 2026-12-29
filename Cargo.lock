@@ -4040,6 +4040,13 @@ name = "pinch64-hybrid"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

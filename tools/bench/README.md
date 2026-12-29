@@ -1085,6 +1085,7 @@ the hashes establish no trust in outside code. Ordinary
 `hybrid` feature also needs Clang at build time for the
 [CPU](#check-the-headless-cpu-interpreter) and
 [RSP](#check-the-headless-rsp-interpreter) interpreters.
+It includes [Cranelift for the RSP](#check-compiled-rsp-regions).
 
 To run the compiler checks with the authored test image, install
 `readelf` (GNU binutils) and use the same Clang environment on an
@@ -1189,6 +1190,39 @@ after one burst and after splitting the sequence across calls.
 - Supply only stable read values for SP registers 0 through 6. Semaphore
   reads, DPC, COP0 writes, BREAK and single-step mode need the caller.
   No guest clocks or device work advance here.
+
+### Check compiled RSP regions
+
+On the same host, allow local JIT execution. The RSP command above
+includes the [region tests](../../research/pinch64-hybrid/src/rsp_tests/regions.rs).
+To run just the comparison with the ordinary SP readback and C interpreter,
+use
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid rsp_tests::reference::prepared_words_match_each_budget_and_the_reference -- --exact
+```
+
+[`rsp::Prepared::compile`](../../research/pinch64-hybrid/src/rsp/ffi/region.rs)
+takes 4 KiB of IMEM and aligned entry byte offsets. It follows direct
+control flow. A register jump can continue at another supplied entry.
+The result owns the image and the generated code for this process.
+Withhold preparation by using `Burst::run`. A compilation failure leaves
+that path available.
+
+- `Burst::run_prepared` checks all of IMEM on each call. Pending slots,
+  a changed image, other entry points and short tails go to the interpreter.
+  A block that can run charges its words together. An unknown SP read
+  gives back the unretired part, leaving PC and any slot at the read.
+- `retired` counts all words run. `region_words` counts the part run in
+  the region, including calls to the local C helpers for vector operations
+  and transfers. Neither count advances guest time by itself.
+- The comparison covers each budget from zero through the program length.
+  A final run must complete the program in the region and stop at BREAK.
+  Compare the resulting CPU-visible state with the ordinary SP readback.
+
+This diagnostic uses the [trial's region compiler](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-native/src/rsp/region.rs)
+with the current packed flags and live interpreter context. It does not
+train the ordinary compiler or write an on-disk cache.
 
 ### Check guest time for interpreted bursts
 
@@ -1422,7 +1456,7 @@ the ordinary [fast engine](../../docs/ARCHITECTURE.md#fast-engine).
   with the 3,072-tick slice limit. Program two line lengths to test both.
 
 These cases exercise the declared scheduling model. Wider timing and
-device coverage, renderer integration, compiled RSP execution, replay
+device coverage, renderer integration, compiled RSP cartridge execution, replay
 and the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).

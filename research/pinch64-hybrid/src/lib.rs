@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! CPU and RSP interpreters for the opt-in headless research runtime.
+//! CPU and RSP execution for the opt-in headless research runtime.
 //! The caller owns the guest state, instruction budget and reference step.
 
 #![deny(unsafe_code)]

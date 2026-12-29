@@ -2,8 +2,10 @@
 
 //! The layout of RspState in csrc/rsp.h. SIMD masks stay on the C stack.
 
-use super::{Burst, Error, Slot, tables};
+use super::{Burst, Error, Report, Slot, tables};
 use std::mem::offset_of;
+
+pub(super) mod region;
 
 crate::ffi::context! {
     rcp: *const u16,
@@ -55,7 +57,11 @@ fn checks_every_context_field_against_c() {
     }
 }
 
-pub(super) fn run(b: &mut Burst<'_>, words: u32) -> Result<u32, Error> {
+pub(super) fn run(
+    b: &mut Burst<'_>,
+    words: u32,
+    code: Option<&region::Prepared>,
+) -> Result<Report, Error> {
     let valid = |pc: u16| pc & !0xffc == 0;
     if !valid(b.pc) || b.slot.is_some_and(|slot| !valid(slot.resume)) || b.registers[0] != 0 {
         return Err(Error::InvalidState);
@@ -84,6 +90,8 @@ pub(super) fn run(b: &mut Burst<'_>, words: u32) -> Result<u32, Error> {
         }
     }
 
+    let region_words = code.map_or(0, |code| code.enter(b, &mut c, words));
+    let left = words - region_words;
     // SAFETY: the checked context and the four distinct borrowed arrays
     // live for this call. Entry and resume PCs are checked IMEM word offsets.
     // C masks subsequent addresses to their banks, registers to 0..32 and
@@ -95,7 +103,7 @@ pub(super) fn run(b: &mut Burst<'_>, words: u32) -> Result<u32, Error> {
             b.registers.as_mut_ptr(),
             b.vectors.as_mut_ptr(),
             b.accumulator.as_mut_ptr(),
-            words,
+            left,
         )
     };
     b.pc = c.pc as u16;
@@ -108,5 +116,8 @@ pub(super) fn run(b: &mut Burst<'_>, words: u32) -> Result<u32, Error> {
     b.vco = c.vco as u16;
     b.vcc = c.vcc as u16;
     b.vce = c.vce as u8;
-    Ok(retired)
+    Ok(Report {
+        retired: region_words + retired,
+        region_words,
+    })
 }
