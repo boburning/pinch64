@@ -102,8 +102,9 @@ pub(super) struct Turn {
     spent: i64,
     left: i64,
     stalls: u64,
-    /// What [`Burst::repeats`] said of the loop as it was at that time. `None`
-    /// stays until another loop runs, to save host time.
+    /// What [`Burst::repeats`] said of the loop as it was at that time: the
+    /// word that counts its laps, empty if none does. `None` stays until
+    /// another loop runs, to save host time.
     repeats: Option<Word>,
 }
 
@@ -358,7 +359,7 @@ impl Burst<'_> {
                         let before = pc;
                         pc = target;
                         if open && before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
-                            spent = self.pass_laps(before, pc, at, spent);
+                            spent = self.pass_laps(before, pc, link, at, spent);
                         }
                         at = at & !0xfff | pc as u32 & 0xffc;
                         (pc ^ before) & !0xffc != 0
@@ -376,15 +377,15 @@ impl Burst<'_> {
         (exit, pc)
     }
 
-    /// After a branch back to `target` and its slot, pass the laps that a
-    /// short loop would repeat until the burst's time is over. Returns the
-    /// time taken and not yet in `left`.
+    /// After a branch back to `target`, which wrote `link`, and its slot, pass
+    /// the laps that a short loop would repeat until the burst's time is over.
+    /// Returns the time taken and not yet in `left`.
     ///
     /// Games wait like this for a flag that an interrupt handler or a DMA
     /// sets. Neither happens within a burst. Some also count the laps, to
     /// measure how idle they are. Only host time changes.
     #[inline(never)]
-    fn pass_laps(&mut self, branch: u64, target: u64, at: u32, mut spent: i64) -> i64 {
+    fn pass_laps(&mut self, branch: u64, target: u64, link: usize, at: u32, mut spent: i64) -> i64 {
         let mut repeats = None;
         if let Some(last) = self.turn
             && (last.branch, last.target) == (branch, target)
@@ -417,7 +418,7 @@ impl Burst<'_> {
             spent,
             left: self.left,
             stalls: self.stalls,
-            repeats: repeats.unwrap_or_else(|| self.repeats(branch, target, at)),
+            repeats: repeats.unwrap_or_else(|| self.repeats(branch, target, link, at)),
         });
         spent
     }
@@ -425,9 +426,9 @@ impl Burst<'_> {
     /// Whether every lap from `target` through the slot of the branch, at
     /// `at` in RDRAM, does the same: it only loads and sets registers, and no
     /// value comes from the lap before. One register may count the laps if
-    /// nothing else in the loop names it. Returns the ADDIU or DADDIU that
-    /// counts, or an empty word.
-    fn repeats(&self, branch: u64, target: u64, at: u32) -> Option<Word> {
+    /// nothing else in the loop names it or, as `link`, writes it. Returns the
+    /// ADDIU or DADDIU that counts, or an empty word.
+    fn repeats(&self, branch: u64, target: u64, link: usize, at: u32) -> Option<Word> {
         let first = at.wrapping_sub(branch.wrapping_sub(target) as u32);
         let page = at & !0xfff;
         if first & !0xfff != page || (at + 4) & !0xfff != page {
@@ -457,9 +458,10 @@ impl Burst<'_> {
                 };
                 let mut own = sources & all & !done == 0;
                 if !own && matches!(word.opcode(), 0x09 | 0x19) && word.rs() == word.rt() {
+                    let mut others = words().filter(|&(other, _)| other != place);
                     own = count.0 == 0
-                        && words()
-                            .all(|(other, word)| other == place || names(word) & sources == 0);
+                        && word.rt() != link
+                        && others.all(|(_, other)| names(other) & sources == 0);
                     count = word;
                 }
                 done |= writes(place, word);
