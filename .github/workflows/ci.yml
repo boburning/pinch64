@@ -21,7 +21,7 @@ env:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.event_name != 'push' }}
 
 # Keep Required present on every PR; do not path-filter the entire workflow.
 # Use standard public-repository runners. Only main saves the dependency caches
