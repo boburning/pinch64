@@ -1421,18 +1421,50 @@ no dependency on this code.
   this IPL3 that can be the loader's second stage, before the ELF entry.
   The tests also request the change after loading. Pending stalls and a
   live slot finish first. `takeover` gives the guest time of the change.
-  `stats` counts only real C retirements and their costs. Its first PC can
-  follow a reference step.
+  `stats` counts burst retirements and their costs, including prepared CPU
+  code if installed. Its first PC can follow a reference step.
 - After takeover, the [fast scheduler](../../crates/pinch64-core/src/reference/fast.rs)
   handles slice boundaries, devices and reference steps. A final delay
   slot can exceed a request by one instruction. An idle skip can consume
-  budget without a C retirement. Check a split at an MFC0 slot against one
-  request, including the canonical state and the C counters.
+  budget without a retirement. Check a split at an MFC0 slot against one
+  request, including the canonical state and the burst counters.
 - The C interpreter uses live memory, the scheduler's timing tags and a
   private translation cache. The guests check dirty writeback, MI register
   accesses, a changed physical page and a store fault after revoking
   permission. Reference COP1 operations follow the same disabled Inexact
   rule as in the kernel diagnostic.
+
+### Run prepared CPU functions on a cartridge
+
+On the [supported Linux host](#load-fresh-cpu-functions) run the
+[function guests](../../research/pinch64-hybrid/src/cartridge_tests/functions.rs)
+and the [drawing retry](../../research/pinch64-hybrid/src/cartridge_tests/draw.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- \
+  cartridge_tests::functions:: cartridge_tests::draw::a_deferred_code_page_
+```
+
+On either cartridge request, pass `Some(Arc::new(Prepared::compile(plan)?))`
+to `set_cpu_functions` between requests. Use `None` to return to the
+interpreter. Both operations start with cold translations. They leave guest
+time, timing tags, the current slot and any pending output intact.
+The [kernel guest](../../research/pinch64-hybrid/src/cartridge_tests/functions/switching.rs)
+handles timer interrupts and system calls outside its built function,
+moves data by SP DMA and runs a prepared RSP region. Compare results at
+uneven stops, independently computed answers and the complete recording.
+
+`cpu_share` partitions retirements since takeover, across all installations.
+`compiled` counts words executed by prepared CPU functions and
+`interpreted` counts the remaining burst words. `by_word` is a subset
+of `compiled`. Count a reference step only if it retires. For
+`stepped_inside`, require a matching part immediately before the step,
+including direct RDRAM routing, no MI overrides and no read guard on its
+pages. This check comes after device synchronization, even when there was
+no burst. Other reference retirements count as `stepped_outside`.
+Before takeover or if the four counts do not sum to the
+[retirement position](#check-the-cartridge-cpu-position), the report is
+absent. This includes restoring a checkpoint with earlier retirements.
 
 ### Check the cartridge RSP interpreter
 
@@ -1549,7 +1581,7 @@ The guest continues in exact boot or in its active slice, with both CPU
 and SP slots, physical timing tags and device clocks intact. An active
 checkpoint reports its restored tick as `takeover`. The destination keeps
 its RSP interpreter and deferral choices. Successful restore and reset
-discard prepared RSP code, host translations and interpreter statistics.
+discard prepared CPU and RSP code, host translations and statistics.
 Restore rewinds the [CPU position](#check-the-cartridge-cpu-position)
 and reset clears it. A refusal
 preserves them. As in the [research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat.rs#L282-L293),
@@ -1601,8 +1633,8 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid c
 [bus log contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat/bus.rs#L6-L10).
 It starts at zero at actual takeover and orders events within one run.
 
-- `retired` counts CPU instructions in C and the reference steps between
-  bursts. Count a completed delay slot even if it takes the request past
+- `retired` counts CPU instructions in bursts and the reference steps
+  between them. Count a completed delay slot even if it takes the request past
   budget. Exclude annulled slots, idle skips, wait ticks and refused attempts.
   A store that submits a draw has retired. A blocked load counts only after
   the host draws and the load succeeds.

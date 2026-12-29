@@ -16,5 +16,5 @@ pub use bus::{BusEvent, BusIdentity, ReplayCounts, ReplayDivergence, ReplayFailu
 pub use checkpoint::{RegisterDifference, ReplayCheckpoint, ReplayMismatch};
 pub use kernel::{Kernel, Turn};
 pub use reference::fast::cartridge::{
-    CartridgeCpu, IncompleteCapture, InterpreterStats, PendingDraw, Position,
+    CartridgeCpu, CpuShare, IncompleteCapture, InterpreterStats, PendingDraw, Position,
 };

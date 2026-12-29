@@ -169,6 +169,16 @@ impl Interpreter {
         cpu
     }
 
+    /// Would this reference step be inside a matching function part?
+    /// Check before the step, including when the scheduler skipped a burst.
+    /// `readable` must confirm direct KSEG0 read access for each physical
+    /// 4 KiB page, without publication. This grants no execution permission.
+    pub fn covers_step(&self, pc: u64, ram: &[u8], readable: impl Fn(usize) -> bool) -> bool {
+        self.functions.as_ref().is_some_and(|code| {
+            ram.len() == self.bytes as usize && code.covers_step(pc, ram, readable)
+        })
+    }
+
     /// Forget cached translations, including refusals. Call after restoring
     /// state or changing address translations, permissions or deferred pages.
     pub fn invalidate(&mut self) {

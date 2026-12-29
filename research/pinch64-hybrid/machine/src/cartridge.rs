@@ -2,8 +2,8 @@
 
 //! A diagnostic on a real cartridge machine. Compiled only in the research
 //! copy of reference::fast. Use that copy's takeover, scheduling, reference
-//! steps and device handling, with C for CPU bursts and optional C and
-//! prepared regions for local RSP words.
+//! steps and device handling. CPU bursts use C and optional prepared
+//! functions. Local RSP words can use C and prepared regions.
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
@@ -16,6 +16,7 @@ use crate::{
 };
 use pinch64_hybrid::{Access, Exit, Interpreter, Page, rsp::Prepared};
 use std::io::{self, Write};
+use std::sync::Arc;
 
 /// CPU position since takeover, for ordering bus events within one run.
 /// A faulting instruction does not retire. Successive exceptions at the
@@ -23,25 +24,48 @@ use std::io::{self, Write};
 /// advance with neither counter changing.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Position {
-    /// Instructions retired by both C and reference steps.
+    /// Instructions retired in bursts and by reference steps.
     pub retired: u64,
     /// Synchronous instruction exceptions, including fetch faults.
     pub faults: u64,
+}
+
+// The scheduler may skip the burst entirely, or synchronize devices after
+// a refusal. Check the live code here, before a store can replace itself.
+// Fast has no I-cache. Only consider direct RDRAM, without MI overrides,
+// and never lift the read guard on any page of the part.
+fn inside_function(m: &Machine) -> bool {
+    let Some(cpu) = m.fast_map.as_ref().and_then(|map| map.research.as_ref()) else {
+        return false;
+    };
+    cpu.interpreter.covers_step(m.cpu.pc.0, &m.ram, |page| {
+        m.rdram_map().is_identity(m.ram.len())
+            && !m.mi_repeat_active()
+            && !m.mi_upper_active()
+            && m.dp
+                .as_ref()
+                .is_none_or(|dp| dp.guarded_page_words(page / 64).0 & (1 << (page % 64)) == 0)
+    })
 }
 
 // Count here, before the scheduler folds different exits together. A
 // watch delivered by this step faults. One postponed under EXL and later
 // sampled between steps does not. A drawing retry may never reach execute.
 pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
+    let inside = inside_function(m);
     let before = m.begin_bus_step();
     let result = m.step::<false, false>(None);
-    if m.fast_map
-        .as_ref()
-        .is_some_and(|map| map.research.is_some())
-    {
-        let position = &mut m.fast_state().position;
+    if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut()) {
+        let position = &mut m.fast.as_mut().expect("active scheduler").position;
         match result {
-            Ok(Step::Retired { .. }) => position.retired += 1,
+            Ok(Step::Retired { .. }) => {
+                position.retired += 1;
+                if inside {
+                    cpu.share.stepped_inside += 1;
+                } else {
+                    cpu.share.stepped_outside += 1;
+                }
+            }
             // The cartridge always has COP0. The scheduler vectors a
             // pending address error immediately on return.
             Err(
@@ -79,7 +103,19 @@ pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
     result
 }
 
-/// Host observations of the C CPU interpreter. Fills and waits take
+/// Retirements since takeover. The four paths partition the position.
+/// A step is inside only when its PC belongs to a matching function part.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CpuShare {
+    pub compiled: u64,
+    pub interpreted: u64,
+    pub stepped_inside: u64,
+    pub stepped_outside: u64,
+    /// Subset of `compiled` checked one instruction at a time.
+    pub by_word: u64,
+}
+
+/// Host observations of CPU bursts, including prepared code. Fills and waits take
 /// guest time but do not retire instructions. A step request may also
 /// stop the machine without retiring anything.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -97,6 +133,7 @@ pub struct InterpreterStats {
 pub(super) struct Cpu {
     interpreter: Interpreter,
     stats: InterpreterStats,
+    share: CpuShare,
     inexact_missing: bool,
     rsp: Option<RspHost>,
 }
@@ -210,6 +247,9 @@ impl Cpu {
             self.stats.first_pc.get_or_insert(VirtualAddress(b.pc));
         }
         self.stats.retired += report.retired;
+        self.share.compiled += report.native.retired;
+        self.share.by_word += report.native.by_word;
+        self.share.interpreted += report.retired - report.native.retired;
         position.retired += report.retired;
         self.stats.fills += report.fills;
         self.stats.data_fills += report.data_fills;
@@ -335,6 +375,7 @@ impl CartridgeCpu {
         map.research = Some(Cpu {
             interpreter: Interpreter::new(bytes),
             stats: InterpreterStats::default(),
+            share: CpuShare::default(),
             // After an active restore we cannot rule out an earlier
             // omission. This affects the read counter only, never FCSR.
             inexact_missing: machine.fast.is_some(),
@@ -444,7 +485,7 @@ impl CartridgeCpu {
     }
 
     /// Time of the actual transition, distinct from the request and from
-    /// the first instruction that the C interpreter could retire. After
+    /// the first instruction that a CPU burst could retire. After
     /// restoring an active checkpoint, reports the restored guest time.
     pub fn takeover(&self) -> Option<GuestTime> {
         self.machine
@@ -459,6 +500,34 @@ impl CartridgeCpu {
             .as_ref()
             .and_then(|m| m.research.as_ref())
             .expect("exclusive cartridge")
+    }
+
+    fn cpu_mut(&mut self) -> &mut Cpu {
+        self.machine
+            .fast_map
+            .as_mut()
+            .and_then(|m| m.research.as_mut())
+            .expect("exclusive cartridge")
+    }
+
+    /// Supply a fresh build, or withdraw it, between requests. Never install
+    /// guest pointers or match results. Reset and restore discard this choice.
+    pub fn set_cpu_functions(&mut self, code: Option<Arc<pinch64_hybrid::compile::Prepared>>) {
+        let bytes = self.machine.ram.len();
+        self.cpu_mut().interpreter = match code {
+            Some(code) => Interpreter::with_functions(bytes, code),
+            None => Interpreter::new(bytes),
+        };
+    }
+
+    /// Counts across all installations since takeover. No report before
+    /// takeover or when the parts do not account for the whole run, e.g.
+    /// after restoring a position that includes earlier retirements.
+    pub fn cpu_share(&self) -> Option<CpuShare> {
+        let position = self.machine.fast.as_ref()?.position;
+        let share = self.cpu().share;
+        let sum = share.compiled + share.interpreted + share.stepped_inside + share.stepped_outside;
+        (sum == position.retired).then_some(share)
     }
 
     pub fn stats(&self) -> InterpreterStats {
@@ -527,13 +596,7 @@ impl CartridgeCpu {
     /// need not match the current program. Every entry checks live IMEM.
     #[must_use]
     pub fn set_rsp_region(&mut self, code: Option<Prepared>) -> bool {
-        let cpu = self
-            .machine
-            .fast_map
-            .as_mut()
-            .and_then(|m| m.research.as_mut())
-            .expect("exclusive cartridge");
-        let Some(host) = &mut cpu.rsp else {
+        let Some(host) = &mut self.cpu_mut().rsp else {
             return false;
         };
         host.code = code.map(Box::new);

@@ -7,6 +7,7 @@ mod bus;
 mod checkpoint;
 mod draw;
 mod events;
+mod functions;
 mod position;
 mod restore;
 mod rsp;

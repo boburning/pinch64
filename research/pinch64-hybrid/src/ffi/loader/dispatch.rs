@@ -41,32 +41,53 @@ impl Index {
         Self { code, by_page }
     }
 
-    // SAFETY: c is a live with_context borrow for this installation.
-    unsafe fn find(&self, c: &mut Ctx) -> Option<Entry> {
-        let pc = usize::try_from(c.pc.checked_sub(KSEG0)?).ok()?;
+    // Share the address and overlay checks between entry and reporting.
+    fn lookup(&self, pc: u64, mut accepts: impl FnMut(&super::Function) -> bool) -> Option<Entry> {
+        let pc = usize::try_from(pc.checked_sub(KSEG0)?).ok()?;
         if !pc.is_multiple_of(4) {
             return None;
         }
         for &(m, i) in self.by_page.get(pc / PAGE)? {
             let (part, entry) = &self.code.modules[m].entries[i];
-            let span = part.physical();
-            if !span.contains(&pc) {
-                continue;
-            }
-            // SAFETY: Only whole parts in installed RAM enter the index.
-            // All their page numbers fit the private map. Do not lift a
-            // deferred read or publish on a speculative fetch.
-            if !unsafe { mapped(c, span.start / PAGE, span.end.div_ceil(PAGE)) } {
-                continue;
-            }
-            // SAFETY: These bytes are in RAM. No call to C or callback
-            // overlaps this borrow. Check the entire part on every entry.
-            let live = unsafe { std::slice::from_raw_parts(c.ram.add(span.start), span.len()) };
-            if part.matches(live) {
+            if part.physical().contains(&pc) && accepts(part) {
                 return Some(*entry);
             }
         }
         None
+    }
+
+    // The reference step may run without a burst, or after devices have
+    // changed RAM. Inspect the actual pre-step installation without using
+    // or updating translations from the last burst.
+    pub(crate) fn covers_step(
+        &self,
+        pc: u64,
+        ram: &[u8],
+        readable: impl Fn(usize) -> bool,
+    ) -> bool {
+        self.lookup(pc, |part| {
+            let span = part.physical();
+            (span.start / PAGE..span.end.div_ceil(PAGE)).all(&readable)
+                && ram.get(span).is_some_and(|bytes| part.matches(bytes))
+        })
+        .is_some()
+    }
+
+    // SAFETY: c is a live with_context borrow for this installation.
+    unsafe fn find(&self, c: &mut Ctx) -> Option<Entry> {
+        self.lookup(c.pc, |part| {
+            let span = part.physical();
+            // SAFETY: Only whole parts in installed RAM enter the index.
+            // All their page numbers fit the private map. Do not lift a
+            // deferred read or publish on a speculative fetch.
+            if !unsafe { mapped(c, span.start / PAGE, span.end.div_ceil(PAGE)) } {
+                return false;
+            }
+            // SAFETY: These bytes are in RAM. No call to C or callback
+            // overlaps this borrow. Check the entire part on every entry.
+            let live = unsafe { std::slice::from_raw_parts(c.ram.add(span.start), span.len()) };
+            part.matches(live)
+        })
     }
 
     // SAFETY: As for find. A pending slot can belong to a matching part
