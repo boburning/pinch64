@@ -90,11 +90,12 @@ pub(super) struct Burst<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Turn {
     branch: u64,
+    target: u64,
     spent: i64,
     left: i64,
     stalls: u64,
-    /// A lap of this loop can differ from the one before.
-    differs: bool,
+    /// What [`Burst::repeats`] said of the loop as it was at that time.
+    repeats: bool,
 }
 
 /// The most instructions before the branch in a loop that [`Turn`] follows.
@@ -374,33 +375,32 @@ impl Burst<'_> {
     /// sets. Neither happens within a burst. Only host time changes.
     #[inline(never)]
     fn pass_laps(&mut self, branch: u64, target: u64, at: u32, mut spent: i64) -> i64 {
-        let mut turn = Turn {
-            branch,
-            spent,
-            left: self.left,
-            stalls: self.stalls,
-            differs: false,
-        };
-        // From its own branch, a loop that repeats comes straight back here.
+        let mut repeats = None;
         if let Some(last) = self.turn
-            && last.branch == branch
+            && (last.branch, last.target) == (branch, target)
         {
-            if last.differs {
-                return spent;
-            }
             let (lap, waits) = (spent - last.spent, self.stalls - last.stalls);
-            // Another way here takes longer than the loop and its slot.
-            let words = (branch - target).cast_signed() / 4 + 2;
-            if !self.repeats(branch, target, at) {
-                turn.differs = true;
+            let words = branch.wrapping_sub(target).cast_signed() / 4 + 2;
+            if !last.repeats {
+                repeats = Some(false);
             } else if last.left == self.left && lap - waits.cast_signed() == words {
-                // The last lap filled no line, so none after it will.
+                // The loop has no other way back to its branch, so this lap
+                // ran it whole and as it was. No later lap fills a line,
+                // because this one filled none.
                 let laps = (self.left - spent).max(0) / lap;
                 spent += laps * lap;
                 self.stalls += laps.cast_unsigned() * waits;
+                repeats = Some(true);
             }
         }
-        self.turn = Some(turn);
+        self.turn = Some(Turn {
+            branch,
+            target,
+            spent,
+            left: self.left,
+            stalls: self.stalls,
+            repeats: repeats.unwrap_or_else(|| self.repeats(branch, target, at)),
+        });
         spent
     }
 
@@ -408,7 +408,7 @@ impl Burst<'_> {
     /// `at` in RDRAM, does the same: it only loads and sets registers, and no
     /// value comes from the lap before.
     fn repeats(&self, branch: u64, target: u64, at: u32) -> bool {
-        let first = at.wrapping_sub((branch - target) as u32);
+        let first = at.wrapping_sub(branch.wrapping_sub(target) as u32);
         let page = at & !0xfff;
         if first & !0xfff != page || (at + 4) & !0xfff != page {
             return false;
@@ -423,8 +423,9 @@ impl Burst<'_> {
         let mut done = 0;
         words().all(|(place, word)| {
             let sources = match word.opcode() {
-                // The branch was just taken on what a whole lap left.
-                _ if place == at => 0,
+                // Some branches have no second register. Naming one here only
+                // refuses more loops.
+                _ if place == at => 1 << word.rs() | 1 << word.rt(),
                 0 if word.0 == 0 => 0,
                 // ADDIU, SLTI, SLTIU, ANDI, ORI, XORI, LUI, DADDIU and the
                 // loads of whole values.

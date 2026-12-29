@@ -1322,15 +1322,65 @@ fn passed_laps_leave_what_running_them_leaves() {
     words.resize(16, 0);
     words.extend([jump(3), 0, i(5, 8, 0, -3i32 as u32), 0]);
     check_loop(&words, &rewritten, 1..300);
-    for _ in 0..500 {
+    // The burst starts at the branch, which tests what the slot of the lap
+    // before left. The second lap leaves another value.
+    let mut middle = blank(CODE + 4);
+    (middle.gpr[1], middle.gpr[5]) = (1, 1);
+    check_loop(
+        &[i(ADDIU, 0, 1, 0), back(1), i(ADDIU, 1, 5, 0)],
+        &middle,
+        1..200,
+    );
+    // The same at words 4 to 6, which words 0 to 3 lead back into: with the
+    // loop as it was, and with a start that now counts down. Words 9 to 11
+    // come first and fill the lines.
+    let mut back_in = blank(CODE + 4 * 9);
+    back_in.gpr[4] = (CODE + 4 * 4) as i32 as u64;
+    back_in.gpr[5] = 1;
+    back_in.gpr[9] = u64::from(i(ADDIU, 5, 5, 0xffff));
+    for first in [0, i(0x2b, 4, 9, 0)] {
+        let mut words = vec![first, i(ADDIU, 0, 5, 9), jump(5), 0];
+        words.extend([i(ADDIU, 0, 5, 0), back(1), 0]);
+        words.extend([jump(0), 0, i(LW, 4, 6, 0), jump(5), 0]);
+        check_loop(&words, &back_in, 1..200);
+    }
+    // JR leads to word 5, then to word 20, and from there to word 0 after as
+    // many instructions as a lap from word 0 has. Word 16 comes first.
+    let at = |word: u32| CODE + 4 * word;
+    let mut returns = blank(at(16));
+    returns.gpr[1] = DATA as i32 as u64;
+    returns.gpr[10] = at(5) as i32 as u64;
+    returns.gpr[11] = CODE as i32 as u64;
+    write(&mut returns.ram, DATA, &[at(20)]);
+    let mut words = vec![0; 5];
+    words.extend([i(LW, 1, 10, 0), r(8, 10, 0, 0, 0)]);
+    words.resize(16, 0);
+    words.extend([i(LW, 1, 6, 0), jump(6), 0, 0]);
+    words.extend([i(ADDIU, 11, 10, 0), jump(6), 0]);
+    check_loop(&words, &returns, 1..200);
+    // The loop replaces its own store with a load in a lap of equal length.
+    let mut itself = probe.clone();
+    itself.gpr[4] = (CODE + 0x40) as i32 as u64;
+    itself.gpr[9] = u64::from(i(LW, 1, 5, 0));
+    itself.gpr[5] = 1;
+    write(&mut itself.ram, DATA, &[0, CODE]);
+    check_loop(
+        &[i(0x2b, 4, 9, 0), i(LW, 1, 4, 4), back(2), 0],
+        &itself,
+        1..200,
+    );
+    for _ in 0..1500 {
         let length = rng.below(6) as usize + 1;
         let mut words: Vec<u32> = (0..length)
             .map(|_| {
                 let target = 5 + rng.below(4);
                 let source = rng.pick(&[0, 5, 6, 7, 8]);
                 let small = rng.below(8);
-                match rng.below(12) {
+                match rng.below(13) {
                     0 => 0,
+                    // Into the loop, or a new base.
+                    12 if rng.below(2) == 0 => i(0x2b, 4, 9, 4 * small),
+                    12 => i(ADDIU, 1 + rng.below(3), 1 + rng.below(3), 4 * small),
                     1 => i(15, 0, target, 0x8000),
                     2 => i(ADDIU, source, target, small),
                     3 => i(12, source, target, small),
@@ -1344,7 +1394,7 @@ fn passed_laps_leave_what_running_them_leaves() {
                 }
             })
             .collect();
-        let slot = if rng.below(3) == 0 { words[0] } else { 0 };
+        let slot = rng.pick(&[0, words[0], words[length - 1], i(ADDIU, 6, 5, 0)]);
         let taken = rng.pick(&[4, 5, 6, 7, 0x14, 0x15]);
         let other = if taken & 6 == 4 { rng.pick(&[0, 8]) } else { 0 };
         words.push(if rng.below(10) == 0 {
@@ -1359,7 +1409,13 @@ fn passed_laps_leave_what_running_them_leaves() {
             0,
         ]);
         let times = [rng.below(60), rng.below(300), rng.below(3000)];
-        check_loop(&words, &probe, times.map(|time| i64::from(time) + 1));
+        let mut first = probe.clone();
+        first.pc += u64::from(4 * rng.below(length as u32 + 1));
+        first.gpr[4] = CODE as i32 as u64;
+        first.gpr[9] = u64::from(i(LW, 1, 5, 0));
+        first.gpr[5] = u64::from(rng.below(2));
+        first.gpr[6] = u64::from(rng.below(2));
+        check_loop(&words, &first, times.map(|time| i64::from(time) + 1));
     }
 }
 
