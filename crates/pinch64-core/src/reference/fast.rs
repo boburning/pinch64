@@ -24,7 +24,10 @@
 //!   store take the clocks that the exact engine charges for them;
 //! * line fills delay the RDP's work as the exact engine's do, once for all
 //!   fills since the last time the devices caught up;
-//! * a burst does not maintain the FPU Inexact flag;
+//! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
+//!   and the CVT.W after one that selects another rounding mode. Those two run
+//!   in a burst only to save host time, and cost and record what an exact step
+//!   would;
 //! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
@@ -926,12 +929,20 @@ impl Machine {
             data_fills: 0,
             stalls: 0,
             cop1,
-            fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
+            fast_fp: cop1 && burst::has_fast_fp(*fcsr),
+            converts: false,
+            converted: None,
+            stepped_banks: 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
             publish: None,
         };
         let end = burst.run();
+        // As the exact step leaves it, if a conversion came last.
+        let result = burst
+            .converted
+            .and_then(|(fd, left)| (left == burst.left).then_some(fd));
+        let stepped_banks = burst.stepped_banks;
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time - (burst.fills + burst.data_fills) * u64::from(LINE_FILL) - burst.stalls;
@@ -947,7 +958,14 @@ impl Machine {
         });
         if count != 0 {
             self.cop0.as_mut().expect("checked").tlb.advance_by(count);
-            self.cpu_stall.as_mut().expect("checked").cop1_result = None;
+            self.cpu_stall.as_mut().expect("checked").cop1_result = result;
+            if stepped_banks != 0
+                && let Some(ri) = &mut self.ri
+            {
+                for bank in (0..8).filter(|bank| stepped_banks >> bank & 1 != 0) {
+                    ri.forget_read_row(bank << 20);
+                }
+            }
             self.pass_fast_time(now + time);
         }
         match end {

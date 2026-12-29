@@ -629,10 +629,18 @@ impl Cop1 {
     /// Commit a control-register write and report the resulting synchronous FPE.
     #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn write_fcsr(&mut self, value: u32) -> bool {
-        self.fcsr = value & Self::FCSR_WRITABLE;
-        let enables = (self.fcsr >> 7) & Self::ENABLE_MASK;
-        let causes = (self.fcsr >> 12) & Self::ENABLE_MASK;
-        (enables & causes) != 0 || (self.fcsr & Self::UNIMPLEMENTED_CAUSE) != 0
+        let (fcsr, raises) = Self::written_fcsr(value);
+        self.fcsr = fcsr;
+        raises
+    }
+
+    /// The FCSR after a write of `value`, and whether that raises an FPE.
+    pub(crate) fn written_fcsr(value: u32) -> (u32, bool) {
+        let fcsr = value & Self::FCSR_WRITABLE;
+        let enables = (fcsr >> 7) & Self::ENABLE_MASK;
+        let causes = (fcsr >> 12) & Self::ENABLE_MASK;
+        let raises = (enables & causes) != 0 || (fcsr & Self::UNIMPLEMENTED_CAUSE) != 0;
+        (fcsr, raises)
     }
 
     pub(crate) fn signal_unimplemented(&mut self) {
