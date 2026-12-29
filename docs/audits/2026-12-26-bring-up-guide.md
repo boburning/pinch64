@@ -375,12 +375,16 @@ gives this order:
 
 1. **Scripted play.** Record a short scripted walk through the main actions, areas
    and menus with `--retire-record`. It found the most functions for each field
-   of play in both games, clearly in one and narrowly in the other.
+   of play in both games: clearly in one, narrowly in the other. There the longer
+   deep runs found more in total.
 2. **An exploration from deep in the game.** Save a state in a later area with
-   `cartridge run --state-out`, for example after loading a save of a finished
-   game, and give it to `explore.py run` as `--start-state`. After one exploration
-   from the opening, a deep one added 69 or more functions where a second from
-   the opening added 34 or fewer. The two methods find different functions.
+   `cartridge run --render --state-out`, for example after loading a save of a
+   finished game, and give it to `explore.py run` as `--start-state`. After one
+   exploration from the opening, a deep one added 69 or more functions where a
+   second from the opening added 34 or fewer. Scripted play and deep runs find
+   different functions, so use both. The state needs the same build and launch
+   options as the exploration, and it changes how script fields count: see
+   [deep starts](../../tools/bench/README.md#explore-a-cartridge-from-snapshots).
 3. **One exploration from the opening**, as below. A second one with another seed
    adds little to the map. It is still needed as the holdout.
 
@@ -389,7 +393,7 @@ save is a game input: keep it and the state out of Git, and name both in the rec
 
 First look at the menus with `--shots`. Random input passes simple menus. Write
 a start script when a menu needs particular presses, or when a long opening
-stands before play. Every line of a start script must lie before
+stands before play. From boot, every line of a start script must lie before
 `--start-fields`.
 
 ```sh
@@ -419,9 +423,11 @@ press and one for the release:
 [map build](../../tools/bench/README.md#build-a-code-map-from-retire-records).
 
 **Run long explorations detached.** One has taken from 40 minutes to 2 hours
-or more. After a restart or a failed run, repeat the identical command with
+or more. After a restart or a kill, repeat the identical command with
 `--resume`: the same binary, tool and arguments
 ([explore](../../tools/bench/README.md#explore-a-cartridge-from-snapshots)).
+When a run failed because the guest stopped, see the
+[symptom index](#symptom-index) instead.
 Start each one so that it outlives the shell and writes its exit status to its
 own file:
 
@@ -867,7 +873,7 @@ Then record the outcome row. Corrections are added, not written over.
 | Cargo fails: cannot read `config.mk` | The renderer submodule is missing | Run the `git submodule update` of 4.0 | Round two |
 | Exploration stops at a restart | The container restarted | Repeat the identical command with `--resume`, and run it detached with a status file | Round two, [#2273](https://github.com/boburning/pinch64/pull/2273) |
 | Exploration adds no functions in play | Random input cannot survive or cannot pass a step | Add scripted survival records and menu walks | Round two |
-| A later-started exploration adds nothing | The same limit holds from there | Check what scripted play adds | Round two |
+| A later-started exploration adds nothing | The same limit holds from there | Start in another area, and check what scripted play adds | Round two |
 | A mode adds few functions but runs much code outside the map | Function count does not measure reach | Score a short record of each mode | Round two |
 | A contact sheet shows no sign of a screen that ran | Sampling skips short screens | Take pictures closer together before saying "not reached" | Round two |
 | Holdout `map_share.py` call with several records fails | It takes one record | Loop and sum (4.3) | Round two |
