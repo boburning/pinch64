@@ -1260,6 +1260,11 @@ require the named results for takeover and annulment, nested faults and
 rewind, execution exceptions, fetch misses, immediate and postponed watches
 and drawing retries.
 Check both counters across idle waits, interrupts and restored slots.
+For [replay checkpoints](../tools/bench/README.md#check-cartridge-replay-boundaries),
+require the named cartridge results for VI fields, a restored slot, TLB
+remapping and fault delivery, Count and LL state, and CPU and RSP submissions.
+Check backing offsets after a guest moves a chip. Require the machine tests
+for isolated position, register, watch, TLB and page changes.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and

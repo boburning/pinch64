@@ -400,6 +400,14 @@ impl CartridgeCpu {
         self.machine.run(request)
     }
 
+    /// Run to the next active VI field or an earlier exit, with the same
+    /// budget and publication rules as [`Machine::run_to_field`].
+    pub fn run_to_field(&mut self, instruction_budget: u64) -> RunReport {
+        self.machine
+            .run_to_field(instruction_budget)
+            .expect("cartridge VI")
+    }
+
     /// Make deferred work pending. Before observing the resulting memory,
     /// finish any pending draw, even if this returned false because the draw
     /// was already pending. Neither operation advances guest time.
@@ -457,6 +465,14 @@ impl CartridgeCpu {
             .as_ref()
             .map(|fast| fast.position)
             .unwrap_or_default()
+    }
+
+    /// Compare from actual takeover onward. Reads backing RAM as it stands,
+    /// even at a drawing pause. Publish and finish deferred work first to
+    /// include its pixels. This never advances the machine.
+    pub fn replay_checkpoint(&self) -> Option<crate::ReplayCheckpoint> {
+        let position = self.machine.fast.as_ref()?.position;
+        Some(crate::ReplayCheckpoint::capture(&self.machine, position))
     }
 
     /// Live instruction bytes in guest order for [`Prepared::compile`].

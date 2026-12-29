@@ -1513,6 +1513,47 @@ The research snapshot carries both counts in its active slice. They stay
 outside the guest digest. A restore can return to an earlier position,
 so a recorder must start a new segment there.
 
+### Check cartridge replay boundaries
+
+Run the [field, slot and fault guests](../../research/pinch64-hybrid/src/cartridge_tests/checkpoint.rs),
+[drawing cases](../../research/pinch64-hybrid/src/cartridge_tests/draw.rs)
+and [isolated differences](../../research/pinch64-hybrid/machine/src/checkpoint/tests.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::checkpoint:: cartridge_tests::draw::
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib checkpoint::tests::
+```
+
+`CartridgeCpu::run_to_field(budget)` uses the cartridge VI scheduler.
+`EventDue` marks the active image start. An earlier stop, such as a
+publication request, needs the same handling as for `run`. Subtract what
+the request used from the remaining budget, allowing for a delay slot.
+When a drawing interrupts a field, finish it and retry the boundary.
+Align schedules after VI enable when comparing specific fields. A long
+request spanning the enable can still have the previous blank deadline.
+
+`replay_checkpoint()` returns `None` until takeover. After that it samples
+the [position](#check-the-cartridge-cpu-position), CPU registers, COP0,
+TLB and a SHA-256 hash of every 4 KiB RDRAM page. It reads backing bytes
+without drawing. Publish and finish outstanding work first for final pixels.
+A CPU store that submitted commands has already retired at the pause.
+The observation advances a copy of Random and any pending Wired change
+through the remaining tick. An RSP submission or a deferred publication
+owes no such tick.
+
+`expected.compare(&observed)` reports both positions, named register
+differences and page starts in `rdram_page_offsets`. These byte offsets
+follow installed chip order. A guest can remap a chip to another bus
+address or leave one unselected without changing its stored bytes.
+Keep the values local. The
+[CPU comparison](../../research/pinch64-hybrid/machine/src/checkpoint.rs)
+omits sampled Cause.IP2–7, guest time, devices, hidden RDRAM, pipeline
+stalls and host caches. It includes software interrupts, both pending
+Wired stages and the address and direction of a postponed watch.
+For whole-machine continuation use a [snapshot](#check-cartridge-continuation).
+Matching checkpoints alone cannot detect a write undone between them
+or establish the identity and completeness of a recording.
+
 Wider timing and device coverage, renderer integration, recording, replay
 and the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and

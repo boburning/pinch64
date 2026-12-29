@@ -7,9 +7,11 @@
 
 include!(concat!(env!("OUT_DIR"), "/core/lib.rs"));
 
+mod checkpoint;
 mod kernel;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod word_tests;
+pub use checkpoint::{RegisterDifference, ReplayCheckpoint, ReplayMismatch};
 pub use kernel::{Kernel, Turn};
 pub use reference::fast::cartridge::{
     CartridgeCpu, IncompleteCapture, InterpreterStats, PendingDraw, Position,

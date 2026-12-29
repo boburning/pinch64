@@ -26,6 +26,18 @@ fn replace_once(source: &str, anchor: &str, replacement: &str) -> String {
     source.replace(anchor, replacement)
 }
 
+// Include private accessors after the module's inner docs and before its tests.
+fn with_accessors(mut source: String, path: &str) -> String {
+    let at = source
+        .find("\nuse ")
+        .unwrap_or_else(|| panic!("reconcile imports for {path}"));
+    source.insert_str(
+        at,
+        &format!("\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/{path}\"));\n"),
+    );
+    source
+}
+
 fn cartridge_hooks(mut source: String) -> String {
     for (anchor, replacement) in [
         // Rewind the log position with the active slice. Like the draft's
@@ -182,7 +194,9 @@ fn main() {
                     "Some(RdpStateRecord {",
                     "Some(RdpStateRecord {\n            output: self.output,",
                 );
-                fs::write(dest, source).unwrap();
+                fs::write(dest, with_accessors(source, "checkpoint/dp.rs")).unwrap();
+            } else if name == "tlb.rs" {
+                fs::write(dest, with_accessors(text, "checkpoint/tlb.rs")).unwrap();
             } else if name == "reference/fast.rs" {
                 fs::write(dest, text).unwrap();
                 fs::create_dir_all(modules.join("reference/fast")).unwrap();
@@ -195,17 +209,7 @@ fn main() {
                 name,
                 "rsp.rs" | "rsp_divider.rs" | "rsp_vector.rs" | "sp_memory.rs"
             ) {
-                // Borrow private banks without changing layout. Include in
-                // each module after its inner docs and before its tests.
-                let at = text.find("\nuse ").expect("reconcile RSP imports");
-                let mut source = text;
-                source.insert_str(
-                    at,
-                    &format!(
-                        "\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/rsp/{name}\"));\n"
-                    ),
-                );
-                fs::write(dest, source).unwrap();
+                fs::write(dest, with_accessors(text, &format!("rsp/{name}"))).unwrap();
             } else {
                 fs::copy(&file, dest).unwrap();
             }
