@@ -67,8 +67,8 @@ typedef struct Ctx {
   void *fill_with;
   // Whether deferred RDP output leaves this address alone.
   int (*clear)(void *, u32, int);
-  // Called before a store to a prepared line. Invalidate the code and
-  // set stale so a generated function stops as soon as the store retires.
+  // Optional notification before a store to a prepared line. The store
+  // itself marks the code stale, even without an observer.
   void (*code_store)(void *, u32, u32);
   void (*hot)(void *, u32);
   void *engine;
@@ -217,7 +217,10 @@ AI int load_at(Ctx *c, u64 va, u32 *pa) {
   return 1;
 }
 
-SELDOM void code_stored(Ctx *c, u32 pa) { c->code_store(c->engine, pa, 8); }
+SELDOM void code_stored(Ctx *c, u32 pa) {
+  c->stale = 1;
+  if (c->code_store) c->code_store(c->engine, pa, 8);
+}
 // The interpreter and generated functions both request notification here.
 // A caller unable to handle invalidation must refuse before the write.
 AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
