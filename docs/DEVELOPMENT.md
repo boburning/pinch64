@@ -951,9 +951,10 @@ changing a product promise still follows the owner-decision rule above.
 ### Who decides
 
 This table summarizes authority that the guides and [decisions](DECISIONS.md)
-already give. It grants nothing. Where two rows fit, the stricter one applies.
-A boundary, stop rule or condition in a decision or an owning issue takes
-precedence, including a rule that only the owner can loosen.
+already give. It grants nothing and settles no conflict between them. Where
+an action fits two rows of the table, the stricter row applies. A boundary,
+stop rule or condition in a decision or an owning issue takes precedence,
+including a rule that only the owner can loosen.
 
 | The action | Who decides | Record |
 | --- | --- | --- |

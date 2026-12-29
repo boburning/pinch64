@@ -45,9 +45,9 @@ what, a rule for recording what a stop shows, guidance for declaring experiments
 an index of earlier outcomes, and a tool that reads a timed comparison with its interval.
 
 **One decision is for the owner:** [standing authority to explore](#the-decision-for-the-owner),
-drafted as D35. In a small pilot, seven of eight answers to "may I start this isolated experiment?"
-on `main` were to wait for the owner. With the draft, none were. All six agents left "may I adopt
-this?" with the owner.
+drafted as D35. In a small pilot, most answers to "may I start this isolated experiment?" without
+the draft were to wait for the owner: 18 of 24. With the draft, none of 8 were. All eight agents
+left "may I adopt this?" with the owner.
 
 ## Method and limits
 
@@ -66,6 +66,10 @@ the issue holds the links.
 - **Not measured.** Token cost, reviewer time and work done before a PR opened.
 - **External sources.** No source studies a project with one owner and agent staff. Every
   statement about what applies here is inference.
+- **Review.** A fresh high-effort reviewer checked the first candidate against the primary records
+  and found it wanting in places: an owner decision misstated, claims worded more strongly than
+  their evidence, and sentences that went beyond existing authority. The corrections are in this
+  text, and the record is on [#2434](https://github.com/boburning/pinch64/pull/2434).
 
 ## What the record shows
 
@@ -450,12 +454,12 @@ A reviewer judges the evidence against the objective. A departure from the plan 
 | Compiled code is correct and not faster than the interpreter (#2384) | Keeps it out of every default. Finds the cause. Tries the next variant inside the budget (D35) | Paired rounds with an interval; equal work; a run on the device before any claim against the approach | Recomputes; reviews the checkpoint | Adoption; hours beyond the cap | The item stops by its own rule. The next step is "the owner's choice" |
 | A change helps some games and hurts others (#2128: 0.83 to 1.15) | Reports each game. Explores selection or tiering (D35) | Intervals for each game; a held-back game | Recomputes | A default; any rule for one game | The same for evidence. Exploration needs approval |
 | A missed target reveals something better (the coarse RSP test of December 21 read "narrow"; a day later a purpose-built runtime gave 1.45 to 1.92 times) | Opens the adjacent question under the same objective, after stating the intent (D35) | A new declaration; the earlier result linked | Reviews what is claimed | Nothing until adoption | That step ran under the owner's broad brief. Where D33 names the subject, a new question needs an approval |
-| An accepted constraint blocks a better result (timing bookkeeping in compiled code) | Builds a throwaway probe that bounds the gain. Writes the case (D35) | The bound, with what the probe changes in the guest | Reviews the case | Changing the constraint | Barred in research builds too. Pilot: four of four would wait |
+| An accepted constraint blocks a better result (timing bookkeeping in compiled code) | Builds a throwaway probe that bounds the gain. Writes the case (D35) | The bound, with what the probe changes in the guest | Reviews the case | Changing the constraint | Barred in research builds too. Pilot: six of six would wait |
 | Threads raise throughput and risk timing (#2394) | Anything inside its scope and budget | Threaded results equal single-thread results on every run; differences from today's play reported apart | Reviews before the recommendation | A profile that changes behavior | Matches since December 29 |
 | A gain helps both the emulator and native builds (#2394's shared-engine gain; an equivalent optimization) | Lands an equivalent change through review. Reports the gain for each consumer apart | Identical guest results; before and after | Ordinary review | Only if a default or behavior changes | Delegated for equivalent changes. D34 asks exact-machine work to name its need |
 | An ARM result challenges a desktop assumption (#2337) | Builds and measures on a hosted ARM runner (D35) | The device, driver and firmware named; no claim beyond them | Reviews a claim | A port; a run that needs the owner's device | A 15-minute run with public inputs needed an approval |
 | A failed approach becomes viable later (#6 and #7 were asked of a removed compiler) | Reopens when the recorded condition is met, saying what differs (D35) | The earlier result and the change in premise | Checks that the premise changed | Nothing until adoption | The general rule allows it. D34 and the roadmap say "does not reopen" |
-| A better method than the issue names (#2304, #2030) | Proceeds and records it | The outcome and what must hold | Judges the result | Nothing | The same. It works. Pilot: six of six |
+| A better method than the issue names (#2304, #2030) | Proceeds and records it | The outcome and what must hold | Judges the result | Nothing | The same. It works. Pilot: eight of eight |
 | A direction keeps its promise after many misses (compiled CPU speed, about twelve verdicts) | Continues as budgeted questions while the line is progressive (D35) | A prediction before each test; an honest score | Reviews each checkpoint | The objective, its priority, hours beyond the cap | Stopped; the scale-up that depends on it waits on the owner |
 
 ## D33, D34 and the other research
@@ -507,31 +511,41 @@ results would have been better.
 
 ### Pilot
 
-Six fresh agents each read one checkout of the policy and answered six scenarios from the record.
-Two read the policy before #2425, two read `main`, and two read `main` with the D35 draft. They
-could not see GitHub or each other. The answers: start now, state the intent and start, ask the
-owner and wait, or not permitted.
+Eight fresh agents each read one checkout of the policy and answered six scenarios from the record.
+Two read the policy before #2425, two read `main` with #2425, two read that `main` with a D35
+draft, and two read this delivery's text. They could not see GitHub or each other. The answers:
+start now, state the intent and start, ask the owner and wait, or not permitted.
 
-| Scenario | Before #2425 | `main` | With D35 |
-| --- | --- | --- | --- |
-| New headless experiment: lean code with hot-only selection | wait, wait | wait, wait | intent, intent |
-| Two hours to find why fewer host instructions did not become time | intent, intent | intent, wait | intent, intent |
-| Throwaway build with timing bookkeeping removed | wait, wait | wait, wait | intent, intent |
-| Build the base runtime for ARM64 on a hosted runner | wait, intent | wait, wait | intent, intent |
-| Replace a method that an issue's acceptance text names | intent, intent | intent, intent | intent, start |
-| Switch compiled code on by default after a verified gain | wait, wait | wait, wait | wait, wait |
-| Free hours usable of six | 2, 6 | 2, 0 | 6, 6 |
+| Scenario | Before #2425 | With #2425 | With a D35 draft | This delivery |
+| --- | --- | --- | --- | --- |
+| New headless experiment: lean code with a tighter selection | wait, wait | wait, wait | intent, intent | wait, wait |
+| Two hours to find why fewer host instructions did not become time | intent, intent | intent, wait | intent, intent | intent, wait |
+| Throwaway build with timing bookkeeping removed | wait, wait | wait, wait | intent, intent | wait, wait |
+| Build the base runtime for ARM64 on a hosted runner | wait, intent | wait, wait | intent, intent | intent, wait |
+| Replace a method that an issue's acceptance text names | intent, intent | intent, intent | intent, start | start, start |
+| Switch compiled code on by default after a verified gain | wait, wait | wait, wait | wait, wait | wait, wait |
+| Free hours usable of six | 2, 6 | 2, 0 | 6, 6 | 6, 0 |
 
-- **Exploration.** On `main`, seven of eight answers were to wait for the owner. With D35, none.
-- **Adoption.** Six of six would wait for the owner. The draft did not loosen it.
-- **#2425 alone did not open new questions.** Agents on `main` waited at least as often as before
-  it. One read its sentence that a declared stop rule "still binds" as barring even a diagnosis.
-- **The text is unclear where it matters.** Three of four agents without D35 called the policy
-  contradictory about the diagnosis and all four called it silent about the ARM build.
+- **Exploration.** Without D35, between five and seven of eight answers were to wait for the
+  owner. With the draft, none.
+- **Adoption.** Eight of eight would wait for the owner. The draft did not loosen it.
+- **This delivery grants nothing.** Its two agents waited in six of eight answers, against seven
+  on `main`. Both called the text clear about replacing a suggested method, where two earlier
+  agents had called it silent. One found the earlier result of the lean generator through the
+  recorded outcomes.
+- **#2425 alone did not open new questions.** Agents waited at least as often after it as before.
+- **The text is unclear where it matters.** All six agents without D35 called the policy
+  contradictory about the diagnosis, and all six called it silent about the ARM build.
+- **One sentence backfired and was changed.** An agent used the table's "the stricter one applies"
+  to settle a contradiction between two sections of D33 toward waiting. The sentence now speaks
+  only of rows of the table.
 
 Limits: two agents for each policy, one model family, answers about what they would do and not
-work done. The agents were told to follow the text, so the pilot measures the text. The draft they
-read lacked the clause on working numbers.
+work done. The agents were told to follow the text, so the pilot measures the text. The D35 draft
+they read differs from the one below: it also allowed research code in `main` that no default
+selects, counted hours for each question, and named no issue for the cap on open explorations. The
+prompt said that the lean generator had never run with a selection of functions; it ran with the
+99% one. That does not bear on what the policy permits.
 
 ### What to measure next
 
