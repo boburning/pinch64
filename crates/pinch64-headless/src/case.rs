@@ -484,7 +484,7 @@ fn require_objects(root: &Value) -> Result<(), CaseError> {
 
 /// A JSON value that rejects duplicate object members at any depth. A later
 /// duplicate must not silently replace a declaration that a reader may have seen.
-struct StrictValue(Value);
+pub(crate) struct StrictValue(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for StrictValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

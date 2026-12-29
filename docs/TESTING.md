@@ -1611,22 +1611,45 @@ pinch64 cartridge run --fields 30 --input play.script --render \
 ```
 
 `--verify-trace TRACE` reads the whole trace before boot and refuses one
-that is not exactly requests 0 to `--fields - 1` in the trace format. After
-each request it compares that request's row with the recorded one. It
-stops at the first row that differs. JSON `verify_trace` (text lines
-`Verify`) gives `result`, `requests` and `matched`. `complete` means every
-request matched. `diverged` names the `request`, the differing `columns`
-(`state`, `video`, `audio`) and both rows. `stopped` means the run ended
-first, for example at a halt. Only `complete` succeeds. Changing one input
-in the script makes the state column diverge at that request, as the
+unless it covers exactly requests 0 to `--fields - 1`. A desktop trace
+or a file of rows alone has no timing record. The verifier still checks
+the rows. JSON reports `trace_timing: null` and text says
+`Verify timing unknown`. Matching rows alone cannot establish that the
+two runs used the same timing.
+
+To check [guest timing](#headless-cartridge-field-runs) too, put the
+recording's compact JSON `timing` object on its own line before the rows.
+Use a run from boot with the same options, including `--fast` when used
+for recording. The verifier checks the schema, requested profile, version
+and costs before boot. It also checks when the machine actually switches
+profiles, including a switch during the first request or no switch at all.
+An in-place `--roundtrip-after` continues the same timing history. Saved
+starts and Snap Station resets are outside this trace format. The header
+including its newline is limited to 1,024 bytes. The rows together retain
+their limit of 256 bytes times the request count.
+
+JSON gives the recorded history in `trace_timing` and the new run's
+history in `timing`. After each request the verifier compares the row
+and any timing boundaries up to that request. It stops at the first
+difference. JSON `verify_trace` (text lines `Verify`) gives `result`,
+`requests` and `matched`. `complete` means every request matched.
+`diverged` names the `request`, the differing `columns` (`state`,
+`video`, `audio`, `timing`) and both rows. A change to the switch tick
+alone can give identical rows with a `timing` difference. `stopped` means
+the run ended first, for example at a halt. Only `complete` succeeds.
+
+Changing one input in the script makes the state column diverge at that
+request, as the
 `a_recorded_trace_verifies_and_reports_the_first_changed_input` test in
-`tests/cartridge_run.rs` checks. A recording made by `--replay-trace`
-verifies the same way:
+`tests/cartridge_run.rs` checks. To make and verify a timed recording
+with `--replay-trace`, use the same inputs for both runs.
 
 ```sh
 pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
   --format json IMAGE.z64 > replay.json
-jq -r '.fields[].replay_trace' replay.json > replay.trace
+jq -cr '.timing, .fields[].replay_trace' replay.json > replay.trace
+pinch64 cartridge run --fields 30 --input play.script --render \
+  --verify-trace replay.trace --format json IMAGE.z64 > checked.json
 ```
 
 Each requested trace row follows the [desktop trace format](../crates/pinch64-desktop/README.md#replay-and-restore-m1-05).

@@ -660,7 +660,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let (mut verifier, movie, movie_voice, movie_paks) = match (options.verify_trace, movie) {
         (Some(path), None) => (
             Some(
-                verify::Verifier::read(path, requests)
+                verify::Verifier::read(path, requests, requested_engine)
                     .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
             ),
             None,
@@ -1364,7 +1364,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let diverged = verifier
             .as_mut()
             .zip(trace_line.as_deref())
-            .is_some_and(|(verifier, line)| verifier.check(index, line));
+            .is_some_and(|(verifier, line)| verifier.check(index, line, &timing));
         if recorder.is_some() {
             movie_rows.push(trace_line.clone().expect("traced for the movie"));
         }
@@ -1953,6 +1953,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     if let Some(Some(kind)) = &movie_halt {
                         println!("Movie halt {kind} during request {}", requests - 1);
                     }
+                } else if let Some(recorded) = &verifier.recorded_timing {
+                    println!("Verify recorded timing");
+                    recorded.print("  ");
+                } else {
+                    println!("Verify timing unknown (trace rows only)");
                 }
                 println!("{}", verifier.text());
             }
@@ -2093,7 +2098,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
-            timing.print();
+            timing.print("");
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 println!("RSP blocks {stats}");
@@ -2420,7 +2425,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                             serde_json::json!(movie_halt.as_ref().and_then(Option::as_deref));
                         json["movie"] = report;
                     }
-                    None => json["verify_trace"] = verifier.json(),
+                    None => {
+                        json["verify_trace"] = verifier.json();
+                        json["trace_timing"] = serde_json::json!(verifier.recorded_timing);
+                    }
                 }
             }
             if let Some(patched) = &patched {
