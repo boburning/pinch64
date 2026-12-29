@@ -1036,7 +1036,15 @@ fn head(path: &Path) -> io::Result<Option<Vec<u8>>> {
     // Opening a pipe or a device could wait forever.
     match fs::metadata(path) {
         Ok(found) if found.is_file() => {}
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        // Neither can there be one below a file.
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Err(error);
+        }
         _ => return Ok(None),
     }
     let mut head = Vec::new();
