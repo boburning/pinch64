@@ -33,8 +33,8 @@ rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"]
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 tempfile = { workspace = true, default-features = true, optional = true }
-slint = { version = "~1.19.1", optional = true, default-features = false, features = [
-    "std", "compat-1-18", "accessibility", "backend-winit", "renderer-femtovg-wgpu",
+slint = { workspace = true, optional = true, features = [
+    "accessibility", "backend-winit", "renderer-femtovg-wgpu",
     "renderer-software", "raw-window-handle-06", "unstable-winit-030",
     # Identify the graphics API of Slint's own device in local reports.
     "unstable-wgpu-30",

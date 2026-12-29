@@ -38,11 +38,7 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Requests for which a save must stand still to count as a whole one, about
-/// ten seconds. A game writes one in parts and can pause between them: Hexen
-/// does so for up to 211 requests on a Controller Pak. Too long a wait only
-/// keeps an earlier whole save.
-const WHOLE: u32 = 600;
+const WHOLE: u32 = SaveHistory::WHOLE_REQUESTS;
 
 /// A failed attempt can stage a whole primary file and then run out of
 /// space on its recovery copy. Avoid repeating that before every audio batch.
@@ -2238,10 +2234,9 @@ impl SaveFile {
         // A new slot has a guest baseline, but no file to recover.
         // A published file can disappear while its bytes are mounted.
         let previous = self.committed.as_deref().filter(|_| self.published);
-        if let Some(previous) = previous.filter(|old| self.still >= WHOLE && *old != bytes) {
-            self.history.keep_whole(&self.path, previous);
-        }
-        let result = self.history.write(&self.path, bytes, previous);
+        let result = self
+            .history
+            .write_progress(&self.path, bytes, previous, self.still);
         // Directory sync can fail *after* publication. Compare against the
         // replacement on retry, even if the guest has since reverted its bytes.
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {

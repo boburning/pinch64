@@ -447,6 +447,30 @@ pub struct SaveHistory {
 }
 
 impl SaveHistory {
+    /// Requests for which a save must stand still to count as a whole one,
+    /// about ten seconds. Games can pause between parts of the same save.
+    /// Hexen does so for up to 211 requests on a Controller Pak. A longer
+    /// interval only keeps an earlier whole save.
+    pub const WHOLE_REQUESTS: u32 = 600;
+
+    /// Publish the guest's progress using the same lock and comparison rules
+    /// as [Self::write]. Protect a settled version through the successive
+    /// writes of the next save, even on a mount that started with blank media.
+    pub fn write_progress(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        previous: Option<&[u8]>,
+        unchanged_requests: u32,
+    ) -> Result<(), WriteStateError> {
+        if let Some(old) =
+            previous.filter(|old| unchanged_requests >= Self::WHOLE_REQUESTS && *old != bytes)
+        {
+            self.keep_whole(path, old);
+        }
+        self.write(path, bytes, previous)
+    }
+
     /// Keep the existing file's recovery copy for this mount. A single guest
     /// save can span many publications before its final checksum or directory entry.
     /// The first replacement still creates and validates the copy as usual.
