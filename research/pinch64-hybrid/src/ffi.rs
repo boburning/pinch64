@@ -3,6 +3,8 @@
 //! The raw context lasts exactly one call. Keep its layout in step with
 //! csrc/sem.h, including the unused dispatcher and observer fields.
 
+pub(crate) mod loader;
+
 use super::{Burst, Exit, Interpreter, PAGE, Page, REFUSE, Report};
 use std::ffi::c_void;
 use std::mem::offset_of;
@@ -126,6 +128,23 @@ unsafe extern "C" fn clear(with: *mut c_void, physical: u32, store: i32) -> i32 
 }
 
 pub(super) fn run(cpu: &mut Interpreter, b: &mut Burst<'_>) -> Report {
+    let single = b.single;
+    with_context(cpu, b, |c| {
+        // SAFETY: The buffers are disjoint mutable borrows for this call. Only
+        // fill supplies entries to the private 2^20-page map. An accessible page
+        // fits RAM and its side tables. Aligned widths and partial-word accesses
+        // stay within one page. The two 512-entry cache tables are indexed with
+        // nine bits. No store sees a prepared line and interp.c never dispatches
+        // or observes. Neither C nor a callback retains the context.
+        unsafe { hybrid_interpret(c, single.into()) }
+    })
+}
+
+fn with_context(
+    cpu: &mut Interpreter,
+    b: &mut Burst<'_>,
+    execute: impl FnOnce(&mut Ctx) -> i32,
+) -> Report {
     let bytes = cpu.bytes as usize;
     assert_eq!(b.ram.len(), bytes);
     assert_eq!(b.hidden.len(), bytes / 2);
@@ -193,13 +212,7 @@ pub(super) fn run(cpu: &mut Interpreter, b: &mut Burst<'_>) -> Report {
         observe_with: null_mut(),
         call: 0,
     };
-    // SAFETY: The buffers are disjoint mutable borrows for this call. Only
-    // fill supplies entries to the private 2^20-page map. An accessible page
-    // fits RAM and its side tables. Aligned widths and partial-word accesses
-    // stay within one page. The two 512-entry cache tables are indexed with
-    // nine bits. No store sees a prepared line and interp.c never dispatches
-    // or observes. Neither C nor a callback retains the context.
-    let why = unsafe { hybrid_interpret(&raw mut c, b.single.into()) };
+    let why = execute(&mut c);
     b.pc = c.pc;
     b.slot = (c.slot != 0).then_some((c.branch_pc, c.resume_pc));
     Report {

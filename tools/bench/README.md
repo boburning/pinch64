@@ -1071,10 +1071,11 @@ line or a plan without any KSEG0 function fails before creating output.
 several entries. Two variants count separately in the input totals but share
 an entry when the entire part has the same address, words and relocation masks.
 
-The version subdirectory identifies the generator, flags, headers and
-Clang version output. Its `index` lists the SHA-256 of the complete plan
-and then the library names without extensions. Each `.functions` file
-records the version, the words for each exported function in order
+The version subdirectory identifies the generator, flags, headers, timing
+profile and Clang version output. Its `profile` records `fast 1`, the same
+name and version as the interpreted machine. The `index` lists the SHA-256
+of the complete plan and then the library names without extensions. Each
+`.functions` file records the version, the words for each exported function in order
 (`F0`, `F1`, …) and the SHA-256 of its `.so`. A failed build may leave
 intermediate files. Only a complete build publishes the index. Use a new
 directory for each attempt, even after a failure.
@@ -1098,6 +1099,31 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
 python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
 ```
+
+### Load fresh CPU functions
+
+On Linux x86-64-v2, the [research library](../../research/pinch64-hybrid/src/compile.rs)
+can prepare a plan for this process. Use a trusted Clang installation,
+system libraries and temporary root. Loading requires Linux file seals,
+executable memory files and access to `/proc/self/fd`.
+
+```sh
+cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib
+```
+
+`compile::Prepared::compile` takes plan text. It creates its own private
+build and keeps the expected records in memory. It checks the complete
+index, profile, manifests and libraries, removes the temporary build and
+passes the verified bytes to the [loader](../../research/pinch64-hybrid/src/ffi/loader.rs).
+There is no path for importing earlier builds. A missing entry or rejected
+module fails preparation of the whole set. The interpreter remains available.
+
+The [build tests](../../research/pinch64-hybrid/src/compile/tests.rs)
+replace a library and its digest together. The [execution test](../../research/pinch64-hybrid/src/ffi/loader/tests.rs)
+runs distinct `F0` entries from two batches and from concurrent builds.
+Each sealed image and library handle stays alive with its functions.
+This checks symbol identity before dispatch. A live machine must still
+verify mapped guest words and handle writes to code.
 
 ### Compare CPU instructions across engines
 
@@ -1136,8 +1162,9 @@ Cartridge dispatch, full guest timing and gameplay need separate evidence.
 
 The [probe](../../research/pinch64-hybrid/src/native/tests/retirement.c) runs
 [authored functions](../../research/pinch64-hybrid/src/native/tests.rs)
-and the C interpreter from the same initial state. Run the headless test
-above on Linux x86-64, or just this comparison with Rust and Clang on Linux
+and the C interpreter from the same initial state. Run the
+[research library tests](#load-fresh-cpu-functions) on Linux x86-64-v2,
+or just this comparison with Rust and Clang on Linux
 x86-64 or Arm64.
 
 ```sh
@@ -1169,9 +1196,9 @@ A store that invalidates code must stop the function before another word.
 
 The probe supplies readable KSEG0 code matching the fixed bits of each
 plan. It exercises halfword and jump relocations, an unknown word and a
-missing slot. Selection, checking mappings and code changes before entry,
-module loading and cartridge replay need their own evidence. Running the
-probe on Arm64 covers generated CPU functions only.
+missing slot. Selection, checking mappings and code changes before entry
+and cartridge replay need their own evidence. Running the probe on Arm64
+covers generated CPU functions only.
 
 ### Check the headless CPU interpreter
 

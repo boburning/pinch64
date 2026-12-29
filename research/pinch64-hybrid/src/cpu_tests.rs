@@ -556,7 +556,7 @@ fn data_cache_operations_take_the_time_of_the_line_they_find() {
                 let result = cpu.run(b);
                 let found = (result.retired, result.stalls, b.data[0]);
                 assert_eq!(found, (1, stalls, left), "{op:#x} on {held:#x}");
-                assert!(crate::region::most(cache) >= stalls as usize);
+                assert!(crate::compile::max_stalls(cache) >= stalls as usize);
             }
         }
     });

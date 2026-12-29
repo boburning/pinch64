@@ -18,7 +18,7 @@ pub(crate) fn accesses(word: u32) -> bool {
 pub(crate) const CACHE: u32 = 0x2f;
 
 /// The most that `stall` in `sem.h` can take for a word.
-pub(crate) fn most(word: u32) -> usize {
+pub fn most(word: u32) -> usize {
     let (op, rs, function) = (word >> 26, word >> 21 & 31, word & 63);
     match op {
         0 => match function {

@@ -1233,6 +1233,10 @@ plan with Clang and checks the output without loading it. A separate
 executes freshly built functions from authored words. Require the named
 comparisons with the exact CPU for the base interpreter, loaded code and
 Rust fast burst, including rejection of a deliberately wrong shift.
+The Linux x86-64 library tests [load a fresh CPU build](../tools/bench/README.md#load-fresh-cpu-functions).
+Check refusal of missing and altered records, even when a replacement
+library matches its supplied digest. Require all symbols and run distinct
+entries that have the same name in different libraries.
 Both Linux architectures require the named [whole-function retirement
 comparison](../tools/bench/README.md#check-retirement-in-generated-cpu-functions).
 The Arm64 job builds just the CPU emitter and its tests with the pinned

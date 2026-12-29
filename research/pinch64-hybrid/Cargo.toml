@@ -12,6 +12,13 @@ members = ["machine"]
 resolver = "3"
 
 [dependencies]
+# Only the private, opt-in CPU compiler opens freshly built code.
+libloading = "0.8.9"
+rustix = { version = "1.1.6", features = ["fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+sha2 = { version = "0.11.3", default-features = false }
+tempfile = { version = "3.27.0", default-features = false }
+
 # The region compiler uses the same backend as pinch64-native.
 cranelift-codegen = { version = "=0.139.1", default-features = false, features = ["host-arch", "std"] }
 cranelift-frontend = { version = "=0.139.1", default-features = false, features = ["std"] }
