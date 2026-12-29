@@ -518,17 +518,17 @@ fn an_unrelated_read_can_pass_a_bridged_color_image() {
 }
 
 /// A later submission's texture load from pages an earlier deferred draw
-/// writes is published separately, as immediate output is: the renderer
-/// checks such feedback only against the declared texture base.
+/// writes needs no publication. The host keeps the two apart by the capture's
+/// boundary.
 #[test]
-fn a_load_of_deferred_draw_output_waits_for_it() {
+fn a_load_of_deferred_draw_output_joins_its_capture() {
     let mut p = Program::new();
     let mut commands = IMAGES.to_vec();
     commands.push(FILL_RECTANGLE);
     p.submit(&commands);
     // Texels 1..=7 of an image declared 8 bytes before the color image, so
     // texels 4..=7 lie in the drawn page.
-    let load = p.submit(&[[0x3d10_001f, COLOR_IMAGE - 8], [0x3400_4000, 0x0001_c000]]);
+    p.submit(&[[0x3d10_001f, COLOR_IMAGE - 8], [0x3400_4000, 0x0001_c000]]);
     p.submit(&TEXTURE_LOAD);
 
     let mut immediate = p.machine(false);
@@ -537,12 +537,15 @@ fn a_load_of_deferred_draw_output_waits_for_it() {
         3
     );
     let mut deferred = p.machine(true);
-    assert_eq!(
-        run(&mut deferred, &p, &mut FakeRenderer::default()),
-        [load],
-        "the load's DPC_END retries after the draw is published"
-    );
+    assert_eq!(run(&mut deferred, &p, &mut FakeRenderer::default()), []);
     assert_eq!(deferred.state_digest(), immediate.state_digest());
+
+    let mut machine = p.machine(true);
+    run_once(&mut machine, p.here());
+    assert!(machine.publish_rdp_output());
+    let capture = machine.take_rdp_commands().unwrap();
+    let load = commands.len();
+    assert_eq!(capture.submission_boundaries, [load, load + 2]);
 }
 
 /// Output deferred by an earlier request is published before a request

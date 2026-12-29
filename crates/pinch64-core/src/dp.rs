@@ -480,7 +480,8 @@ impl<'de> serde::Deserialize<'de> for RdpCommands {
 pub struct RdpCapture {
     pub commands: RdpCommands,
     /// A new RDRAM-effecting submission starts at each of these command
-    /// indexes. The host preserves these pass boundaries inside one capture.
+    /// indexes. The host preserves these pass boundaries inside one capture:
+    /// a later submission can load a texture that an earlier one drew.
     pub submission_boundaries: Vec<usize>,
     /// Later commands exceeded the host budget and were not captured. The guest
     /// consumed them normally; a renderer must not present this capture as complete.
@@ -1018,11 +1019,10 @@ impl Dpc {
             #[cfg(not(feature = "rdp-output-window"))]
             Completion::Never(_) => None,
         };
-        // The host shares renderer passes on the strength of the feedback
-        // check below. Paths without deferral publish the earlier work first.
+        // Paths without deferral publish the earlier work first.
         debug_assert!(
             !(deferred && rdram_access && deferral.is_none()),
-            "an RDRAM-effecting DPC write joined deferred output without a feedback check"
+            "an RDRAM-effecting DPC write joined deferred output without a deferral"
         );
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
@@ -1033,10 +1033,6 @@ impl Dpc {
                     let mut registers = self.state.image_registers();
                     for (header, _) in framed_commands(&self.partial, fetched) {
                         registers.observe(header, incoming);
-                    }
-                    if deferred && self.footprint.feeds(incoming) {
-                        self.publish_requested = true;
-                        return false;
                     }
                 }
                 if deferred {

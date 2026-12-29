@@ -11,13 +11,14 @@
 //!   and, unless both Z controls are explicitly disabled, depth. The pinned
 //!   shader initializes both planes, but `depth_test.h` ignores the loaded
 //!   depth and DZ without compare, and `memory_interfacing.h` only dirties
-//!   depth on update. The page masks keep `(yh >> 2) + 1` full rows for host
-//!   readback and feedback between submissions. Guest accesses can use a
-//!   tighter bound inside those pages. `Renderer::update_deduced_height`
-//!   clips the last active quarter-line to `yh - 1`. Both `init_tile` and
+//!   depth on update. `Renderer::update_deduced_height` makes a pass as tall as
+//!   its lowest primitive: the last active quarter-line is the lesser of the
+//!   primitive's `yl - 1` and the scissor's `yh - 1`. Both `init_tile` and
 //!   `finish_tile` bound memory access by this height and the image width.
-//!   Include every row from zero, even outside a primitive. Addresses wrap
-//!   at the RDRAM size. Hidden RDRAM covers the same halfwords.
+//!   Include every row from zero, even outside a primitive. The page masks
+//!   keep one more row for host readback. Guest accesses can use a tighter
+//!   bound inside those pages. Addresses wrap at the RDRAM size. Hidden RDRAM
+//!   covers the same halfwords.
 //! - Texture loads (Load Tile, Load Block, Load TLUT) read the texture image.
 //!   The bound starts at the load's first texel and spans the texel count
 //!   paraLLEl-RDP's own incoherent-memory path marks for reading
@@ -44,7 +45,9 @@ pub(crate) struct ImageRegisters {
     pub(crate) depth: u32,
     /// Keep both planes until Set Other Modes explicitly disables Z.
     depth_disabled: bool,
-    /// Set Scissor's lower bound in quarter lines. Upstream starts it at 0.
+    /// Set Scissor's upper and lower bounds in quarter lines. Upstream
+    /// starts both at 0.
+    scissor_yl: u32,
     pub(crate) scissor_yh: u32,
     /// Set Texture Image: address, width in texels and size code (0 = 4-bit).
     pub(crate) texture: (u32, u32, u32),
@@ -67,13 +70,14 @@ impl ImageRegisters {
             }
             0x3e => self.depth = low & 0xff_fffe,
             0x2f => self.depth_disabled = low & 0x30 == 0, // Z compare and Z update
-            0x2d => self.scissor_yh = low & 0xfff,
+            0x2d => (self.scissor_yl, self.scissor_yh) = (high & 0xfff, low & 0xfff),
             0x3d => self.texture = (low & 0xff_ffff, (high & 1023) + 1, high >> 19 & 3),
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
                 if let Some((address, width, bytes)) = self.color {
-                    footprint.draw(address, width * bytes, self.scissor_yh);
+                    let end = self.draw_end([high, low]);
+                    footprint.draw(address, width * bytes, end);
                     if !self.depth_disabled {
-                        footprint.draw(self.depth, width * 2, self.scissor_yh);
+                        footprint.draw(self.depth, width * 2, end);
                     }
                 }
             }
@@ -83,6 +87,26 @@ impl ImageRegisters {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The quarter line at which a drawing command ends inside the scissor.
+    /// The renderer's pass is as tall as its lowest primitive, not its scissor.
+    fn draw_end(&self, [high, low]: [u32; 2]) -> u32 {
+        if high >> 24 & 0x3f < 0x10 {
+            // A triangle's YL is a signed 14-bit quarter line.
+            let yl = ((high << 18) as i32) >> 18;
+            return (yl.max(0) as u32).min(self.scissor_yh);
+        }
+        // COPY and FILL set the low two bits of a rectangle's YL.
+        let end = (high & 0xfff | 3).min(self.scissor_yh);
+        // The host allows an inverted or fully clipped rectangle the whole
+        // scissor in its readback.
+        let top = (low & 0xfff).max(self.scissor_yl);
+        if top >> 2 <= end >> 2 {
+            end
+        } else {
+            self.scissor_yh
         }
     }
 }
@@ -175,15 +199,15 @@ impl RdpFootprint {
         }
     }
 
-    /// Keep the whole-page envelope for feedback and readback. For guest
-    /// accesses include even the last partial row and keep one row for an
-    /// empty scissor.
-    fn draw(&mut self, address: u32, pitch: u32, yhi: u32) {
+    /// Add rows from zero up to quarter line `end`. Keep the whole-page
+    /// envelope for readback. For guest accesses include even the last partial
+    /// row and keep one row for an empty draw.
+    fn draw(&mut self, address: u32, pitch: u32, end: u32) {
         let bytes = |rows| u64::from(pitch) * u64::from(rows);
-        for range in self.wrapped(u64::from(address), bytes((yhi >> 2) + 1)) {
+        for range in self.wrapped(u64::from(address), bytes((end >> 2) + 1)) {
             set_pages(&mut self.write, range);
         }
-        for range in self.wrapped(u64::from(address), bytes(yhi.div_ceil(4).max(1))) {
+        for range in self.wrapped(u64::from(address), bytes(end.div_ceil(4).max(1))) {
             self.add_plane(range);
         }
     }
@@ -265,16 +289,6 @@ impl RdpFootprint {
             || end > SPACE && self.blocks(&(0..to_usize(end - SPACE)), access)
     }
 
-    /// Whether `later` commands, in a separate submission, read pages these
-    /// commands write, or write pages they read. The renderer checks a read
-    /// of earlier output only against declared image bases, so the two must
-    /// not share a publication. The reverse direction is ordered by the
-    /// renderer today and is split only as a margin.
-    pub(crate) fn feeds(&self, later: &Self) -> bool {
-        let meets = |a: &[u64], b: &[u64]| a.iter().zip(b).any(|(a, b)| a & b != 0);
-        meets(&self.write, &later.read) || meets(&self.read, &later.write)
-    }
-
     /// Add the dependencies of all earlier commands in the batch.
     pub(crate) fn extend(&mut self, other: &Self) {
         if let Some(planes) = &other.planes {
@@ -354,7 +368,7 @@ mod tests {
             RdpFootprint::new(4 * MIB),
             "state alone touches nothing"
         );
-        observe(&mut registers, &mut footprint, &[[0x3600_0000, 0]]);
+        observe(&mut registers, &mut footprint, &[[0x3600_0fff, 0]]);
         let image = 320 * 240 * 2;
         for base in [MIB, 2 * MIB] {
             assert!(footprint.writes_cover(&(base..base + image)));
@@ -389,11 +403,11 @@ mod tests {
     }
 
     #[test]
-    fn short_draws_retain_page_feedback_and_texture_dependencies() {
+    fn short_draws_retain_readback_and_texture_dependencies() {
         let mut draw = RdpFootprint::new(4 * MIB);
         draw.draw(0, 1024, 16);
         // The first byte after four rows is on a different page. The
-        // readback and feedback envelopes keep the whole extra row.
+        // readback envelope keeps the whole extra row.
         let next = PAGE..PAGE + 1;
         assert!(draw.writes_cover(&next));
         assert!(!draw.blocks(&next, Access::Read));
@@ -403,7 +417,6 @@ mod tests {
             &mut load,
             &[[0x3d10_0000, PAGE as u32], [0x3300_0000, 0]],
         );
-        assert!(draw.feeds(&load) && load.feeds(&draw));
         draw.extend(&load);
         assert!(draw.blocks(&(2 * PAGE - 1..2 * PAGE), Access::Write));
         assert!(!draw.blocks(&next, Access::Read));
@@ -432,7 +445,7 @@ mod tests {
                 [0x3f18_00ff, (4 * MIB - PAGE) as u32], // 32-bit, 256 wide
                 [0x3e00_0000, (5 * MIB) as u32],        // aliases 1 MiB
                 [0x2d00_0000, (4 << 2) + 1],            // into the fifth line
-                [0x2400_0000, 0],
+                [0x2400_0fff, 0],
             ],
         );
         assert!(footprint.blocks(&(0..1), Access::Read));
@@ -509,37 +522,39 @@ mod tests {
         }
     }
 
+    /// Two draws in a 32-pixel RGBA16 image under a 240-line scissor. A later
+    /// one of the same pass can only make it taller.
     #[test]
-    fn a_later_load_of_drawn_pages_is_feedback() {
-        let mut draw = RdpFootprint::new(4 * MIB);
-        let mut registers = ImageRegisters::default();
-        observe(
-            &mut registers,
-            &mut draw,
-            &[
-                [0x3f10_001f, 0x0010_2000], // 16-bit, 32 wide
-                [0x2d00_0000, 0x0000_0020], // through line 8
-                [0x3601_c01c, 0],
-            ],
-        );
-        // Texels 1..=7 from 0x10_1ffa, declared at an earlier base.
-        let mut load = RdpFootprint::new(4 * MIB);
-        observe(
-            &mut registers,
-            &mut load,
-            &[[0x3d10_001f, 0x0010_1ff8], [0x3400_4000, 0x0001_c000]],
-        );
-        assert!(draw.feeds(&load));
-        let mut elsewhere = RdpFootprint::new(4 * MIB);
-        observe(
-            &mut registers,
-            &mut elsewhere,
-            &[[0x3d10_001f, 0x0030_0000], [0x3400_0000, 0x0000_c000]],
-        );
-        assert!(!draw.feeds(&elsewhere));
-        assert!(!draw.feeds(&draw.clone()), "draws after draws are ordered");
-        draw.extend(&elsewhere);
-        assert!(draw.blocks(&(0x30_0000..0x30_0001), Access::Write));
+    fn draws_reach_their_lowest_primitive_and_not_the_whole_scissor() {
+        let reach = |commands: &[[u32; 2]]| {
+            let mut footprint = RdpFootprint::new(4 * MIB);
+            let mut registers = ImageRegisters::default();
+            let images = [
+                [0x3f10_001f, 0x0010_0000],
+                [0x2f00_0000, 0], // Z disabled
+                [0x2d00_0010, 0x0008_03c0],
+            ];
+            observe(&mut registers, &mut footprint, &images);
+            observe(&mut registers, &mut footprint, commands);
+            let row = |row| MIB + row * 64..MIB + (row + 1) * 64;
+            let rows = (0..240).take_while(|&y| footprint.blocks(&row(y), Access::Read));
+            let rows = rows.count();
+            assert!(footprint.writes_cover(&(MIB..row(rows).end)));
+            assert!((rows..512).all(|y| !footprint.blocks(&row(y), Access::Write)));
+            rows
+        };
+        // Triangles end before YL, a signed quarter line.
+        assert_eq!(reach(&[[0x0800_0020, 0]]), 8);
+        assert_eq!(reach(&[[0x0f00_0021, 0]]), 9);
+        assert_eq!(reach(&[[0x0800_3ffc, 0]]), 1);
+        assert_eq!(reach(&[[0x0800_1fff, 0]]), 240);
+        // COPY and FILL include all of the row of a rectangle's YL.
+        assert_eq!(reach(&[[0x3600_001c, 0]]), 8);
+        assert_eq!(reach(&[[0x2400_0fff, 0]]), 240);
+        // Above the scissor, or with YH below YL.
+        assert_eq!(reach(&[[0x3600_000c, 0]]), 240);
+        assert_eq!(reach(&[[0x3600_0020, 0x40]]), 240);
+        assert_eq!(reach(&[[0x3600_001c, 0], [0x0800_0050, 0]]), 20);
     }
 
     #[test]

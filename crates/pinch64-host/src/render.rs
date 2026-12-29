@@ -615,8 +615,9 @@ impl Renderer {
     /// image changes, so a boundary only matters inside a pass whose images
     /// stay the same across it. Preserve the boundary when local framebuffer
     /// state can differ from a reload, or earlier work can affect feedback
-    /// within the next submission. The machine separately refuses to batch
-    /// a texture load that reads an earlier submission's writes.
+    /// within the next submission. Also preserve it when that submission
+    /// loads a texture from what an earlier one drew: a pass loads all its
+    /// textures before it draws, and only writes RDRAM when it ends.
     fn boundary_flushes(&self, capture: &RdpCapture) -> Vec<bool> {
         let rdram = self.rdram.len();
         let mut state = self.targets.clone();
@@ -630,12 +631,20 @@ impl Renderer {
         let mut texture = None;
         // Loads that follow a draw in the same submission, by boundary.
         let mut loads = Vec::new();
+        // What draws write since the latest boundary, and what they wrote
+        // between it and the previous boundary known to need its own pass.
+        let mut own = Pages::new(rdram);
+        let mut earlier = Pages::new(rdram);
         for (index, command) in capture.commands.iter().enumerate() {
             while boundaries.next_if(|&&boundary| boundary == index).is_some() {
                 at_boundaries.push((state.images, false));
                 drew = false;
+                earlier.append(&mut own);
             }
             state.observe(command);
+            for range in state.pending.drain(..) {
+                own.insert(range);
+            }
             let opcode = (command[0] >> 24) & 0x3f;
             if opcode == 0x3d {
                 texture = Some((
@@ -648,14 +657,24 @@ impl Renderer {
                 drew = true;
                 let most = rows.entry(images).or_default();
                 *most = (*most).max(end);
-            } else if drew
-                && matches!(opcode, 0x30 | 0x33 | 0x34)
+            } else if matches!(opcode, 0x30 | 0x33 | 0x34)
                 && let Some(boundary) = at_boundaries.len().checked_sub(1)
             {
                 let span = texture.map(|texture| {
                     pinch64_core::rdp_texture_load_span(texture, [command[0], command[1]])
                 });
-                loads.push((boundary, state.images, span));
+                let reads_earlier = match span {
+                    Some(Some(span)) => earlier.meets(span),
+                    Some(None) => false,
+                    None => !earlier.is_empty(),
+                };
+                if reads_earlier {
+                    at_boundaries[boundary].1 = true;
+                    earlier.clear();
+                }
+                if drew {
+                    loads.push((boundary, state.images, span));
+                }
             }
         }
         // tmem_upload_needs_flush tests the texture base against the current
@@ -918,6 +937,69 @@ fn draw_avoids_dirty_pages(
         && disjoint(&color_plane, &depth_plane)
         && disjoint(&color_plane, dirty)
         && disjoint(&depth_plane, dirty)
+}
+
+/// A set of RDRAM pages, for address ranges before wrapping at its size.
+struct Pages {
+    rdram: usize,
+    bits: Vec<u64>,
+    latest: Range<usize>,
+}
+
+impl Pages {
+    const BYTES: usize = 4096;
+
+    fn new(rdram: usize) -> Self {
+        Self {
+            rdram,
+            bits: vec![0; rdram.div_ceil(Self::BYTES * 64)],
+            latest: 0..0,
+        }
+    }
+
+    fn pages(rdram: usize, range: Range<usize>) -> impl Iterator<Item = usize> {
+        let first = range.start / Self::BYTES;
+        let end = if range.is_empty() {
+            first
+        } else {
+            range.end.div_ceil(Self::BYTES)
+        };
+        let count = rdram / Self::BYTES;
+        (first..end.min(first + count)).map(move |page| page % count)
+    }
+
+    fn insert(&mut self, range: Range<usize>) {
+        // Draws in a row often cover the same rows.
+        if range != self.latest {
+            for page in Self::pages(self.rdram, range.clone()) {
+                self.bits[page / 64] |= 1 << (page % 64);
+            }
+            self.latest = range;
+        }
+    }
+
+    fn append(&mut self, other: &mut Self) {
+        for (bits, more) in self.bits.iter_mut().zip(&mut other.bits) {
+            *bits |= std::mem::take(more);
+        }
+        other.latest = 0..0;
+    }
+
+    fn clear(&mut self) {
+        self.bits.fill(0);
+        self.latest = 0..0;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.bits.iter().all(|&bits| bits == 0)
+    }
+
+    /// Whether RDRAM `span`, an address and byte count, meets a page.
+    fn meets(&self, (address, bytes): (u64, u64)) -> bool {
+        let start = address as usize;
+        let end = start.saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX));
+        Self::pages(self.rdram, start..end).any(|page| self.bits[page / 64] & 1 << (page % 64) != 0)
+    }
 }
 
 /// The images of one paraLLEl-RDP pass, as the renderer receives them.
@@ -2197,24 +2279,166 @@ mod tests {
                 incomplete: false,
             })
         };
-        // A read that ends at either base or starts at either reach misses
-        // the pass. Any shared byte, below the second draw's own lines or
-        // not, keeps the boundary.
+        // A read that ends at either base or starts on the page after either
+        // reach misses the pass. Any shared byte, below the second draw's own
+        // lines or not, keeps the boundary.
         for (texture, seal) in [
             (COLOR - READ, false),
             (COLOR - READ + 8, true),
             (COLOR + 8 * 256, true),
             (COLOR + REACH - 8, true),
-            (COLOR + REACH, false),
+            (COLOR + REACH.next_multiple_of(4096), false),
             (DEPTH - READ + 8, true),
             (DEPTH + REACH - 8, true),
-            (DEPTH + REACH, false),
+            (DEPTH + REACH.next_multiple_of(4096), false),
             (0x30_0000, false),
         ] {
             assert_eq!(flushes(Some(texture)), [seal], "texture {texture:#x}");
         }
         // Without a texture image in the capture the boundary stays.
         assert_eq!(flushes(None), [true]);
+    }
+
+    #[test]
+    fn a_load_of_an_earlier_draw_keeps_the_boundary() {
+        // The second submission loads row 8 of the first one's draw through
+        // a base 16 rows before the image, which the renderer does not
+        // recognize as its own output. The load needs no draw after it.
+        const COLOR: u32 = 0x10_0000;
+        let first = [
+            [0x3f10_003f, COLOR], // RGBA16, width 64
+            [0x3e00_0000, 0x20_0000],
+            [0x2d00_0000, 0x0010_0100],
+            [0x2f30_0000, 0], // Fill, Z disabled
+            [0x3700_0000, 0xfffc_fffc],
+            [0x360f_c07c, 0], // rows 0..32
+        ];
+        let load = |row: u32| {
+            [
+                [0x3d10_003f, COLOR - 16 * 128],
+                [0x3510_0200, 0],
+                [0x3400_0000 | (row * 4), 0x0000_c000 | (row * 4)],
+            ]
+        };
+        let run = |second: &[[u32; 2]], mode| {
+            let mut renderer = Renderer::new().unwrap();
+            let flushes = submit_lists(&mut renderer, &first, second, mode);
+            (renderer.rdp.tmem().unwrap()[..8].to_vec(), flushes)
+        };
+        let drawn = load(24);
+        let split = run(&drawn, Passes::Split).0;
+        assert_eq!(split, [0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc]);
+        assert_ne!(run(&drawn, Passes::Flattened).0, split);
+        assert_eq!(run(&drawn, Passes::Merged), (split.clone(), vec![true]));
+        // An image change ends the pass after the load, which is too late.
+        let mut other = drawn.to_vec();
+        other.extend([[0x3f10_003f, 0x30_0000], [0x360f_c07c, 0]]);
+        assert_eq!(run(&other, Passes::Merged), (split, vec![true]));
+        // The page after the last row the draw reaches is not its output.
+        assert_eq!(run(&load(16 + 32), Passes::Merged).1, [false]);
+    }
+
+    #[test]
+    fn loads_of_earlier_draws_match_separate_publications() {
+        const COLOR: u32 = 0x10_0000;
+        const DEPTH: u32 = 0x20_0000;
+        const FAR: u32 = 0x30_0000;
+        let fill =
+            |color: u32, last_row: u32| [[0x3700_0000, color], [0x360f_c000 | (last_row << 2), 0]];
+        // Load four texels of a row of an RGBA16 image, 64 wide, through a
+        // base 16 rows before it, which the renderer does not recognize.
+        let texture = |image: u32| [[0x3d10_003f, image - 16 * 128]];
+        let load = |row: u32| [[0x3400_0000 | (row * 4), 0x0000_c000 | (row * 4)]];
+        let images = [
+            [0x3f10_003f, COLOR],
+            [0x3e00_0000, DEPTH],
+            [0x2d00_0000, 0x0010_0100],
+            [0x2f30_0000, 0], // Fill, Z disabled
+            [0x3510_0200, 0],
+        ];
+        let draw_with_depth = [
+            [0x2700_0000, 0],
+            PRIMITIVE,
+            Z_TEST,
+            [0x2e00_0000, 0x4000_0000],
+            [0x360f_c07c, 0], // rows 0..32
+        ];
+        let near = texture(COLOR);
+        let cases = [
+            // The image was set in an earlier publication.
+            (
+                "earlier texture",
+                [&images[..], &near].concat(),
+                vec![fill(0xfffc_fffc, 31).to_vec(), load(24).to_vec()],
+            ),
+            // The loaded page is only in the first of two draws. Each page
+            // holds 32 rows.
+            (
+                "older draw",
+                images.to_vec(),
+                vec![
+                    fill(0xfffc_fffc, 63).to_vec(),
+                    fill(0x07c0_07c0, 15).to_vec(),
+                    [near, load(16 + 40)].concat(),
+                ],
+            ),
+            // The same draw again, in another color.
+            (
+                "repeated draw",
+                images.to_vec(),
+                vec![
+                    fill(0xfffc_fffc, 31).to_vec(),
+                    [near, load(24)].concat(),
+                    fill(0x07c0_07c0, 31).to_vec(),
+                    load(24).to_vec(),
+                ],
+            ),
+            (
+                "depth",
+                images.to_vec(),
+                vec![
+                    draw_with_depth.to_vec(),
+                    [texture(DEPTH), load(24)].concat(),
+                ],
+            ),
+        ];
+        for (name, before, submissions) in cases {
+            let run = |merged: bool| {
+                let mut renderer = Renderer::new().unwrap();
+                let mut rdram = renderer.rdp.rdram().unwrap();
+                rdram.write(DEPTH as usize, &[0xff; 32 * 128]).unwrap();
+                rdram.write(FAR as usize, &[0x55; 64]).unwrap();
+                rdram.finish().unwrap();
+                let mut publish = |lists: &[Vec<[u32; 2]>]| {
+                    let mut capture = RdpCapture::default();
+                    for list in lists {
+                        if !capture.commands.is_empty() {
+                            capture.submission_boundaries.push(capture.commands.len());
+                        }
+                        for command in list {
+                            capture.commands.push(command);
+                        }
+                    }
+                    renderer.enqueue_capture(&capture).unwrap();
+                    renderer.rdp.flush_commands().unwrap();
+                };
+                publish(std::slice::from_ref(&before));
+                if merged {
+                    publish(&submissions);
+                } else {
+                    submissions
+                        .iter()
+                        .for_each(|list| publish(std::slice::from_ref(list)));
+                }
+                renderer.rdp.tmem().unwrap()[..8].to_vec()
+            };
+            let split = run(false);
+            assert!(
+                split.iter().any(|&byte| byte != 0 && byte != 0xff),
+                "{name}"
+            );
+            assert_eq!(run(true), split, "{name}");
+        }
     }
 
     #[test]
@@ -2446,8 +2670,8 @@ mod tests {
     /// through a texture base before the image and copied onto the fill, and
     /// a full sync. Before the sync, the CPU reads the still deferred copy;
     /// afterwards it changes the next fill and rectangle colors. Batching
-    /// thus meets texture feedback and a CPU read, each of which would see
-    /// different bytes if it skipped publication.
+    /// thus meets texture feedback, which needs its own pass, and a CPU read,
+    /// which needs a publication.
     /// The guest waits for each pending DPC start like on hardware, though
     /// the modeled RDP completes each list at its submission.
     fn multi_submission_rom() -> Vec<u8> {
@@ -2653,10 +2877,10 @@ mod tests {
         }
         assert_eq!(deferred_digest, immediate_digest);
         assert!(
-            // Texture feedback and the CPU read publish in each iteration;
-            // the fills and the Z-tested draw share one publication. A field
-            // presentation can split one iteration's batch.
-            3 * deferred_draws.publications <= 2 * immediate_draws.publications + 3 * 8,
+            // Only the CPU read publishes in each iteration. The fills, the
+            // Z-tested draw and the texture feedback share its publication.
+            // A field presentation can split one iteration's batch.
+            3 * deferred_draws.publications <= immediate_draws.publications + 3 * 8,
             "{} deferred vs {} immediate publications",
             deferred_draws.publications,
             immediate_draws.publications
