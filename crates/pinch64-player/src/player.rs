@@ -1105,15 +1105,6 @@ pub struct Frame {
     pub pixels: Vec<[u8; 4]>,
 }
 
-impl Frame {
-    /// The picture of the field that `session` ran last, if it has one.
-    fn take(session: &mut CartridgeSession) -> Option<PendingScanout> {
-        session
-            .take_pending_frame()
-            .filter(|frame| frame.width() > 0 && frame.height() > 0)
-    }
-}
-
 #[derive(Default, Clone, Copy)]
 pub struct PacingHealth {
     pub requests: u64,
@@ -4710,7 +4701,7 @@ impl Active {
     }
 
     /// This point of the session, unless it can't be saved here.
-    fn point(&self) -> Option<State> {
+    fn point(&mut self) -> Option<State> {
         #[cfg(test)]
         if self
             .refuse_capture
@@ -4921,7 +4912,7 @@ impl Active {
 
     /// A halted game or unfinished save leaves the earlier point. Otherwise
     /// an unavailable capture or failed write must be reported to the caller.
-    fn keep_end(&self) -> bool {
+    fn keep_end(&mut self) -> bool {
         if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
             return true;
         }
@@ -5141,12 +5132,12 @@ impl Active {
         // A field without a picture keeps the previous frame on screen.
         let delivered_field = outcome == CartridgeField::Field && picture;
         let frame = if delivered_field {
-            Frame::take(&mut self.session)
+            self.session.take_pending_frame()
         } else {
             None
         };
-        // The reader notifies the UI when the pixels are ready. A dark
-        // field has no readback, so the worker must notify it directly.
+        // The reader notifies the UI when it has the picture. A field known
+        // to be dark never reaches it, so the worker must notify the UI.
         let cleared = delivered_field && frame.is_none();
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;

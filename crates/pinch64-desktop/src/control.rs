@@ -330,7 +330,7 @@ pub struct Image {
 pub struct View<'a> {
     pub gamepads: Option<&'a mut Gamepads>,
     pub keyboard_controller: bool,
-    pub session: &'a CartridgeSession,
+    pub session: &'a mut CartridgeSession,
     pub pending_write: bool,
     /// The next field to run.
     pub field: u64,

@@ -1987,6 +1987,14 @@ round trips that made RDP output visible to the guest (one RDRAM sync,
 readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
 many submissions deferred publication batched.
 
+For a session that hands its pictures to a reader, compare every field's
+pixels, sound and guest ticks with a session that waits, and the state digest
+after `CartridgeSession::finish_drawing`. Include a guest that reads its
+drawing back early in the next field and one that never does, and check that
+some of the latter's fields start with drawing still in progress. Headless
+runs wait for each picture on the emulation thread, so their field times are
+longer than the player's.
+
 For same-page dependencies, draw up to an integral scissor edge and place
 CPU data at the start of the following row. Check the first conflicting
 access, then extend the scissor one quarter-line to include that row.

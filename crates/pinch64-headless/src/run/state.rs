@@ -376,7 +376,7 @@ impl StateOuts<'_> {
     /// Write the state planned before `request`, if any, from a session
     /// between requests. Returns false when it could not be taken or
     /// written: the run stops there, before the request.
-    pub fn write_before(&mut self, session: &CartridgeSession, request: u32) -> bool {
+    pub fn write_before(&mut self, session: &mut CartridgeSession, request: u32) -> bool {
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -454,7 +454,11 @@ impl StateOuts<'_> {
 
 /// Write the state of `session`, with `header`, to the new private file
 /// `path`.
-fn write(session: &CartridgeSession, header: &Header, path: &Path) -> Result<StateFile, String> {
+fn write(
+    session: &mut CartridgeSession,
+    header: &Header,
+    path: &Path,
+) -> Result<StateFile, String> {
     // Not expected between the requests of a run: a halt ends the run, and
     // a renderer publishes a request's output within it. If it happens, the
     // run fails here instead of taking the state at another request.

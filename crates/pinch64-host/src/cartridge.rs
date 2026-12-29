@@ -1467,6 +1467,15 @@ impl CartridgeSession {
             return crate::cheats::Applied::default();
         }
         let first = !std::mem::replace(&mut self.cheats_started, true);
+        if self.cheats.is_none() {
+            return crate::cheats::Applied::default();
+        }
+        // The cheats read and write RDRAM.
+        #[cfg(feature = "rdp")]
+        self.finish_drawing();
+        if self.halted.is_some() {
+            return crate::cheats::Applied::default();
+        }
         let Some(cheats) = &self.cheats else {
             return crate::cheats::Applied::default();
         };
@@ -2036,6 +2045,17 @@ impl CartridgeSession {
         }
     }
 
+    /// Wait until the machine's RDRAM holds everything drawn so far. Only
+    /// needed after a request with [`Self::set_pending_pictures`], before the
+    /// host looks at the machine's RDRAM or digest. [`Self::snapshot`] and
+    /// [`Self::apply_cheats`] do it themselves.
+    /// If the renderer fails, the session halts.
+    #[cfg(feature = "rdp")]
+    pub fn finish_drawing(&mut self) {
+        // The halt is recorded.
+        let _ = self.publish_deferred();
+    }
+
     /// Publish RDP output the machine deferred, before the host observes the
     /// machine or the request ends. Returns whether there was any.
     #[cfg(feature = "rdp")]
@@ -2074,7 +2094,16 @@ impl CartridgeSession {
 
     fn present(&mut self) -> CartridgeField {
         #[cfg(feature = "rdp")]
-        if let Err(halted) = self.publish_deferred() {
+        if self.pictures
+            && !self.discard_draws
+            && let Some(renderer) = self.renderer.as_mut()
+            && renderer.sends_fields()
+        {
+            // The renderer draws what is left while the guest goes on.
+            if let Err(error) = renderer.publish_sent(&mut self.machine) {
+                return self.halt(Halt::Render(error));
+            }
+        } else if let Err(halted) = self.publish_deferred() {
             return halted;
         }
         #[cfg(feature = "rdp")]
@@ -2294,9 +2323,10 @@ impl CartridgeSession {
 
     /// In-memory state for this session. `None` while RDP output is pending,
     /// after a render halt, or if the renderer cannot supply its continuation.
+    /// Finishes the drawing of a field first, as [`Self::finish_drawing`] does.
     /// While the renderer is detached, the continuation kept for its rebuild
     /// stands in for it.
-    pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
+    pub fn snapshot(&mut self) -> Option<CartridgeSnapshot> {
         let header = self.snapshot_header()?;
         Some(CartridgeSnapshot {
             cartridge_sha256: self.cartridge_sha256(),
@@ -2309,13 +2339,17 @@ impl CartridgeSession {
     /// with its own destination buffer. Together they match
     /// [`CartridgeSnapshot::to_bytes`] for the same checkpoint. Refuses at
     /// the same boundaries as [`Self::snapshot`].
-    pub fn encoded_snapshot_parts(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+    pub fn encoded_snapshot_parts(&mut self) -> Option<(Vec<u8>, Vec<u8>)> {
         let header = self.snapshot_header()?;
         let machine = self.machine.snapshot_bytes();
         Some((header.encode(&machine), machine))
     }
 
-    fn snapshot_header(&self) -> Option<SnapshotHeader> {
+    fn snapshot_header(&mut self) -> Option<SnapshotHeader> {
+        #[cfg(feature = "rdp")]
+        if self.machine.rdp_output_sent() {
+            self.finish_drawing();
+        }
         if self.machine.rdp_output_pending() || self.machine.rdp_output_deferred() {
             return None;
         }
@@ -2393,7 +2427,7 @@ impl CartridgeSession {
         )
     }
 
-    fn prepare_restore_with(
+    pub(crate) fn prepare_restore_with(
         &mut self,
         snapshot: &CartridgeSnapshot,
         #[cfg(feature = "rdp")] mut rebuild: impl FnMut(
@@ -2431,6 +2465,8 @@ impl CartridgeSession {
                 .machine
                 .rdp_state()
                 .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+            // The current machine goes on with another renderer if this fails.
+            self.finish_drawing();
             let retired = self.retire_renderer()?;
             match rebuild(retired, self.renderer_rdram_bytes(), state, continuation) {
                 Ok(renderer) => {
@@ -2795,8 +2831,12 @@ impl CartridgeSession {
     /// picture. Off by default. [`Self::take_pending_frame`] then hands the
     /// picture to a thread that can wait for it, [`Self::take_frame`] waits
     /// for it, and [`Self::frame`] stays empty. The guest and the pixels are
-    /// the same either way. A frontend's device never waits, so there this
-    /// changes nothing.
+    /// the same either way.
+    ///
+    /// The guest then also runs on while the renderer draws the field's last
+    /// commands. Between requests RDRAM can lack them until
+    /// [`Self::finish_drawing`]. A frontend's device never waits for a
+    /// picture, so there this changes nothing.
     pub fn set_pending_pictures(&mut self, on: bool) {
         self.pending_pictures = on;
         if let Some(renderer) = self.renderer.as_mut() {
@@ -2835,7 +2875,8 @@ impl CartridgeSession {
         }
     }
 
-    /// Move out the latest scanout without waiting for its pixels.
+    /// Move out the latest scanout without waiting for its pixels. Finished,
+    /// it is empty if the VI showed nothing.
     pub fn take_pending_frame(&mut self) -> Option<PendingScanout> {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.take_pending_frame()
@@ -3413,7 +3454,7 @@ mod tests {
         let (pairs, tail) = raw.as_chunks::<2>();
         assert!(tail.is_empty());
         let swapped: Vec<_> = pairs.iter().flat_map(|&[high, low]| [low, high]).collect();
-        let donor = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut donor = CartridgeSession::boot(raw.to_vec(), None).unwrap();
         let mut target = CartridgeSession::boot(swapped, None).unwrap();
         let old_image = Arc::downgrade(target.image());
         let restored_image = Arc::downgrade(donor.image());

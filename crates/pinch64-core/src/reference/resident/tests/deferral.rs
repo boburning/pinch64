@@ -102,6 +102,67 @@ fn deferred_draw_allows_resident_updates_but_stops_before_backing_access() {
     }
 }
 
+/// An RSP move that starts a transfer over sent output waits like a CPU store,
+/// also for that output alone.
+#[test]
+fn an_rsp_access_to_sent_output_waits_for_it_alone() {
+    const LATER: usize = 0x20_8000;
+    let mtc0 = |rt: u32, rd: u32| 0x4080_0000 | rt << 16 | rd << 11;
+    let color = 0x3c01_0010; // lui r1, 0x10
+    let dma = [color, 0x3402_0007, mtc0(0, 0), mtc0(1, 1), mtc0(2, 2)];
+    let fetch = [color, 0x3422_0008, mtc0(1, 8), mtc0(2, 9), 0];
+    let cases = [
+        // The DMA copies the drawn word to DMEM.
+        ("DMA", dma, 0xffff_ffff_a400_0000, 0x2700_0000),
+        // DPC_CURRENT passes the fetched command.
+        ("command fetch", fetch, 0xffff_ffff_a410_0008, 0x10_0008),
+    ];
+    for (name, microcode, observed, expected) in cases {
+        let mut program = vec![
+            0xad0a_0000, // sw t2, DPC_START(t0)
+            0xad0b_0004, // sw t3, DPC_END(t0)
+            0xad0b_0000, // sw t3, DPC_START(t0)
+            0xad0c_0004, // sw t4, DPC_END(t0)
+            0xadae_0000, // sw t6, SP_STATUS(t5) releases the RSP
+        ];
+        program.extend([0; 300]);
+        program.push(0x8def_0000); // lw t7, 0(t7)
+        let mut machine = deferred_draw(&program);
+        machine.cpu.gpr[12] = machine.cpu.gpr[11] + 16;
+        machine.cpu.gpr[13] = 0xffff_ffff_a404_0010;
+        machine.cpu.gpr[14] = 1;
+        machine.cpu.gpr[15] = observed;
+        let later = [0x3f10_000f, LATER as u32, 0x3605_0028, 0];
+        for (i, word) in later.into_iter().enumerate() {
+            machine.ram[0x2020 + 4 * i..][..4].copy_from_slice(&word.to_be_bytes());
+        }
+        let mut rsp = crate::rsp::Rsp::default();
+        rsp.enable_cpu_clock();
+        for (i, word) in microcode.into_iter().chain([0x0d]).enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        machine.rsp = Some(rsp);
+
+        assert_eq!(machine.run(budget(2)).retired, 2);
+        machine.send_rdp_output().unwrap();
+        let rest = program.len() as u64 - 2;
+        let report = machine.run(budget(rest));
+        assert_eq!(report.exit, ExecutionExit::RdpOutputPending, "{name}");
+        assert!(machine.rdp_output_sent(), "{name}");
+        // A renderer that wrote a SyncPipe command.
+        let drawn = crate::RdpWrite {
+            address: 0x10_0000,
+            bytes: &[0x27, 0, 0, 0],
+        };
+        machine.complete_rdp(&[drawn]).unwrap();
+        assert!(machine.rdp_output_deferred(), "{name}");
+        let report = machine.run(budget(rest - report.retired));
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{name}");
+        assert!(machine.rdp_output_deferred(), "{name}");
+        assert_eq!(machine.cpu.gpr[15], expected, "{name}");
+    }
+}
+
 #[test]
 fn a_repeat_that_wraps_into_deferred_output_waits_for_it() {
     // The accessed line is outside the draw. Its 64-byte repeat wraps to

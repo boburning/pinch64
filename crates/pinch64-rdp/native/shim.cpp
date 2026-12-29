@@ -12,6 +12,7 @@
 #include "rdp_device.hpp"
 #include "environment.hpp"
 #include "capabilities.hpp"
+#include "thread_id.hpp"
 
 #include <algorithm>
 #include <cinttypes>
@@ -968,6 +969,11 @@ extern "C" int p64_rdp_flush_commands(p64_rdp *rdp, uint8_t submit)
 		rdp->processor->invalidate_host_block_retirement();
 		return P64_RDP_INTERNAL_ERROR;
 	}
+}
+
+extern "C" void p64_rdp_register_thread(void)
+{
+	Util::register_thread_index(0);
 }
 
 extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)

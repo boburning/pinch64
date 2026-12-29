@@ -4958,7 +4958,8 @@ its native-scale shader and mirrored page tracking. Both complete planes
 must fit without wrapping and remain disjoint. A joined pair keeps both
 render passes in order and publishes their output and TMEM at one
 completion. Unrelated DMA pages stay dirty for the next upload. Field
-output and session checkpoints occur after publication.
+output and session checkpoints occur after publication, apart from the sent
+fields described below.
 
 A rendered reference session can instead defer publication
 (`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
@@ -5022,7 +5023,7 @@ lower edge contributes even if the triangle generates no spans. The
 separate rectangle readback allowance still covers the encoded edge row.
 A pass loads its textures before it draws and stores its output when it ends.
 So a submission with a texture load that can read, by page, what an earlier
-submission of the batch drew starts a fresh pass. The renderer's own feedback
+submission drew in the same pass starts a fresh pass. The renderer's own feedback
 check only compares the declared image base. A later draw over texels that an
 earlier load reads needs no pass of its own.
 Also start a fresh pass at a submission containing a draw
@@ -6622,10 +6623,32 @@ In solo play the session worker submits the scanout and leaves the wait
 and copy to one [picture reader](../crates/pinch64-player/src/player/readback.rs)
 (`CartridgeSession::set_pending_pictures`). The session frame then stays empty
 and `take_pending_frame` hands the picture over. The reader waits outside the
-observation lock. It can wake the UI even after play pauses. A dark field,
-rewind to an earlier point, timeline change or session end invalidates
-unfinished delivery. The UI takes only completed pixels. Room play still
+observation lock. It can wake the UI even after play pauses. A field known to
+be dark, a rewind to an earlier point, timeline change or session end
+invalidates unfinished delivery. The renderer's thread (below) can also find
+a field dark: it then finishes as an empty picture, which clears the screen
+in its turn. The UI takes only completed pixels. Room play still
 publishes already rendered pixels from the session worker.
+
+Such a session also doesn't wait for the field's last drawing. At the field
+start it takes the output that the machine still defers
+(`Machine::send_rdp_output`) and gives the commands, the VI registers and the
+scanout to [a thread of the renderer](../crates/pinch64-rdp/src/field.rs),
+because paraLLEl-RDP returns from a scanout only after its command thread has
+prepared all earlier drawing. The guest runs on. The commands have read their
+textures from the renderer's own RDRAM, which guest writes reach only at the
+next upload, so the machine now guards only the pages and ranges that they
+write. The host publishes them before any other use of the renderer: at the
+first conflicting guest access, before output that the machine deferred after
+them, or at the next field start. An access that conflicts only with the sent
+commands leaves the later output deferred. The guest and every picture are
+the same as when the field start waits, and drawing reaches the GPU at the
+same points of the guest's run. Because a request can return with drawing
+still in progress, a snapshot, a restore and cheats first wait for it, and
+another host access to RDRAM needs `CartridgeSession::finish_drawing`. An
+error on the renderer's thread halts the session at the publication. Frontend
+devices, skipped pictures, rooms and sessions without a picture reader
+publish at the field start.
 
 The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That

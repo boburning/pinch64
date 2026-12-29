@@ -1130,14 +1130,14 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
                     keyboard_controller: !options.control_gamepads_only,
-                    session: &session,
+                    halted: session.halted().map(|halt| format!("{halt:?}")),
+                    session: &mut session,
                     pending_write: files.pending_write().is_some(),
                     field: run,
                     timeline: output.generation,
                     image: output.image,
                     scanout: output.scanout.map(|(w, h)| (w, h, pixels.as_slice())),
                     focus,
-                    halted: session.halted().map(|halt| format!("{halt:?}")),
                     last_polls: output.last_polls.as_ref(),
                     audio: control::AudioView {
                         last: output
@@ -1664,7 +1664,7 @@ mod tests {
     fn a_refused_f7_leaves_the_current_timeline_in_place() {
         let image = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
         let mut session = CartridgeSession::boot(image.to_vec(), None).unwrap();
-        let other = CartridgeSession::boot_with_hardware(
+        let mut other = CartridgeSession::boot_with_hardware(
             image.to_vec(),
             None,
             LaunchHardware {

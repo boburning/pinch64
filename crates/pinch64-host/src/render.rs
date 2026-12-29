@@ -28,8 +28,8 @@ use pinch64_core::{
     RdpDrawRegisters, RdpHiddenWrite, RdpStateRecord, RdpWrite,
 };
 use pinch64_rdp::{
-    CommandError, Continuation, PendingScanout, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp,
-    RdpDevice, RdpError, RenderScale, Scanout, ScanoutImage, ViRegister,
+    CommandError, CommandList, Continuation, PendingScanout, RDRAM_BASE_BYTES,
+    RDRAM_EXPANDED_BYTES, Rdp, RdpDevice, RdpError, RenderScale, Scanout, ScanoutImage, ViRegister,
 };
 
 mod readback;
@@ -121,6 +121,12 @@ pub struct Renderer {
     /// The latest field's picture instead of `frame`, while `pend_pictures`.
     pending: Option<PendingScanout>,
     pend_pictures: bool,
+    /// The write targets of the commands that the renderer draws while the
+    /// guest runs ([`Machine::send_rdp_output`]).
+    sent: Option<Vec<Range<usize>>>,
+    /// Make the renderer's thread fail at the next field it gets.
+    #[cfg(test)]
+    refuse_field: bool,
     readback: readback::Readback,
     /// Where this renderer runs, so a replacement can run there too. On a
     /// frontend's device each field start is scanned out to an image there
@@ -201,6 +207,9 @@ impl Renderer {
             frame: None,
             pending: None,
             pend_pictures: false,
+            sent: None,
+            #[cfg(test)]
+            refuse_field: false,
             readback: readback::Readback::default(),
             device,
             image: None,
@@ -389,6 +398,11 @@ impl Renderer {
         }
     }
 
+    /// Whether [`Self::scan_out`] takes output that the machine still defers.
+    pub(crate) fn sends_fields(&self) -> bool {
+        self.pend_pictures && !self.device.is_frontend()
+    }
+
     pub(crate) fn retain_frame(&mut self, frame: Option<Scanout>) {
         self.frame = frame;
     }
@@ -539,6 +553,10 @@ impl Renderer {
         if self.publications_in_context == PUBLICATIONS_PER_CONTEXT {
             self.rotate_frame_context()?;
         }
+        self.publish_sent(machine)?;
+        if !machine.rdp_output_pending() {
+            return Ok(RdpDrawProgress::default());
+        }
         let capture = Self::take_capture(machine)?;
         let load_only = draw_budget.is_some() && capture.loads_only();
         let budget = draw_budget.filter(|&budget| {
@@ -564,11 +582,15 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets, filtered)?;
-        self.publications_in_context += 1;
-        if let Some(draws) = &mut self.draws {
-            draws.publications += 1;
-        }
         Ok(progress)
+    }
+
+    /// Publish what [`Self::scan_out`] sent, after waiting for its drawing.
+    pub(crate) fn publish_sent(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        if let Some(targets) = self.sent.take() {
+            self.publish(machine, targets, false)?;
+        }
+        Ok(())
     }
 
     fn take_capture(machine: &mut Machine) -> Result<RdpCapture, RenderError> {
@@ -581,33 +603,38 @@ impl Renderer {
         Ok(capture)
     }
 
+    /// Submit `capture` and return what it can write.
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
+        let (commands, targets) = self.prepare_capture(capture)?;
+        self.rdp.submit(&commands).map_err(RenderError::Renderer)?;
+        Ok(targets)
+    }
+
+    /// The renderer's commands for `capture`, and what they can write.
+    fn prepare_capture(
+        &mut self,
+        capture: &RdpCapture,
+    ) -> Result<(CommandList, Vec<Range<usize>>), RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         let flushes = self.boundary_flushes(capture);
-        let mut commands = capture.commands.iter().inspect(|command| {
+        let mut boundaries = capture.submission_boundaries.iter().zip(flushes).peekable();
+        let mut list = CommandList::default();
+        for (index, command) in capture.commands.iter().enumerate() {
+            let mut seal = false;
+            while let Some((_, flush)) = boundaries.next_if(|&(&at, _)| at == index) {
+                seal |= flush;
+            }
+            if seal {
+                list.seal_render_pass();
+            }
             self.targets.observe(command);
             if let Some(draws) = &mut self.draws {
                 draws.observe((command[0] >> 24) & 0x3f, self.targets.color);
             }
-        });
-        let mut sealed = None;
-        let mut sent = 0;
-        for (&boundary, flush) in capture.submission_boundaries.iter().zip(flushes) {
-            debug_assert!(boundary >= sent, "boundaries follow the commands");
-            // Nothing follows a boundary at the end of the capture.
-            if !flush || sealed == Some(boundary) || boundary == capture.commands.len() {
-                continue;
-            }
-            self.rdp
-                .commands(commands.by_ref().take(boundary - sent))
-                .map_err(RenderError::Command)?;
-            sent = boundary;
-            self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
-            sealed = Some(boundary);
+            list.command(command).map_err(RenderError::Command)?;
         }
-        self.rdp.commands(commands).map_err(RenderError::Command)?;
-        Ok(self.targets.take(self.rdram.len()))
+        Ok((list, self.targets.take(self.rdram.len())))
     }
 
     /// Whether each submission boundary of `capture` needs its own renderer
@@ -798,6 +825,10 @@ impl Renderer {
             self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
         }
         self.synced = true;
+        self.publications_in_context += 1;
+        if let Some(draws) = &mut self.draws {
+            draws.publications += 1;
+        }
         Ok(())
     }
 
@@ -836,6 +867,10 @@ impl Renderer {
     /// Scan out the field that just started. Without `picture`, submit the
     /// scanout so that later ones continue exactly, but wait for none of it
     /// and leave no frame or image.
+    ///
+    /// If [`Self::sends_fields`], output that the machine still defers is
+    /// drawn first. Otherwise, or without `picture`, the caller must have
+    /// published it.
     pub(crate) fn scan_out(
         &mut self,
         machine: &mut Machine,
@@ -848,9 +883,19 @@ impl Renderer {
             .expect("a cartridge machine has a VI");
         let mut repeat = false;
         let factor = self.rdp.scale().factor();
-        self.sync_before_upload(machine, |before, after| {
+        let filtered = self.sync_before_upload(machine, |before, after| {
             repeat = picture && readback.matches(registers, factor, before, after);
         })?;
+        if picture
+            && self.sends_fields()
+            && let Some(capture) = machine.send_rdp_output()
+        {
+            // The mirrors lack the new drawing, so no field can repeat this
+            // one or an earlier one.
+            self.readback.submitted();
+            debug_assert!(!filtered, "output is deferred only over plain storage");
+            return self.send_field(&capture, registers);
+        }
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp
                 .set_vi_register(register, value)
@@ -880,6 +925,37 @@ impl Renderer {
             );
             self.readback = readback;
         }
+        self.publications_in_context = 0;
+        Ok(())
+    }
+
+    /// Draw `capture` and scan the field out, without waiting for either. The
+    /// drawing stays unpublished until the guest needs it or the next field
+    /// starts.
+    fn send_field(
+        &mut self,
+        capture: &RdpCapture,
+        registers: [u32; 14],
+    ) -> Result<(), RenderError> {
+        if capture.incomplete {
+            return Err(RenderError::IncompleteCapture);
+        }
+        self.frame = None;
+        self.pending = None;
+        let (commands, targets) = self.prepare_capture(capture)?;
+        #[cfg(test)]
+        let commands = if self.refuse_field {
+            CommandList::refused()
+        } else {
+            commands
+        };
+        let registers = VI_REGISTERS.into_iter().zip(registers).collect();
+        self.pending = Some(
+            self.rdp
+                .send_field(commands, registers)
+                .map_err(RenderError::Renderer)?,
+        );
+        self.sent = Some(targets);
         self.publications_in_context = 0;
         Ok(())
     }
@@ -2342,7 +2418,6 @@ mod tests {
     fn loads_of_earlier_draws_match_separate_publications() {
         const COLOR: u32 = 0x10_0000;
         const DEPTH: u32 = 0x20_0000;
-        const FAR: u32 = 0x30_0000;
         let fill =
             |color: u32, last_row: u32| [[0x3700_0000, color], [0x360f_c000 | (last_row << 2), 0]];
         // Load four texels of a row of an RGBA16 image, 64 wide, through a
@@ -2407,7 +2482,6 @@ mod tests {
                 let mut renderer = Renderer::new().unwrap();
                 let mut rdram = renderer.rdp.rdram().unwrap();
                 rdram.write(DEPTH as usize, &[0xff; 32 * 128]).unwrap();
-                rdram.write(FAR as usize, &[0x55; 64]).unwrap();
                 rdram.finish().unwrap();
                 let mut publish = |lists: &[Vec<[u32; 2]>]| {
                     let mut capture = RdpCapture::default();
@@ -2439,6 +2513,53 @@ mod tests {
             );
             assert_eq!(run(true), split, "{name}");
         }
+    }
+
+    #[test]
+    fn boundaries_remember_every_draw_that_a_load_can_still_read() {
+        const COLOR: u32 = 0x10_0000;
+        let images = [
+            [0x3f10_003f, COLOR], // RGBA16, width 64: 32 rows a page
+            [0x3e00_0000, 0x20_0000],
+            [0x2d00_0000, 0x0010_0200],
+            [0x2f30_0000, 0], // Fill, Z disabled
+            [0x3510_0200, 0],
+        ];
+        let draw = |first: u32, last: u32| [[0x360f_c000 | (last << 2), first << 2]];
+        let load = |address: u32| [[0x3d10_003f, address], [0x3400_0000, 0x0000_c000]];
+        let page = |page: u32| COLOR + page * 4096;
+        let renderer = Renderer::new().unwrap();
+        let flushes = |submissions: &[Vec<[u32; 2]>]| {
+            let mut commands = images.to_vec();
+            let mut boundaries = Vec::new();
+            for (index, submission) in submissions.iter().enumerate() {
+                if index > 0 {
+                    boundaries.push(commands.len());
+                }
+                commands.extend(submission);
+            }
+            renderer.boundary_flushes(&RdpCapture {
+                commands: commands.into_iter().map(Box::<[u32]>::from).collect(),
+                submission_boundaries: boundaries,
+                incomplete: false,
+            })
+        };
+        let first = draw(0, 31).to_vec();
+        // A load that misses the draw leaves it for the next one.
+        let misses_first = [load(0x30_0000), load(page(0))].concat();
+        assert_eq!(flushes(&[first.clone(), misses_first]), [true]);
+        // A boundary covers what came before it, not its own submission.
+        let draws_too = [&draw(32, 63)[..], &load(page(0))].concat();
+        for (later, seal) in [(1, true), (0, false)] {
+            assert_eq!(
+                flushes(&[first.clone(), draws_too.clone(), load(page(later)).to_vec()]),
+                [true, seal],
+                "page {later}"
+            );
+        }
+        // An address above the RDRAM size reads the same page.
+        let alias = load(page(0) + RDRAM as u32).to_vec();
+        assert_eq!(flushes(&[first, alias]), [true]);
     }
 
     #[test]
@@ -2674,7 +2795,10 @@ mod tests {
     /// which needs a publication.
     /// The guest waits for each pending DPC start like on hardware, though
     /// the modeled RDP completes each list at its submission.
-    fn multi_submission_rom() -> Vec<u8> {
+    ///
+    /// Without `read`, the CPU leaves the drawing alone, so all of it can stay
+    /// deferred until a field starts.
+    fn multi_submission_rom(read: bool) -> Vec<u8> {
         const FB: u32 = 0x0010_0000;
         const Z: u32 = 0x0012_0000;
         const LISTS: u32 = 0x1000;
@@ -2744,7 +2868,7 @@ mod tests {
         code.push(0x3c0a_a010); // lui t2, uncached FB
         let mut address = LISTS;
         for (index, list) in lists.iter().enumerate() {
-            if index == 3 {
+            if index == 3 && read {
                 // Read the copy while it is still deferred.
                 code.push(0x8d42_1908); // lw v0, copied texels at (4, 50)
             }
@@ -2799,37 +2923,120 @@ mod tests {
         use crate::CartridgeSession;
         use pinch64_core::ControllerState;
 
-        let rom = multi_submission_rom();
+        for read in [true, false] {
+            let rom = multi_submission_rom(read);
+            let run = |pending: bool| {
+                let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+                // Changes a pixel of the drawing before each request.
+                let cheat = crate::cheats::Cheats::parse("81100108 1234", RDRAM);
+                session.set_cheats(Some(cheat.unwrap()));
+                session.set_pending_pictures(pending);
+                let mut renderer = Renderer::new().unwrap();
+                renderer.defer = true;
+                assert!(session.attach_renderer(renderer));
+                let mut fields = Vec::new();
+                let mut pictures = Vec::new();
+                let mut drawing = 0;
+                let mut kept = None;
+                for index in 0..8 {
+                    assert!(session.apply_cheats().stores <= 1);
+                    fields.push((
+                        session.run_field(ControllerState::default()),
+                        session.machine().observe_cpu().time,
+                    ));
+                    // Turning pictures off for a field must not disturb the next.
+                    session.set_pictures(index != 4);
+                    pictures.push(session.take_pending_frame());
+                    drawing += u32::from(session.machine().rdp_output_sent());
+                    if index == 3 {
+                        kept = session.snapshot();
+                        assert!(kept.is_some());
+                    }
+                    if index == 6 {
+                        // Restored over drawing that is still in progress.
+                        session.restore(kept.as_ref().unwrap()).unwrap();
+                    }
+                }
+                assert!(pending || drawing == 0);
+                assert!(!pending || read || drawing >= 4);
+                session.finish_drawing();
+                let digest = session.machine().state_digest();
+                // The pictures outlive the session and finish out of order.
+                drop(session);
+                let mut pictures: Vec<_> = pictures
+                    .into_iter()
+                    .rev()
+                    .map(|picture| picture.map(|picture| picture.finish().unwrap()))
+                    .filter(|picture| picture.as_ref().is_none_or(|p| !p.rgba.is_empty()))
+                    .collect();
+                pictures.reverse();
+                (fields, digest, pictures)
+            };
+            let waited = run(false);
+            assert!(waited.2.iter().flatten().count() >= 4);
+            assert!(run(true) == waited, "read: {read}");
+        }
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_a_drawing_in_progress() {
+        use crate::{CartridgeSession, RestoreError};
+        use pinch64_core::ControllerState;
+
         let run = |pending: bool| {
-            let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+            let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
             session.set_pending_pictures(pending);
-            assert!(session.attach_renderer(Renderer::new().unwrap()));
-            let mut fields = Vec::new();
-            let mut pictures = Vec::new();
-            for index in 0..8 {
-                fields.push((
-                    session.run_field(ControllerState::default()),
-                    session.machine().observe_cpu().time,
-                ));
-                // Turning pictures off for a field must not disturb the next.
-                session.set_pictures(index != 4);
-                pictures.push(session.take_pending_frame());
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = true;
+            assert!(session.attach_renderer(renderer));
+            for _ in 0..3 {
+                session.run_field(ControllerState::default());
             }
+            let snapshot = session.snapshot().unwrap();
+            session.run_field(ControllerState::default());
+            assert_eq!(session.machine().rdp_output_sent(), pending);
+            let mut attempts = 0;
+            let failed = session.prepare_restore_with(&snapshot, |retired, bytes, state, at| {
+                attempts += 1;
+                if attempts == 1 {
+                    return Err(RenderError::Detached);
+                }
+                let (device, scale) = (&RdpDevice::Own, RenderScale::Native);
+                Renderer::rebuild_after(retired, device, bytes, scale, state, at)
+            });
+            assert!(matches!(failed, Err(RestoreError::Renderer { .. })));
             let digest = session.machine().state_digest();
-            // The pictures outlive the session and finish out of order.
-            drop(session);
-            let mut pictures: Vec<_> = pictures
-                .into_iter()
-                .rev()
-                .map(|picture| picture.map(|picture| picture.finish().unwrap()))
-                .filter(|picture| picture.as_ref().is_none_or(|p| !p.rgba.is_empty()))
-                .collect();
-            pictures.reverse();
-            (fields, digest, pictures)
+            session.run_field(ControllerState::default());
+            session.finish_drawing();
+            (digest, session.machine().state_digest())
         };
-        let waited = run(false);
-        assert!(waited.2.iter().flatten().count() >= 4);
-        assert!(run(true) == waited);
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn a_field_that_fails_on_its_thread_halts_the_session() {
+        use crate::{CartridgeField, CartridgeSession, Halt};
+        use pinch64_core::ControllerState;
+
+        let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
+        session.set_pending_pictures(true);
+        let mut renderer = Renderer::new().unwrap();
+        renderer.defer = true;
+        renderer.refuse_field = true;
+        assert!(session.attach_renderer(renderer));
+        let mut fields = 0;
+        while !session.machine().rdp_output_sent() {
+            let field = session.run_field(ControllerState::default());
+            assert_eq!(field, CartridgeField::Field);
+            fields += 1;
+            assert!(fields < 8, "no field was sent");
+        }
+        assert!(session.take_pending_frame().unwrap().finish().is_err());
+        assert!(matches!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Halted(Halt::Render(_))
+        ));
+        assert!(session.snapshot().is_none());
     }
 
     #[test]
@@ -2837,7 +3044,7 @@ mod tests {
         use crate::{CartridgeField, CartridgeSession};
         use pinch64_core::ControllerState;
 
-        let rom = multi_submission_rom();
+        let rom = multi_submission_rom(true);
         let run = |defer, run_field: &mut dyn FnMut(&mut CartridgeSession) -> CartridgeField| {
             let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
             let mut renderer = Renderer::new().unwrap();
