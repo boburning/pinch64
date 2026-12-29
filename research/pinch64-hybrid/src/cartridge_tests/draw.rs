@@ -153,6 +153,7 @@ fn deferred_load_in_a_call_slot_resumes_once() {
         );
         assert_eq!(c.observe_cpu().pc.0, CODE + 4 * expected);
         assert_eq!(c.stats().retired, expected - 2); // both DPC writes stepped
+        assert_eq!(c.position(), super::position::at(expected, 0));
         if expected == call + 1 {
             let slot = c.observe_cpu().delay_slot.unwrap();
             assert_eq!(slot.branch_pc.0, CODE + 4 * call);
@@ -163,11 +164,37 @@ fn deferred_load_in_a_call_slot_resumes_once() {
         draw_fill(c, OLD, COLOR);
         let after = c.run(budget(1000));
         assert_eq!(after, stopped(call + 3 - expected));
+        assert_eq!(c.position(), super::position::at(call + 3, 0));
         assert_eq!(&c.observe_cpu().registers()[16..18], &[u64::from(COLOR), 2]);
     }
     assert_eq!(immediate.stats(), deferred.stats());
     assert_eq!(immediate.observe_cpu(), deferred.observe_cpu());
     assert_eq!(immediate.state_digest(), deferred.state_digest());
+}
+
+#[test]
+fn a_blocked_reference_load_counts_once_after_the_draw() {
+    let mut cpu = vec![];
+    submit(&mut cpu);
+    cpu.extend([
+        0x2408_0002,
+        0x4088_9000, // a read watch elsewhere forces reference steps
+    ]);
+    let before = cpu.len() as u64;
+    cpu.extend([0x8df0_0000, STOP]); // LW s0, 0(t7)
+    let mut c = guest(&cpu, true);
+    for _ in 0..2 {
+        assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
+        assert_eq!(c.observe_cpu().pc.0, CODE + 4 * before);
+        assert_eq!(c.position(), super::position::at(before, 0));
+    }
+    let stats = c.stats();
+    draw_fill(&mut c, OLD, COLOR);
+    assert_eq!(c.position(), super::position::at(before, 0));
+    assert_eq!(c.run(budget(1000)), stopped(1));
+    assert_eq!(c.observe_cpu().register(16), Some(u64::from(COLOR)));
+    assert_eq!(c.stats(), stats);
+    assert_eq!(c.position(), super::position::at(before + 1, 0));
 }
 
 #[test]

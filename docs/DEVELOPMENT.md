@@ -1255,6 +1255,11 @@ outstanding draws and completed output.
 For [cartridge interrupts](../tools/bench/README.md#check-cartridge-interrupts),
 require the named results for timer and caller stops, an idle wait, both
 slot paths, Status and MI mask writes, SP device order and slice limits.
+For [cartridge CPU positions](../tools/bench/README.md#check-the-cartridge-cpu-position),
+require the named results for takeover and annulment, nested faults and
+rewind, execution exceptions, fetch misses, immediate and postponed watches
+and drawing retries.
+Check both counters across idle waits, interrupts and restored slots.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and

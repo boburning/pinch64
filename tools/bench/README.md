@@ -1447,7 +1447,9 @@ The guest continues in exact boot or in its active slice, with both CPU
 and SP slots, physical timing tags and device clocks intact. An active
 checkpoint reports its restored tick as `takeover`. The destination keeps
 its RSP interpreter and deferral choices. Successful restore and reset
-discard prepared RSP code, host translations and counters. A refusal
+discard prepared RSP code, host translations and interpreter statistics.
+Restore rewinds the [CPU position](#check-the-cartridge-cpu-position)
+and reset clears it. A refusal
 preserves them. As in the [research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat.rs#L282-L293),
 count C reads of FCSR after an active restore as possible missed Inexact
 observations until the next FCSR write. This changes no guest bits.
@@ -1484,8 +1486,34 @@ the ordinary [fast engine](../../docs/ARCHITECTURE.md#fast-engine).
   just loops, compare the next [video line](../../docs/ARCHITECTURE.md#cartridge-video-interface)
   with the 3,072-tick slice limit. Program two line lengths to test both.
 
-These cases exercise the declared scheduling model. Wider timing and
-device coverage, renderer integration, compiled RSP cartridge execution, replay
+### Check the cartridge CPU position
+
+Run the [position guests](../../research/pinch64-hybrid/src/cartridge_tests/position.rs)
+alongside the drawing, interrupt, translation and restore cases on Linux x86-64.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid cartridge_tests::
+```
+
+`CartridgeCpu::position()` follows the
+[bus log contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat/bus.rs#L6-L10).
+It starts at zero at actual takeover and orders events within one run.
+
+- `retired` counts CPU instructions in C and the reference steps between
+  bursts. Count a completed delay slot even if it takes the request past
+  budget. Exclude annulled slots, idle skips, wait ticks and refused attempts.
+  A store that submits a draw has retired. A blocked load counts only after
+  the host draws and the load succeeds.
+- `faults` counts synchronous exceptions, including fetch faults. The faulting
+  instruction contributes no retirement. A watched store that completes
+  under EXL contributes one retirement. Delivering the postponed watch or
+  an interrupt between instructions advances neither counter.
+
+The research snapshot carries both counts in its active slice. They stay
+outside the guest digest. A restore can return to an earlier position,
+so a recorder must start a new segment there.
+
+Wider timing and device coverage, renderer integration, recording, replay
 and the public native trial remain open under
 [#2127](https://github.com/boburning/pinch64/issues/2127) and
 [D33](../../docs/DECISIONS.md#december-26-committed-direction).
