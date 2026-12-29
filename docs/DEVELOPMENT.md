@@ -1400,12 +1400,14 @@ required gate. Native/device evidence follows [TESTING.md](TESTING.md); a passin
 compile or synthetic diagnostic does not finish unrelated platform qualification.
 
 Cancel superseded automatic revisions of the same PR and superseded scheduled
-runs. Let in-progress automatic `main` push verification finish. Keep GitHub's
-default single pending run so newer pushes replace pending work, without queuing
-every intermediate merge. Keep manual qualification independent. A canceled run
-cannot verify its commit or supply a baseline for the next push. Failed integration
-requires repair or revert and combined-source verification before further
-dependent delivery.
+runs. Let in-progress automatic `main` push verification in the
+[CI workflow](../.github/workflows/ci.yml) finish. Keep GitHub's default single
+pending run for that workflow so newer pushes replace pending work, without
+queuing every intermediate merge. Other verification workflows retain their
+existing supersession rules. Keep manual qualification independent. A canceled
+run cannot verify its commit or supply a baseline for the next push. Failed
+integration requires repair or revert and combined-source verification before
+further dependent delivery.
 
 Freeze the candidate during final checks. Retry a failed job on unchanged inputs
 only for a diagnosed transient; avoid rerunning successful independent work.
