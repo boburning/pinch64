@@ -112,7 +112,7 @@ fn byte_fills_keep_all_four_lanes_and_neighboring_words() {
         ],
     );
     rdp.rdram().unwrap().read(FB as usize, &mut bytes).unwrap();
-    for (i, word) in bytes.chunks_exact(4).enumerate() {
+    for (i, word) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let x = i * 4 % WIDTH as usize;
         let y = i * 4 / WIDTH as usize;
         let expected = if (8..56).contains(&x) && (4..24).contains(&y) {
@@ -120,7 +120,7 @@ fn byte_fills_keep_all_four_lanes_and_neighboring_words() {
         } else {
             [0x5a; 4]
         };
-        assert_eq!(word, expected, "x={x}, y={y}");
+        assert_eq!(*word, expected, "x={x}, y={y}");
     }
 }
 

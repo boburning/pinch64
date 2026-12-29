@@ -6,7 +6,7 @@
 //! update follows the exported manifest instead of a second hand-kept list.
 //!
 //! The export's own `parallel-rdp/shaders/slangmosh.hpp` came from an unrecorded
-//! generator. Pinch64 instead embeds `generated/slangmosh.hpp`, regenerated from
+//! generator. Pinch64 embeds a pinned bank from `generated/`, regenerated from
 //! recorded inputs (see `docs/DEPENDENCIES.md`). Upstream includes the bank as
 //! `"shaders/slangmosh.hpp"` relative to each source file, so the export's
 //! `parallel-rdp/` sources are staged in `OUT_DIR` beside the regenerated bank.
