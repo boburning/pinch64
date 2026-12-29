@@ -3195,7 +3195,8 @@ during instruction-cache synchronization.
   to establish that generated RSP scalar code ran. A block run makes at
   most one such call. A block of only vector words still runs them from
   generated code but counts no scalar call.
-  A generated MFC0 from SP_STATUS counts as a scalar operation. Check
+  A generated MFC0 from SP_STATUS, SP_DMA_FULL or SP_DMA_BUSY counts as a
+  scalar operation. Check
   the [`rsp-signal` guest](../tools/bench/README.md#compare-builds) for
   a live status change across windows and the
   [lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
@@ -3253,8 +3254,8 @@ the running totals. Manual RSP stepping lies outside this interval.
 | Counter | Successful instructions |
 | --- | --- |
 | `generated` | Words lowered into a generated segment. JALR contributes one for its target and link together. |
-| `helpers` | Vector compute, vector transfers and COP2 moves that called core handlers inside blocks. |
-| `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
+| `helpers` | Vector compute, vector transfers, COP2 moves and local COP0 moves that called core handlers inside blocks. |
+| `jumps` | Direct J that needs no generated code. Its slot counts separately. |
 | `outside` | All other issues, including ordinary local vector batches, external moves and DPC_CURRENT poll laps a lead skips. |
 
 The separate `rsp_blocks.issue_pairs` counts completed dual issues across

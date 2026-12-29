@@ -641,11 +641,12 @@ impl Machine {
             // Each would also have advanced the RDP to its tick. No later
             // advance shows the difference: a lap reads no other device
             // register, and the devices advance before the CPU goes on.
+            // A change after the window cannot matter to it.
             let (Some(rsp), Some(dp)) = (self.rsp.as_mut(), self.dp.as_ref()) else {
                 continue;
             };
             let passed = rsp.idle_poll_laps(read, reached, target, RSP_WORD, || {
-                dp.current_view(&mut current, u64::MAX);
+                dp.current_view(&mut current, target / 2);
                 &current
             });
             self.fast_state().rsp_time += passed;
