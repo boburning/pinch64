@@ -134,7 +134,7 @@ export component ReportPanel inherits FocusScope {
                 caption: save-label.text;
                 description: root.review ? "" : root.message;
                 short-label: root.compact ? @tr("Save…") : "";
-                primary: true;
+                emphasize: true;
                 enabled: preview.enabled && root.report.content == preview.text;
                 private property <bool> preferred: self.enabled && root.report.step != ReportStep.preview && root.report.step != ReportStep.choosing;
                 init => { if (self.preferred) { self.focus(); } }

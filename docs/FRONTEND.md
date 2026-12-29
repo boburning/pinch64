@@ -38,7 +38,10 @@ capabilities. The prototype supplies design evidence for later roadmap owners.
 
 For player actions, start with [WrappedButton](../crates/pinch64-slint/ui/button.slint)
 so enlarged or translated labels can reflow. Use Button for a measured
-single line. Reserve the primary treatment for the next step. A custom row
+single line. Reserve the filled primary treatment for a clear next step
+such as Open game. In an editor that saves immediately or offers an
+optional export, use `emphasize` to distinguish Done or Save report
+without competing with keyboard focus. A custom row
 with its own input rules can reuse ButtonFace for hover, focus and held
 feedback. Keep one accessible target per action and preserve its identity
 as the layout changes.

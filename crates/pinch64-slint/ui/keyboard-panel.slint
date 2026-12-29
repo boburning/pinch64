@@ -442,7 +442,7 @@ export component KeyboardPanel inherits FocusScope {
                     // Each edit result already belongs to the control that made it.
                     description: self.visible && (!root.result || root.source == KeyboardAction.back)
                         ? root.message : "";
-                    primary: true;
+                    emphasize: true;
                     init => { if (self.enabled) { self.focus(); } }
                     focus-gained => { scroll.content-y = 0px; }
                     revision: root.keyboard.key;

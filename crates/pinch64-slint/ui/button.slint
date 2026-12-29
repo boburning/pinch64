@@ -286,6 +286,9 @@ export component Button inherits ReleaseScope {
     in property <string> description;
     in property <bool> primary;
     in property <bool> quiet;
+    // An editor can emphasize the way out without filling a second
+    // target beside a focused command such as Reset all keys.
+    in property <bool> emphasize: root.primary;
     in property <bool> wrap-label;
     // A tight action row may paint a shorter caption. Keep the full
     // accessible name and the same action across window resizes.
@@ -343,7 +346,7 @@ export component Button inherits ReleaseScope {
         value: root.value;
         // Compact alternatives and single-line controls reserve space at
         // normal weight. Only emphasize labels the layout measures in full.
-        emphasize: root.primary && root.wrap-label && root.short-label == "";
+        emphasize: root.emphasize && root.wrap-label && root.short-label == "";
         wrap: root.wrap-label;
     }
     pointer := ButtonPointer {

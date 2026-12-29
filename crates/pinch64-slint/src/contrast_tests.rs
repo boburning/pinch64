@@ -225,6 +225,55 @@ fn secondary_actions_show_hover_focus_and_held_input() {
 }
 
 #[test]
+fn only_the_focused_footer_action_stands_out_beside_its_neighbor() {
+    let ui = software_window();
+    ui.set_text_size(14.);
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let theme = ui.global::<Theme>();
+    theme.set_dark(true);
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keys".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 19])),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    let check = |target, neighbor| {
+        let edge = [129, 115, 134];
+        let focus = [255, 208, 106];
+        let fill = [48, 41, 54];
+        assert_eq!(
+            button_outline(&ui, target),
+            [focus, focus, focus, focus, fill, fill]
+        );
+        assert_eq!(
+            button_outline(&ui, neighbor),
+            [edge, fill, fill, fill, fill, fill]
+        );
+    };
+    check("Done", "Reset all keys");
+    tap(&ui, Key::Backtab);
+    check("Reset all keys", "Done");
+    capture(&ui, "keyboard-focus");
+    ui.set_keyboard(KeyboardView::default());
+    ui.set_report(ReportView {
+        step: ReportStep::Preview,
+        content: "{}".into(),
+        ..Default::default()
+    });
+    check("Close report", "Save report…");
+    capture(&ui, "report-focus");
+    tap(&ui, Key::Tab);
+    check("Save report…", "Close report");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn contrast_controls_keep_text_and_focus_visible() {
     let ui = software_window();
     let theme = ui.global::<Theme>();

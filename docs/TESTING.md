@@ -4712,8 +4712,15 @@ with double text, change a value and revisit it. Check both reading
 directions, the complete spoken name and a single focus stop. In Pause,
 try a list that fits, then shrink it. Check the cues at rest at the top,
 in the middle and at the bottom. Drag the thumb and use the wheel over a
-row. Compare Reset all keys with Done and Close report with Save report
-as focus moves, including system contrast and fractional display scale.
+row.
+
+For paired actions, try
+`contrast_tests::only_the_focused_footer_action_stands_out_beside_its_neighbor`.
+Compare `keyboard-focus.png` and `report-focus.png` with the same panels
+in the native player. Move between Reset all keys and Done, then between
+Close report and Save report. Include system contrast and fractional
+display scale. Mix the captures and ask a reviewer which command Enter
+would run before revealing the focus order.
 
 For the archive and folder lists, capture
 `surface_tests::archive_tests::the_selected_game_stays_visible_when_focus_and_hover_move_away`.
