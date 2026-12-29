@@ -27,9 +27,14 @@ export component PlayRows inherits VerticalLayout {
     // Keep a skipped explanation reachable from either direction.
     private property <length> skipped: root.scoped && root.screen.game-start == GameStart.unreadable
         ? reopen.y - shared-start.y - shared-start.height - root.spacing : 0px;
+    // A per-game choice can still refer to the defaults when their
+    // file is unavailable. Read the skipped rows from adjacent actions.
+    private property <bool> skipped-defaults: root.scoped && !root.screen.launch-editable
+        && root.screen.game-start-editable;
     spacing: 8px;
 
     MenuButton {
+        read-below: root.skipped-defaults ? shared-start.height + root.spacing : 0px;
         caption: @tr("In another window");
         value: root.screen.background ? @tr("Keep playing")
             : @tr("Pause");
@@ -66,7 +71,9 @@ export component PlayRows inherits VerticalLayout {
         // caption and the warning remain available to a reader.
         short-label: root.compact && (root.screen.game-start == GameStart.newer
             || root.screen.game-start == GameStart.damaged) ? @tr("This game") : "";
-        read-above: root.start-problem == "" ? 0px
+        read-below: root.skipped-defaults ? reopen.height + root.spacing : 0px;
+        read-above: root.skipped-defaults ? self.y - shared-start.y
+            : root.start-problem == "" ? 0px
             : self.y - shared-start.y - shared-start.height - root.spacing;
         value: root.screen.game-start == GameStart.like-others ? @tr("Like every game")
             : root.screen.game-start == GameStart.left-off ? @tr("Continue where you left off")

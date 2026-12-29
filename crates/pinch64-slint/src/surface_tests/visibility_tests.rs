@@ -3867,6 +3867,58 @@ fn read_a_paused_games_reset_and_warning_before_acting() {
 }
 
 #[test]
+fn read_the_skipped_defaults_around_like_every_game() {
+    let ui = compact();
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.set_screen(Screen {
+        paused: true,
+        speed_editable: true,
+        launch_editable: false,
+        game_start: GameStart::LikeOthers,
+        game_start_editable: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        settings: crate::SettingsPage::Starting,
+        focus: Intent::Background,
+        ready: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    let read = |label: &str| {
+        let mut covered = 0.;
+        for _ in 0..16 {
+            if let Some(row) = ElementHandle::find_by_accessible_label(&ui, label).next() {
+                assert_eq!(row.accessible_enabled(), Some(false));
+                let y = row.absolute_position().y - list.absolute_position().y;
+                assert!(y + covered >= -1., "skipped part of {label}");
+                covered = list.size().height - y;
+                if covered + 1. >= row.size().height {
+                    return;
+                }
+            }
+            route(MenuCommand::ScrollDown);
+        }
+        panic!("could not reach the end of {label}");
+    };
+    read("When a game opens · Start from the beginning");
+    route(MenuCommand::Next);
+    draw(&ui);
+    button(&ui, "When this game opens · Like every game");
+    read("When Pinch64 starts · Show Home");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn read_past_a_disabled_launch_choice_in_either_direction() {
     testing_backend();
     for shared in [true, false] {
