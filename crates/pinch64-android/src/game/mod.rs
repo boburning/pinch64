@@ -174,7 +174,7 @@ impl Game {
             let bytes = self.session.save().ok_or("Missing cartridge save board.")?;
             file.commit(bytes, closing).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    "Save changed outside this session. Restore the original file and retry."
+                    "Save files changed elsewhere. Check the save and its history, then retry End game."
                 } else {
                     "Could not save. Check storage, then retry End game."
                 }
@@ -261,6 +261,34 @@ mod tests {
             game.progress.as_ref().unwrap().mounted().unwrap().as_ref(),
             &[0x31; 128 * 1024]
         );
+    }
+
+    #[test]
+    fn end_and_cancel_recheck_history_even_before_the_first_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
+        let digest = pinch64_host::sha256_hex(&rom);
+        let save = dir.path().join(format!("{digest}.sav"));
+        let history = save.with_added_extension("previous");
+        let mut game = Game::open(dir.path(), rom).unwrap();
+        let request = game.prepare_end().unwrap();
+        assert_eq!(request, End::Ready);
+        let before = game.session.machine().state_digest();
+        std::fs::create_dir(&history).unwrap();
+        for close in [true, false] {
+            assert!(game.recheck_end(request, close).is_err());
+            assert_eq!(game.session.machine().state_digest(), before);
+            assert!(!save.exists());
+            assert!(history.is_dir());
+        }
+
+        std::fs::remove_dir(history).unwrap();
+        let retry = game.prepare_end().unwrap();
+        game.recheck_end(retry, false).unwrap();
+        assert_eq!(game.session.machine().state_digest(), before);
+        game.run().unwrap();
+        // The guest increments the first word of fresh (erased) SRAM.
+        assert_eq!(&std::fs::read(save).unwrap()[..4], &[0; 4]);
     }
 
     #[test]
