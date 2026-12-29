@@ -6,7 +6,37 @@ own active work, status and acceptance. [Architecture](ARCHITECTURE.md) owns
 boundaries, [testing](TESTING.md) owns evidence, and [ecosystem research](ECOSYSTEM.md)
 records the upstream comparisons. This roadmap makes no compatibility or release claim.
 
+## Current investment priority
+
+Prioritize Pinch64's long-term combination of native execution and reusable
+program understanding. The next meaningful result is a useful benefit in the
+integrated application, followed by evidence that the approach transfers beyond
+its first workload. A usable preview supports that proof. Completing a broad
+general-purpose beta is lower scheduling priority.
+
+| Investment order | Work to advance |
+| --- | --- |
+| Prove and transfer the distinctive capability | Use [#4](https://github.com/boburning/pinch64/issues/4) for runtime integration and useful native results, and [#3](https://github.com/boburning/pinch64/issues/3) for knowledge, preparation and reuse. Finish the authorized integration slices. [#2394](https://github.com/boburning/pinch64/issues/2394) owns the proposal for the next bounded experiment after the stopped generator trials; implementation needs the existing approval. Measure benefit on representative play and transfer to another appropriate workload, reporting preparation, manual work and maintenance costs. |
+| Keep the proof usable and trustworthy | Fix shared correctness, ordinary progress, input/output, recovery and launch problems that prevent useful play or invalidate the result. Keep reproducible previews and perform the focused measurements and portability checks the current work needs. |
+| Broaden the product when justified | Schedule wider beta qualification, additional platforms, packaging variants and optional polish after the work above, unless a concrete current consumer or measured blocker justifies bringing a slice forward. |
+
+Honor active claims and coordinate any remaining scope with their owners.
+Finish small, nearly complete slices when that costs less than stopping.
+This order does not reopen stopped experiments, adopt another backend or
+change [D33](DECISIONS.md#d33-delivery-boundaries) or
+[D34](DECISIONS.md#d34-delivery-boundaries). Record live priorities and next
+checks in the owning issues and Project #3.
+
+The existing beta criteria still govern any beta candidate. Native success is
+not an additional release prerequisite: an independently qualified release
+can ship while research continues. The `optional` label identifies work outside
+release gates; it does not set its investment priority.
+
 ## PC beta priorities
+
+This section orders qualification work when a beta candidate is scheduled;
+the [investment priority](#current-investment-priority) above governs overall
+work selection.
 
 **Can a player install Pinch64, open a game offline, earn progress at normal
 speed, quit, reopen and keep playing?** Test that journey on Windows and Linux
@@ -23,7 +53,7 @@ qualification procedures under the [validation operator rule](TESTING.md#validat
 including checks previously described as manual. Keep each required observation
 and its evidence limits explicit.
 
-| When work competes | What should change the next decision |
+| When qualifying a beta candidate | What should change the next decision |
 | --- | --- |
 | Verify the desktop player | Follow [current frontend qualification](TESTING.md#frontend-integration-qualification) and [D34](DECISIONS.md#d34-delivery-boundaries) for engine selection. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
 | Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |

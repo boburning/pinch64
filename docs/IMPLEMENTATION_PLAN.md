@@ -995,7 +995,8 @@ The ordinary-machine levels describe capabilities. The native CPU path was
 | Closed compiled execution and optional local packages, G5 | #3 owns closure research; #4 owns later native delivery, with #41 packaging/provenance and consumed application services | An exact-revision closure argument and admitted dynamic-code assumptions are stronger than traces. Package only the supported capability, identify fallback/runtime and rights boundaries, and show second-game reuse without maintaining independent ports. Defer when benefits do not repay complexity. |
 
 All stages preserve ordinary original-image launch and the existing Windows/Linux
-beta priorities. The D30/E17/E18 findings and E20 record remain available.
+beta requirements. Follow the [current investment priority](PRODUCT_ROADMAP.md#current-investment-priority)
+when selecting work. The D30/E17/E18 findings and E20 record remain available.
 The delivered authored receive-window proof is a starting input, not a
 reason to repeat the same prototype. Qualification must distinguish full-game
 compatibility, observed native coverage, complete discovery and package delivery.
@@ -1232,12 +1233,19 @@ release prerequisite.
 
 ### Near-term evidence and parallel work
 
-Use the [beta criteria](#11-beta-acceptance-criteria) to choose work before M4
-closes. The milestone IDs describe scope. Start each experiment as soon as
-its inputs are usable. Keep live assignments and first failures on the owning
+Follow the [current investment priority](PRODUCT_ROADMAP.md#current-investment-priority):
+advance useful native execution and reusable program understanding, with a
+usable preview and shared correctness supporting the proof. Broad beta
+qualification is lower scheduling priority. The milestone IDs describe scope,
+not a requirement to finish the beta before strategic work. Start each authorized
+experiment when its inputs are usable. Keep live assignments and first failures on the owning
 issues. The [December 9](audits/2026-12-09-roadmap.md) and
 [December 11](audits/2026-12-11-architecture.md#delivery-and-experiments)
 assessments preserve earlier evidence.
+
+When PC release qualification is scheduled, use the following candidate and
+evidence procedure. All [beta criteria](#11-beta-acceptance-criteria) still apply;
+native research success is not an additional prerequisite for release.
 
 **Use the integrated Slint player for standalone trials.**
 Coordinate shared contracts with one integration owner. Shared service and
