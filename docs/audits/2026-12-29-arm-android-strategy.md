@@ -19,6 +19,11 @@ qualified. New speed work that helps only the exact machine has stopped;
 shared improvements and correctness repairs retain their existing scope.
 The removed short-block CPU compiler is not a port starting point.
 
+**Later December 29 policy update:** the exact-only performance pause above is superseded by
+[D34's performance amendment](../DECISIONS.md#d34-delivery-boundaries). The base runtime and shared
+work remain the priority; bounded improvements for a measured need on an accurate-machine path
+may proceed under that policy. ARM runtime port approval and qualification remain separate.
+
 D33's whole-function native builds remain research. The catalogue starts
 small and hand-picked; deeper routes and an actual native speed gain precede
 corpus-wide bring-up or automatic preparation. The Steam Deck speed gate is
