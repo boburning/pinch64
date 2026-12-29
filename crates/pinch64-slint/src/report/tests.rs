@@ -118,6 +118,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     view.expansion_active = true;
     view.changed_boot_code = true;
     view.picture = Picture::Missing;
+    view.state_name = "private castle".into();
     view.archive_labels = ["private/game.z64".to_owned()].into();
     view.save_digest = [0xba; 32];
     view.notes[0][3].name = *b"private pak note";

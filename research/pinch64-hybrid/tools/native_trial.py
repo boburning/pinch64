@@ -7,7 +7,7 @@ bytes and ROM is the cartridge to boot. Each process builds fresh code.
 Keep the new work directory and the trial's JSON private.
 
 Exit 0 for all nine conditions, 1 for a failed verdict and 2 for usage
-or a trial that could not run. Timing is separate from the verdict.
+or a trial that could not run. Host speed is separate from the verdict.
 """
 import argparse
 import json
@@ -66,6 +66,8 @@ def check_live(run, fields):
 
 def read_receipt(path):
     identity = read_object(path)
+    if not same(identity.get("contract"), CONTRACT):
+        raise ValueError("unexpected bus recording timing")
     digest = identity["sha256"]
     if (not isinstance(digest, list) or len(digest) != 32
             or any(count(byte) > 255 for byte in digest)):
@@ -140,8 +142,13 @@ def comparison(control, interpreted, compiled):
 
 
 def read_object(path):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(pairs) != len(result):
+            raise ValueError("duplicate JSON member")
+        return result
     try:
-        value = json.loads(path.read_bytes())
+        value = json.loads(path.read_bytes(), object_pairs_hook=unique)
     except ValueError as error:
         raise ValueError(f"invalid {path.name}, see the private work directory") from error
     if not isinstance(value, dict) or not value:
@@ -188,12 +195,15 @@ def trial(args):
     status, replay = invoke("replay", binary, "cartridge", "bus-replay",
                             "--identity", receipt, "--plan", plan, log)
     counts = read_object(replay) if status == 0 else {}
+    if status == 0 and (counts.get("execution") != "untimed"
+                        or not same(counts.get("recording"), identity)):
+        raise ValueError("expected untimed replay of the same bus recording")
     if not args.keep_log:
         log.unlink()
 
     conditions = verdict(logged, compiled, identity, (status, counts), args.fields)
 
-    # Timing cannot withdraw a verdict. Bound even a stuck control, and
+    # Host timing cannot withdraw a verdict. Bound even a stuck control, and
     # never substitute the interpreter time that includes recording.
     try:
         control = play("control", timeout=10 + 4 * elapsed)

@@ -28,9 +28,10 @@ SHARE = {"compiled": 950, "interpreted": 20, "stepped_inside": 20,
          "stepped_outside": 10, "by_word": 1}
 PLAIN = {"compiled": 0, "interpreted": 970, "stepped_inside": 0,
          "stepped_outside": 30, "by_word": 0}
-RECEIPT = {"at": POSITION, "starts": 1, "checkpoints": 1, "sha256": [7] * 32}
+RECEIPT = {"at": POSITION, "starts": 1, "checkpoints": 1, "sha256": [7] * 32,
+           "contract": {k: REPORT[k] for k in ("timing", "drawing_percent")}}
 REPLAY = {"compiled": 860, "interpreted": 110, "stepped": 30, "faults": 3,
-          "checkpoints": 1}
+          "checkpoints": 1, "execution": "untimed", "recording": RECEIPT}
 
 
 def result(share, ns):
@@ -166,6 +167,9 @@ if mode == "replay":
         sys.exit(1)
     if fault == "no counts":
         sys.exit()
+    if fault == "duplicate timing":
+        print('{"execution":"fast",' + json.dumps(data[mode])[1:])
+        sys.exit()
 print(json.dumps(data[mode]))
 if mode == "built" and fault == "failed live":
     sys.exit(1)
@@ -245,6 +249,30 @@ class Command(unittest.TestCase):
         verdict = self.invoke(status=1, fault="failed live")
         self.assertFalse(verdict["conditions"]["runs_succeeded"])
         self.assertIsNone(verdict["interpreted_over_compiled"])
+
+    def test_require_recorded_timing_and_untimed_replay_of_the_same_log(self):
+        original = copy.deepcopy(self.data)
+        for name in ("missing", "wrong", "timed", "other", "unlinked"):
+            with self.subTest(change=name):
+                self.work = self.root / name
+                self.data = copy.deepcopy(original)
+                receipt, replay = self.data["identity"], self.data["replay"]
+                if name == "missing":
+                    del receipt["contract"]
+                elif name == "wrong":
+                    receipt["contract"]["timing"]["costs"]["burst_instruction_ticks"] = True
+                    replay["recording"] = receipt
+                elif name == "timed":
+                    replay["execution"] = "fast"
+                elif name == "other":
+                    replay["recording"]["sha256"][0] ^= 1
+                else:
+                    del replay["recording"]
+                self.invoke(status=2)
+
+        self.data = original
+        self.work = self.root / "duplicate"
+        self.invoke(fault="duplicate timing", status=2)
 
     def test_require_a_complete_independent_receipt(self):
         self.data["identity"]["sha256"] = [1, 2, 3]

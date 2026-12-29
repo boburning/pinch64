@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Typing } from "typing.slint";
 import { ActionList, WrappedButton } from "button.slint";
 import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { PanelSurface, Theme } from "theme.slint";
+import { SearchField } from "search-field.slint";
 import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
 
 component Explanation inherits Text {
@@ -109,6 +111,32 @@ export component SessionPanel inherits FocusScope {
     callback request(Intent);
     callback confirm(string);
     callback copy-saves(Intent, string);
+    callback rename(string);
+    // Whether the state's name is being typed.
+    in-out property <bool> naming;
+    private property <bool> can-name: root.paused && progress.showing && !root.asking && progress.has-state && !progress.unkept;
+    function stop-naming() {
+        if (!root.naming) { return; }
+        root.naming = false;
+        // Another control keeps the focus that it has.
+        if (!root.name-held) { return; }
+        if (root.can-name) {
+            root.name-back = true;
+        } else if (root.paused && progress.showing && !root.asking) {
+            // Its button can't take the focus, and Escape still has to work.
+            // A question and the pause menu have their own focus by now.
+            root.focus();
+        }
+    }
+    changed can-name => { if (!root.can-name) { root.stop-naming(); } }
+    private property <int> named-slot: progress.slot;
+    changed named-slot => { root.stop-naming(); }
+    init => { root.naming = false; }
+    // Whether the field, its button or its keyboard on the screen has the
+    // focus.
+    private property <bool> name-held;
+    // The field is gone, and its button has the focus again.
+    private property <bool> name-back;
     // Resume can clear waiting before Slint removes this panel. Keep
     // its preferred button from taking focus back from the game.
     private property <bool> idle: (screen.paused || screen.interrupted) && !screen.waiting && !screen.modal;
@@ -172,6 +200,8 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.slot-failed ? @tr("Slot {} couldn’t be changed. Its state was kept.", progress.slot)
         : progress.status == PointStatus.slot-protected ? @tr("Nothing was saved. The state in slot {} is protected.", progress.slot)
         : progress.status == PointStatus.protected ? @tr("Saving won’t replace the state in slot {} now.", progress.slot)
+        : progress.status == PointStatus.renamed && progress.name != "" ? @tr("The state in slot {} is named “{}”.", progress.slot, progress.name)
+        : progress.status == PointStatus.renamed ? @tr("The state in slot {} has no name.", progress.slot)
         : progress.status == PointStatus.unprotected ? @tr("Saving can replace the state in slot {} again.", progress.slot)
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
@@ -697,7 +727,7 @@ export component SessionPanel inherits FocusScope {
                 if !root.asking && root.progress.showing : current-slot := VerticalLayout {
                     spacing: root.save-feedback != "" ? 4px : 8px;
                     MenuButton {
-                        caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept, root.progress.protected);
+                        caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.name, root.progress.unkept, root.progress.protected);
                         enabled: root.paused;
                         preferred: root.progress.focus == Intent.state-slot;
                         viewport: scroll.bounds;
@@ -762,6 +792,67 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.undo-save); }
+                }
+                if !root.asking && root.progress.showing && root.progress.has-state && !root.naming : MenuButton {
+                    caption: root.progress.name != "" ? @tr("Rename this state…") : @tr("Name this state…");
+                    enabled: root.paused && !root.progress.unkept;
+                    preferred: root.progress.focus == Intent.rename;
+                    viewport: scroll.bounds;
+                    init => {
+                        if (root.name-back) {
+                            root.name-back = false;
+                            self.focus();
+                        }
+                    }
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => {
+                        root.naming = true;
+                        root.name-held = true;
+                    }
+                }
+                if root.naming : naming := FocusScope {
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    private property <bool> held: Typing.open || field.focused || save-name.has-focus;
+                    changed held => { root.name-held = self.held; }
+                    private property <string> limit: StateSlotText.name-fits(field.text)
+                        ? "" : @tr("This name is too long. Its end won’t be kept.");
+                    function save() {
+                        let name = field.text;
+                        root.stop-naming();
+                        root.rename(name);
+                    }
+                    key-pressed(event) => {
+                        // An unfinished composition owns its keys.
+                        if (event.text == Key.Escape && !event.repeat) {
+                            if (!field.composing) { root.stop-naming(); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    height: rows.preferred-height;
+                    rows := VerticalLayout {
+                        spacing: 8px;
+                        field := SearchField {
+                            label: @tr("Name of this state");
+                            text: root.progress.name;
+                            description: naming.limit;
+                            enabled: true;
+                            init => { self.start(); }
+                            private property <length> place: self.absolute-position.y;
+                            changed focused => { if (self.focused) { scroll.reveal(self.absolute-position.y, self.height); } }
+                            submit => { naming.save(); }
+                            leave => { save-name.focus(); }
+                        }
+                        if naming.limit != "" : Explanation { text: naming.limit; }
+                        save-name := MenuButton {
+                            caption: @tr("Save name");
+                            enabled: root.paused;
+                            viewport: scroll.bounds;
+                            reveal(position, size) => { scroll.reveal(position, size); }
+                            clicked => { naming.save(); }
+                        }
+                    }
                 }
                 if !root.asking && root.progress.showing && root.progress.has-state : MenuButton {
                     caption: root.progress.protected ? @tr("Stop protecting this state") : @tr("Protect this state");

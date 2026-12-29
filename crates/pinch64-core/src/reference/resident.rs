@@ -40,6 +40,23 @@ impl Machine {
     /// Called after checking the request, outstanding debt and interrupts.
     /// Leave the first scheduled observation to ordinary stepping.
     pub(super) fn run_resident(&mut self, request: &RunRequest, retired: u64) -> Option<Run> {
+        self.run_cached::<false>(request, retired)
+    }
+
+    /// [`Self::run_resident`] while the fast engine waits: end before the
+    /// first word that [`Self::precedes_fast`] does not cover. A second copy
+    /// of the loop stays out of the exact engine's own.
+    #[inline(never)]
+    pub(super) fn run_vectors(&mut self, request: &RunRequest, retired: u64) -> Option<Run> {
+        self.run_cached::<true>(request, retired)
+    }
+
+    #[inline(always)]
+    fn run_cached<const AWAITS_FAST: bool>(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+    ) -> Option<Run> {
         if request.stop_at.is_some()
             || self.devices.is_some()
             || self.mi_repeat_active()
@@ -88,7 +105,7 @@ impl Machine {
         let mut displaced = None;
         while count < budget && elapsed < room {
             let pc = self.cpu.pc;
-            if !pc.0.is_multiple_of(4) {
+            if !pc.0.is_multiple_of(4) || (AWAITS_FAST && !Self::precedes_fast(pc)) {
                 break;
             }
             let Some(physical) = self.resident_physical(pc, Access::Fetch) else {
