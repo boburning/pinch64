@@ -1879,6 +1879,67 @@ and prints its five counters as JSON. The executable tests use an
 authored kernel, two fields, real RSP work and a stale plan. These
 checks complement the [public trial](#run-the-public-native-trial).
 
+### Save a private CPU fallback record
+
+Use the [cartridge CLI](#run-and-replay-a-cartridge-from-the-research-cli)
+with the exact map and plan for this run. Keep the new output and the
+separate JSON report under a private directory outside the checkout.
+Use new names for both. The file contains guest instructions. Never put
+either file in Git or public diagnostics.
+
+```sh
+tools=research/pinch64-hybrid/tools
+python3 -I -B "$tools/check_fallback.py" "$bin" -v
+(
+  umask 077
+  set -C
+  "$bin" cartridge run --fields 2 "$rom" --plan "$plan" --fallback-map "$map" \
+    --fallback-record "$private/words.json" > "$private/observed.json"
+)
+```
+
+For a [derived image](#derive-an-image-from-guest-memory), also supply
+`--derived-image "$image"` with the file used for the plan. Keep
+`--record` for a separate bus directory if needed. The command stages
+the fallback file with mode 0600 and publishes without replacement after
+all requests complete. A missing VI event is a budget stop for one request.
+An unsupported instruction or a stalled machine fails the run. An error
+after publication or a failed output stream can leave files. Use only a
+successful run paired with its own complete report.
+
+**Format.** `pinch64-native-fallback` version 1 is a bounded JSON
+observation from [CPU takeover](#count-cpu-fallback-words). The source of
+the timing, drawing cost, share and final position is the same live run.
+The report adds a separate `fallback` receipt with the SHA-256 of the file
+bytes, input identities, number of pairs and `observations_complete`.
+The command keeps the words out of the report. Recording affects host
+time. Use unobserved runs for performance comparisons.
+
+- `inputs` binds the normalized cartridge, the private machine's source
+  schema, the exact map and plan bytes and the optional derived image
+  (null for a cartridge map). Each identity is a lowercase SHA-256 digest.
+  The plan bytes hashed are the bytes compiled. The map and derived image
+  identify the map inputs and never supply executable code. Each map,
+  plan and derived image must fit in 64 MiB.
+- `interval` records takeover ticks, field request and event counts, the
+  last field stop including retirements and faults, and the final state
+  digest. `idle_ticks` and `idle_budget` count skipped time separately.
+- `words` holds sorted unique rows
+  `[pc, word, interpreted, stepped_inside, stepped_outside]`.
+  A word can retire on more than one path. `unrepresentable`, `unknown`
+  and `dropped` hold triples in the same path order. Each column including
+  omissions must sum to its counter in `share`. `call_targets` is empty.
+- `--fallback-limit` sets `limit` from 1 to 262,144 pairs, defaulting
+  to the maximum. Any omission makes `observations_complete` false.
+  The file limit is 32 MiB.
+
+These observations include mapped slow paths. A digest alone cannot show
+that a map matches a plan or that a derived image came from this cartridge.
+Before selecting additions, the map reader must reproduce the map and
+plan with the original inputs, verify the identities and counts against
+the trusted run, and check the bytes and relocations. A fallback record
+cannot stand in for a whole-route retirement record or establish coverage.
+
 ### Run the public native trial
 
 Use the [same research setup](#run-and-replay-a-cartridge-from-the-research-cli).

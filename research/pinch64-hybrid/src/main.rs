@@ -53,6 +53,8 @@ enum Cartridge {
         /// Create this directory for bus.log and its separate identity.json.
         #[arg(long)]
         record: Option<PathBuf>,
+        #[command(flatten)]
+        fallback: Fallback,
         rom: PathBuf,
     },
     /// Check a trusted same-build recording through EOF, without devices.
@@ -65,6 +67,22 @@ enum Cartridge {
         plan: Option<PathBuf>,
         log: PathBuf,
     },
+}
+
+#[derive(clap::Args)]
+struct Fallback {
+    /// Count noncompiled retirements from takeover. Create a new private file.
+    #[arg(long, requires_all = ["plan", "fallback_map"], value_name = "FILE")]
+    fallback_record: Option<PathBuf>,
+    /// Bind the record to the exact map used to make the plan.
+    #[arg(long, requires = "fallback_record", value_name = "MAP")]
+    fallback_map: Option<PathBuf>,
+    /// Bind a separate map image, only for a plan made from a derived image.
+    #[arg(long, requires = "fallback_record", value_name = "IMAGE")]
+    derived_image: Option<PathBuf>,
+    /// Maximum distinct PC and word pairs to retain (default and maximum 262144).
+    #[arg(long, requires = "fallback_record", value_name = "PAIRS")]
+    fallback_limit: Option<NonZeroU32>,
 }
 
 fn main() -> ExitCode {
