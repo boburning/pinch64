@@ -1490,6 +1490,15 @@ Pinch64 can't read that file, it protects every state of the game until you
 stop protecting one, and then the others stay protected. Pinch64 versions
 before this one don't know about protection.
 
+To name a state, choose **Name this state…** there, type up to 40 characters
+and press Enter or choose **Save name**. With a gamepad, press the field for a
+keyboard on the screen. The slot then shows the name. An empty name takes it
+away, and Escape leaves it as it was. A name belongs to its state like
+protection does: a new state has none, and undoing a save brings the earlier
+one back. The names are in another text file beside the states. If Pinch64
+can't read that file, the states only lose their names. A diagnostics report
+never has them.
+
 Save in the game too for progress you want to keep, because a state [may not
 load after an update](#states-from-another-version). A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a

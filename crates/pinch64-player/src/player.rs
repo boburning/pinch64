@@ -202,6 +202,8 @@ pub enum StateResult {
     Protected,
     /// Saving can replace the slot's state again.
     Unprotected,
+    /// The slot's state has its new name, or none.
+    Renamed,
     Restarted,
     /// Still paused so the game can finish writing its Controller Pak on resume.
     RestartPakBusy,
@@ -660,6 +662,8 @@ pub struct Observation {
     pub has_state: bool,
     /// When it was saved, as a local date and time, or empty.
     pub state_saved: Arc<str>,
+    /// The name that the player gave that state, or empty.
+    pub state_name: Arc<str>,
     /// Not zero when the newest state of a slot could not be written to the
     /// profile, so that it ends with the session, or when a game ended and
     /// that point could not be kept. Each failed write has a
@@ -863,6 +867,9 @@ pub enum Action {
     /// Give the current slot back the state that its newest one replaced, or
     /// the newest one again. The game stays where it is.
     UndoSave,
+    /// Name the current slot's state, or take its name away with an empty
+    /// text. Of a longer one, the first [`crate::STATE_NAME`] characters stay.
+    RenameState(String),
     /// Protect the current slot's state from replacement, or stop that. The
     /// game stays where it is.
     ProtectState(bool),
@@ -2622,7 +2629,7 @@ impl Player {
             {
                 Pending::CapturingState
             }
-            (Action::ProtectState(_), Phase::Paused, Pending::None)
+            (Action::ProtectState(_) | Action::RenameState(_), Phase::Paused, Pending::None)
                 if output.states[output.state_slot].is_some() =>
             {
                 Pending::CapturingState
@@ -3182,6 +3189,7 @@ impl Player {
                     has_state: output.states[output.state_slot].is_some(),
                     undo_load: output.undo_load,
                     left_off: output.left_off.clone(),
+                    state_name: output.states_kept.name(output.state_slot),
                     state_saved: output.states[output.state_slot].clone().unwrap_or_default(),
                     state_unkept: output
                         .state_unkept
@@ -4837,7 +4845,18 @@ impl Active {
     /// result, but not while this window has its own in memory. That can be
     /// the only copy.
     fn protect_state(&mut self, slot: usize, on: bool) -> (StateResult, bool) {
-        match self.state_files.protect(slot, on) {
+        let result = self.state_files.protect(slot, on);
+        self.or_show(slot, result)
+    }
+
+    /// Name the state that the slot shows, with the same results.
+    fn rename_state(&mut self, slot: usize, name: &str) -> (StateResult, bool) {
+        let result = self.state_files.rename(slot, name);
+        self.or_show(slot, result)
+    }
+
+    fn or_show(&self, slot: usize, result: StateResult) -> (StateResult, bool) {
+        match result {
             StateResult::SlotChanged if self.states[slot].is_some() => {
                 (StateResult::SlotTaken, false)
             }
@@ -5988,11 +6007,17 @@ fn run(
                     output.pending = Pending::None;
                 }
             }
-            Action::ProtectState(on) => {
+            action @ (Action::ProtectState(_) | Action::RenameState(_)) => {
                 if let Some(active) = &mut active {
                     // The slot can't change while the request is pending.
                     let slot = exchange.output.lock().unwrap().state_slot;
-                    let (result, shows) = active.protect_state(slot, on);
+                    let (result, shows) = match action {
+                        Action::RenameState(name) => active.rename_state(slot, &name),
+                        action => {
+                            let on = matches!(action, Action::ProtectState(true));
+                            active.protect_state(slot, on)
+                        }
+                    };
                     let mut output = exchange.output.lock().unwrap();
                     if shows {
                         output.states[slot] = active.state_files.saved(slot);

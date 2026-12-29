@@ -93,7 +93,7 @@ fn typed(text: &str, key: &str) -> SharedString {
     text.into()
 }
 
-pub(super) fn connect_typing(ui: &AppWindow) {
+pub(crate) fn connect_typing(ui: &AppWindow) {
     ui.global::<crate::Typing>()
         .on_typed(|text, key| typed(&text, &key));
 }

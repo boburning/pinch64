@@ -361,6 +361,7 @@ export component AppWindow inherits Window {
     // What the game looked like when the current slot’s state was saved.
     in property <image> state-picture;
     callback confirm(string);
+    callback rename-state(string);
     callback copy-saves(Intent, string);
     in property <ReportView> report;
     private property <bool> reporting: report.step != ReportStep.closed;
@@ -493,7 +494,8 @@ export component AppWindow inherits Window {
     in-out property <bool> by-gamepad <=> Typing.by-gamepad;
     out property <bool> typing: Typing.open && root.text-page && !root.screen.modal && !root.folders.showing;
     // The page with the text field can go away while the keyboard is open.
-    private property <bool> text-page: root.library.showing || root.configuring || root.setting-room;
+    private property <bool> text-page: root.library.showing || root.configuring || root.setting-room || root.naming;
+    private property <bool> naming;
     changed text-page => { if (!root.text-page) { Typing.open = false; } }
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
@@ -1181,6 +1183,8 @@ export component AppWindow inherits Window {
                         request(intent) => { root.request(intent); }
                         confirm(token) => { root.confirm(token); }
                         copy-saves(intent, key) => { root.copy-saves(intent, key); }
+                        naming <=> root.naming;
+                        rename(name) => { root.rename-state(name); }
                     }
                 }
                 if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring

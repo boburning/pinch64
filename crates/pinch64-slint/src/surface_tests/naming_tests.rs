@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The field for a state's name in Game progress.
+
+use super::*;
+use crate::app::menu;
+use pinch64_player::{MenuCommand, MenuCommand::*, Pending, Phase};
+use slint::platform::{Key, WindowEvent};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+fn press(ui: &AppWindow, text: impl Into<slint::SharedString>) {
+    let text = text.into();
+    for event in [
+        WindowEvent::KeyPressed { text: text.clone() },
+        WindowEvent::KeyReleased { text },
+    ] {
+        ui.window().dispatch_event(event);
+    }
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+}
+
+#[test]
+fn a_state_gets_its_name_from_a_field() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    menu::connect_typing(&ui);
+    let names = Rc::new(RefCell::new(Vec::new()));
+    let log = names.clone();
+    ui.on_rename_state(move |name| log.borrow_mut().push(name.to_string()));
+    let named = || std::mem::take(&mut *names.borrow_mut());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |intent| log.borrow_mut().push(intent));
+    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.show().unwrap();
+    ui.set_screen(Screen {
+        home: false,
+        paused: true,
+        can_resume: true,
+        ..ui.get_screen()
+    });
+    let open = ProgressView {
+        showing: true,
+        focus: Intent::Rename,
+        saved: "2026-12-22 17:05".into(),
+        has_state: true,
+        slot: 2,
+        slots: 5,
+        name_length: 40,
+        ..ui.get_progress()
+    };
+    ui.set_progress(open.clone());
+    let there = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .is_some()
+    };
+    let start = |label: &str| button(&ui, label).invoke_accessible_default_action();
+
+    // Return saves what was typed, and the field goes away.
+    start("Name this state…");
+    assert!(!there("Name this state…"));
+    for letter in ["C", "a", "s", "t", "l", "e"] {
+        press(&ui, letter);
+    }
+    assert!(!there("Only the first 40 characters are kept."));
+    press(&ui, Key::Return);
+    assert_eq!(named(), ["Castle"]);
+    assert!(!there("Name of this state"));
+    let mut castle = ProgressView {
+        name: "Castle".into(),
+        status: PointStatus::Renamed,
+        ..open.clone()
+    };
+    ui.set_progress(castle.clone());
+    button(&ui, "State slot 2 of 5 · Castle · Saved 2026-12-22 17:05");
+    assert!(there("The state in slot 2 is named “Castle”."));
+
+    // The name is selected, so typing replaces it. Escape keeps it, and does
+    // not leave the page.
+    start("Rename this state…");
+    press(&ui, "x");
+    press(&ui, Key::Escape);
+    assert!(there("Rename this state…"));
+    assert!(named().is_empty() && requests.borrow().is_empty());
+    // The row has the focus again, so Return opens the field with the name.
+    press(&ui, Key::Return);
+    press(&ui, Key::End);
+    press(&ui, "!");
+    press(&ui, Key::DownArrow);
+    start("Save name");
+    assert_eq!(named(), ["Castle!"]);
+
+    // An empty name takes it away.
+    start("Rename this state…");
+    press(&ui, Key::Backspace);
+    press(&ui, Key::Return);
+    assert_eq!(named(), [""]);
+    castle.name = "".into();
+    ui.set_progress(castle.clone());
+    assert!(there("The state in slot 2 has no name."));
+
+    // A gamepad types on the keyboard on the screen, and has to save it.
+    let pad = |commands: &[MenuCommand]| {
+        for command in commands {
+            menu::navigate(&ui, Phase::Paused, Pending::None, vec![*command]);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        }
+    };
+    start("Name this state…");
+    pad(&[Activate]);
+    assert!(ui.get_typing());
+    pad(&[ScrollDown, Activate]);
+    assert_eq!(ui.global::<crate::Typing>().get_text(), "a");
+    pad(&[ScrollUp, ScrollUp, ScrollUp, Previous, Activate]);
+    assert!(!ui.get_typing() && named().is_empty());
+    pad(&[Activate]);
+    assert_eq!(named(), ["a"]);
+
+    // The field goes away with its slot, its state and its page.
+    for other in [
+        ProgressView {
+            slot: 3,
+            ..open.clone()
+        },
+        ProgressView {
+            has_state: false,
+            ..open.clone()
+        },
+        ProgressView {
+            unkept: true,
+            ..open.clone()
+        },
+        ProgressView {
+            showing: false,
+            ..open.clone()
+        },
+    ] {
+        ui.set_progress(open.clone());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        start("Name this state…");
+        pad(&[Activate]);
+        assert!(ui.get_typing());
+        ui.set_progress(other);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        assert!(!ui.get_typing() && !there("Name of this state"));
+    }
+    assert!(named().is_empty());
+}

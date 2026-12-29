@@ -513,7 +513,7 @@ impl Progress {
             {
                 Intent::Back
             }
-            Intent::Protect
+            Intent::Rename | Intent::Protect
                 if view.phase != Phase::Paused || !view.has_state || view.slot_unkept =>
             {
                 Intent::Back
@@ -562,6 +562,8 @@ impl Progress {
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
             saved: view.state_saved.as_ref().into(),
+            name: view.state_name.as_ref().into(),
+            name_length: pinch64_player::STATE_NAME as i32,
             programming: view.save_programming,
             copies: self.page == Page::Progress
                 && (copies::available(view) || view.pending == Pending::CopyingSaves),
@@ -610,6 +612,7 @@ impl Progress {
                     StateResult::SlotProtected => PointStatus::SlotProtected,
                     StateResult::Protected => PointStatus::Protected,
                     StateResult::Unprotected => PointStatus::Unprotected,
+                    StateResult::Renamed => PointStatus::Renamed,
                     StateResult::OtherGame => PointStatus::OtherGame,
                     StateResult::Restarted => PointStatus::Restarted,
                     StateResult::RestartPakBusy => PointStatus::RestartPakBusy,
