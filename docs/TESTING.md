@@ -4725,6 +4725,13 @@ Try an unreadable setting too. Its explanation should stay reachable
 from either side, and the disabled action should still be skipped.
 Tab and the horizontal D-pad still change rows directly.
 
+In Home Settings and in Picture, check the warning above Soften flashing.
+If it and the setting are taller than the list, read from Television lines
+down and from Soften flashing up. Check for skipped lines in both
+directions, as in
+`surface_tests::visibility_tests::read_both_ways_through_the_flashing_warning`.
+Keep the ordinary single step when both fit.
+
 In Pause, try a list that fits, then shrink it. Check the cues at rest at the top,
 in the middle and at the bottom. Drag the thumb and use the wheel over a
 row. Check the native accessibility tree too. Each action should have

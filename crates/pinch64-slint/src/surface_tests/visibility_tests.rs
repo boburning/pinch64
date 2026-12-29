@@ -4121,6 +4121,78 @@ fn moving_down_to_softer_flashing_shows_its_limits() {
 }
 
 #[test]
+fn read_both_ways_through_the_flashing_warning() {
+    let ui = compact();
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        display_editable: true,
+        picture_scope: crate::PictureScope::EveryGame,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        settings: crate::SettingsPage::Picture,
+        focus: Intent::PictureSize,
+        ready: true,
+        ..Default::default()
+    });
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    // Tab still moves directly from Television lines to Soften flashing.
+    for _ in 0..4 {
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+    }
+    let row = button(&ui, "Soften flashing · Off");
+    let warning = row.accessible_description().unwrap();
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let height = list.size().height;
+    // Read towards Television lines, then back down. A clipped note
+    // disappears from Slint's search. Check every slice for gaps.
+    for (key, destination) in [
+        (Key::UpArrow, "Television lines · Off"),
+        (Key::DownArrow, "Soften flashing · Off"),
+    ] {
+        let mut covered = 0.;
+        for _ in 0..24 {
+            if let Some(note) = ElementHandle::find_by_accessible_label(&ui, &warning).next() {
+                let y = note.absolute_position().y - list.absolute_position().y;
+                let size = note.size().height;
+                let offset = if key == Key::UpArrow {
+                    height - y - size
+                } else {
+                    y
+                };
+                assert!(offset + covered >= -1., "skipped part of the warning");
+                covered = height - offset;
+                if covered + 1. >= size {
+                    break;
+                }
+            }
+            keystroke(&ui, key);
+        }
+        let note = ElementHandle::find_by_accessible_label(&ui, &warning)
+            .next()
+            .unwrap();
+        assert!(covered + 1. >= note.size().height);
+        keystroke(&ui, key);
+        draw(&ui);
+        button(&ui, destination);
+    }
+    assert!(asked.borrow().is_empty());
+    keystroke(&ui, Key::Space);
+    assert_eq!(asked.take(), [Intent::PictureFlashing]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn larger_text_can_read_the_flashing_warning_and_act() {
     testing_backend();
     for text_size in [35., 56.] {

@@ -6,8 +6,7 @@ import { Theme } from "theme.slint";
 
 export component MenuButton inherits WrappedButton {
     in property <bool> preferred;
-    // A warning can precede a reset, or sit between two actions when
-    // the setting it explains is disabled and has no keyboard stop.
+    // Include a nearby warning or skipped setting in the reading area.
     in property <length> read-above;
     in property <length> read-below;
     horizontal-stretch: 1;
@@ -74,6 +73,10 @@ export component PictureRows inherits VerticalLayout {
     private property <string> note: root.scoped && root.screen.picture-scope == PictureScope.own-kept
         ? @tr("The settings below are for every game. This game’s own are kept: choose Picture settings to use them again.") : root.problem;
     private property <string> flashing-note: @tr("The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you.");
+    // When the warning and its action cannot fit together, the
+    // vertical arrows can read it from either side before moving on.
+    private property <length> tall-warning: limits.height + root.spacing + soften.height > root.viewport.height
+        ? limits.height + root.spacing : 0px;
     spacing: 8px;
 
     if root.scoped : MenuButton {
@@ -136,6 +139,7 @@ export component PictureRows inherits VerticalLayout {
     }
     MenuButton {
         caption: @tr("Television lines");
+        read-below: root.tall-warning;
         value: root.screen.lines == TelevisionLines.off ? @tr("Off")
             : root.screen.lines == TelevisionLines.light ? @tr("Light")
             : @tr("Strong");
@@ -144,8 +148,7 @@ export component PictureRows inherits VerticalLayout {
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-lines); }
     }
-    // Above its row, so that moving down to the row shows both.
-    Text {
+    limits := Text {
         text: root.flashing-note;
         color: Theme.secondary;
         horizontal-alignment: Theme.reading;
@@ -154,8 +157,9 @@ export component PictureRows inherits VerticalLayout {
         accessible-role: text;
         accessible-label: self.text;
     }
-    MenuButton {
+    soften := MenuButton {
         caption: @tr("Soften flashing");
+        read-above: root.tall-warning;
         value: root.screen.soften-flashing ? @tr("On")
             : @tr("Off");
         description: root.flashing-note;
