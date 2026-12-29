@@ -1273,7 +1273,8 @@ shutdown effects at unchanged positions. Require the machine result for
 direct readback of the live CPU, installed memory and page changes.
 For [device-free CPU replay](../tools/bench/README.md#replay-the-research-cpu-without-devices),
 check the same recordings through EOF. Require the named results for both
-execution paths across a slot and restore, remapped lanes and MI modes.
+execution paths across a slot and restore, remapped lanes, sustained
+reference stores and MI modes.
 Check the first difference on validly framed recordings with changed
 commands, COP0 inputs, positions, register values and installed pages.
 An idle skip cannot stand in for retirement.

@@ -1612,6 +1612,9 @@ and the installed RAM image. Run C between observations. Leave room for a
 branch slot and use single instructions for the final cut. MI Repeat or
 Upper can force reference steps even through an apparent idle loop.
 Replay the mode changes, including an active mode after a restore.
+An ordinary RAM store takes effect at issue. Replay keeps the bytes and
+drops the timing reservation with the skipped wait. The sustained-store
+guest checks word, doubleword and six-byte transfers across a restore.
 
 Check each recorded fetch and operand at the reference step that requests
 it. Compare the full PC, bus address, transfer width and store source

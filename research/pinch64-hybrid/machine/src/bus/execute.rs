@@ -133,6 +133,11 @@ impl Machine {
             self.cpu.pc = cop0.general_vector();
             self.flush_cpu_pipeline();
         }
+        // The store has already written RAM. Its timing queue assumes
+        // the live scheduler pays each interlock before the next issue.
+        // Drop that reservation along with the wait, keeping value
+        // interlocks such as Count writeback and delayed interrupts.
+        self.store_buffer = Default::default();
         self.cpu_stall.as_mut().unwrap().pending = 0;
         let after = self.fast_state().position;
         if after.faults != before.faults {

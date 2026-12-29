@@ -785,3 +785,46 @@ fn a_remapped_unaligned_pair_checks_only_the_transferred_lanes() {
         assert!(trace.contains(&(1, at(n + 2, 0), load)));
     }
 }
+
+#[test]
+fn sustained_reference_stores_keep_the_bytes_across_restore() {
+    // WatchLo matches stores at 0x04900000. This forces reference steps
+    // without trapping our KSEG1 stores to 0x20000. Nine SWs would queue
+    // 9 * 33 - 8 * 2 = 281 half ticks if replay skipped the waits but
+    // kept charging the timing buffer. Each six-byte SDL uses two posts.
+    for (op, first, last) in [
+        (0xad0b_0000, Some(0x5566_77ab), None),              // SW
+        (0xfd0b_0000, Some(0x1122_3344), Some(0x5566_77ab)), // SD
+        (0xb10b_0002, None, Some(0x3344_5566)),              // SDL
+    ] {
+        let mut words = source(0x1122_3344, 0x5566_77ab).to_vec();
+        words.extend([0x3c08_a002, 0x3c0a_0490, 0x354a_0001, 0x408a_9000]);
+        words.extend((0..18).map(|n| op + n * 8));
+        words.push(STOP);
+        let mut c = payload(&words);
+        let log = record(&mut c);
+        assert_eq!(c.run(budget(19)).retired, 19);
+        assert!(c.checkpoint_bus_log());
+        let saved = c.snapshot_bytes().unwrap();
+        for restore in [false, true] {
+            if restore {
+                c.restore(&saved).unwrap();
+            }
+            assert_eq!(c.run(budget(20)), stopped(9));
+            for n in 0..18 {
+                let base = 0x20000 + n * 8;
+                for (at, value) in [(base, first), (base + 4, last)] {
+                    if let Some(value) = value {
+                        assert_eq!(c.observe_word(super::PhysicalAddress(at)), Some(value));
+                    }
+                }
+            }
+        }
+        let (id, bytes, trace) = finish(&mut c, log);
+        assert!(trace.is_empty(), "ordinary stores must execute in replay");
+        assert_eq!((id.starts, id.checkpoints, id.at), (2, 3, at(28, 0)));
+        let work = id.replay(&bytes[..]).unwrap();
+        assert_eq!(work.interpreted + work.stepped, 37);
+        assert!(work.stepped >= 27);
+    }
+}
