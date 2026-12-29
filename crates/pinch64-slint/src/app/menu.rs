@@ -96,6 +96,8 @@ fn typed(text: &str, key: &str) -> SharedString {
 pub(crate) fn connect_typing(ui: &AppWindow) {
     ui.global::<crate::Typing>()
         .on_typed(|text, key| typed(&text, &key));
+    ui.global::<crate::StateSlotText>()
+        .on_name_fits(|name| pinch64_player::state_name_fits(&name));
 }
 
 fn press(ui: &AppWindow, key: Key) {

@@ -18,8 +18,10 @@ use pinch64_host::{WriteStateError, edit_owned_state};
 use crate::states::{Digest, STATE_SLOTS};
 
 const TITLE: &str = "Pinch64 state names 1";
-/// In characters.
-pub const STATE_NAME: usize = 40;
+/// How the title of every version starts.
+const ANY: &str = "Pinch64 state names ";
+/// In Unicode scalar values.
+const LONGEST: usize = 40;
 /// More than two of the longest names for each slot need.
 const LIMIT: u64 = 8192;
 
@@ -30,14 +32,23 @@ type Slots = [Vec<(Digest, String)>; STATE_SLOTS];
 #[derive(Clone)]
 pub(crate) struct Names(pub PathBuf);
 
-/// What is kept of a text as a name: one line, not too long. None if nothing
-/// is left.
+/// The text as one line.
+fn line(text: &str) -> String {
+    let line = text.replace(
+        |it: char| it.is_control() || matches!(it, '\u{2028}' | '\u{2029}'),
+        " ",
+    );
+    line.trim().to_owned()
+}
+
+/// Whether a save state can have the whole text as its name.
+pub fn state_name_fits(text: &str) -> bool {
+    line(text).chars().count() <= LONGEST
+}
+
+/// What is kept of a text as a name. None if nothing is left.
 fn clean(text: &str) -> Option<String> {
-    let line: String = text
-        .chars()
-        .map(|it| if it.is_control() { ' ' } else { it })
-        .collect();
-    let name: String = line.trim().chars().take(STATE_NAME).collect();
+    let name: String = line(text).chars().take(LONGEST).collect();
     let name = name.trim_end();
     (!name.is_empty()).then(|| name.to_owned())
 }
@@ -68,7 +79,7 @@ impl Names {
                 return Ok(None);
             };
             let mut slots = match self.read() {
-                // Nobody can see the names in there any more.
+                // It is damaged, so nobody can see the names in there.
                 Err(error) if error.kind() == ErrorKind::InvalidData => Slots::default(),
                 read => read?,
             };
@@ -99,7 +110,11 @@ impl Names {
         fs::File::open(&self.0)?
             .take(LIMIT)
             .read_to_string(&mut text)?;
-        decode(&text).ok_or_else(|| ErrorKind::InvalidData.into())
+        let newer = text.starts_with(ANY) && text.lines().next() != Some(TITLE);
+        decode(&text).ok_or_else(|| match newer {
+            true => ErrorKind::Unsupported.into(),
+            false => ErrorKind::InvalidData.into(),
+        })
     }
 }
 
@@ -141,9 +156,18 @@ mod tests {
     fn a_name_is_one_line_of_some_length() {
         assert_eq!(clean("  Castle\ttop\n").as_deref(), Some("Castle top"));
         assert_eq!(clean(" \r\n\t"), None);
-        assert_eq!(clean(&"é".repeat(99)), Some("é".repeat(STATE_NAME)));
-        let spaced = format!("{} b", "a".repeat(STATE_NAME - 1));
-        assert_eq!(clean(&spaced), Some("a".repeat(STATE_NAME - 1)));
+        assert_eq!(clean(&"é".repeat(99)), Some("é".repeat(LONGEST)));
+        let spaced = format!("{} b", "a".repeat(LONGEST - 1));
+        assert_eq!(clean(&spaced), Some("a".repeat(LONGEST - 1)));
+        assert_eq!(clean("a\u{2028}b\u{85}c").as_deref(), Some("a b c"));
+        for (text, fits) in [
+            (format!("  {} ", "é".repeat(LONGEST)), true),
+            // An accent of its own counts, so that nothing is cut unnoticed.
+            (format!("{}e\u{301}", "a".repeat(LONGEST - 1)), false),
+        ] {
+            assert_eq!(state_name_fits(&text), fits);
+            assert_eq!(clean(&text).as_deref() == Some(text.trim()), fits);
+        }
     }
 
     #[test]
@@ -174,7 +198,7 @@ mod tests {
             assert_eq!(decode(&other), None, "{to}");
         }
         // The longest names fit.
-        let long = "\u{10ffff}".repeat(STATE_NAME);
+        let long = "\u{10ffff}".repeat(LONGEST);
         slots.fill(vec![([b'a'; DIGEST], long.clone()), ([b'b'; DIGEST], long)]);
         assert!((encode(&slots).len() as u64) < LIMIT);
     }

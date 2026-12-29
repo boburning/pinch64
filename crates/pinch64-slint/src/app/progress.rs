@@ -563,7 +563,6 @@ impl Progress {
             slots: pinch64_player::STATE_SLOTS as i32,
             saved: view.state_saved.as_ref().into(),
             name: view.state_name.as_ref().into(),
-            name_length: pinch64_player::STATE_NAME as i32,
             programming: view.save_programming,
             copies: self.page == Page::Progress
                 && (copies::available(view) || view.pending == Pending::CopyingSaves),

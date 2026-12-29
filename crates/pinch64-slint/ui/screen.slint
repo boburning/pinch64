@@ -57,6 +57,9 @@ export global TextSizeText {
 }
 // How a state slot reads in Game progress and in notices.
 export global StateSlotText {
+    // Whether a state can have this whole name.
+    pure callback name-fits(string) -> bool;
+    name-fits(name) => { true }
     pure public function label(slot: int, slots: int, saved: string, name: string, unkept: bool, protected: bool) -> string {
         return saved == "" ? @tr("State slot {} of {} · Empty", slot, slots)
             : unkept ? @tr("State slot {} of {} · Saved {}, only until you end the game", slot, slots, saved)
@@ -79,9 +82,8 @@ export struct ProgressView {
     slot: int,
     slots: int,
     saved: string,
-    // The name that the player gave it, and how many characters one can have.
+    // The name that the player gave it.
     name: string,
-    name-length: int,
     // Whether that state could not be written, so it ends with the game.
     unkept: bool,
     has-state: bool,

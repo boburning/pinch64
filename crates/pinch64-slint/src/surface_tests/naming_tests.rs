@@ -46,7 +46,6 @@ fn a_state_gets_its_name_from_a_field() {
         has_state: true,
         slot: 2,
         slots: 5,
-        name_length: 40,
         ..ui.get_progress()
     };
     ui.set_progress(open.clone());
@@ -63,7 +62,15 @@ fn a_state_gets_its_name_from_a_field() {
     for letter in ["C", "a", "s", "t", "l", "e"] {
         press(&ui, letter);
     }
-    assert!(!there("Only the first 40 characters are kept."));
+    let long = "This name is too long. Its end won’t be kept.";
+    assert!(!there(long));
+    for _ in 0..40 {
+        press(&ui, "x");
+    }
+    assert!(there(long));
+    for _ in 0..40 {
+        press(&ui, Key::Backspace);
+    }
     press(&ui, Key::Return);
     assert_eq!(named(), ["Castle"]);
     assert!(!there("Name of this state"));
@@ -144,6 +151,10 @@ fn a_state_gets_its_name_from_a_field() {
         ui.set_progress(other);
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
         assert!(!ui.get_typing() && !there("Name of this state"));
+        // Escape still gets to the page.
+        requests.borrow_mut().clear();
+        press(&ui, Key::Escape);
+        assert_eq!(requests.borrow().len(), 1);
     }
     assert!(named().is_empty());
 }

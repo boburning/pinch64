@@ -340,9 +340,10 @@ impl Kept {
 
     /// This window shows what it last saw in the slot.
     fn show(&self, slot: usize, marks: &Marks) {
+        let shown = self.0[slot].lock().unwrap().head.clone();
+        let name = marks.name(slot, shown.as_deref());
         let mut files = self.0[slot].lock().unwrap();
-        files.shown = files.head.clone();
-        files.name = marks.name(slot, files.shown.as_deref());
+        (files.name, files.shown) = (name, shown);
     }
 
     /// With what this window shows from now on, if that changes.

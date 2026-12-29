@@ -868,7 +868,7 @@ pub enum Action {
     /// the newest one again. The game stays where it is.
     UndoSave,
     /// Name the current slot's state, or take its name away with an empty
-    /// text. Of a longer one, the first [`crate::STATE_NAME`] characters stay.
+    /// text. One that [`crate::state_name_fits`] refuses loses its end.
     RenameState(String),
     /// Protect the current slot's state from replacement, or stop that. The
     /// game stays where it is.

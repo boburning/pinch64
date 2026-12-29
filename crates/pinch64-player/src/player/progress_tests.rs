@@ -3518,6 +3518,11 @@ fn a_name_stays_with_its_state() {
     assert_eq!(active.load_state(0), StateResult::Loaded);
     assert_eq!(active.rename_state(0, "Again"), named);
     assert_eq!(&*name(&active), "Again");
+    // A newer version's stays as it is.
+    let newer = b"Pinch64 state names 2\n";
+    fs::write(&list, newer).unwrap();
+    assert_eq!(active.rename_state(0, "Lost").0, StateResult::SlotFailed);
+    assert_eq!(fs::read(&list).unwrap(), newer);
     // One that can't be written leaves the name there was.
     fs::remove_file(&list).unwrap();
     fs::create_dir(&list).unwrap();

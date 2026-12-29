@@ -110,7 +110,12 @@ export component SessionPanel inherits FocusScope {
     // Whether the state's name is being typed.
     in-out property <bool> naming;
     private property <bool> can-name: root.paused && progress.showing && !root.asking && progress.has-state && !progress.unkept;
-    changed can-name => { if (!root.can-name) { root.naming = false; } }
+    changed can-name => {
+        if (root.can-name || !root.naming) { return; }
+        root.naming = false;
+        // Its button can't take the focus, and Escape still has to work.
+        if (root.paused) { root.focus(); }
+    }
     private property <int> named-slot: progress.slot;
     changed named-slot => { root.naming = false; }
     init => { root.naming = false; }
@@ -773,8 +778,8 @@ export component SessionPanel inherits FocusScope {
                 if root.naming : naming := FocusScope {
                     focus-on-click: false;
                     focus-on-tab-navigation: false;
-                    private property <string> limit: field.text.character-count > root.progress.name-length
-                        ? @tr("Only the first {} characters are kept.", root.progress.name-length) : "";
+                    private property <string> limit: StateSlotText.name-fits(field.text)
+                        ? "" : @tr("This name is too long. Its end won’t be kept.");
                     function save() {
                         root.naming = false;
                         root.name-back = true;
