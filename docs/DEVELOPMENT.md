@@ -1222,6 +1222,10 @@ manifest and lock for formatting, dependency policy, lint and C/Rust layout.
 The headless tests compare M0 with the reference after each instruction.
 They also compare whole and split RSP bursts with the reference and check
 resumption after replacing a refused delay slot in IMEM.
+For [compiled RSP regions](../tools/bench/README.md#check-compiled-rsp-regions),
+require the named comparisons across word budgets and the cases for loops,
+jumps, slots, replaced IMEM, polls, partial exits and invalid inputs.
+Require words retired in the region as well as agreement with the interpreter.
 The test job also runs the ordinary CLI by default, compiles a synthetic
 plan with Clang and checks the output without loading it. A separate
 [instruction comparison](../tools/bench/README.md#compare-cpu-instructions-across-engines)

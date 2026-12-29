@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Word-budgeted RSP interpretation from live IMEM. The caller handles
+//! Word-budgeted RSP execution from live IMEM. The caller handles
 //! devices, single-step mode, timing and instructions that need the core.
 
 #[allow(unsafe_code)]
 mod ffi;
 mod tables;
+
+pub use ffi::region::{CompileError, Prepared};
+
+/// One budget, split between a prepared region and the interpreter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Report {
+    /// Total words retired, including the interpreter tail.
+    pub retired: u32,
+    /// Words retired inside the region, including its calls to vector helpers.
+    pub region_words: u32,
+}
 
 /// Whether the interpreter can run on this host. A cartridge can check
 /// before handing over the CPU. Every actual call also checks the host.
@@ -56,6 +67,13 @@ impl Burst<'_> {
     /// at the refused word, including a possible pending delay slot.
     /// A malformed PC, resume address or zero register fails before any work.
     pub fn run(&mut self, words: u32) -> Result<u32, Error> {
-        ffi::run(self, words)
+        ffi::run(self, words, None).map(|report| report.retired)
+    }
+
+    /// Enter prepared code only with matching IMEM and no pending slot.
+    /// The interpreter takes a short tail, a different entry or a changed
+    /// image. A device access or refusal still leaves its word to the caller.
+    pub fn run_prepared(&mut self, words: u32, code: &Prepared) -> Result<Report, Error> {
+        ffi::run(self, words, Some(code))
     }
 }

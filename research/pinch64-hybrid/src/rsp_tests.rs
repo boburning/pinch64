@@ -5,6 +5,7 @@
 use pinch64_hybrid::rsp::{Burst, Error, Slot};
 
 mod reference;
+mod regions;
 
 pub(super) fn machine<T>(check: impl FnOnce(&mut Burst<'_>) -> T) -> T {
     // Two-byte alignment is sufficient for every vector access, even when

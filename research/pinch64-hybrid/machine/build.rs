@@ -88,7 +88,16 @@ fn main() {
     fs::copy(source, out.join(fixture)).unwrap();
 
     let mut files = Vec::new();
-    for path in [CORE, "build.rs", "src", "../build.rs", "../src", "../csrc"] {
+    for path in [
+        CORE,
+        "build.rs",
+        "src",
+        "../build.rs",
+        "../build",
+        "../src",
+        "../csrc",
+        "../../../crates/pinch64-native/src",
+    ] {
         println!("cargo:rerun-if-changed={path}");
         sources(Path::new(path), &mut files);
     }

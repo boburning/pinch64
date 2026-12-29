@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#[path = "build/rsp.rs"]
+mod rsp;
+
 fn main() {
+    rsp::prepare();
     println!("cargo:rerun-if-changed=csrc/interp.c");
     println!("cargo:rerun-if-changed=csrc/sem.h");
     println!("cargo:rerun-if-changed=csrc/rsp_interp.c");

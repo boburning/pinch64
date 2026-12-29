@@ -3,11 +3,8 @@
 // The general RSP fallback: an interpreter over live IMEM words.
 #include "rsp.h"
 
-// Return the number of retired words. If one word needs the caller,
-// its PC and any pending delay slot are still live.
-u32 hybrid_rsp_run(RspState *__restrict s, u8 *__restrict m, u32 *__restrict r,
-                   Vu *__restrict v, Vu *__restrict acc, u32 words) {
-  RspCtx context = {
+AI RspCtx unpack(RspState *s) {
+  return (RspCtx){
     .state = s,
     .co = bits_mask(s->vco),
     .ne = bits_mask(s->vco >> 8),
@@ -15,6 +12,28 @@ u32 hybrid_rsp_run(RspState *__restrict s, u8 *__restrict m, u32 *__restrict r,
     .clip = bits_mask(s->vcc >> 8),
     .ce = bits_mask(s->vce),
   };
+}
+
+AI void pack(RspCtx *c) {
+  c->state->vco = get_vco(c);
+  c->state->vcc = get_vcc(c);
+  c->state->vce = mask_bits(c->ce);
+}
+
+// A local vector word inside a region. The region owns PC and budget.
+int hybrid_rsp_word(RspState *s, u8 *m, u32 *r, Vu *v, Vu *acc, u32 w) {
+  RspCtx context = unpack(s);
+  RspCtx *c = &context;
+  int ok = rsp_op(RSP_ARGS, w);
+  pack(c);
+  return ok;
+}
+
+// Return the number of retired words. If one word needs the caller,
+// its PC and any pending delay slot are still live.
+u32 hybrid_rsp_run(RspState *__restrict s, u8 *__restrict m, u32 *__restrict r,
+                   Vu *__restrict v, Vu *__restrict acc, u32 words) {
+  RspCtx context = unpack(s);
   RspCtx *c = &context;
   u32 pc = s->pc, retired = 0;
   for (; retired < words; retired++) {
@@ -49,9 +68,7 @@ u32 hybrid_rsp_run(RspState *__restrict s, u8 *__restrict m, u32 *__restrict r,
     pc = (pc + 4) & PC_MASK;
   }
   s->pc = pc;
-  s->vco = get_vco(c);
-  s->vcc = get_vcc(c);
-  s->vce = mask_bits(c->ce);
+  pack(c);
   return retired;
 }
 
