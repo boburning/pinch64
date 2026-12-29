@@ -4017,8 +4017,9 @@ Rust sources in `rdp` builds), the render setting, the renderer build
 from after the pinned patches), the requested timing profile, the RSP
 engine, what the core resolved from the image, the canonical SHA-256 of the
 image that boots, each `--patch` file's SHA-256 in order, the cheat codes
-(always `none` here), the script's `start boot` line (memory, EEPROM mode, save, clock and each port's Pak by content), the
-ports connected at the first request, and the timeline: `predict`, or
+(always `none` here), the script's `start boot` line (memory, EEPROM mode,
+save, clock and each port's Pak by content), the ports connected at the
+first request, and the timeline: `predict`, or
 `delay D` under `--delay`. `--join FILE` reads another peer's contract
 and refuses to start (exit 1, startup stage `contract`) unless every line
 is equal, naming each difference on stderr.
