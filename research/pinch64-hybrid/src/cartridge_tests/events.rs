@@ -14,7 +14,7 @@ const IP2: u32 = 1 << 10;
 const BD: u32 = 1 << 31;
 const HANDLER: u64 = 0xffff_ffff_8000_0180;
 
-fn advance(c: &mut CartridgeCpu, count: u64) {
+pub(super) fn advance(c: &mut CartridgeCpu, count: u64) {
     assert_eq!(
         c.run(budget(count)),
         RunReport {
@@ -24,7 +24,7 @@ fn advance(c: &mut CartridgeCpu, count: u64) {
     );
 }
 
-fn interrupt(retired: u64) -> RunReport {
+pub(super) fn interrupt(retired: u64) -> RunReport {
     RunReport {
         exit: ExecutionExit::InterruptDelivered,
         retired,

@@ -1454,6 +1454,21 @@ handles timer interrupts and system calls outside its built function,
 moves data by SP DMA and runs a prepared RSP region. Compare results at
 uneven stops, independently computed answers and the complete recording.
 
+A shallow plan can leave functions out. The
+[omitted callee](../../research/pinch64-hybrid/src/cartridge_tests/functions/fallback.rs)
+runs in the same Fast v1 machine. Its arithmetic runs in the interpreter
+and a device read takes a reference step. A timer armed by the caller
+can fire in the callee. The guest handler changes the MI masks before
+the read, then the callee returns to generated code. Check the actual
+retirement paths on both sides, the ordered recording, device-free
+replay and continuation from a checkpoint with the timer armed.
+
+Fast v1 sees a guest store to code immediately. If the callee changes
+the next target, the old part must fail its word check even after a
+successful earlier call. An unsupported word still stops at that word.
+This fallback neither changes timing profiles nor transfers state to
+the ordinary exact machine.
+
 `cpu_share` partitions retirements since takeover, across all installations.
 `compiled` counts words executed by prepared CPU functions and
 `interpreted` counts the remaining burst words. `by_word` is a subset
