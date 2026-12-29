@@ -68,6 +68,25 @@ class Interval(unittest.TestCase):
         values = [tool["t_critical"](freedom) for freedom in range(1, 200)]
         self.assertEqual(values, sorted(values, reverse=True))
 
+    def test_every_critical_value_leaves_five_percent_in_the_tails(self):
+        # Integrate Student's density with Simpson's rule, independently of the table.
+        def inside(freedom, limit, steps=4000):
+            scale = math.exp(math.lgamma((freedom + 1) / 2) - math.lgamma(freedom / 2))
+            scale /= math.sqrt(freedom * math.pi)
+            density = lambda x: scale * (1 + x * x / freedom) ** (-(freedom + 1) / 2)
+            width = limit / steps
+            total = density(0.0) + density(limit)
+            total += sum((4 if index % 2 else 2) * density(index * width) for index in range(1, steps))
+            return 2 * total * width / 3
+        for freedom in list(range(1, 41)) + [60, 120, 500]:
+            self.assertAlmostEqual(inside(freedom, tool["t_critical"](freedom)), 0.95, delta=2e-5,
+                                   msg=freedom)
+
+    def test_reports_the_smallest_and_largest_round(self):
+        summary = summarize(pairs([1.04, 0.91, 1.20, 1.07]))
+        self.assertAlmostEqual(summary["round_min"], 0.91, places=12)
+        self.assertAlmostEqual(summary["round_max"], 1.20, places=12)
+
     def test_the_half_width_is_the_upper_end_over_the_estimate(self):
         summary = summarize(pairs([1.04, 1.10, 0.99, 1.07, 1.05]))
         self.assertAlmostEqual(summary["half_width"], summary["high"] / summary["ratio"], places=12)
@@ -164,6 +183,7 @@ class Command(unittest.TestCase):
             '{"rounds": [{"baseline": Infinity, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
             '{"rounds": [{"baseline": 1, "baseline": 2, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
             '{"rounds": [], "rounds": [{"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
+            '{"rounds": [{"baseline": 1e400, "candidate": 1}, {"baseline": 1, "candidate": 1}, {"baseline": 1, "candidate": 1}]}',
             {"rounds": [{"baseline": 1e300, "candidate": 1e-300}] * 3},
             {"rounds": [{"baseline": 1e-300, "candidate": 1e300}] * 3},
         ):
@@ -172,6 +192,12 @@ class Command(unittest.TestCase):
             self.assertEqual(done.stdout, "")
             self.assertIn("paired_ratio:", done.stderr)
             self.assertNotIn("Traceback", done.stderr)
+
+    def test_refuses_a_threshold_too_large_to_read_against(self):
+        done = run(rounds([1.04, 1.10, 0.99, 1.07]), "--threshold", "1.7e308")
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(done.stdout, "")
+        self.assertNotIn("Traceback", done.stderr)
 
     def test_bounds_the_rounds_and_the_file(self):
         one = {"baseline": 1.0, "candidate": 1.0}

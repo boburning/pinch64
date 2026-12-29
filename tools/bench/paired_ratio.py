@@ -152,12 +152,15 @@ def read_threshold(summary, threshold):
         reading = "not_reached"
     else:
         reading = "undecided"
+    needed = threshold * summary["half_width"]
+    if not math.isfinite(needed):
+        raise Unusable("the threshold is too large to read against")
     return {
         "threshold": threshold,
         "reading": reading,
         # With this spread and round count, the estimate must be at least this
         # large for the whole interval to clear the threshold.
-        "estimate_needed_to_reach": threshold * summary["half_width"],
+        "estimate_needed_to_reach": needed,
     }
 
 
@@ -226,12 +229,14 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
-        result = report(args)
+        text = json.dumps(report(args), indent=2, allow_nan=False)
     except Unusable as error:
         print(f"paired_ratio: {error}", file=sys.stderr)
         return 2
-    json.dump(result, sys.stdout, indent=2, allow_nan=False)
-    sys.stdout.write("\n")
+    except ValueError:
+        print("paired_ratio: the result is not a finite number", file=sys.stderr)
+        return 2
+    sys.stdout.write(text + "\n")
     return 0
 
 

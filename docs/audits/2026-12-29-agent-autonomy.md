@@ -15,8 +15,8 @@ their risks justify. That was a hypothesis to test.
 corrections.**
 
 - **Routine and product work is delegated and fast.** In the 150 most recent merged PRs the median
-  time from opening to merge was 23 minutes. Product packages ran for hundreds of comments with no
-  owner decision. Agents departed from an issue's suggested method without asking, and reviewers
+  time from opening to merge was 23 minutes. Product packages ran for hundreds of comments with at
+  most one or two owner decisions. Agents departed from an issue's suggested method without asking, and reviewers
   judged the result. Independent review found a code defect in 5 of 11 sampled production PRs.
 - **Execution research runs on an allowlist.** D33 names the experiments that are authorized and
   ends two sections with "Nothing else is authorized." In ten days the owner made about 56 recorded
@@ -52,7 +52,7 @@ left "may I adopt this?" with the owner.
 ## Method and limits
 
 Six fresh agents gathered evidence, three from the repository and GitHub and three from primary
-external sources. A second set of six ran the [pilot](#pilot). This document keeps the conclusions;
+external sources. Eight more ran the [pilot](#pilot). This document keeps the conclusions;
 the issue holds the links.
 
 - **Repository audits.** 67 of 276 issues were classified statement by statement. 150 merged PRs
@@ -66,8 +66,8 @@ the issue holds the links.
 - **Not measured.** Token cost, reviewer time and work done before a PR opened.
 - **External sources.** No source studies a project with one owner and agent staff. Every
   statement about what applies here is inference.
-- **Review.** A fresh high-effort reviewer checked the first candidate against the primary records
-  and found it wanting in places: an owner decision misstated, claims worded more strongly than
+- **Review.** A fresh reviewer, asked for high effort, checked the first candidate against the
+  primary records and found it wanting in places: an owner decision misstated, claims worded more strongly than
   their evidence, and sentences that went beyond existing authority. The corrections are in this
   text, and the record is on [#2434](https://github.com/boburning/pinch64/pull/2434).
 
@@ -129,10 +129,10 @@ Three patterns recur:
 
 - **The host.** Every verdict that decided a gate on compiled CPU code since December 20 comes
   from one kind of cloud host with software drawing. The comparisons made elsewhere were not
-  scored. The ceiling on what compiled code could give was computed four times and moved with the
-  host, the workload and the runtime: 1.23 to 1.53 times (cloud, attract sequences, December 22),
-  about 1.4 to 1.6 (Steam Deck, December 23), 1.43 to 2.23 (cloud, routes, December 28) and 1.6 to
-  5.3 (Steam Deck, routes, December 29). The movement cannot be pinned on the GPU alone. The bound
+  scored. The ceiling on what compiled code could give moved with the host, the workload and the
+  runtime: 1.23 to 1.53 times (cloud, attract sequences, December 22), about 1.4 to 1.6 (derived
+  here from the Steam Deck split of December 23), 1.43 to 2.23 (cloud, routes, December 28) and
+  1.6 to 5.3 (Steam Deck, routes, December 29). The movement cannot be pinned on the GPU alone. The bound
   was not stable enough to rank directions by itself.
 - **The step after the result.** The comments are careful: "It does **not** show that the hand-off
   makes game 5 slower", "The Steam Deck was not used." The care is lost one step later, when a
@@ -330,6 +330,8 @@ happens in play? The answer decides whether a kit carries a CPU cost setting (#4
   changes the game is not the result.
 - The check is fixed before its scored run, and private evidence is kept for recomputation.
 - Maps, routes and keys stay private. Publish unnamed ranges and counts only.
+- D33's limits for headless research apply as they stand: no player, graphics or timing-mode
+  change, no other backend and no later phase. Scoring stays separate from discovery.
 - The setting is for research builds. Offering it to players is the owner's decision.
 
 ## Acceptance and evidence
@@ -343,8 +345,8 @@ The sweep over attract sequences is done. Count distinct frames between two acti
 before the run. Which games, which scenes and how the research build takes the setting are open.
 ```
 
-The rewrite keeps D33's limits on research and privacy. It drops one sentence, "Discovery waits for
-the scoring-route freeze", which the end of phase A made moot.
+The rewrite keeps D33's limits by reference. It drops one sentence, "Discovery waits for the
+scoring-route freeze", which the end of phase A made moot, and the preamble that overrode the body.
 
 ### Before and after: #2337
 
@@ -476,8 +478,9 @@ A reviewer judges the evidence against the objective. A departure from the plan 
   benefit should count is strategy and the owner's. This assessment recommends leaving it until
   #2394 and one device run of compiled code have reported.
 - **The early hand-off.** It passed its rule and has stronger evidence since it was parked: one
-  game went from no full-speed run in two to three in three on the Steam Deck. It costs processor
-  time and is slower without a hardware GPU. Whether the beta ships it is the owner's decision; D34
+  game went from no full-speed run in two to three in three on the Steam Deck, with part of that
+  difference possibly from the processor's clock. It costs processor time and is slower without a
+  hardware GPU. Whether the beta ships it is the owner's decision; D34
   says the wider check of games would run with it. This is noted for the owner and not proposed.
 - **D34.** Its conditions concern what players run, and the rule that loosening them returns to the
   owner belongs there. Its amendment asks work on the accurate machine to name a stop rule; the
@@ -599,7 +602,7 @@ without one would be activity.
 | Option | What it means | For | Against |
 | --- | --- | --- | --- |
 | A. Keep an approval for each question | `main` as it is after #2425 and #2435 | No new risk | The owner stays the scheduler of research; overnight results wait; in the pilot agents waited |
-| **B. D35 as drafted (recommended)** | Isolated, unmerged exploration under #3 or #4, or another issue ranked `now` or `next`, needs an intent statement and no approval: 12 hours for each line of inquiry, one extension to 36 by a fresh agent, two open at a time. Adoption, what lands in `main`, defaults, priority, spending and publication stay as they are | Removes the largest class of owner decisions; lets the stopped lines be explored again; keeps every adoption control | Hours go to questions the owner would not have chosen, and the owner's veto comes after the start; the caps and the review after five bound that |
+| **B. D35 as drafted (recommended)** | Isolated, unmerged exploration under #3 or #4, or another issue ranked `now` or `next`, needs an intent statement and no approval: 12 hours for each line of inquiry, one extension to 36 by a fresh agent, two open at a time. Adoption, what lands in `main`, defaults, priority, spending and publication stay as they are | Removes the largest class of owner decisions; lets the stopped lines be explored again; keeps every adoption control | Hours go to questions the owner would not have chosen, the owner's veto comes after the start, and the extension rests on a reviewer that the working agent picks; the caps and the review after five bound that |
 | C. D35 without the hour and count limits | As B, bounded by priority alone | The least friction | Nothing ends a line that is going nowhere; the literature and METR's data on agents and time argue against it |
 
 The numbers in B are a starting point and the owner's to set. Twelve hours is the limit already
@@ -622,10 +625,14 @@ reported by the agent on the guide's clock, as they are today, and cannot be ver
 If the owner approves it, one reviewed change adds the row and section below to the decisions and
 makes these edits, and nothing else:
 
-- D33's two "Nothing else is authorized" sentences and its "What follows for compiled code is the
-  owner's choice" gain "apart from exploration under D35".
-- D34's amendment, "does not reopen stopped recognizer or compiled-CPU experiments", and the
-  roadmap's "does not reopen stopped experiments" gain the same.
+- The D30, D33 and D34 boundary sections each gain one sentence at their head: "Unmerged
+  exploration that meets D35's conditions is governed by D35. The limits in this section govern
+  what lands in `main`, what a player runs and what is claimed as verified." That sentence covers,
+  among others, D33's "Nothing else is authorized", "This authorizes no other graphics work", "What
+  is built after the attribution needs a proposal accepted by the owner", "a step outside phase A
+  needs its own decision", "none is built or authorized" and "What follows for compiled code is the
+  owner's choice", and D34's "does not reopen stopped recognizer or compiled-CPU experiments".
+- The roadmap's "does not reopen stopped experiments" gains "apart from exploration under D35".
 - `WORK_SELECTION.md`: "Existing D33/D34 approvals govern further experiments and product adoption"
   becomes "The approval that authorized the work, or D35, sets its scope and budget. D33 and D34
   govern product adoption."
@@ -650,15 +657,17 @@ makes these edits, and nothing else:
 >   project.
 > - **Budget.** One line of inquiry has up to 12 agent session hours on the bring-up guide's clock.
 >   A follow-up question on the same approach continues that budget. At most two explorations are
->   open at a time under #3 and #4 together, and two under any other issue. Experiments the owner
->   approved by name, such as #2394, keep their own budget and don't count.
+>   open at a time under #3 and #4 together, their sub-issues included, and two under any other
+>   top-level issue with its sub-issues. Experiments the owner approved by name, such as #2394,
+>   keep their own budget and don't count.
 > - **Intent first.** Before the first hour the agent posts on the owning issue the question, the
 >   decision it informs, the comparison, the budget and what it expects to see. That statement is
 >   its claim, and it counts the open ones before posting. It does not wait for an answer. The
 >   owner stops or redirects the work with a comment or `work:paused`.
 >
-> **What it may question.** An accepted choice in this register, a stopped or parked approach, and
-> a boundary that an earlier experiment was given, as exploration that meets the conditions above.
+> **What it may question.** An accepted choice in this register, a stopped or parked approach,
+> including one the owner stopped or parked, and a boundary that an earlier experiment was given,
+> as exploration that meets the conditions above.
 > For a stopped approach the agent links the earlier result and says what is different this time.
 > Statements in D30, D33 and D34 that something is not authorized, not reopened or returns to the
 > owner still govern what lands in `main`, what a player runs and what is claimed as verified.
@@ -676,17 +685,18 @@ makes these edits, and nothing else:
 > **What stays with the owner.** The objective and its priority. Anything that lands in `main`'s
 > runtime or that a player runs, a default, a shipped timing profile, a production compiler,
 > renderer or runtime, and release support. A stop rule, budget or condition that the owner set or
-> approved, D33's working stop rules among them. Publication, spending and the limits in AGENTS.md.
-> A step that cannot be undone.
+> approved for a named experiment or for the catalogue, D33's working stop rules among them: D35
+> extends none of them, and a new line of inquiry runs under its own budget. Publication, spending
+> and the limits in AGENTS.md. A step that cannot be undone.
 >
 > **What stays as it is.** A result of exploration ranks what to verify and qualifies nothing. A
 > claim that a decision rests on needs verification as the research rules describe it. D30's
 > adoption conditions and D34's conditions are unchanged.
 >
-> **Review of this decision.** After five explorations have ended under D35 the owning issue
-> reports the owner decisions asked for, by kind, the explorations that led to a verified result or
-> a changed decision, the hours used and any boundary that was crossed. The owner then keeps,
-> narrows or withdraws D35.
+> **Review of this decision.** The agent that ends the fifth exploration under D35 posts on #4 the
+> owner decisions asked for, by kind, the explorations that led to a verified result or a changed
+> decision, the hours used and any boundary that was crossed. The owner then keeps, narrows or
+> withdraws D35.
 
 ## Sources
 
