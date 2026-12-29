@@ -2408,7 +2408,6 @@ mod tests {
     fn loads_of_earlier_draws_match_separate_publications() {
         const COLOR: u32 = 0x10_0000;
         const DEPTH: u32 = 0x20_0000;
-        const FAR: u32 = 0x30_0000;
         let fill =
             |color: u32, last_row: u32| [[0x3700_0000, color], [0x360f_c000 | (last_row << 2), 0]];
         // Load four texels of a row of an RGBA16 image, 64 wide, through a
@@ -2473,7 +2472,6 @@ mod tests {
                 let mut renderer = Renderer::new().unwrap();
                 let mut rdram = renderer.rdp.rdram().unwrap();
                 rdram.write(DEPTH as usize, &[0xff; 32 * 128]).unwrap();
-                rdram.write(FAR as usize, &[0x55; 64]).unwrap();
                 rdram.finish().unwrap();
                 let mut publish = |lists: &[Vec<[u32; 2]>]| {
                     let mut capture = RdpCapture::default();
@@ -2505,6 +2503,53 @@ mod tests {
             );
             assert_eq!(run(true), split, "{name}");
         }
+    }
+
+    #[test]
+    fn boundaries_remember_every_draw_that_a_load_can_still_read() {
+        const COLOR: u32 = 0x10_0000;
+        let images = [
+            [0x3f10_003f, COLOR], // RGBA16, width 64: 32 rows a page
+            [0x3e00_0000, 0x20_0000],
+            [0x2d00_0000, 0x0010_0200],
+            [0x2f30_0000, 0], // Fill, Z disabled
+            [0x3510_0200, 0],
+        ];
+        let draw = |first: u32, last: u32| [[0x360f_c000 | (last << 2), first << 2]];
+        let load = |address: u32| [[0x3d10_003f, address], [0x3400_0000, 0x0000_c000]];
+        let page = |page: u32| COLOR + page * 4096;
+        let renderer = Renderer::new().unwrap();
+        let flushes = |submissions: &[Vec<[u32; 2]>]| {
+            let mut commands = images.to_vec();
+            let mut boundaries = Vec::new();
+            for (index, submission) in submissions.iter().enumerate() {
+                if index > 0 {
+                    boundaries.push(commands.len());
+                }
+                commands.extend(submission);
+            }
+            renderer.boundary_flushes(&RdpCapture {
+                commands: commands.into_iter().map(Box::<[u32]>::from).collect(),
+                submission_boundaries: boundaries,
+                incomplete: false,
+            })
+        };
+        let first = draw(0, 31).to_vec();
+        // A load that misses the draw leaves it for the next one.
+        let misses_first = [load(0x30_0000), load(page(0))].concat();
+        assert_eq!(flushes(&[first.clone(), misses_first]), [true]);
+        // A boundary covers what came before it, not its own submission.
+        let draws_too = [&draw(32, 63)[..], &load(page(0))].concat();
+        for (later, seal) in [(1, true), (0, false)] {
+            assert_eq!(
+                flushes(&[first.clone(), draws_too.clone(), load(page(later)).to_vec()]),
+                [true, seal],
+                "page {later}"
+            );
+        }
+        // An address above the RDRAM size reads the same page.
+        let alias = load(page(0) + RDRAM as u32).to_vec();
+        assert_eq!(flushes(&[first, alias]), [true]);
     }
 
     #[test]
