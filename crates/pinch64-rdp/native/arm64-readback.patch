@@ -1,0 +1,62 @@
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "rdp_device.hpp"
++#include "masked_copy.hpp"
+ #include <new>
+ #include "rdp_common.hpp"
+ #include <chrono>
+@@ -1301,42 +1302,6 @@
+ 	return !work.fence && !work.timeline_value;
+ }
+ 
+-static void masked_memcpy(uint8_t * __restrict dst,
+-                          const uint8_t * __restrict data_src,
+-                          const uint8_t * __restrict masked_src,
+-                          size_t size)
+-{
+-#if defined(__SSE2__)
+-	for (size_t i = 0; i < size; i += 16)
+-	{
+-		__m128i data = _mm_loadu_si128(reinterpret_cast<const __m128i *>(data_src + i));
+-		__m128i mask = _mm_loadu_si128(reinterpret_cast<const __m128i *>(masked_src + i));
+-		_mm_maskmoveu_si128(data, mask, reinterpret_cast<char *>(dst + i));
+-	}
+-#else
+-	auto * __restrict data32 = reinterpret_cast<const uint32_t *>(data_src);
+-	auto * __restrict mask32 = reinterpret_cast<const uint32_t *>(masked_src);
+-	auto * __restrict dst32 = reinterpret_cast<uint32_t *>(dst);
+-	auto size32 = size >> 2;
+-
+-	for (size_t i = 0; i < size32; i++)
+-	{
+-		auto mask = mask32[i];
+-		if (mask == ~0u)
+-		{
+-			dst32[i] = data32[i];
+-		}
+-		else if (mask)
+-		{
+-			// Fairly rare path.
+-			for (unsigned j = 0; j < 4; j++)
+-				if (masked_src[4 * i + j])
+-					dst[4 * i + j] = data_src[4 * i + j];
+-		}
+-	}
+-#endif
+-}
+-
+ void CommandProcessor::FenceExecutor::perform_work(CoherencyOperation &work)
+ {
+ 	if (work.fence)
+@@ -1365,7 +1330,7 @@
+ 			auto *mapped_data = static_cast<uint8_t *>(device->map_host_buffer(*work.src, access, copy.src_offset, copy.size));
+ 			auto *mapped_mask = static_cast<uint8_t *>(device->map_host_buffer(*work.src, access, copy.mask_offset, copy.size));
+ 			if (mapped_data && mapped_mask)
+-				masked_memcpy(work.dst + copy.dst_offset, mapped_data, mapped_mask, copy.size);
++				Pinch64::masked_copy(work.dst + copy.dst_offset, mapped_data, mapped_mask, copy.size);
+ 			else
+ 				renderer->fail_mirror_read();
+ 			// Always drain the page counters and the following timeline signal.
