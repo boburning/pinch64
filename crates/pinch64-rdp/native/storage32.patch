@@ -48,10 +48,17 @@
  void CommandProcessor::prepare_scanout(Vulkan::Fence *upload)
 --- a/rdp_renderer.cpp
 +++ b/rdp_renderer.cpp
-@@ -309,74 +309,8 @@
- 		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
+@@ -302,101 +302,12 @@
  	}
+ #endif
  
+-	bool allow_subgroup = true;
+-	if (const char *subgroup = getenv("PARALLEL_RDP_SUBGROUP"))
+-	{
+-		allow_subgroup = strtol(subgroup, nullptr, 0) > 0;
+-		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
+-	}
+-
 -	bool allow_small_types = true;
 -	bool forces_small_types = false;
 -	if (const char *small_type = getenv("PARALLEL_RDP_SMALL_TYPES"))
@@ -120,17 +127,44 @@
 -		LOGW("Device does not support 8 and 16-bit integer arithmetic support. Falling back to 32-bit arithmetic everywhere.\n");
 -		caps.supports_small_integer_arithmetic = false;
 -	}
-+	// The storage32 bank has no narrow storage or arithmetic variants.
+-
+-	uint32_t subgroup_size = features.vk11_props.subgroupSize;
+-
+-	const VkSubgroupFeatureFlags required =
+-			VK_SUBGROUP_FEATURE_BALLOT_BIT |
+-			VK_SUBGROUP_FEATURE_BASIC_BIT |
+-			VK_SUBGROUP_FEATURE_VOTE_BIT |
+-			VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+-
+-	caps.subgroup_tile_binning =
+-			allow_subgroup &&
+-			(features.vk11_props.subgroupSupportedOperations & required) == required &&
+-			(features.vk11_props.subgroupSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
+-			subgroup_size >= 32 && subgroup_size <= 64 && can_support_minimum_subgroup_size(32);
+-
+-	caps.subgroup_depth_blend =
+-			caps.super_sample_readback &&
+-			allow_subgroup &&
+-			(features.vk11_props.subgroupSupportedOperations & required) == required &&
+-			(features.vk11_props.subgroupSupportedOperations & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
++	// The storage32 bank has no narrow arithmetic or storage. Use the
++	// fixed 32-lane binning path. On the Adreno 640 the subgroup path
++	// left the framebuffer unchanged for a nonempty fill and copy.
 +	caps.supports_small_integer_arithmetic = false;
++	caps.subgroup_tile_binning = false;
++	caps.subgroup_depth_blend = false;
  
- 	uint32_t subgroup_size = features.vk11_props.subgroupSize;
- 
-@@ -527,7 +461,7 @@
+ 	return true;
+ }
+@@ -527,10 +438,7 @@
  		per_tile_shaded_depth = scratch_buffer(retained_scratch.per_tile_shaded_depth, info);
  		device->set_name(*per_tile_shaded_depth, "per-tile-shaded-depth");
  
 -		info.size = sizeof(uint8_t) *
-+		info.size = sizeof(uint32_t) *
- 		            caps.max_num_tile_instances *
- 		            ImplementationConstants::TileWidth *
- 		            ImplementationConstants::TileHeight;
+-		            caps.max_num_tile_instances *
+-		            ImplementationConstants::TileWidth *
+-		            ImplementationConstants::TileHeight;
++		// Each coverage or shade-alpha slot now also occupies a full word.
+ 		per_tile_shaded_coverage = scratch_buffer(retained_scratch.per_tile_shaded_coverage, info);
+ 		per_tile_shaded_shaded_alpha = scratch_buffer(retained_scratch.per_tile_shaded_shaded_alpha, info);
+ 		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");

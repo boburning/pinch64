@@ -197,6 +197,10 @@ fn replicate_mode_scans_rgba5551_one_to_one() {
 /// keeps its scale through a rebuild, and a repeated scanout returns the
 /// same 2x image.
 #[test]
+#[cfg_attr(
+    pinch64_storage32,
+    ignore = "The Android storage32 bank only accepts 1×"
+)]
 fn double_scale_doubles_cpu_written_scanout_and_survives_rebuild() {
     use pinch64_rdp::{RDRAM_BASE_BYTES, RdpDevice, RenderScale};
 
@@ -248,6 +252,10 @@ fn double_scale_doubles_cpu_written_scanout_and_survives_rebuild() {
 /// reached the same memory through upstream's own refresh, by rewriting
 /// every color word after setting the same hidden values.
 #[test]
+#[cfg_attr(
+    pinch64_storage32,
+    ignore = "The Android storage32 bank only accepts 1×"
+)]
 fn double_scale_scanout_follows_hidden_only_changes() {
     use pinch64_rdp::{RDRAM_BASE_BYTES, RdpDevice, RenderScale};
 

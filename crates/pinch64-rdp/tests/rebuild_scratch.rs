@@ -16,6 +16,11 @@ mod common;
 use common::*;
 use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp, RdpDevice, RenderScale, ViRegister};
 
+#[cfg(pinch64_storage32)]
+const SCALES: [RenderScale; 1] = [RenderScale::Native];
+#[cfg(not(pinch64_storage32))]
+const SCALES: [RenderScale; 2] = [RenderScale::Native, RenderScale::Double];
+
 const FB: u32 = 0x0010_0000;
 const ZB: u32 = 0x0012_0000;
 const TEX: u32 = 0x0020_0000;
@@ -119,7 +124,7 @@ fn a_rebuilt_processor_draws_what_a_fresh_one_draws_with_the_retired_buffers() {
         depth: 0x3000,
         color: 0x00f8_80ff,
     };
-    for scale in [RenderScale::Native, RenderScale::Double] {
+    for scale in SCALES {
         let fresh = draw(
             &mut Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, scale).unwrap(),
             &after,
@@ -159,7 +164,7 @@ fn a_renderer_with_prepared_pipelines_draws_the_same() {
         depth: 0x3000,
         color: 0x00f8_80ff,
     };
-    for scale in [RenderScale::Native, RenderScale::Double] {
+    for scale in SCALES {
         let create = || Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, scale).unwrap();
         let expected = draw(&mut create(), &scene);
         let mut prepared = create();

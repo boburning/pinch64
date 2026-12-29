@@ -40,7 +40,9 @@ fn main() {
     println!("cargo:rerun-if-changed={}", upstream.display());
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let storage32 = target_os == "android" && cfg!(feature = "android-storage32");
+    println!("cargo:rustc-check-cfg=cfg(pinch64_storage32)");
     let bank = if storage32 {
+        println!("cargo:rustc-cfg=pinch64_storage32");
         "generated/storage32.hpp"
     } else {
         "generated/slangmosh.hpp"

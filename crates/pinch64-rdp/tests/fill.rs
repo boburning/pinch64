@@ -90,6 +90,40 @@ fn fill_rectangle_has_inclusive_edges_and_alternating_halves() {
     });
 }
 
+/// Preserve the full fill word in byte-sized framebuffer slots. The
+/// programming manual's gDPSetFillColor describes repeating one word
+/// twice per 64-bit write. The four-byte pattern here checks parity
+/// with the default renderer, without claiming an I8 hardware capture.
+#[test]
+fn byte_fills_keep_all_four_lanes_and_neighboring_words() {
+    let mut rdp = renderer();
+    let color = 0x1280_ef47_u32;
+    let mut bytes = [0x5a; (WIDTH * HEIGHT) as usize];
+    rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+    submit(
+        &mut rdp,
+        &[
+            set_color_image(FORMAT_I, SIZE_8, WIDTH, FB),
+            set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)),
+            set_other_modes_cycle(CYCLE_FILL),
+            set_fill_color(color),
+            fill_rectangle(px(8), px(4), px(55), px(23)),
+            sync_full(),
+        ],
+    );
+    rdp.rdram().unwrap().read(FB as usize, &mut bytes).unwrap();
+    for (i, word) in bytes.chunks_exact(4).enumerate() {
+        let x = i * 4 % WIDTH as usize;
+        let y = i * 4 / WIDTH as usize;
+        let expected = if (8..56).contains(&x) && (4..24).contains(&y) {
+            color.to_be_bytes()
+        } else {
+            [0x5a; 4]
+        };
+        assert_eq!(word, expected, "x={x}, y={y}");
+    }
+}
+
 /// The page says both that FILL ignores fractional bits and that the lower-right
 /// corner is rounded up; those disagree for a fractional lower-right corner, so
 /// only the upper-left case, where both statements round down, is asserted.

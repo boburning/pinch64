@@ -168,7 +168,7 @@ impl DeviceProfile {
     pub(crate) fn from_device(info: &ffi::DeviceInfo) -> Self {
         let p = &info.profile;
         let imported = info.rdram_imported != 0;
-        let narrow = !cfg!(all(target_os = "android", feature = "android-storage32"));
+        let narrow = !cfg!(pinch64_storage32);
         let via_khr = p.negotiated_api < (1 << 22 | 2 << 12);
         Self {
             native_source_sha256: env!("PINCH64_RDP_SOURCE"),
