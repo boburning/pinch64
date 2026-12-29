@@ -54,6 +54,9 @@ impl Game {
             .map_err(|e| format!("Cannot start game: {e}."))?;
         let renderer = Renderer::on_device(RdpDevice::Own, plan.hardware.expansion_pak)
             .map_err(|e| format!("Cannot draw this game: {e}."))?;
+        // Give the renderer's compiler worker the guest boot interval
+        // to prepare common native-scale pipelines before the first draw.
+        session.prepare_pipelines();
         if !session.attach_renderer(renderer) {
             return Err("Cannot attach graphics to this game.".into());
         }
