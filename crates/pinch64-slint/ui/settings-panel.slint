@@ -128,7 +128,7 @@ export component SettingsPanel inherits FocusScope {
                         : self.choice;
                     description: root.screen.appearance-readable
                         ? @tr("Switch between the system appearance and black backgrounds for Pinch64. The game picture stays the same.")
-                        : @tr("Check appearance.bin in the profile folder.");
+                        : @tr("Check {} in the profile folder.", "appearance.bin");
                     enabled: root.enabled && root.screen.appearance-readable;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }

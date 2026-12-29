@@ -524,6 +524,12 @@ fn amoled_preserves_system_contrast_and_returns_to_the_live_desktop() {
     ui.set_text_size(12.);
     ui.set_screen(Screen {
         home: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        launch_editable: true,
+        speed_editable: true,
+        display_editable: true,
         appearance_readable: true,
         ..Default::default()
     });
@@ -568,6 +574,10 @@ fn amoled_preserves_system_contrast_and_returns_to_the_live_desktop() {
         return_focus: false,
     });
     settle();
+    tap(&ui, Key::Tab);
+    tap(&ui, Key::Tab);
+    let focused = button_outline(&ui, "Appearance · AMOLED");
+    assert_eq!(focused[2], [255, 208, 106]);
     capture(&ui, "settings-amoled");
     readable(&ui, "Appearance · AMOLED");
     theme.set_high_contrast(true);
@@ -590,7 +600,7 @@ fn amoled_preserves_system_contrast_and_returns_to_the_live_desktop() {
     theme.set_high_contrast(false);
     settle();
     assert_eq!(theme.get_surface(), black);
-    find(&ui, "Appearance · AMOLED");
+    assert_eq!(button_outline(&ui, "Appearance · AMOLED"), focused);
 
     desktop(Dark);
     theme.set_amoled(false);
