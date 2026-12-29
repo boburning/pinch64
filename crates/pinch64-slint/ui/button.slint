@@ -22,13 +22,14 @@ export struct ActionViewport {
 
 // Fluent's thumb can nearly disappear at rest. Use the space under its
 // two arrow buttons. ScrollView still owns hover, scrolling and hit testing.
+// A Path is decorative by default. In Slint 1.19 an inherited explicit
+// "none" gives each instance an unnamed node in the native tree.
 component ScrollCue inherits Path {
     width: 10px;
     height: 6px;
     viewbox-width: 10;
     viewbox-height: 6;
     fill: Theme.secondary;
-    accessible-role: none;
 }
 
 // A button can sit inside another layout. Use window coordinates for
