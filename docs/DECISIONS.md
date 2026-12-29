@@ -530,6 +530,11 @@ Unchanged:
   as any substantive change. Revisit when several kits exist.
 - **Beta scope.** This adds no beta gate, and ordinary-player delivery continues alongside it.
 
+The [current beta product-readiness requirement](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+is separate from these research authorizations. It requires a useful integrated
+product benefit without requiring completion of a particular D33 experiment or
+the catalogue. It changes no recorded result, stop rule or adoption approval.
+
 Open until their evidence exists: a new goal statement ([D29](#d29-delivery-boundaries) changes only
 by a separate decision), a second renderer (D07, D09), an adopted recompilation stack, enhancements
 for built games (D28, [D32](#d32-delivery-boundaries)), whether kit settings count as D29's shipped
@@ -887,6 +892,11 @@ Speed on real hardware is evidence for the release under
 If the check of games does not pass and the faults cannot be repaired, the beta does not ship with the
 runtime as its default, and the choice returns to the owner. A fault that threatens progress in a
 preview is repaired before the next preview, or the next preview goes back to the exact machine.
+
+These conditions qualify the runtime's use in a release. Beta also requires the
+integrated product readiness and useful distinctive value in the
+[beta acceptance criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria).
+Passing the wider runtime check does not automatically nominate a beta candidate.
 
 ## Graphics portability
 
