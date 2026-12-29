@@ -504,7 +504,7 @@ impl StateFiles {
             },
         );
         if let Ok(true) = changed {
-            self.look(slot);
+            self.knows(slot, shown);
         } else {
             self.look_protection(slot);
         }
@@ -517,6 +517,12 @@ impl StateFiles {
                 StateResult::SlotFailed
             }
         }
+    }
+
+    /// The slot had the state with this head, which this window shows.
+    fn knows(&self, slot: usize, head: Option<Vec<u8>>) {
+        let (path, replaced) = (&self.paths[slot], &self.replaced[slot]);
+        self.kept.set(slot, head, path, replaced, &self.protected);
     }
 
     fn look_protection(&self, slot: usize) -> Protection {
@@ -589,8 +595,7 @@ impl StateFiles {
         let state = State::decode(&bytes, session, mounted, false)?;
         // Another window may have replaced both since the game was opened.
         self.pictures.read(slot, &self.paths[slot]);
-        self.look(slot);
-        self.kept.0[slot].lock().unwrap().shown = Some(head_of(&bytes).to_vec());
+        self.knows(slot, Some(head_of(&bytes).to_vec()));
         Ok(state)
     }
 
