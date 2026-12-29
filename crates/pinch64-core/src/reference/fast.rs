@@ -867,6 +867,7 @@ impl Machine {
         if !self.can_burst() {
             return Progress::Step { local: false };
         }
+        let rcp_interrupt = self.rcp_interrupt_requested();
         let pc = self.cpu.pc.0;
         let now = self.cpu.time.ticks();
         // A burst can end one instruction late, after a delay slot.
@@ -889,6 +890,7 @@ impl Machine {
         } = map.as_mut();
         let fast = self.fast.as_mut().expect("the fast engine runs");
         let cop0 = self.cop0.as_ref().expect("checked");
+        debug_assert!(!cop0.interrupt_ready(rcp_interrupt), "taken before");
         let dp = self.dp.as_ref();
         let (hidden, written) = self
             .hidden_rdram
@@ -937,6 +939,9 @@ impl Machine {
             stepped_banks: 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
+            status: cop0.status,
+            write_latch: cop0.write_latch,
+            cause: cop0.cause(rcp_interrupt),
             publish: None,
             turn: None,
         };
@@ -946,6 +951,7 @@ impl Machine {
             .converted
             .and_then(|(fd, left)| (left == burst.left).then_some(fd));
         let stepped_banks = burst.stepped_banks;
+        let (status, write_latch) = (burst.status, burst.write_latch);
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time - (burst.fills + burst.data_fills) * u64::from(LINE_FILL) - burst.stalls;
@@ -960,7 +966,9 @@ impl Machine {
             resume_pc: VirtualAddress(resume),
         });
         if count != 0 {
-            self.cop0.as_mut().expect("checked").tlb.advance_by(count);
+            let cop0 = self.cop0.as_mut().expect("checked");
+            (cop0.status, cop0.write_latch) = (status, write_latch);
+            cop0.tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = result;
             if stepped_banks != 0
                 && let Some(ri) = &mut self.ri
