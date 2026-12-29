@@ -101,8 +101,11 @@ The opt-in research library owns the C boundaries for the
 [RSP](../research/pinch64-hybrid/src/rsp/ffi.rs). Each request borrows one
 machine's registers and memory. Only checked translations enter the CPU's
 private page table. The RSP entry checks host SIMD support and IMEM offsets
-before running live words. The headless binary retains its unsafe-code
-prohibition.
+before running live words. The [research cartridge](../tools/bench/README.md#check-prepared-rsp-code-in-a-cartridge)
+may hold one host-supplied region. It borrows the same banks, checks all
+of IMEM before entry and returns the retired count to the existing scheduler.
+Prepared code stays outside snapshots. The headless binary retains its
+unsafe-code prohibition.
 
 Keep OS-specific files, executable-memory APIs, windows, audio and graphics in the
 owning host integration. Default distributables must not silently inherit the

@@ -1344,9 +1344,8 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid c
 `CartridgeCpu::request_with_rsp` also selects the
 [C RSP interpreter](#check-the-headless-rsp-interpreter) at CPU takeover.
 It returns the original machine if the host lacks SSE3, SSSE3 or SSE4.1.
-Plain `request` keeps the Rust RSP for comparison. In that case
-`rsp_retired` returns `None`. Otherwise it counts only words actually
-retired by C, excluding reference steps and skipped poll laps.
+Plain `request` keeps the Rust RSP for comparison. It refuses prepared
+code and returns `None` for the RSP image and counters.
 
 - The CPU starts tasks through SP registers. One task is already running
   at takeover. Another samples the running PC across all three phases of
@@ -1359,6 +1358,35 @@ retired by C, excluding reference steps and skipped poll laps.
   go through the scheduler. Check the SP interrupt in MI and an RSP DMA
   that replaces the next two instructions in IMEM. The CPU reads back the
   result of the outbound DMA from RDRAM.
+
+### Check prepared RSP code in a cartridge
+
+Run the SP tasks above with local JIT execution available. They include
+the [preparation and restore cases](../../research/pinch64-hybrid/src/cartridge_tests/rsp/regions.rs).
+Also check the [interrupt at a device read](../../research/pinch64-hybrid/src/cartridge_tests/events.rs).
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- cartridge_tests::rsp:: cartridge_tests::events::an_sp_interrupt_precedes_the_device_read_that_discovers_it
+```
+
+After `request_with_rsp`, the [host](../../research/pinch64-hybrid/machine/src/cartridge.rs)
+can copy `rsp_imem()` between requests, [compile a region](#check-compiled-rsp-regions)
+for chosen entries and call `set_rsp_region(Some(code))` when ready.
+One region belongs to the session. The host can replace it or withdraw it
+with `None`. A compilation failure leaves the interpreter available.
+The guest never starts a compilation.
+
+- Check the three half ticks per SP word with code available early, late,
+  withdrawn or absent. A CPU budget cut within a slice can leave the SP
+  behind. A device read brings it up to date before sampling.
+- `rsp_retired` counts C interpreter words. `rsp_region_words` counts words
+  retired inside the region, including its vector helper calls. Both exclude
+  reference steps and skipped poll laps. The scheduler charges the two paths
+  at the same rate.
+- Every entry checks the full live image, even after DMA or a late delivery
+  across restore. A changed image runs in the interpreter. Compare an IMEM
+  change after the first word at the same PC, and require generated execution
+  when the prepared image returns.
 
 ### Check cartridge drawing and retry
 
@@ -1418,8 +1446,9 @@ renderer from `rdp_state`, including texture memory, before running again.
 The guest continues in exact boot or in its active slice, with both CPU
 and SP slots, physical timing tags and device clocks intact. An active
 checkpoint reports its restored tick as `takeover`. The destination keeps
-its RSP interpreter and deferral choices. Host translations and counters
-start fresh. As in the [research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat.rs#L282-L293),
+its RSP interpreter and deferral choices. Successful restore and reset
+discard prepared RSP code, host translations and counters. A refusal
+preserves them. As in the [research contract](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/crates/pinch64-core/src/reference/flat.rs#L282-L293),
 count C reads of FCSR after an active restore as possible missed Inexact
 observations until the next FCSR write. This changes no guest bits.
 

@@ -289,9 +289,11 @@ fn sp_cartridge(cpu: &[u32]) -> CartridgeCpu {
     CartridgeCpu::request_with_rsp(m).unwrap()
 }
 
-fn check_sp(c: &mut CartridgeCpu, cpu: &[u32], next: u64) {
+fn check_sp(c: &mut CartridgeCpu, cpu: &[u32], next: u64, words: (u64, u64)) {
     delivered(c, CODE + 4 * next, IP2);
-    assert_eq!(c.rsp_retired(), Some(2)); // BREAK steps in the reference
+    // The two local words precede BREAK, which steps in the reference.
+    assert_eq!(c.rsp_retired(), Some(words.0));
+    assert_eq!(c.rsp_region_words(), Some(words.1));
     assert_eq!(&c.observe_cpu().registers()[16..=17], &[17, 5]);
     assert_eq!(c.state_digest(), ordinary(cpu, next));
     // Five instructions in the handler and the interrupted tail up to STOP.
@@ -321,8 +323,16 @@ fn an_sp_interrupt_precedes_the_device_read_that_discovers_it() {
         }
         assert_eq!(c.run(budget(1)), interrupt(0));
         assert_eq!(c.exception_registers().time.ticks(), at + 6);
-        check_sp(&mut c, &cpu, read);
+        check_sp(&mut c, &cpu, read, (2, 0));
     }
+    // Deliver compiled code after the CPU cut and before the device
+    // access brings the RSP up to date. The read must still wait.
+    c.restore(&saved).unwrap();
+    let code = pinch64_hybrid::rsp::Prepared::compile(c.rsp_imem().unwrap(), &[0]).unwrap();
+    assert!(c.set_rsp_region(Some(code)));
+    assert_eq!(c.run(budget(1)), interrupt(0));
+    assert_eq!(c.exception_registers().time.ticks(), at + 6);
+    check_sp(&mut c, &cpu, read, (0, 2));
 }
 
 #[test]
@@ -334,7 +344,7 @@ fn unmasking_mi_ends_the_slice_without_a_cop0_delay() {
     assert_eq!(c.observe_cpu().register(20).unwrap() & 1, 1);
     assert_eq!(c.debug_registers().cause.unwrap() & IP2, 0);
     assert_eq!(c.run(budget(10)), interrupt(1));
-    check_sp(&mut c, &cpu, marker);
+    check_sp(&mut c, &cpu, marker, (2, 0));
 }
 
 fn busy_cpu(clocks: u32) -> u64 {
