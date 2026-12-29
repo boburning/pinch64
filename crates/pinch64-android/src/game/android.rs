@@ -7,6 +7,7 @@ use slint::android::android_activity::{MainEvent, PollEvent};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -110,14 +111,18 @@ fn status(view: &Weak<GameWindow>, playing: bool, message: String) {
 // At most one queued wake and one owned image. Never let Slint or a
 // replaced Android surface borrow renderer state or pace emulation.
 #[derive(Default)]
-struct Pictures(Arc<Mutex<Option<Scanout>>>);
+struct Pictures {
+    slot: Arc<Mutex<Option<Scanout>>>,
+    submitted: Arc<AtomicU64>,
+}
 
 impl Pictures {
     fn present(&self, view: &Weak<GameWindow>, frame: Scanout) {
-        if self.0.lock().unwrap().replace(frame).is_some() {
+        if self.slot.lock().unwrap().replace(frame).is_some() {
             return;
         }
-        let slot = self.0.clone();
+        let slot = self.slot.clone();
+        let submitted = self.submitted.clone();
         let _ = view.upgrade_in_event_loop(move |ui| {
             let Some(frame) = slot.lock().unwrap().take() else {
                 return;
@@ -127,7 +132,65 @@ impl Pictures {
                 *out = Rgba8Pixel::new(r, g, b, 255);
             }
             ui.set_frame(Image::from_rgba8(buffer));
+            submitted.fetch_add(1, Ordering::Relaxed);
         });
+    }
+}
+
+// Debug evidence for an uninterrupted foreground interval. Setting an
+// image on Slint does not tell us when Android presented a buffer.
+struct Interval {
+    since: Instant,
+    ticks: u64,
+    requests: u64,
+    fields: u64,
+    scanouts: u64,
+    pcm: usize,
+    queued: usize,
+    work: Duration,
+    longest: Duration,
+}
+
+impl Interval {
+    fn new(since: Instant, ticks: u64) -> Self {
+        Self {
+            since,
+            ticks,
+            requests: 0,
+            fields: 0,
+            scanouts: 0,
+            pcm: 0,
+            queued: 0,
+            work: Duration::ZERO,
+            longest: Duration::ZERO,
+        }
+    }
+
+    fn finish(&mut self, began: Instant, now: Instant, end: u64, pictures: &Pictures) {
+        let cost = now.duration_since(began);
+        self.work += cost;
+        self.longest = self.longest.max(cost);
+        let elapsed = now.duration_since(self.since);
+        if elapsed >= Duration::from_secs(3) {
+            eprintln!(
+                concat!(
+                    "Pinch64: wall_ms={} ticks={}..{} requests={} fields={} scanouts={} ",
+                    "submitted={} pcm={} queued={} work_us={} longest_us={}"
+                ),
+                elapsed.as_millis(),
+                self.ticks,
+                end,
+                self.requests,
+                self.fields,
+                self.scanouts,
+                pictures.submitted.swap(0, Ordering::Relaxed),
+                self.pcm,
+                self.queued,
+                self.work.as_micros(),
+                self.longest.as_micros()
+            );
+            *self = Self::new(now, end);
+        }
     }
 }
 
@@ -172,14 +235,17 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
             }
             Ok(Command::Button(mask, down)) => {
-                if active && let Some(game) = &mut game {
+                if active
+                    && !stopped
+                    && let Some(game) = &mut game
+                {
                     game.button(mask, down);
                 }
                 continue;
             }
             Ok(Command::Choose) => {
                 if !choosing && game.is_none() {
-                    choosing = platform.choose().is_ok();
+                    choosing = platform.choose().unwrap_or(false);
                     if !choosing {
                         status(&view, false, "Could not open the picker.".into());
                     }
@@ -188,12 +254,32 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
             }
             Ok(Command::End) => {
                 let Some(current) = &mut game else { continue };
+                let end = current.prepare_end();
+                if matches!(end, Ok(false)) {
+                    // Do not spin the machine to complete a pending operation.
+                    // Keep the same mount and continue at its normal pace.
+                    if stopped && active {
+                        sound = platform.start_sound().unwrap_or(false);
+                        deadline = Instant::now();
+                        pacer = Pacer::new(60.0);
+                        interval = None;
+                    }
+                    stopped = false;
+                    status(
+                        &view,
+                        true,
+                        "The game is writing a save. Try End game again shortly.".into(),
+                    );
+                    continue;
+                }
                 current.pause();
                 let _ = platform.stop_sound();
                 sound = false;
-                match current.save(true) {
-                    Ok(()) => {
+                match end {
+                    Ok(_) => {
+                        eprintln!("Pinch64: closed ticks={}", current.ticks());
                         game = None;
+                        pictures.slot.lock().unwrap().take();
                         pictures = Pictures::default();
                         stopped = false;
                         status(&view, false, "Game closed.".into());
@@ -233,27 +319,31 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
             Err(RecvTimeoutError::Timeout) => {
                 let game = game.as_mut().unwrap();
                 let start = game.ticks();
-                let frame = match game.run() {
+                let began = Instant::now();
+                let (field, frame) = match game.run() {
                     Ok(frame) => frame,
                     Err(error) => {
                         stopped = true;
+                        game.pause();
+                        sound = false;
                         let _ = platform.stop_sound();
                         status(&view, true, error);
                         continue;
                     }
                 };
-                let (since, ticks, requests, frames, samples, written) =
-                    interval.get_or_insert((Instant::now(), start, 0u64, 0u64, 0usize, 0usize));
-                *requests += 1;
+                let stats = interval.get_or_insert_with(|| Interval::new(began, start));
+                stats.requests += 1;
+                stats.fields += u64::from(field);
                 if let Some(frame) = frame {
-                    *frames += 1;
+                    stats.scanouts += 1;
                     pictures.present(&view, frame);
                 }
-                *samples += game.pcm.len();
+                stats.pcm += game.pcm.len();
                 if sound && !game.pcm.is_empty() {
                     match platform.play(&game.pcm) {
-                        Ok(n) if n >= 0 => *written += n as usize / 2,
+                        Ok(n) if n >= 0 => stats.queued += n as usize / 2,
                         _ => {
+                            let _ = platform.stop_sound();
                             sound = false;
                             status(
                                 &view,
@@ -265,14 +355,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
                 let end = game.ticks();
                 let now = Instant::now();
-                if now.duration_since(*since) >= Duration::from_secs(3) {
-                    eprintln!(
-                        "Pinch64: wall_ms={} ticks={}..{end} requests={requests} scanouts={frames} pcm={samples} queued={written}",
-                        now.duration_since(*since).as_millis(),
-                        *ticks
-                    );
-                    interval = Some((now, end, 0, 0, 0, 0));
-                }
+                stats.finish(began, now, end, &pictures);
                 deadline = now + pacer.advance_at(pace_for(end - start), now).delay;
                 continue;
             }
@@ -289,11 +372,14 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
         );
         pacer = Pacer::new(60.0);
         deadline = Instant::now();
-        interval = Some((deadline, game.as_ref().unwrap().ticks(), 0, 0, 0, 0));
+        let ticks = game.as_ref().unwrap().ticks();
+        eprintln!("Pinch64: playing={active} ticks={ticks} audio={sound}");
+        pictures.submitted.store(0, Ordering::Relaxed);
+        interval = Some(Interval::new(deadline, ticks));
     }
     let _ = platform.stop_sound();
     if let Some(game) = &mut game
-        && game.save(true).is_err()
+        && !matches!(game.prepare_end(), Ok(true))
     {
         eprintln!("Pinch64: could not confirm cartridge progress at activity destruction");
     }

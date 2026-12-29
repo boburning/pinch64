@@ -84,21 +84,25 @@ impl Game {
         self.resampler.reset();
     }
 
-    fn run(&mut self) -> Result<Option<Scanout>, String> {
-        let before = self.ticks();
-        let input = ControllerState {
-            buttons: self.held | self.pressed,
-            ..Default::default()
+    fn run(&mut self) -> Result<(bool, Option<Scanout>), String> {
+        // The four direction controls drive the stick. Use the same digital
+        // travel and diagonal limit as the desktop keyboard, with no D-pad bits.
+        let buttons = self.held | self.pressed;
+        let axis = |positive, negative| match (buttons & positive != 0, buttons & negative != 0) {
+            (true, false) => 127,
+            (false, true) => -127,
+            _ => 0,
         };
+        let keys = ControllerState {
+            buttons: buttons & !0x0f00,
+            x: axis(0x0100u16, 0x0200u16),
+            y: axis(0x0800u16, 0x0400u16),
+        };
+        self.session.begin_controller_polls();
         let outcome = self
             .session
-            .run_field(gameplay_input(input, ControllerState::default()));
-        if self
-            .session
-            .machine()
-            .last_cartridge_poll(0)
-            .is_some_and(|(at, _)| at.ticks() >= before)
-        {
+            .run_field(gameplay_input(ControllerState::default(), keys));
+        if self.session.machine().cartridge_polls(0).is_some() {
             self.pressed = 0;
         }
         self.pcm.clear();
@@ -107,13 +111,20 @@ impl Game {
         }
         self.save(false)?;
         match outcome {
-            CartridgeField::Field => Ok(self.session.take_frame()),
+            CartridgeField::Field => Ok((true, self.session.take_frame())),
             CartridgeField::NoField if self.session.boot_refused() => {
                 Err("Boot code rejected the game.".into())
             }
-            CartridgeField::NoField => Ok(None),
+            CartridgeField::NoField => Ok((false, None)),
             CartridgeField::Halted(reason) => Err(format!("Game stopped: {reason:?}")),
         }
+    }
+
+    // The field can end during an accepted EEPROM or FlashRAM operation.
+    // Only normal foreground play may advance it to completion.
+    fn prepare_end(&mut self) -> Result<bool, String> {
+        self.save(true)?;
+        Ok(!self.session.machine().cartridge_save_busy())
     }
 
     fn save(&mut self, closing: bool) -> Result<(), String> {
@@ -141,6 +152,36 @@ mod tests {
     use pinch64_core::Engine;
 
     #[test]
+    fn end_during_flash_erase_keeps_the_machine_and_waits_for_normal_play() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut code = guest::vi_ntsc(0x2000);
+        code.push(0x3c08_a801); // FlashRAM command register
+        code.extend(guest::store(0, 0x4b00_0000)); // sector zero
+        code.extend(guest::store(0, 0x7800_0000)); // start erase
+        code.extend([0x3c08_a800, 0x8d0a_0000, 0x1000_fffe, 0]); // read status forever
+        let mut rom = guest::rom(code);
+        rom[0x3f] = 0x50;
+        let mut game = Game::open(dir.path(), rom).unwrap();
+        game.session
+            .reset_with_save(vec![0x31; 128 * 1024].into_boxed_slice())
+            .unwrap();
+        game.run().unwrap();
+        let before = game.session.machine().state_digest();
+        assert!(!game.prepare_end().unwrap());
+        assert_eq!(game.session.machine().state_digest(), before);
+        for _ in 0..25 {
+            game.run().unwrap();
+            if game.prepare_end().unwrap() {
+                let mut expected = vec![0x31; 128 * 1024];
+                expected[..16 * 1024].fill(0xff);
+                assert_eq!(game.session.save(), Some(expected.as_slice()));
+                return;
+            }
+        }
+        panic!("erase did not finish");
+    }
+
+    #[test]
     fn rendered_cartridge_samples_a_tap_and_cold_boot_reads_the_previous_save() {
         let dir = tempfile::tempdir().unwrap();
         let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
@@ -148,7 +189,7 @@ mod tests {
         assert_eq!(game.session.engine(), Engine::Exact);
         let draw = |game: &mut Game| {
             for _ in 0..32 {
-                if let Some(frame) = game.run().unwrap() {
+                if let (true, Some(frame)) = game.run().unwrap() {
                     let [r, g, b, _] = frame.pixel(frame.width / 2, frame.height / 2);
                     if [r >> 3, g >> 3, b >> 3] == [31, 0, 0] {
                         return;
@@ -168,6 +209,22 @@ mod tests {
             assert!(at.ticks() > last);
             assert_eq!(bytes, [expected, 0, 0, 0]);
             last = at.ticks();
+        }
+        for (arrow, x, y) in [
+            (0x100, 85, 0),
+            (0x200, 171, 0),
+            (0x800, 0, 85),
+            (0x400, 0, 171),
+        ] {
+            game.button(arrow, true);
+            game.button(arrow, false);
+            for expected in [[0, 0, x, y], [0; 4]] {
+                game.run().unwrap();
+                let (at, bytes) = game.session.machine().last_cartridge_poll(0).unwrap();
+                assert!(at.ticks() > last);
+                assert_eq!(bytes, expected);
+                last = at.ticks();
+            }
         }
         game.button(0x4000, true);
         game.pause();

@@ -37,6 +37,17 @@ export component GameWindow inherits Window {
     callback end-game();
     callback button(int, bool);
     private property <bool> landscape: self.width > self.height;
+    // Predictive Back must go through the same progress checks as End.
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Back && root.playing {
+                if !root.busy { root.end-game(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
     VerticalLayout {
         padding-top: root.safe-area-insets.top + 8px;
         padding-bottom: root.safe-area-insets.bottom + 10px;

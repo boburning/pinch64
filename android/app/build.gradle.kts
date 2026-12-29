@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
 }
@@ -9,7 +11,9 @@ val minSdkVersion = 26
 // Only the optional game build needs the renderer submodule and Slint.
 val game = providers.gradleProperty("pinch64.game").orNull == "true"
 val repositoryRoot = rootDir.parentFile
-val nativeLibraries = layout.buildDirectory.dir("cargo-ndk/jniLibs")
+val nativeLibraries = layout.buildDirectory.dir(
+    if (game) "cargo-ndk/game/jniLibs" else "cargo-ndk/jniLibs",
+)
 val cargoOutput = layout.buildDirectory.dir("cargo-ndk/target")
 
 android {
@@ -39,6 +43,9 @@ android {
             manifest.srcFile("src/game/AndroidManifest.xml")
             kotlin.directories.add("src/game/kotlin")
         }
+        sourceSets.getByName("testDebug") {
+            kotlin.directories.add("src/gameTest/kotlin")
+        }
     }
 
     testOptions.unitTests.all { test ->
@@ -54,15 +61,34 @@ android {
     }
 }
 
+// The optional launcher and its larger library are development-only.
+if (game) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
+        it.enable = false
+    }
+}
+
 /// Build libpinch64_android.so for each ABI with cargo-ndk, from the
 /// repository's Cargo workspace and lockfile.
 val cargoNdk = tasks.register<Exec>("cargoNdk") {
     workingDir = repositoryRoot
     val ndk = androidComponents.sdkComponents.ndkDirectory
+    val archives = File(repositoryRoot, ".local/skia")
+    val checksums = File(rootDir, "skia.sha256")
     val bootClasspath = androidComponents.sdkComponents.bootClasspath
     doFirst {
         environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
         if (game) {
+            // skia-bindings uses its own binary cache outside Gradle and Cargo.
+            // Check both ABI archives before either can be consumed.
+            checksums.readLines().forEach { line ->
+                val (expected, name) = line.split("  ")
+                val archive = File(archives, name)
+                check(archive.isFile) { "Missing $name. See android/README.md." }
+                val actual = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+                check(actual.toHexString() == expected) { "Wrong Skia digest for $name" }
+            }
+            environment("SKIA_BINARIES_URL", "file://${archives.absolutePath}/skia-binaries-{key}.tar.gz")
             // android-build 0.1.4 does not recognize the android-37.0 directory.
             environment("ANDROID_JAR", bootClasspath.get().single { it.asFile.name == "android.jar" }.asFile.path)
             environment("ANDROID_NDK_ROOT", ndk.get().asFile.path)

@@ -4054,6 +4054,7 @@ dependencies = [
  "jni 0.22.5",
  "pinch64-core",
  "pinch64-host",
+ "skia-bindings",
  "slint",
  "tempfile",
 ]

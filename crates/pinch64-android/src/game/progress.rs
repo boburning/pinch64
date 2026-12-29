@@ -16,6 +16,7 @@ pub(super) struct Progress {
     confirmed: Option<Box<[u8]>>,
     published: bool,
     retry: bool,
+    unchanged_requests: u32,
 }
 
 fn existing(path: &Path, size: usize) -> io::Result<Option<Box<[u8]>>> {
@@ -62,6 +63,7 @@ impl Progress {
             published: confirmed.is_some(),
             confirmed,
             retry: false,
+            unchanged_requests: 0,
         })
     }
 
@@ -76,6 +78,7 @@ impl Progress {
     pub(super) fn commit(&mut self, bytes: &[u8], closing: bool) -> io::Result<()> {
         let changed = self.confirmed.as_deref() != Some(bytes);
         if !changed && !self.retry && !closing {
+            self.unchanged_requests = self.unchanged_requests.saturating_add(1);
             return Ok(());
         }
         // The lock spans the entire mount. Also check for external changes
@@ -87,11 +90,24 @@ impl Progress {
         if !changed && !self.retry {
             return Ok(());
         }
-        let result = self.history.write(&self.path, bytes, previous);
+        let result =
+            self.history
+                .write_progress(&self.path, bytes, previous, self.unchanged_requests);
+        self.record_publication(bytes, result)
+    }
+
+    fn record_publication(
+        &mut self,
+        bytes: &[u8],
+        result: Result<(), WriteStateError>,
+    ) -> io::Result<()> {
         // A failed directory sync leaves the new bytes visible. Require a
         // successful retry against those bytes before closing this session.
         self.retry = result.is_err();
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {
+            if self.confirmed.as_deref() != Some(bytes) {
+                self.unchanged_requests = 0;
+            }
             self.confirmed = Some(bytes.into());
             self.published = true;
         }
@@ -102,6 +118,46 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_completed_on_a_blank_mount_survives_the_next_partial_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut save = Progress::open(dir.path(), [0; 32], 512).unwrap();
+        save.baseline(&[0xff; 512]);
+        let complete = [1; 512];
+        save.commit(&complete, false).unwrap();
+        for _ in 0..600 {
+            save.commit(&complete, false).unwrap();
+        }
+        for n in 2..=5 {
+            save.commit(&[n; 512], false).unwrap();
+        }
+        save.commit(&[5; 512], true).unwrap();
+        let backup = save
+            .path
+            .with_added_extension("previous")
+            .join(pinch64_host::previous_save_name(&complete));
+        drop(save);
+        assert_eq!(fs::read(backup).unwrap(), complete);
+    }
+
+    #[test]
+    fn retry_checks_a_visible_but_unconfirmed_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut save = Progress::open(dir.path(), [0; 32], 512).unwrap();
+        save.baseline(&[0xff; 512]);
+        save.commit(&[1; 512], false).unwrap();
+        fs::write(&save.path, [2; 512]).unwrap();
+        let error = WriteStateError::DirectorySync(io::Error::other("injected sync failure"));
+        assert!(save.record_publication(&[2; 512], Err(error)).is_err());
+        assert!(save.retry);
+        fs::write(&save.path, [3; 512]).unwrap();
+        assert!(save.commit(&[2; 512], true).is_err());
+        assert_eq!(fs::read(&save.path).unwrap(), [3; 512]);
+        fs::write(&save.path, [2; 512]).unwrap();
+        save.commit(&[2; 512], true).unwrap();
+        assert!(!save.retry);
+    }
 
     #[test]
     fn first_write_conflict_failed_replacement_and_cold_reopen() {

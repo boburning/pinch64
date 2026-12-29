@@ -25,10 +25,10 @@ impl Platform {
         })
     }
 
-    pub(super) fn choose(&self) -> Result<()> {
+    pub(super) fn choose(&self) -> Result<bool> {
         JavaVM::singleton()?.attach_current_thread(|env| {
-            env.call_method(&self.0, jni_str!("chooseCartridge"), jni_sig!("()V"), &[])?
-                .v()
+            env.call_method(&self.0, jni_str!("chooseCartridge"), jni_sig!("()Z"), &[])?
+                .z()
         })
     }
 
