@@ -9,6 +9,7 @@ mod draw;
 mod events;
 mod functions;
 mod position;
+mod replay;
 mod restore;
 mod rsp;
 

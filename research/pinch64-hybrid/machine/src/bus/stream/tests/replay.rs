@@ -28,13 +28,18 @@ fn guest(word: u32) -> Machine {
     m
 }
 
-fn run(write: impl FnOnce(&mut Recorder)) -> Result<ReplayCounts, ReplayDivergence> {
+fn recording(write: impl FnOnce(&mut Recorder)) -> (crate::BusIdentity, Vec<u8>) {
     let output = Arc::new(Mutex::new(Vec::new()));
     let mut log = Recorder::new(Box::new(Output(output.clone()))).unwrap();
     write(&mut log);
     let id = log.finish().unwrap();
     let bytes = Arc::try_unwrap(output).unwrap().into_inner().unwrap();
     id.verify(&bytes[..], |_, _, _| {}).unwrap();
+    (id, bytes)
+}
+
+fn run(write: impl FnOnce(&mut Recorder)) -> Result<ReplayCounts, ReplayDivergence> {
+    let (id, bytes) = recording(write);
     id.replay(&bytes[..])
 }
 
@@ -299,4 +304,66 @@ fn a_later_clock_and_an_external_line_preserve_the_software_request() {
     .unwrap_err();
     assert_eq!((failure.at, failure.pc), (START, Some(VirtualAddress(PC))));
     assert!(matches!(failure.failure, ReplayFailure::Invalid(_)));
+}
+
+#[test]
+fn both_engines_report_the_first_wrong_store_or_register_after_a_burst() {
+    use pinch64_hybrid::compile::Prepared;
+    // t1 = 36 + six increments. SW t1, 0(t0) must send 42 to SP.
+    let plan = "80001000 24090024,25290001,25290001,25290001,25290001,25290001,25290001,ad090000";
+    let code = Arc::new(Prepared::compile(plan).unwrap());
+    let boundary = Position {
+        retired: START.retired + 7,
+        ..START
+    };
+    let pc = PC + 28;
+    let wrong = BusEvent::Store {
+        pc,
+        physical: 0x0400_0000,
+        width: 4,
+        bytes: 43u32.to_be_bytes().to_vec(),
+    };
+    for command in [true, false] {
+        let mut m = guest(0x2409_0024);
+        for i in 1..=6 {
+            m.ram[0x1000 + 4 * i..0x1004 + 4 * i].copy_from_slice(&0x2529_0001u32.to_be_bytes());
+        }
+        m.ram[0x101c..0x1020].copy_from_slice(&0xad09_0000u32.to_be_bytes());
+        let (id, bytes) = recording(|log| {
+            log.start(START, &m);
+            log.checkpoint(START, &m);
+            m.cpu.pc = VirtualAddress(pc);
+            m.cop0.as_mut().unwrap().tlb.advance_by(7);
+            if command {
+                log.event(boundary, wrong.clone());
+            }
+            m.cpu.gpr[9] = 43;
+            log.checkpoint(boundary, &m);
+            // A later error must never replace the first.
+            m.cpu.gpr[10] = 99;
+            log.checkpoint(boundary, &m);
+        });
+        for run in [
+            id.replay(&bytes[..]),
+            id.replay_with_functions(&bytes[..], code.clone()),
+        ] {
+            let e = run.unwrap_err();
+            assert_eq!((e.segment, e.matched_checkpoints), (1, 1));
+            assert_eq!((e.at, e.pc), (boundary, Some(VirtualAddress(pc))));
+            match e.failure {
+                ReplayFailure::Input { recorded, .. } if command => {
+                    assert_eq!(recorded.as_deref(), Some(&wrong));
+                }
+                ReplayFailure::State(diff) if !command => {
+                    assert_eq!(diff.registers.len(), 1);
+                    let r = &diff.registers[0];
+                    assert_eq!(
+                        (r.name.as_str(), r.expected, r.observed),
+                        ("r9", Some(43), Some(42))
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 }

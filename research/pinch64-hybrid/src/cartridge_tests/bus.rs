@@ -706,6 +706,7 @@ fn the_first_tlb_shutdown_keeps_only_completed_fetches() {
 
 #[test]
 fn mi_modes_can_retire_an_apparent_idle_loop() {
+    let code = super::functions::prepare(super::LOAD + 12, &[0x1000_ffff, 0]);
     for (mode, repeat, upper) in [
         (0x0103, true, false),
         (0x2000, false, true),
@@ -738,6 +739,9 @@ fn mi_modes_can_retire_an_apparent_idle_loop() {
         }
         let work = id.replay(&bytes[..]).unwrap();
         assert_eq!((work.interpreted, work.stepped), (2, 13));
+        let built = id.replay_with_functions(&bytes[..], code.clone()).unwrap();
+        assert_eq!(built.compiled, 0);
+        assert_eq!(built, work);
     }
 }
 

@@ -202,7 +202,8 @@ fn a_guest_kernel_keeps_the_same_clock_answers_and_recording() {
         CartridgeCpu::request_with_rsp(m).unwrap()
     };
     let (mut control, mut c) = (start(), start());
-    c.set_cpu_functions(Some(prepare(LOAD, &words)));
+    let code = prepare(LOAD, &words);
+    c.set_cpu_functions(Some(code.clone()));
     let logs = [bus::record(&mut control), bus::record(&mut c)];
     for machine in [&mut control, &mut c] {
         assert_eq!(
@@ -273,6 +274,17 @@ fn a_guest_kernel_keeps_the_same_clock_answers_and_recording() {
     assert!(log == bytes);
     assert_eq!(id.at, c.position());
     assert_eq!((id.starts, id.checkpoints), (1, calls + 1));
+    // Replay the interpreter's recording using the same immutable build,
+    // without either live machine. Keep draft B's compiled-work check.
+    drop((c, control));
+    let replay = identity.replay_with_functions(&bytes[..], code).unwrap();
+    assert_eq!(replay.checkpoints, identity.checkpoints);
+    assert_eq!(replay.faults, calls);
+    assert_eq!(
+        replay.compiled + replay.interpreted + replay.stepped,
+        id.at.retired
+    );
+    assert!(replay.compiled > 50 * replay.interpreted, "{replay:?}");
 }
 
 #[test]

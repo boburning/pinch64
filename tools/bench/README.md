@@ -1741,9 +1741,22 @@ The headless command above covers [field and mapping cases](../../research/pinch
 and [nested faults](../../research/pinch64-hybrid/src/cartridge_tests/position.rs).
 The machine command covers [command, position and state failure tests](../../research/pinch64-hybrid/machine/src/bus/stream/tests/replay.rs).
 
+On the [supported Linux host](#load-fresh-cpu-functions), pass the reader
+and an `Arc<Prepared>` from `pinch64_hybrid::compile` to
+`BusIdentity::replay_with_functions` to run with compiled CPU code. The
+reader, checkpoint comparisons, receipt and end checks are the same.
+The [replay guests](../../research/pinch64-hybrid/src/cartridge_tests/replay.rs)
+include a rewind and a transfer that replaces the next instructions.
+
+```sh
+cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- \
+  cartridge_tests::replay:: cartridge_tests::functions::a_guest_kernel
+```
+
 Start each segment with a fresh CPU and page map, the recorded registers
-and the installed RAM image. Run C between observations. Leave room for a
-branch slot and use single instructions for the final cut. MI Repeat or
+and the installed RAM image. Only the immutable build is shared between
+starts. Check live words at each entry, including after recorded DMA.
+Leave room for a branch slot and use single instructions for the final cut. MI Repeat or
 Upper can force reference steps even through an apparent idle loop.
 Replay the mode changes, including an active mode after a restore.
 An ordinary RAM store takes effect at issue. Replay keeps the bytes and
@@ -1759,10 +1772,20 @@ CPU's own eligibility checks.
 
 Carry expected page hashes forward from the recorded start and deltas.
 Compare every installed page and the [CPU state](#check-cartridge-replay-boundaries)
-at every checkpoint. A successful result reports C retirements, reference
-retirements, synchronous faults and matched checkpoints across all
-segments. It requires the same separate identity and EOF checks as
-`verify`. A divergence reports the first failing segment and position,
+at every checkpoint. Successful replay returns `ReplayCounts` for the
+work actually done over all segments. A rewind can run the same code
+twice. A recording made after takeover can omit earlier instructions.
+
+- `compiled` counts only words retired by prepared CPU functions.
+- `interpreted` counts other burst words. A cut after each instruction
+  can leave every word to the interpreter even with a matching build.
+- `stepped` counts retired reference steps, including device accesses.
+- `faults` and `checkpoints` count synchronous faults and matched
+  checkpoints separately.
+
+Compare replay counts with the recorded final position only for one
+segment recorded from takeover. Success requires the same independent
+identity and EOF checks as `verify`. A divergence reports the first failing segment and position,
 the PC when available, and the input, stop or checkpoint differences.
 Keep these diagnostics private with the recording.
 

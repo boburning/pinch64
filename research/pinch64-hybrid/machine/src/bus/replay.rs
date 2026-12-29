@@ -9,13 +9,19 @@ use crate::{
     Access, ExecutionExit, GuestTime, Machine, Position, ReplayCheckpoint, ReplayMismatch,
     VirtualAddress, checkpoint::INPUT_LINES,
 };
+use pinch64_hybrid::compile::Prepared;
 use std::io::{self, Read};
+use std::sync::Arc;
 
 /// Work actually executed, summed across resets and rewinds. Stops that
-/// deliver no synchronous exception and retire nothing add to neither count.
+/// deliver no synchronous exception and retire nothing add no work.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReplayCounts {
+    /// Words retired by prepared CPU functions during replay.
+    pub compiled: u64,
+    /// Other burst words, including single instructions at a boundary.
     pub interpreted: u64,
+    /// Reference steps that retired, regardless of plan coverage.
     pub stepped: u64,
     pub faults: u64,
     pub checkpoints: u64,
@@ -158,6 +164,7 @@ struct Segment {
 
 #[derive(Default)]
 struct Player {
+    code: Option<Arc<Prepared>>,
     active: Option<Box<Segment>>,
     segment: u64,
     at: Position,
@@ -170,7 +177,29 @@ impl BusIdentity {
     /// device scheduler or renderer. Use trusted local, same-build logs
     /// only. Success requires every checkpoint, the exact receipt and EOF.
     pub fn replay(&self, input: impl Read) -> Result<ReplayCounts, ReplayDivergence> {
-        let mut player = Player::default();
+        self.play(input, None)
+    }
+
+    /// As [`Self::replay`], with a fresh in-process build. Every recorded
+    /// start gets its own translations and word guards over the new RAM.
+    /// The build need not match the recording. Misses use live words.
+    pub fn replay_with_functions(
+        &self,
+        input: impl Read,
+        code: Arc<Prepared>,
+    ) -> Result<ReplayCounts, ReplayDivergence> {
+        self.play(input, Some(code))
+    }
+
+    fn play(
+        &self,
+        input: impl Read,
+        code: Option<Arc<Prepared>>,
+    ) -> Result<ReplayCounts, ReplayDivergence> {
+        let mut player = Player {
+            code,
+            ..Player::default()
+        };
         self.inspect(input, |segment, at, entry| {
             player.consume(segment, at, entry)
         })
@@ -191,7 +220,7 @@ impl Player {
             self.segment = segment;
             self.at = at;
             self.pc = Some(state.cpu.pc);
-            let cpu = Machine::replay_start(at, *state, ram)?;
+            let cpu = Machine::replay_start(at, *state, ram, self.code.clone())?;
             self.active = Some(Box::new(Segment {
                 expected: ReplayCheckpoint::capture(&cpu, at),
                 cpu,

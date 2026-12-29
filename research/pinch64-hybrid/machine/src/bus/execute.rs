@@ -10,6 +10,7 @@ impl Machine {
         at: Position,
         state: crate::bus::CpuState,
         ram: Vec<u8>,
+        code: Option<Arc<CpuFunctions>>,
     ) -> Result<Self, ReplayFailure> {
         let mut stall = state.stall;
         if stall.invalidated_fetch
@@ -35,7 +36,7 @@ impl Machine {
         m.fast = Some(Box::new(super::FastState::new(GuestTime::default())));
         m.fast_state().position = at;
         m.replay = Some(Box::default());
-        CartridgeCpu::attach(&mut m, false);
+        CartridgeCpu::attach(&mut m, false, code);
         Ok(m)
     }
 
@@ -59,6 +60,15 @@ impl Machine {
         Ok(())
     }
 
+    fn replay_compiled(&self) -> u64 {
+        self.fast_map
+            .as_ref()
+            .and_then(|map| map.research.as_ref())
+            .expect("replay CPU")
+            .share
+            .compiled
+    }
+
     pub(crate) fn replay_toward(
         &mut self,
         remaining: u64,
@@ -71,6 +81,7 @@ impl Machine {
             // switching to the C single-instruction path at budget one.
             let budget = remaining.saturating_sub(1).clamp(1, 1 << 20);
             let before = self.fast_state().position;
+            let compiled = self.replay_compiled();
             let end = self.cpu.time.ticks().saturating_add(budget);
             self.fast_state().slice_end = end;
             let request = RunRequest {
@@ -81,7 +92,11 @@ impl Machine {
             let progress = self.burst_fast(&request, 0);
             let retired = self.fast_state().position.retired - before.retired;
             if retired != 0 {
-                counts.interpreted += retired;
+                // The log can start at a nonzero position or rewind. Sum
+                // actual burst work, never the position of the last stop.
+                let generated = self.replay_compiled() - compiled;
+                counts.compiled += generated;
+                counts.interpreted += retired - generated;
                 return Ok(());
             }
             if matches!(progress, super::Progress::Used(_)) {
