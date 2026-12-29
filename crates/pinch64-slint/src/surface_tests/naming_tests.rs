@@ -31,7 +31,7 @@ fn a_state_gets_its_name_from_a_field() {
     let requests = Rc::new(RefCell::new(Vec::new()));
     let log = requests.clone();
     ui.on_request(move |intent| log.borrow_mut().push(intent));
-    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.window().set_size(LogicalSize::new(640., 900.));
     ui.show().unwrap();
     ui.set_screen(Screen {
         home: false,
@@ -140,6 +140,7 @@ fn a_state_gets_its_name_from_a_field() {
         },
         ProgressView {
             showing: false,
+            focus: Intent::Progress,
             ..open.clone()
         },
     ] {
@@ -157,4 +158,62 @@ fn a_state_gets_its_name_from_a_field() {
         assert_eq!(requests.borrow().len(), 1);
     }
     assert!(named().is_empty());
+
+    // In the other slot, its row has the focus.
+    let plain = ProgressView {
+        focus: Intent::Capture,
+        ..open.clone()
+    };
+    ui.set_progress(plain.clone());
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+    start("Name this state…");
+    assert!(there("Name of this state"));
+    ui.set_progress(ProgressView {
+        slot: 4,
+        ..plain.clone()
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+    assert!(there("Name this state…"));
+    press(&ui, Key::Return);
+    assert!(there("Name of this state"));
+    press(&ui, Key::Escape);
+
+    // A question and the pause menu, which come while the press is handled,
+    // keep the focus on their own button.
+    for (row, shown, expected) in [
+        (
+            "Restart game…",
+            ProgressView {
+                question: Question::Restart,
+                key: "1".into(),
+                ..plain.clone()
+            },
+            Intent::Back,
+        ),
+        (
+            "Back to pause menu",
+            ProgressView {
+                showing: false,
+                focus: Intent::Progress,
+                ..plain.clone()
+            },
+            Intent::Progress,
+        ),
+    ] {
+        ui.set_progress(plain.clone());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+        start("Name this state…");
+        assert!(there("Name of this state"));
+        requests.borrow_mut().clear();
+        let (weak, log) = (ui.as_weak(), requests.clone());
+        ui.on_request(move |intent| {
+            log.borrow_mut().push(intent);
+            weak.unwrap().set_progress(shown.clone());
+        });
+        start(row);
+        assert_eq!(requests.borrow().len(), 1, "{row}");
+        press(&ui, Key::Return);
+        assert_eq!(requests.borrow().last(), Some(&expected), "{row}");
+        assert_eq!(requests.borrow().len(), 2, "{row}");
+    }
 }

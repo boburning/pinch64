@@ -110,14 +110,20 @@ export component SessionPanel inherits FocusScope {
     // Whether the state's name is being typed.
     in-out property <bool> naming;
     private property <bool> can-name: root.paused && progress.showing && !root.asking && progress.has-state && !progress.unkept;
-    changed can-name => {
-        if (root.can-name || !root.naming) { return; }
+    function stop-naming() {
+        if (!root.naming) { return; }
         root.naming = false;
-        // Its button can't take the focus, and Escape still has to work.
-        if (root.paused) { root.focus(); }
+        if (root.can-name) {
+            root.name-back = true;
+        } else if (root.paused && progress.showing && !root.asking) {
+            // Its button can't take the focus, and Escape still has to work.
+            // A question and the pause menu have their own focus by now.
+            root.focus();
+        }
     }
+    changed can-name => { if (!root.can-name) { root.stop-naming(); } }
     private property <int> named-slot: progress.slot;
-    changed named-slot => { root.naming = false; }
+    changed named-slot => { root.stop-naming(); }
     init => { root.naming = false; }
     // The field is gone, and its button has the focus again.
     private property <bool> name-back;
@@ -781,17 +787,14 @@ export component SessionPanel inherits FocusScope {
                     private property <string> limit: StateSlotText.name-fits(field.text)
                         ? "" : @tr("This name is too long. Its end won’t be kept.");
                     function save() {
-                        root.naming = false;
-                        root.name-back = true;
-                        root.rename(field.text);
+                        let name = field.text;
+                        root.stop-naming();
+                        root.rename(name);
                     }
                     key-pressed(event) => {
                         // An unfinished composition owns its keys.
                         if (event.text == Key.Escape && !event.repeat) {
-                            if (!field.composing) {
-                                root.naming = false;
-                                root.name-back = true;
-                            }
+                            if (!field.composing) { root.stop-naming(); }
                             return accept;
                         }
                         return reject;

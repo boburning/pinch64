@@ -106,14 +106,18 @@ impl Names {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Default::default()),
             Err(error) => return Err(error),
         }
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         fs::File::open(&self.0)?
             .take(LIMIT)
-            .read_to_string(&mut text)?;
-        let newer = text.starts_with(ANY) && text.lines().next() != Some(TITLE);
-        decode(&text).ok_or_else(|| match newer {
-            true => ErrorKind::Unsupported.into(),
-            false => ErrorKind::InvalidData.into(),
+            .read_to_end(&mut bytes)?;
+        let text = std::str::from_utf8(&bytes).ok();
+        text.and_then(decode).ok_or_else(|| {
+            let title = bytes.split(|&byte| byte == b'\n').next();
+            let newer = bytes.starts_with(ANY.as_bytes()) && title != Some(TITLE.as_bytes());
+            match newer {
+                true => ErrorKind::Unsupported.into(),
+                false => ErrorKind::InvalidData.into(),
+            }
         })
     }
 }

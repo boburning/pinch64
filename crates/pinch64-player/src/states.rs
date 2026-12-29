@@ -338,7 +338,8 @@ impl Kept {
         self.update(slot, head, shown, path, replaced, marks);
     }
 
-    /// This window shows what it last saw in the slot.
+    /// This window shows what it last saw in the slot. No write for the slot
+    /// may be under way.
     fn show(&self, slot: usize, marks: &Marks) {
         let shown = self.0[slot].lock().unwrap().head.clone();
         let name = marks.name(slot, shown.as_deref());
