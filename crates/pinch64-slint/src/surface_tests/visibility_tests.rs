@@ -489,43 +489,6 @@ fn compact_reports_keep_the_preview_and_actions_while_reading_the_notice() {
     ui.hide().unwrap();
 }
 
-// The first pixel in each region is unmarked surface or button fill.
-// Count a patch of contrasting ink, independent of its precise shape.
-fn has_ink(
-    image: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
-) -> bool {
-    // WCAG relative luminance with the contrast ratio's 0.05 offset.
-    let light = |pixel: &slint::Rgba8Pixel| {
-        let [r, g, b] = [pixel.r, pixel.g, pixel.b].map(|c| {
-            let s = f32::from(c) / 255.;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-    };
-    let mut pixels = image
-        .as_slice()
-        .chunks_exact(image.width() as usize)
-        .skip(y)
-        .take(height)
-        .flat_map(|line| &line[x..x + width]);
-    let background = light(pixels.next().unwrap());
-    pixels
-        .filter(|pixel| {
-            let value = light(pixel);
-            value.max(background) >= 3. * value.min(background)
-        })
-        .nth(7)
-        .is_some()
-}
-
 #[test]
 fn the_resting_menu_shows_where_more_actions_remain() {
     testing_backend();
@@ -563,6 +526,13 @@ fn the_resting_menu_shows_where_more_actions_remain() {
         ui.global::<Theme>().set_high_contrast(contrast);
         check([false, true]);
     }
+    // Automatic scrolling may leave just the empty padding offscreen.
+    keystroke(&ui, Key::Backtab);
+    within_scroll(&ui, "SessionPanel", "Diagnostics…");
+    check([true, false]);
+    keystroke(&ui, Key::Tab);
+    within_scroll(&ui, "SessionPanel", "Resume");
+    check([false, true]);
     wheel(&ui, &list, false, -80.);
     check([true, true]);
     capture(&ui, "pause-middle-contrast");
@@ -2598,7 +2568,11 @@ fn enlarged_keyboard_rows_scroll_once_per_tab() {
     let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
         .next()
         .unwrap();
-    let row = button(&ui, "Left-hand keys").size().height;
+    let left = button(&ui, "Left-hand keys");
+    // Neither a resting cue nor Fluent's 14px track may cover the row.
+    let right = left.absolute_position().x + left.size().width;
+    assert!(right <= list.absolute_position().x + list.size().width - 14.);
+    let row = left.size().height;
     let outside = 600. - list.size().height;
     ui.window()
         .set_size(LogicalSize::new(420., outside + row + 16.));

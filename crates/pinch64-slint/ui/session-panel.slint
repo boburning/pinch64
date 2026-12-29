@@ -326,6 +326,7 @@ export component SessionPanel inherits FocusScope {
                 || root.progress.copy-result.status == CopyStatus.exported ? Theme.text : Theme.error;
         }
         scroll := ActionList {
+            edge-padding: items.padding-top;
             content-height: items.preferred-height;
             has-notice: root.menu && root.main-notices;
             // Saving can insert a result and wrap the slot date above the

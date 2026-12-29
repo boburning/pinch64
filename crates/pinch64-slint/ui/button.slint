@@ -35,18 +35,22 @@ export component ActionList inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
     @children
 
+    // Tab can stop at a fully visible row without scrolling through the
+    // padding that follows. Signal actual content, not that empty margin.
+    in property <length> edge-padding;
+
     // These children scroll with the content. Cancel that displacement
     // to keep each cue at the end of the viewport it describes.
     private property <bool> room-for-cues: root.visible-height >= 24px;
     ScrollCue {
-        visible: root.room-for-cues && root.content-y < -1px;
-        x: root.visible-width - 7px - self.width / 2;
+        visible: root.room-for-cues && root.content-y < -root.edge-padding - 1px;
+        x: root.visible-width - 1px - self.width;
         y: 5px - root.content-y;
         commands: "M0 3.5 L5 0 L10 3.5 V6 L5 2.5 L0 6 Z";
     }
     ScrollCue {
-        visible: root.room-for-cues && root.content-y + root.content-height > root.visible-height + 1px;
-        x: root.visible-width - 7px - self.width / 2;
+        visible: root.room-for-cues && root.content-y + root.content-height > root.visible-height + root.edge-padding + 1px;
+        x: root.visible-width - 1px - self.width;
         y: root.visible-height - 5px - self.height - root.content-y;
         commands: "M0 2.5 L5 6 L10 2.5 V0 L5 3.5 L0 0 Z";
     }

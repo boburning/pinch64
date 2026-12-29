@@ -425,6 +425,7 @@ export component RoomPanel inherits PanelSurface {
         : @tr("Ask the other player to let you in. Their screen must show the same code:");
 
     scroll := ActionList {
+        edge-padding: rows.padding;
         content-height: rows.preferred-height;
         rows := VerticalLayout {
             width: scroll.visible-width;
@@ -999,6 +1000,7 @@ export component RoomMenu inherits PanelSurface {
     }
 
     scroll := ActionList {
+        edge-padding: rows.padding;
         content-height: rows.preferred-height;
         rows := VerticalLayout {
             width: scroll.visible-width;
@@ -1263,6 +1265,7 @@ export component RoomPicture inherits PanelSurface {
     out property <length> content-height: rows.preferred-height;
 
     scroll := ActionList {
+        edge-padding: rows.padding;
         content-height: rows.preferred-height;
         rows := VerticalLayout {
             width: scroll.visible-width;

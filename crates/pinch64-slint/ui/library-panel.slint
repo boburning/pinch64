@@ -69,6 +69,7 @@ export component FirstFolder inherits LibraryPage {
     height: min(root.available, content.preferred-height);
 
     scroll := ActionList {
+        edge-padding: content.padding;
         content-height: content.preferred-height;
         content := VerticalLayout {
             width: scroll.visible-width;
@@ -206,6 +207,7 @@ export component LibraryPanel inherits LibraryPage {
         // Everything scrolls when a small window or large text needs it.
         // Otherwise the list takes the room that is left.
         scroll := ActionList {
+            edge-padding: content.padding;
             width: 100%;
             height: 100%;
             content-height: max(self.visible-height, content.preferred-height);

@@ -61,6 +61,7 @@ export component SettingsPanel inherits PanelSurface {
             text: root.problem;
         }
         scroll := ActionList {
+            edge-padding: rows.padding;
             vertical-stretch: 1;
             // A message in the list comes first.
             follow: root.roomy || root.problem == "" ? rows.preferred-height : 0px;

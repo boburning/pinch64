@@ -523,6 +523,7 @@ export component GamepadPanel inherits PanelSurface {
                 color: Theme.high-contrast ? Theme.text : Theme.action;
             }
             scroll := ActionList {
+                edge-padding: items.padding;
                 content-height: items.preferred-height;
                 items := VerticalLayout {
                     width: scroll.visible-width;

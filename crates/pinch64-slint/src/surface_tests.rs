@@ -34,6 +34,43 @@ pub(super) fn capture(ui: &AppWindow, name: &str) {
         .unwrap();
 }
 
+// The first pixel in each region is unmarked surface or button fill.
+// Count a patch of contrasting ink, independent of its precise shape.
+fn has_ink(
+    image: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> bool {
+    // WCAG relative luminance with the contrast ratio's 0.05 offset.
+    let light = |pixel: &slint::Rgba8Pixel| {
+        let [r, g, b] = [pixel.r, pixel.g, pixel.b].map(|c| {
+            let s = f32::from(c) / 255.;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let mut pixels = image
+        .as_slice()
+        .chunks_exact(image.width() as usize)
+        .skip(y)
+        .take(height)
+        .flat_map(|line| &line[x..x + width]);
+    let background = light(pixels.next().unwrap());
+    pixels
+        .filter(|pixel| {
+            let value = light(pixel);
+            value.max(background) >= 3. * value.min(background)
+        })
+        .nth(7)
+        .is_some()
+}
+
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_enabled().is_some());

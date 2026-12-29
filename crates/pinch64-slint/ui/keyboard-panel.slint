@@ -87,6 +87,9 @@ export component ControlsPanel inherits FocusScope {
         scroll := ActionList {
             content-height: guide.preferred-height;
             guide := VerticalLayout {
+                // Align the guide with its heading. Leave the far edge clear
+                // for the scrollbar instead of splitting its space in half.
+                x: 0px;
                 width: max(1px, scroll.visible-width - 12px);
                 alignment: start;
                 spacing: 10px;
@@ -318,7 +321,9 @@ export component KeyboardPanel inherits FocusScope {
         width: root.width;
         height: root.height;
         padding-left: root.inset;
-        padding-right: root.inset;
+        // Extend just the track into the margin. Keep the old 6px gap
+        // on the left of the mappings and give the scrollbar all 14px.
+        padding-right: root.inset - 8px;
         padding-top: root.vertical-inset;
         padding-bottom: root.vertical-inset;
         spacing: root.vertical-gap;
@@ -360,7 +365,8 @@ export component KeyboardPanel inherits FocusScope {
             content-height: rows.preferred-height;
             follow: rows.preferred-height;
             rows := VerticalLayout {
-                width: max(1px, scroll.visible-width - 12px);
+                x: 6px;
+                width: max(1px, scroll.visible-width - 6px - 14px);
                 spacing: 6px;
                 alignment: start;
                 if !root.pin : feedback-text := GuideText {
@@ -387,8 +393,10 @@ export component KeyboardPanel inherits FocusScope {
                 for name[index] in root.names : MappingButton {
                     viewport: scroll.bounds;
                     reveal(position, size) => { root.reveal(position, size); }
-                    text: name;
-                    value: Bindings.key-name(root.keyboard.keys[index]);
+                    // A long name may already need both lines left above
+                    // the compact footer. Let the key share the last line.
+                    text: root.compact || root.tight ? Bindings.row(name, root.keyboard.keys[index]) : name;
+                    value: root.compact || root.tight ? "" : Bindings.key-name(root.keyboard.keys[index]);
                     enabled: root.keyboard.readable && !root.capturing && !root.saving;
                     description: root.result && root.source == KeyboardAction.choose && index == root.source-index ? root.message : "";
                     private property <bool> selected: root.keyboard.capture == index + 1;

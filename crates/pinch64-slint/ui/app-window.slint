@@ -1263,6 +1263,7 @@ export component AppWindow inherits Window {
                         height: min(content.min-height, stage.height - 24px);
                         PanelSurface { }
                         home := ActionList {
+                            edge-padding: content.padding;
                             has-notice: root.home-result != "";
                             // Feedback height is a live layout binding, not a
                             // cached copy of the first action's moved position.

@@ -104,6 +104,7 @@ export component PakPanel inherits FocusScope {
             text: root.detail ? root.controller(root.setup.port, root.active) : @tr("Paks");
         }
         scroll := ActionList {
+            edge-padding: rows.padding;
             content-height: rows.preferred-height;
             rows := VerticalLayout {
                 width: scroll.visible-width;

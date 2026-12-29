@@ -458,6 +458,7 @@ export component SetupPanel inherits FocusScope {
                 : @tr("Controller {} accessory", root.seat + 1);
         }
         scroll := ActionList {
+            edge-padding: items.padding-top;
             content-height: items.preferred-height;
             // Wrapping the selection or another option can move a focused row.
             follow: root.choice-page ? items.preferred-height : 0px;
