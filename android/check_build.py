@@ -58,6 +58,11 @@ REQUIRED_TESTS = {
     },
     "DocumentChoiceTest": {
         "aProviderPipeWithAnIdleWriterIsRejectedBeforeReadingAndRetryWorks",
+        "onlyTheDeclaredSliceIsReadEvenWithShortTransfers",
+        "aRangeOutsideTheFileOrOverBudgetNeverReads",
+        "aShortOrChangedGameNeverReturnsItsPrefix",
+        "aLostGrantOrInterruptedProviderCannotPublishButRetryWorks",
+        "cancellationAfterAChunkCannotPublishOrReadAnotherChunk",
         "rejectedLaunchAndObsoleteResultsCannotReplaceTheNextDocument",
         "destroyedActivityCannotPublishAReadOrKeepAnUnreadResult",
     },
