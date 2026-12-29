@@ -1955,6 +1955,83 @@ plan with the original inputs, verify the identities and counts against
 the trusted run, and check the bytes and relocations. A fallback record
 cannot stand in for a whole-route retirement record or establish coverage.
 
+### Rebuild a map from fallback
+
+Keep the original image, retire records, sweep options and the
+[private fallback file and trusted run](#save-a-private-cpu-fallback-record).
+Use the same checkout that wrote the original map and native plan. Run the
+builder with those same inputs, adding the file and its run as a pair.
+Here the original build used `--no-sweep`. Use the original image in z64
+byte order or repeat `--derived-image` with the original derived bytes.
+
+```sh
+(
+  umask 077
+  set -C
+  python3 -I -B tools/bench/map_build.py --no-sweep \
+    --fallback-record "$private/words.json" "$private/observed.json" \
+    --holdout "$private/fixed.retire.json" --out "$private/expanded.toml" \
+    "$image" "$private/first.retire.json" > "$private/comparison.json"
+)
+```
+
+The builder checks the bytes against the separate report, including the
+runtime source identity. It requires Fast v1 with the recorded costs and
+100% drawing. It rebuilds the original map, regenerates the plan and
+compares both byte digests. Keep the seed recipe yourself. Different
+recipes can produce identical bytes. These checks cannot authenticate
+the report or establish how a derived image was made. Use only your own
+trusted local files. The new map is published without replacement, with
+owner-only permissions on Linux. Keep the inputs and counts private.
+
+To build again from a run of the expanded map, repeat the original command
+with a fresh destination and append a second `--fallback-record WORDS RUN`.
+Each pair must match the map and plan reached so far, in order, on the
+same runtime. A partial file from an interrupted write fails validation.
+
+- `fallback.steps` gives one result per pair. `paths` splits actual C
+  retirements and both kinds of reference step. Across all overlays, a
+  matching word in a complete KSEG0 function counts as `mapped_kseg0`.
+  A match only in a function the compiler skips is `mapped_unbuilt`.
+  This tests map membership. It cannot explain a slow path or prove that
+  the whole loaded function matched. No address alias stands in for a PC.
+- Only unmapped words and variants differing in fixed bits contribute
+  placement evidence. The plan's half and jump relocation fields may
+  vary. A fully open word cannot prove a different variant. The builder
+  still needs bytes and anchors in the image and receives no observed
+  call targets from the fallback. `selected_pairs` can therefore exceed
+  the number that gain coverage.
+- The paths include unresolved membership, unknown fetches, unrepresentable
+  addresses and dropped retirements. Any such loss marks the step
+  `partial`. With no eligible pairs, a partial step fails and a complete
+  one reproduces the old map unchanged. Faults and idle time stay separate.
+- Each step's `observed` compares the same known fallback rows before and
+  after that step. `original` compares each original record on the first
+  and final maps. The optional `--holdout` scores a fixed whole record,
+  including its call targets, without using it for placement. Without
+  that record `holdout` is null. Compare `gained` and `lost` by retirement
+  count. A move from exact to masked loses exact credit even if the total
+  inside stays unchanged. The top-level `own_records` includes selected
+  observations. Its denominator can grow.
+- Whole retire records lack timing provenance. They are placement and
+  scoring evidence only. Check actual execution in fresh runs with the
+  [new plan](#write-a-native-function-plan) and the original cartridge.
+  Compare guest reports and ordered effects under the same profile.
+  A map gain alone says nothing about generated execution or speed.
+
+For the public check on Linux x86-64, use a one-field exact recording
+to build the seed and a two-field exact recording as a fixed route. On
+the same cartridge the Fast v1 research run reaches a new indirect call.
+The check isolates its new function, executes it live and in replay, and
+changes one word to check stale-code refusal.
+
+```sh
+cargo build --locked -p pinch64-headless
+cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+python3 -I -B research/pinch64-hybrid/tools/check_map_fallback.py \
+  target/debug/pinch64 target/debug/pinch64-hybrid -v
+```
+
 ### Run the public native trial
 
 Use the [same research setup](#run-and-replay-a-cartridge-from-the-research-cli).
@@ -2018,6 +2095,9 @@ Its failure leaves the verdict intact. A single ratio on this authored
 workload cannot qualify performance, adoption or a release.
 
 ### Build a code map from retire records
+
+For a prepared run, [rebuild from fallback](#rebuild-a-map-from-fallback)
+with the original records and a separate run receipt.
 
 `map_build.py` builds the map that `map_share.py` scores. It reads the
 cartridge image and one or more [retire records](#measure-the-share-of-a-run-inside-a-code-map)

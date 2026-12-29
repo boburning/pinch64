@@ -226,10 +226,30 @@ def agreement(stored, word, kind):
     return UNVERIFIED
 
 
-def score(record, sections, image):
-    """Place every retired instruction and return the counts."""
-    spans = sorted((first, end, s, f) for s, section in enumerate(sections)
-                   for f, (first, end) in enumerate(section["functions"]))
+def spans_of(sections):
+    return sorted((first, end, s, f) for s, section in enumerate(sections)
+                  for f, (first, end) in enumerate(section["functions"]))
+
+
+def covering(rows, spans):
+    """Yield each sorted row and all functions at its PC, including overlays."""
+    active, following = [], 0
+    for row in rows:
+        pc = row[0]
+        while following < len(spans) and spans[following][0] <= pc:
+            active.append(spans[following])
+            following += 1
+        active = [span for span in active if span[1] > pc]
+        yield row, active
+
+
+def score(record, sections, image, *, split_inside=False):
+    """Place every retired instruction and return the counts.
+
+    With split_inside, distinguish exact from masked credit in the row
+    reasons for comparing the same record against two maps.
+    """
+    spans = spans_of(sections)
     mapped = len(spans)
 
     def stored(section, pc):
@@ -253,14 +273,8 @@ def score(record, sections, image):
         return there is not None and any(
             agreement(there, word, kind) == MASKED for kind in RELOCATIONS)
 
-    active, following = [], 0
     placed, interior, reached = [], set(), set()
-    for pc, word, count in record["instructions"]:
-        while following < mapped and spans[following][0] <= pc:
-            active.append(spans[following])
-            following += 1
-        # Several sections may share a range.
-        active = [span for span in active if span[1] > pc]
+    for (pc, word, count), active in covering(record["instructions"], spans):
         found = [(span, holds(span[2], pc, word)) for span in active]
         reached.update(span for span, how in found if how in (EXACT, MASKED))
         # The instruction at the target must be the function's code. A
@@ -292,6 +306,8 @@ def score(record, sections, image):
         else:
             reason = "uncovered"
         counts[reason] += count
+        if split_inside and reason == "inside":
+            reason = EXACT if EXACT in credited else MASKED
         reasons.append((pc, count, reason))
     sizes = sorted(end - first for first, end, _, _ in spans)
     functions = {"mapped": mapped, "reached": len(reached), "excluded": len(excluded),

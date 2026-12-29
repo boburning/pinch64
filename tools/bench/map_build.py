@@ -4,7 +4,10 @@
 
 Read the cartridge image and one or more retire records of it. Write a map
 in N64Recomp's symbol-file format, the one `map_share.py` scores, and print
-counts.
+counts. With --fallback-record, reconstruct the original map and plan,
+check a private recording against its separate trusted run report, and
+rebuild with eligible observations. --holdout scores a fixed whole route
+without using it for placement.
 
 1. Place. A retired instruction is a pair of PC and word. A run of retired
    pairs is placed at an offset of the image where the image holds those
@@ -52,9 +55,11 @@ from bisect import bisect_right, insort
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 
 share = runpy.run_path(str(Path(__file__).with_name("map_share.py")))
 routes = share["routes"]
@@ -979,12 +984,21 @@ def main():
     sweeping.add_argument("--check-sweep", action="store_true",
                           help="list a start that only the sweep gives where calls reach its "
                                "section and it takes a stack frame")
+    parser.add_argument("--fallback-record", type=Path, nargs=2, action="append",
+                        metavar=("WORDS.json", "RUN.json"),
+                        help="check against the trusted run that produced the fallback file, "
+                             "repeat in order to reproduce previous expansions")
+    parser.add_argument("--holdout", type=Path, metavar="RECORD.json",
+                        help="with --fallback-record, also compare this whole retire record")
     parser.add_argument("image", type=Path, metavar="IMAGE")
     parser.add_argument("records", type=Path, nargs="+", metavar="RECORD.json")
     args = parser.parse_args()
     try:
-        if args.out.exists() or args.out.is_symlink():
-            raise Refusal("could not create the map file")
+        try:
+            if args.out.exists() or args.out.is_symlink():
+                raise Refusal("could not create the map file")
+        except OSError:
+            raise Refusal("could not create the map file") from None
         try:
             data = routes["read_bytes"](args.image)
         except Refusal as error:
@@ -995,11 +1009,29 @@ def main():
                 values.append(routes["load"](path))
             except Refusal as error:
                 raise Refusal(f"record: {error}") from None
-        text, summary = build(values, data, args.derived_image, not args.no_sweep,
-                              args.check_sweep)
+        options = {"derived": args.derived_image, "swept": not args.no_sweep,
+                   "check": args.check_sweep}
+        if args.fallback_record:
+            reader = runpy.run_path(str(Path(__file__).with_name("map_fallback.py")))
+            try:
+                text, summary = reader["rebuild"](build, values, data, args.fallback_record,
+                                                  args.holdout, **options)
+            except reader["Refusal"] as error:
+                raise Refusal(str(error)) from None
+        elif args.holdout:
+            raise Refusal("--holdout needs --fallback-record")
+        else:
+            text, summary = build(values, data, **options)
         try:
-            with open(args.out, "x", encoding="utf-8") as file:
-                file.write(text)
+            if args.fallback_record:
+                # Publish a complete owner-only file without replacing a racing writer.
+                with tempfile.NamedTemporaryFile(dir=args.out.parent) as file:
+                    file.write(text.encode())
+                    file.flush()
+                    os.link(file.name, args.out)
+            else:
+                with open(args.out, "x", encoding="utf-8") as file:
+                    file.write(text)
         except OSError:
             raise Refusal("could not create the map file") from None
     except Refusal as error:
