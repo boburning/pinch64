@@ -88,6 +88,13 @@ export component GameWindow inherits Window {
                 color: #c9d2dd;
                 text: root.message;
             }
+            Text {
+                horizontal-alignment: center;
+                font-size: 14px;
+                wrap: word-wrap;
+                color: #abbcc9;
+                text: "Single touch. Arrows move the stick. Cartridge saves only. No Controller Pak.";
+            }
             HorizontalLayout {
                 alignment: center;
                 Control {
@@ -103,6 +110,8 @@ export component GameWindow inherits Window {
         if root.playing: Rectangle {
             vertical-stretch: 1;
             view := Rectangle {
+                x: 0px;
+                y: 0px;
                 width: root.landscape ? parent.width - 208px : parent.width;
                 height: root.landscape ? parent.height : parent.height - 176px;
                 background: black;

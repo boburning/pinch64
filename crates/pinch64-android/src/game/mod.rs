@@ -17,7 +17,15 @@ use pinch64_host::{
 use progress::Progress;
 use std::path::Path;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Ready,
+    Writing,
+    HaltedWhileWriting,
+}
+
 struct Game {
+    saw_field: bool,
     session: CartridgeSession,
     progress: Option<Progress>,
     resampler: Resampler,
@@ -53,6 +61,7 @@ impl Game {
             file.baseline(session.save().ok_or("Missing cartridge save board.")?);
         }
         Ok(Self {
+            saw_field: false,
             session,
             progress,
             resampler: Resampler::new(OUTPUT_RATE),
@@ -109,10 +118,11 @@ impl Game {
         for batch in self.session.take_audio() {
             self.resampler.process(&batch, 1.0, &mut self.pcm);
         }
+        self.saw_field |= matches!(outcome, CartridgeField::Field);
         self.save(false)?;
         match outcome {
             CartridgeField::Field => Ok((true, self.session.take_frame())),
-            CartridgeField::NoField if self.session.boot_refused() => {
+            CartridgeField::NoField if !self.saw_field && self.session.boot_refused() => {
                 Err("Boot code rejected the game.".into())
             }
             CartridgeField::NoField => Ok((false, None)),
@@ -122,9 +132,15 @@ impl Game {
 
     // The field can end during an accepted EEPROM or FlashRAM operation.
     // Only normal foreground play may advance it to completion.
-    fn prepare_end(&mut self) -> Result<bool, String> {
+    fn prepare_end(&mut self) -> Result<End, String> {
         self.save(true)?;
-        Ok(!self.session.machine().cartridge_save_busy())
+        Ok(if !self.session.machine().cartridge_save_busy() {
+            End::Ready
+        } else if self.session.halted().is_some() {
+            End::HaltedWhileWriting
+        } else {
+            End::Writing
+        })
     }
 
     fn save(&mut self, closing: bool) -> Result<(), String> {
@@ -152,26 +168,82 @@ mod tests {
     use pinch64_core::Engine;
 
     #[test]
-    fn end_during_flash_erase_keeps_the_machine_and_waits_for_normal_play() {
+    fn refusal_pattern_only_identifies_a_rejected_boot_before_the_first_field() {
         let dir = tempfile::tempdir().unwrap();
+        let mut game = Game::open(dir.path(), guest::rom(guest::refusal())).unwrap();
+        assert_eq!(
+            game.run().err().as_deref(),
+            Some("Boot code rejected the game.")
+        );
+        drop(game);
+
+        let mut code = guest::vi_ntsc(0x2000);
+        // Wait through a field, switch off the VI and enter the very same loop.
+        code.extend([0x3c0a_000c, 0x254a_ffff, 0x1540_fffe, 0]);
+        code.push(0x3c08_a440);
+        code.extend(guest::store(0, 0));
+        code.extend(guest::refusal());
+        let mut game = Game::open(dir.path(), guest::rom(code)).unwrap();
+        assert!(game.run().unwrap().0);
+        for _ in 0..8 {
+            let outcome = game.run();
+            if game.session.boot_refused() {
+                assert!(matches!(outcome, Ok((false, None))));
+                return;
+            }
+            outcome.unwrap();
+        }
+        panic!("guest did not reach the loop");
+    }
+
+    fn erasing(root: &Path, tail: [u32; 4]) -> Game {
         let mut code = guest::vi_ntsc(0x2000);
         code.push(0x3c08_a801); // FlashRAM command register
         code.extend(guest::store(0, 0x4b00_0000)); // sector zero
         code.extend(guest::store(0, 0x7800_0000)); // start erase
-        code.extend([0x3c08_a800, 0x8d0a_0000, 0x1000_fffe, 0]); // read status forever
+        code.extend(tail);
         let mut rom = guest::rom(code);
         rom[0x3f] = 0x50;
-        let mut game = Game::open(dir.path(), rom).unwrap();
+        let mut game = Game::open(root, rom).unwrap();
         game.session
             .reset_with_save(vec![0x31; 128 * 1024].into_boxed_slice())
             .unwrap();
+        game.save(true).unwrap();
+        game
+    }
+
+    #[test]
+    fn a_halt_during_programming_cannot_be_resolved_by_resuming_play() {
+        let dir = tempfile::tempdir().unwrap();
+        // A reserved instruction in its own exception handler.
+        let mut game = erasing(
+            dir.path(),
+            [0x3c08_a000, 0x3409_0005, 0xad09_0180, 0x0000_0005],
+        );
+        assert!(game.run().is_err());
+        assert!(game.session.halted().is_some());
+        assert!(game.session.machine().cartridge_save_busy());
+        let before = game.session.machine().state_digest();
+        assert_eq!(game.prepare_end().unwrap(), End::HaltedWhileWriting);
+        assert_eq!(game.session.machine().state_digest(), before);
+        assert_eq!(
+            game.progress.as_ref().unwrap().mounted().unwrap().as_ref(),
+            &[0x31; 128 * 1024]
+        );
+    }
+
+    #[test]
+    fn end_during_flash_erase_keeps_the_machine_and_waits_for_normal_play() {
+        let dir = tempfile::tempdir().unwrap();
+        // Read status forever.
+        let mut game = erasing(dir.path(), [0x3c08_a800, 0x8d0a_0000, 0x1000_fffe, 0]);
         game.run().unwrap();
         let before = game.session.machine().state_digest();
-        assert!(!game.prepare_end().unwrap());
+        assert_eq!(game.prepare_end().unwrap(), End::Writing);
         assert_eq!(game.session.machine().state_digest(), before);
         for _ in 0..25 {
             game.run().unwrap();
-            if game.prepare_end().unwrap() {
+            if game.prepare_end().unwrap() == End::Ready {
                 let mut expected = vec![0x31; 128 * 1024];
                 expected[..16 * 1024].fill(0xff);
                 assert_eq!(game.session.save(), Some(expected.as_slice()));

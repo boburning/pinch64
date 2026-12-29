@@ -1,7 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.boburning.pinch64
 
+import java.io.InputStream
+
 class Selection(val bytes: ByteArray?, val message: String)
+
+// CancellationSignal only covers opening the descriptor. A provider pipe
+// can block on its first read forever, before any coroutine cancellation check.
+internal fun readCartridge(
+    regular: Boolean,
+    limit: Int,
+    stream: () -> InputStream,
+    checkActive: () -> Unit,
+): Selection {
+    if (!regular) return Selection(null, "Choose a local file. Streaming documents are unsupported.")
+    val bytes = stream().use { readBounded(it, limit, checkActive) }
+        ?: return Selection(null, "Game exceeds the ${limit shr 20} MiB limit.")
+    return Selection(bytes, "")
+}
 
 /** One request per activity, from the worker's Open through result consumption.
  * Late or duplicate Android callbacks must not replace a more recent choice.

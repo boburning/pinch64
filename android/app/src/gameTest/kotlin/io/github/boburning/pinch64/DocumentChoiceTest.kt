@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.boburning.pinch64
 
+import java.io.ByteArrayInputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -8,6 +12,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentChoiceTest {
+    @Test(timeout = 2_000)
+    fun aProviderPipeWithAnIdleWriterIsRejectedBeforeReadingAndRetryWorks() {
+        PipedInputStream().use { reader ->
+            PipedOutputStream(reader).use {
+                val result = readCartridge(false, 64, { reader }) {}
+                assertNull(result.bytes)
+                assertTrue(result.message.contains("local file"))
+            }
+        }
+        val bytes = byteArrayOf(42)
+        val result = readCartridge(true, 64, { ByteArrayInputStream(bytes) }) {}
+        assertArrayEquals(bytes, result.bytes)
+    }
+
     @Test
     fun rejectedLaunchAndObsoleteResultsCannotReplaceTheNextDocument() {
         val choices = DocumentChoice()

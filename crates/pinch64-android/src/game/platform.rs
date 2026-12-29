@@ -65,6 +65,25 @@ impl Platform {
         })
     }
 
+    pub(super) fn confirm_end(&self, unfinished: bool) -> Result<()> {
+        JavaVM::singleton()?.attach_current_thread(|env| {
+            env.call_method(
+                &self.0,
+                jni_str!("confirmEnd"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(unfinished)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn end_decision(&self) -> Result<i32> {
+        JavaVM::singleton()?.attach_current_thread(|env| {
+            env.call_method(&self.0, jni_str!("endDecision"), jni_sig!("()I"), &[])?
+                .i()
+        })
+    }
+
     pub(super) fn start_sound(&self) -> Result<bool> {
         JavaVM::singleton()?.attach_current_thread(|env| {
             env.call_method(&self.0, jni_str!("startSound"), jni_sig!("()Z"), &[])?

@@ -20,7 +20,7 @@ class StorageTest {
         assertNull(readBounded(ByteArrayInputStream(ByteArray(200_001)), 200_000))
     }
 
-    @Test(expected = IOException::class)
+    @Test(expected = IOException::class, timeout = 2_000)
     fun aStalledProviderCannotSpinOnAnEmptyRead() {
         val input = object : ByteArrayInputStream(byteArrayOf(1)) {
             override fun read(bytes: ByteArray, off: Int, len: Int): Int = 0

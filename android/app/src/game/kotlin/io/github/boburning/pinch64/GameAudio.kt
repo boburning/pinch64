@@ -9,6 +9,35 @@ import android.media.AudioTrack
 import android.os.Build
 import android.util.Log
 
+/** A request can register its listener before returning a denial or throwing.
+ * Called under the same monitor as track creation and focus callbacks.
+ */
+internal class AudioFocus<T : Any>(
+    private val request: (T) -> Boolean,
+    private val abandon: (T) -> Unit,
+) {
+    var current: T? = null
+        private set
+
+    fun acquire(value: T): Boolean {
+        check(current == null)
+        current = value
+        var granted = false
+        try {
+            granted = request(value)
+            return granted
+        } finally {
+            if (!granted) release()
+        }
+    }
+
+    fun release() {
+        val previous = current ?: return
+        current = null
+        abandon(previous)
+    }
+}
+
 /** Android owns audio focus and the sink. The Rust worker supplies stereo
  * PCM at pinch64_host::OUTPUT_RATE. Never wait for the mixer or the UI.
  */
@@ -17,7 +46,10 @@ class GameAudio(private val manager: AudioManager) {
         .setUsage(AudioAttributes.USAGE_GAME)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
-    private var focus: AudioFocusRequest? = null
+    private val focus = AudioFocus<AudioFocusRequest>(
+        request = { manager.requestAudioFocus(it) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED },
+        abandon = { manager.abandonAudioFocusRequest(it) },
+    )
     private var track: AudioTrack? = null
     private var interrupted = false
     private var reportAt = 0L
@@ -39,10 +71,7 @@ class GameAudio(private val manager: AudioManager) {
                 .setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener { change -> changeFocus(request, change) }
                 .build()
-            if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                return false
-            }
-            focus = request
+            if (!focus.acquire(request)) return false
             val output = AudioTrack.Builder()
                 .setAudioAttributes(attributes)
                 .setAudioFormat(
@@ -63,7 +92,7 @@ class GameAudio(private val manager: AudioManager) {
 
     @Synchronized
     private fun changeFocus(request: AudioFocusRequest, change: Int) {
-        if (focus !== request) return
+        if (focus.current !== request) return
         val output = track ?: return
         try {
             when (change) {
@@ -124,9 +153,7 @@ class GameAudio(private val manager: AudioManager) {
     @Synchronized
     fun stop() {
         val previous = track
-        val request = focus
         track = null
-        focus = null
         interrupted = false
         try {
             if (previous != null) {
@@ -134,14 +161,20 @@ class GameAudio(private val manager: AudioManager) {
                 previous.pause()
                 previous.flush()
             }
-        } catch (_: IllegalStateException) {
+        } catch (_: RuntimeException) {
             // A lost output still needs releasing.
-        } finally {
-            previous?.release()
-            if (request != null) manager.abandonAudioFocusRequest(request)
-            queued = 0
-            dropped = 0
-            reportAt = 0
+        }
+        queued = 0
+        dropped = 0
+        reportAt = 0
+        try {
+            try {
+                previous?.release()
+            } finally {
+                focus.release()
+            }
+        } catch (_: RuntimeException) {
+            Log.w("Pinch64", "Audio service unavailable during shutdown")
         }
     }
 }

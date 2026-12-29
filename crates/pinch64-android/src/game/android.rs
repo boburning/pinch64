@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{Game, platform::Platform};
+use super::{End, Game, platform::Platform};
 use pinch64_host::{Pacer, Scanout, pace_for};
 use slint::android::AndroidApp;
 use slint::android::android_activity::{MainEvent, PollEvent};
@@ -197,6 +197,7 @@ impl Interval {
 fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Receiver<Command>) {
     let mut game: Option<Game> = None;
     let mut choosing = false;
+    let mut confirming = None;
     let mut active = false;
     let mut stopped = false;
     let mut sound = false;
@@ -206,8 +207,9 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
     let mut interval = None;
     loop {
         // Check commands even when every deadline is overdue.
-        let request = if active && (choosing || (game.is_some() && !stopped)) {
-            let wait = if choosing {
+        let waiting = choosing || confirming.is_some();
+        let request = if active && (waiting || (game.is_some() && !stopped)) {
+            let wait = if waiting {
                 Duration::from_millis(80)
             } else {
                 deadline.saturating_duration_since(Instant::now())
@@ -230,12 +232,13 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     interval = None;
                     continue;
                 }
-                if game.is_none() || stopped {
+                if game.is_none() || stopped || waiting {
                     continue;
                 }
             }
             Ok(Command::Button(mask, down)) => {
                 if active
+                    && !waiting
                     && !stopped
                     && let Some(game) = &mut game
                 {
@@ -254,8 +257,11 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
             }
             Ok(Command::End) => {
                 let Some(current) = &mut game else { continue };
+                if waiting {
+                    continue;
+                }
                 let end = current.prepare_end();
-                if matches!(end, Ok(false)) {
+                if matches!(end, Ok(End::Writing)) {
                     // Do not spin the machine to complete a pending operation.
                     // Keep the same mount and continue at its normal pace.
                     if stopped && active {
@@ -275,14 +281,18 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 current.pause();
                 let _ = platform.stop_sound();
                 sound = false;
+                interval = None;
                 match end {
-                    Ok(_) => {
-                        eprintln!("Pinch64: closed ticks={}", current.ticks());
-                        game = None;
-                        pictures.slot.lock().unwrap().take();
-                        pictures = Pictures::default();
-                        stopped = false;
-                        status(&view, false, "Game closed.".into());
+                    Ok(state) => {
+                        if platform
+                            .confirm_end(state == End::HaltedWhileWriting)
+                            .is_ok()
+                        {
+                            confirming = Some(state);
+                        } else {
+                            stopped = true;
+                            status(&view, true, "Could not confirm. Retry End game.".into());
+                        }
                     }
                     Err(error) => {
                         stopped = true;
@@ -290,6 +300,41 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     }
                 }
                 continue;
+            }
+            Err(RecvTimeoutError::Timeout) if confirming.is_some() => {
+                let decision = platform.end_decision().unwrap_or(-1);
+                if decision == 0 {
+                    continue;
+                }
+                let requested = confirming.take().unwrap();
+                if decision == 1 {
+                    // A modal dialog can outlive the original save check.
+                    let current = game.as_mut().unwrap();
+                    match current.prepare_end() {
+                        Ok(state) if state == requested => {
+                            eprintln!("Pinch64: closed ticks={}", current.ticks());
+                            game = None;
+                            pictures.slot.lock().unwrap().take();
+                            pictures = Pictures::default();
+                            stopped = false;
+                            status(&view, false, "Game closed.".into());
+                        }
+                        result => {
+                            stopped = true;
+                            let message = result
+                                .err()
+                                .unwrap_or_else(|| "Save status changed. Retry End game.".into());
+                            status(&view, true, message);
+                        }
+                    }
+                    continue;
+                }
+                if stopped {
+                    // Keep the error visible. A canceled confirmation never
+                    // revives a halted guest or discards its mounted save.
+                    let _ = view.upgrade_in_event_loop(|ui| ui.set_busy(false));
+                    continue;
+                }
             }
             Err(RecvTimeoutError::Timeout) if choosing => {
                 let choice = match platform.selection() {
@@ -379,7 +424,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
     }
     let _ = platform.stop_sound();
     if let Some(game) = &mut game
-        && !matches!(game.prepare_end(), Ok(true))
+        && !matches!(game.prepare_end(), Ok(End::Ready))
     {
         eprintln!("Pinch64: could not confirm cartridge progress at activity destruction");
     }
