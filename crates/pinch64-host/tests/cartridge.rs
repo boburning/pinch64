@@ -1635,12 +1635,12 @@ mod rendered {
         let mut hidden = [9; 4];
         assert!(machine.read_hidden_rdram_for_rdp(FB + 64, &mut hidden));
         assert_eq!(hidden, [3, 0, 3, 3]);
-        // The two draws can share a publication, but the same-page
-        // texture load must wait even though it reads only the gap.
+        // The two draws and the same-page texture load can share a
+        // publication. The CPU's texels lie outside both draws.
         let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
         assert_eq!(
             session.take_rdp_draws().unwrap().publications,
-            if immediate { 3 } else { 2 }
+            if immediate { 3 } else { 1 }
         );
     }
 
@@ -1945,15 +1945,15 @@ mod rendered {
             );
             // Deferred, the fill stays unpublished across the SP DMA, which
             // is outside every pending footprint in both arms. All three
-            // submissions share a publication unless the load reads a page
-            // the blend writes (the load source follows the DMA). Immediate,
-            // a load never joins a draw window, and a DMA into the blend's
-            // page keeps the blend out of the fill's window.
+            // submissions share a publication, also when the load reads a
+            // page the blend writes (the load source follows the DMA).
+            // Immediate, a load never joins a draw window, and a DMA into the
+            // blend's page keeps the blend out of the fill's window.
             let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
             let separate = dma != FB + 0x6000;
             assert_eq!(
                 session.take_rdp_draws().unwrap().publications,
-                1 + u64::from(immediate) + u64::from(separate),
+                1 + u64::from(immediate) * (1 + u64::from(separate)),
                 "publications with the DMA at {dma:#x}"
             );
             let machine = session.machine();

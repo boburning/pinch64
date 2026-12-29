@@ -4923,16 +4923,19 @@ A rendered reference session can instead defer publication
 (`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
 that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative 4 KiB page footprint of the pending output
-(`rdp_footprint.rs`). Draws cover color and depth through the scissor's
-lower row. For guest accesses the DPC also tracks up to four draw ranges,
-enough for a color and depth pair even if both wrap. Each covers the full
-image width from row zero to the exclusive lower scissor edge, rounded up
-to a whole row (at least one). This includes tile initialization outside the
-primitive. Round the byte ranges outwards to 64 bytes to keep cache lines,
-native words and hidden halfwords together. If a new range cannot fit,
-the entire batch falls back to the page masks. Readback and feedback
-between submissions always retain the original page bound, including the
-extra row at an integral scissor edge.
+(`rdp_footprint.rs`). Draws cover color and depth down to the row of the
+primitive's lower edge or the scissor's, whichever is higher on the screen.
+The renderer makes a pass as tall as its lowest primitive, and other draws of
+the batch add their own rows. Rectangles include the whole row of their lower
+edge, and one that is inverted or fully clipped keeps the whole scissor. For
+guest accesses the DPC also tracks up to four draw ranges, enough for a color
+and depth pair even if both wrap. Each covers the full image width from row
+zero to the exclusive lower edge, rounded up to a whole row (at least one).
+This includes tile initialization outside the primitive. Round the byte
+ranges outwards to 64 bytes to keep cache lines, native words and hidden
+halfwords together. If a new range cannot fit, the entire batch falls back to
+the page masks. Readback always retains the page bound, including the extra
+row at an integral lower edge.
 
 When Set Other Modes explicitly disables both Z comparison
 and Z update, the draw needs only the color plane. The pinned renderer
@@ -4946,11 +4949,9 @@ bound for subsequent draws. Texture and TLUT loads read their texels plus
 each line in doublewords from its unaligned start. Further
 submissions join the same deferred batch and extend its footprint. An
 incoming transfer that would overflow the capture first publishes the old
-batch, then retries before committing its DPC write. A transfer also
-publishes the batch if it reads pages the batch writes. The renderer's
-texture feedback check uses the declared image base, so this DPC write
-retries once the earlier output is published. Writes to pages the
-batch reads are split the same way as a margin. Within a single DPC write,
+batch, then retries before committing its DPC write. A transfer that reads
+pages the batch writes joins it too, and the host keeps the two in separate
+renderer passes (below). Within a single DPC write,
 the renderer receives the same uninterrupted command stream as under
 immediate publication. Every
 guest access to RDRAM checks the footprint before it has an effect:
@@ -4978,9 +4979,12 @@ so a fractional last line counts and an integral edge starts the first
 excluded line. Rectangles keep that full bound. For triangles the clipped
 lower edge contributes even if the triangle generates no spans. The
 separate rectangle readback allowance still covers the encoded edge row.
-A texture load that reads an earlier submission's output never shares its
-pass, because the footprint check above publishes before such a submission
-is accepted. Also start a fresh pass at a submission containing a draw
+A pass loads its textures before it draws and stores its output when it ends.
+So a submission with a texture load that can read, by page, what an earlier
+submission of the batch drew starts a fresh pass. The renderer's own feedback
+check only compares the declared image base. A later draw over texels that an
+earlier load reads needs no pass of its own.
+Also start a fresh pass at a submission containing a draw
 followed by a texture or TLUT load. The renderer checks the declared
 texture base against the accumulated pass height. An earlier, taller draw
 can make the renderer flush before that load, changing whether it sees the

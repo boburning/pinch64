@@ -1988,8 +1988,9 @@ access, then extend the scissor one quarter-line to include that row.
 Exercise SP DMA before and after submission in both directions. In
 `pinch64-host`'s rendered cartridge tests, compare the clipped fills, CPU
 texels, hidden bits and TMEM with both memory modes and with immediate
-publication. A same-page texture load still separates submissions even
-when the CPU data lies just outside both draws.
+publication. A same-page texture load still needs its own renderer pass
+even when the CPU data lies just outside both draws, but no publication of
+its own.
 
 For depth dependencies, submit draws with Z comparison and update off
 while DMA crosses the bound depth image. Keep the color result and all
