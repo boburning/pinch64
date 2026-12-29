@@ -3,6 +3,7 @@
 //! Install real local functions on the opt-in cartridge. These guests use
 //! the existing scheduler and keep their own privileged code and devices.
 
+mod fallback;
 mod switching;
 
 use super::{
@@ -13,13 +14,17 @@ use pinch64_hybrid::compile::Prepared;
 use pinch64_hybrid_machine::InterpreterStats;
 use std::sync::Arc;
 
-pub(super) fn prepare(start: u32, words: &[u32]) -> Arc<Prepared> {
+fn part(start: u32, words: &[u32]) -> String {
     let body = words
         .iter()
         .map(|word| format!("{word:08x}"))
         .collect::<Vec<_>>()
         .join(",");
-    Arc::new(Prepared::compile(&format!("{start:08x} {body}")).unwrap())
+    format!("{start:08x} {body}")
+}
+
+pub(super) fn prepare(start: u32, words: &[u32]) -> Arc<Prepared> {
+    Arc::new(Prepared::compile(&part(start, words)).unwrap())
 }
 
 pub(super) fn share(c: &CartridgeCpu, paths: [u64; 4]) {
