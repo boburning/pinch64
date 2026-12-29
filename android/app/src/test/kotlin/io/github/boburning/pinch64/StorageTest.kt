@@ -12,6 +12,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.CancellationException
 
 class StorageTest {
@@ -40,6 +41,18 @@ class StorageTest {
         assertThrows(IOException::class.java) { store.read() }
         assertThrows(IOException::class.java) { store.write(byteArrayOf(2)) }
         assertTrue(backup.isDirectory)
+        assertArrayEquals(byteArrayOf(1), base.readBytes())
+    }
+
+    @Test
+    fun anAliasedBackupCannotRollBackTheNextSave() {
+        val base = temporary.newFile("m1.state").apply { writeBytes(byteArrayOf(1)) }
+        val backup = base.toPath().resolveSibling("m1.state.bak")
+        Files.createLink(backup, base.toPath())
+        val store = AppStateStore(base)
+        assertThrows(IOException::class.java) { store.read() }
+        assertThrows(IOException::class.java) { store.write(byteArrayOf(2)) }
+        assertTrue(Files.isSameFile(backup, base.toPath()))
         assertArrayEquals(byteArrayOf(1), base.readBytes())
     }
 

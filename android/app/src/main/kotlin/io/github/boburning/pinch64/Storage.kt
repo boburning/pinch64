@@ -71,6 +71,10 @@ class AppStateStore(file: File) : StateStore {
         val exists = present(slot)
         if (!present(backup)) return exists
         Files.move(backup, slot, StandardCopyOption.ATOMIC_MOVE)
+        // A rename can succeed without removing the source when both
+        // names already point to one file. A later read would roll back
+        // a confirmed save if the old backup stayed in place.
+        if (present(backup)) throw IOException("The state backup could not be recovered")
         return true
     }
 

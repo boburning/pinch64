@@ -41,10 +41,13 @@ never depends on host time.
 - **State** uses the shared envelope at `m1.state` in app-specific storage.
   The Android adapter recovers a legacy `AtomicFile` backup (`.bak`) before
   reading or writing. It leaves an uncommitted `.new` alone. A failed
-  recovery stops the operation. The shared Rust writer stages and syncs
+  recovery stops the operation, including when both names point to
+  the same file and the backup remains. The shared Rust writer stages and syncs
   the complete state before replacement. A failure before replacement
   preserves the original. If the directory sync fails after replacement,
   the app reports the unconfirmed save and asks for a retry.
+  The save result remains visible beside a halt or scanout error
+  until another command replaces it.
   A rejected state leaves the session unchanged. The slot is separate
   from cartridge progress and excluded from cloud backup and device transfer.
 - **Input.** Gamepads use Android's standard layout: A, B, L2 as Z, Start,

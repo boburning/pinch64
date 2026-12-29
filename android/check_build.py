@@ -47,6 +47,8 @@ REQUIRED_TESTS = {
         "statesAreSavedToAndLoadedFromTheStore",
         "storageAndRestoreFailuresAreReportedAndChangeNothing",
         "aVisibleButUnconfirmedSaveIsReportedUntilRetrySucceeds",
+        "saveResultsSurviveHaltedFields",
+        "saveResultsSurviveUnsupportedScanouts",
         "theLastChosenDocumentIsTheOneThatOpens",
         "aLateCandidateCannotDisplaceTheLiveSessionAfterANewerReadFailure",
         "aLateRefusalCannotDisplaceTheNewerReadError",
@@ -68,6 +70,7 @@ REQUIRED_TESTS = {
     "StorageTest": {
         "aLegacyBackupWinsOverAnInterruptedBaseAndNewIsNeverPromoted",
         "anUncertainBackupBlocksReadingAndWritingTheBase",
+        "anAliasedBackupCannotRollBackTheNextSave",
         "aDocumentUpToTheLimitIsReadWhole",
         "aLargerDocumentIsRefused",
         "aStalledProviderCannotSpinOnAnEmptyRead",

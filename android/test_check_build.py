@@ -42,12 +42,12 @@ class Reports(unittest.TestCase):
     def test_separate_configurations(self):
         result = check.reports(self.build, False)
         self.assertEqual((result["jvm_passed"], len(result["jni_passed"]), result["lint_warnings"]),
-                         (34, 4, 1))
+                         (37, 4, 1))
         with self.assertRaisesRegex(ValueError, "AudioFocus"):
             check.reports(self.build, True)
         for suite in ("DocumentChoiceTest", "AudioFocusTest"):
             self.suite(suite, check.REQUIRED_TESTS[suite])
-        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 38)
+        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 41)
         with self.assertRaisesRegex(ValueError, "AudioFocus"):
             check.reports(self.build, False)
 

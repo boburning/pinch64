@@ -22,8 +22,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.IOException
 
-/** What the screen shows: the last frame and a status line. */
-data class Screen(val frame: Frame? = null, val status: DiagnosticStatus = DiagnosticStatus.OpenProgram)
+/** A field problem can coexist with the result of the last Save command. */
+data class Screen(
+    val frame: Frame? = null,
+    val status: DiagnosticStatus = DiagnosticStatus.OpenProgram,
+    val fieldNotice: DiagnosticStatus? = null,
+) {
+    val text: String get() = if (fieldNotice == null) status.text else "${status.text}\n${fieldNotice.text}"
+}
 
 /** One presented frame: ARGB_8888 pixels, row-major. */
 class Frame(val width: Int, val height: Int, val pixels: IntArray)
@@ -49,7 +55,17 @@ class DiagnosticViewModel(
     private val screenState = MutableStateFlow(Screen())
     val screen: StateFlow<Screen> = screenState.asStateFlow()
 
-    private fun status(value: DiagnosticStatus) = screenState.update { it.copy(status = value) }
+    private fun status(value: DiagnosticStatus) = screenState.update { it.copy(status = value, fieldNotice = null) }
+
+    // An overdue field can run before the UI has collected the save result.
+    // Keep both messages until the next command or a recovered scanout.
+    private fun fieldProblem(notice: DiagnosticStatus) = screenState.update { screen ->
+        when (screen.status) {
+            is DiagnosticStatus.StateSaveFailed, DiagnosticStatus.StateSaveUnconfirmed,
+            DiagnosticStatus.StateSaved -> screen.copy(fieldNotice = notice)
+            else -> screen.copy(status = notice)
+        }
+    }
 
     // A choice stays current through both the document read and the native
     // load. Serialize a new choice with publication, never with blocking I/O,
@@ -180,8 +196,12 @@ class DiagnosticViewModel(
     private fun runOne(session: DiagnosticSession, input: Controller) {
         when (val result = session.runField(input)) {
             is FieldResult.Frame -> {
-                if (screenState.value.status is DiagnosticStatus.ScanoutNotShown) {
-                    status(DiagnosticStatus.Running)
+                screenState.update {
+                    when {
+                        it.fieldNotice != null -> it.copy(fieldNotice = null)
+                        it.status is DiagnosticStatus.ScanoutNotShown -> it.copy(status = DiagnosticStatus.Running)
+                        else -> it
+                    }
                 }
                 // A new array per frame: the surface draws the previous one on the
                 // main thread while this one is filled.
@@ -196,13 +216,11 @@ class DiagnosticViewModel(
                 val error = session.videoError()
                 if (error.isNotEmpty()) {
                     // The previous frame stays on screen; say why it is not replaced.
-                    val notice = DiagnosticStatus.ScanoutNotShown(error)
-                    if (screenState.value.status != notice) status(notice)
+                    fieldProblem(DiagnosticStatus.ScanoutNotShown(error))
                 }
             }
             FieldResult.Halted -> {
-                val notice = DiagnosticStatus.GuestHalted(session.haltReason())
-                if (screenState.value.status != notice) status(notice)
+                fieldProblem(DiagnosticStatus.GuestHalted(session.haltReason()))
             }
         }
     }

@@ -303,6 +303,51 @@ class DiagnosticViewModelTest {
     }
 
     @Test
+    fun saveResultsSurviveHaltedFields() = saveWhileReporting(halted = true)
+
+    @Test
+    fun saveResultsSurviveUnsupportedScanouts() = saveWhileReporting(halted = false)
+
+    private fun saveWhileReporting(halted: Boolean) = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        val session = sessions.single()
+        if (halted) session.halted = true else session.videoError = "UnsupportedMode"
+        val notice = if (halted) DiagnosticStatus.GuestHalted("Break")
+            else DiagnosticStatus.ScanoutNotShown("UnsupportedMode")
+        val running = launch { model.runFields(ControllerInput()) }
+        try {
+            advanceTimeBy(16 * 3)
+            fun save(expected: DiagnosticStatus) {
+                val fields = session.fields
+                model.saveState()
+                advanceTimeBy(16 * 3)
+                assertEquals(fields + 3, session.fields)
+                assertEquals(expected, model.screen.value.status)
+                assertEquals("${expected.text}\n${notice.text}", model.screen.value.text)
+            }
+            store.fail = true
+            save(DiagnosticStatus.StateSaveFailed("full"))
+            store.fail = false
+            store.outcome = StateWrite.Unconfirmed
+            save(DiagnosticStatus.StateSaveUnconfirmed)
+            store.outcome = StateWrite.Confirmed
+            save(DiagnosticStatus.StateSaved)
+            session.videoError = ""
+            if (!halted) {
+                advanceTimeBy(16)
+                assertEquals("State saved", model.screen.value.text)
+            }
+            model.reset()
+            assertEquals("Reset", model.screen.value.text)
+            advanceTimeBy(16)
+            if (halted) assertEquals(notice.text, model.screen.value.text)
+        } finally {
+            running.cancel()
+        }
+    }
+
+    @Test
     fun theLastChosenDocumentIsTheOneThatOpens() = runTest(dispatcher) {
         // Reads wait on their own dispatcher, so the first is still pending
         // when the second is chosen.
