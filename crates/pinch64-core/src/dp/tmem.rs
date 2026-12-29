@@ -50,7 +50,7 @@
 //! Loads whose modeled service is 61 ticks or less (a
 //! LoadBlock of 40 bytes or less) get no window.
 
-use super::{COUNTER_MASK, Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+use super::{COUNTER_MASK, Dpc, GuestTime, counter_elapsed, edges::Edge, rcp_counter_clock};
 
 /// CPU ticks from the start of an upload's modeled service to TMEM_BUSY.
 const RISE_TICKS: u64 = 150;
@@ -80,6 +80,15 @@ pub(super) fn plan_window(uploads: &mut Vec<Busy>, service: std::ops::Range<u64>
         });
     }
     Some(())
+}
+
+impl Edge for Busy {
+    fn later(self, ticks: u64) -> Self {
+        Self {
+            rise: self.rise.wrapping_add(ticks),
+            fall: self.fall.wrapping_add(ticks),
+        }
+    }
 }
 
 impl Dpc {
@@ -114,18 +123,19 @@ impl Dpc {
     /// CLR_TMEM_CTR at `now`: the count restarts from zero there.
     pub(super) fn clear_tmem_counter(&mut self, now: u64) {
         self.tmem_accumulated = 0;
-        self.tmem.retain(|busy| busy.fall > now);
-        for busy in &mut self.tmem {
+        let tmem = self.tmem.edit();
+        tmem.retain(|busy| busy.fall > now);
+        for busy in tmem {
             busy.rise = busy.rise.max(now);
         }
     }
 
     /// Folds intervals that ended by `now` into the counter.
     pub(super) fn retire_tmem(&mut self, now: u64) {
-        while let Some(&busy) = self.tmem.front().filter(|busy| busy.fall <= now) {
+        while let Some(busy) = self.tmem.front().filter(|busy| busy.fall <= now) {
             let elapsed = counter_elapsed(rcp(busy.fall), rcp(busy.rise));
             self.tmem_accumulated = self.tmem_accumulated.wrapping_add(elapsed) & COUNTER_MASK;
-            self.tmem.pop_front();
+            self.tmem.drop_front(1);
         }
     }
 
@@ -141,8 +151,9 @@ impl Dpc {
     /// FREEZE caught the window open at `now`: it never closes, and no
     /// later upload runs.
     pub(super) fn stall_tmem(&mut self, now: u64) {
-        self.tmem.retain(|busy| busy.rise <= now);
-        if let Some(open) = self.tmem.back_mut().filter(|busy| now < busy.fall) {
+        let tmem = self.tmem.edit();
+        tmem.retain(|busy| busy.rise <= now);
+        if let Some(open) = tmem.back_mut().filter(|busy| now < busy.fall) {
             open.fall = u64::MAX;
         }
     }
@@ -157,17 +168,17 @@ impl Dpc {
         let kept = self
             .tmem
             .partition_point(|busy| delay.work(busy.rise) == busy.rise);
-        if let Some(open) = kept.checked_sub(1).and_then(|at| self.tmem.get_mut(at)) {
-            open.fall = delay.work(open.fall);
+        self.tmem.delay(kept, delay.works());
+        if let Some(at) = kept.checked_sub(1)
+            && let Some(open) = self.tmem.get(at)
+        {
+            let fall = delay.work(open.fall);
+            self.tmem.set(at, Busy { fall, ..open });
         }
-        self.tmem.range_mut(kept..).for_each(|busy| {
-            busy.rise += delay.works();
-            busy.fall += delay.works();
-        });
     }
 
     pub(super) fn shift_tmem(&mut self, shift: impl Fn(u64) -> u64) {
-        for busy in &mut self.tmem {
+        for busy in self.tmem.edit() {
             busy.rise = shift(busy.rise);
             busy.fall = shift(busy.fall);
         }
@@ -384,7 +395,7 @@ mod tests {
             let end = 20_000;
             let mut dpc = primed(IMAGE_RGBA16);
             offer(&mut dpc, 0, &[LOAD_SYNC, load_block(bytes), SYNC_FULL], end);
-            assert!(dpc.tmem.is_empty(), "{bytes}");
+            assert!(dpc.tmem.len() == 0, "{bytes}");
             assert_eq!(dpc.tmem_counter(end + 300), 0);
         }
         let mut dpc = primed(IMAGE_RGBA16);
@@ -406,7 +417,7 @@ mod tests {
         offer(&mut dpc, 0, &[LOAD_SYNC, load_block(512), SYNC_FULL], end);
         // Before the window opens the count is zero either way.
         let mut later = dpc.clone();
-        later.tmem[0].fall += 2;
+        later.tmem.edit()[0].fall += 2;
         assert_eq!(later.tmem_counter(end + 100), dpc.tmem_counter(end + 100));
         assert_ne!(digest(&later, end + 100), digest(&dpc, end + 100));
         // A reset DPC with only a pending window still hashes it.
@@ -415,10 +426,10 @@ mod tests {
         assert_ne!(digest(&bare, 5), digest(&Dpc::default(), 5));
         // Reversed or overlapping windows fail the restore check.
         let mut reversed = dpc.clone();
-        reversed.tmem[0] = Busy { rise: 20, fall: 10 };
+        reversed.tmem.edit()[0] = Busy { rise: 20, fall: 10 };
         assert!(!reversed.valid_tmem() && !reversed.valid_completion(end));
         let mut overlapping = dpc.clone();
-        let first = overlapping.tmem[0];
+        let first = overlapping.tmem.get(0).unwrap();
         overlapping.tmem.push_back(Busy {
             rise: first.fall - 1,
             fall: first.fall + 10,
@@ -493,7 +504,7 @@ mod tests {
     #[test]
     fn a_delay_moves_every_edge_after_its_start() {
         // Each interval ends where the next begins.
-        let tmem: std::collections::VecDeque<Busy> = (1..5)
+        let tmem: super::super::edges::Edges<Busy> = (1..5)
             .map(|at| 10 * at)
             .map(|rise| Busy {
                 rise,
@@ -502,21 +513,23 @@ mod tests {
             .collect();
         for now in 0..60 {
             for work in [0, 1, 100] {
-                let delay = super::super::contention::Delay::of(now, work, 200);
                 let mut dp = Dpc {
                     tmem: tmem.clone(),
                     ..Dpc::default()
                 };
                 let mut each = dp.clone();
-                dp.delay_tmem(delay);
-                each.shift_tmem(|tick| {
-                    if tick > now {
-                        tick + u64::from(work)
-                    } else {
-                        tick
-                    }
-                });
-                assert_eq!(dp.tmem, each.tmem, "{work} at {now}");
+                // The second delay finds what the first one left.
+                for now in [now, now + 8] {
+                    dp.delay_tmem(super::super::contention::Delay::of(now, work, 200));
+                    each.shift_tmem(|tick| {
+                        if tick > now {
+                            tick + u64::from(work)
+                        } else {
+                            tick
+                        }
+                    });
+                    assert_eq!(dp.tmem, each.tmem, "{work} at {now}");
+                }
             }
         }
     }

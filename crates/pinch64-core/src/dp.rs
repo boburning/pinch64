@@ -95,6 +95,7 @@
 
 mod command;
 pub(crate) mod contention;
+mod edges;
 mod fill;
 mod freeze;
 mod intake;
@@ -608,19 +609,19 @@ pub(crate) struct Dpc {
     /// End of the outstanding command work, uploads included, in CPU ticks.
     load_through: u64,
     /// CMD_BUSY intervals that have not ended yet, in order.
-    cmd: std::collections::VecDeque<command::Busy>,
+    cmd: edges::Edges<command::Busy>,
     /// Distinct future SyncFull deadlines in guest order.
     syncs: std::collections::VecDeque<u64>,
     /// DPC_CURRENT before the first of `intakes` shows.
     shown_current: u32,
     /// Fetched doublewords still on their way to DPC_CURRENT, in order.
-    intakes: std::collections::VecDeque<intake::Intake>,
+    intakes: edges::Edges<intake::Intake>,
     /// The earliest tick a fresh command buffer group may begin.
     intake_free: u64,
     /// Doublewords in a partial group that an END extension can still fill.
     intake_used: u8,
     /// TMEM_BUSY intervals that have not ended yet, in order.
-    tmem: std::collections::VecDeque<tmem::Busy>,
+    tmem: edges::Edges<tmem::Busy>,
     /// DPC_TMEM from intervals already folded out of `tmem`.
     tmem_accumulated: u32,
     clock_origin: u32,
@@ -650,7 +651,7 @@ pub(crate) struct Dpc {
     /// DPC write that brought its last commands.
     scan: Option<crate::vi::PictureScan>,
     /// When that work draws plain triangles, in order.
-    plain: std::collections::VecDeque<contention::Plain>,
+    plain: edges::Edges<contention::Plain>,
 }
 
 /// A device DMA transfer that may still access RDRAM: its physical start

@@ -28,8 +28,8 @@
 //! set because hardware fetched while frozen. The DPC_CMD_BUSY counter reads
 //! zero: no counter evidence fixes it against these intervals.
 
-use super::Dpc;
 use super::texture::COMMAND_TICKS;
+use super::{Dpc, edges::Edge};
 
 /// Host budget: one interval per DPC write, as for the TMEM windows.
 const MAX_INTERVALS: usize = (1 << 24) / 8;
@@ -51,6 +51,15 @@ pub(super) fn busy(first: u64, framed: u64, issued: u64) -> Option<Busy> {
     })
 }
 
+impl Edge for Busy {
+    fn later(self, ticks: u64) -> Self {
+        Self {
+            rise: self.rise.wrapping_add(ticks),
+            fall: self.fall.wrapping_add(ticks),
+        }
+    }
+}
+
 impl Dpc {
     pub(super) fn cmd_busy(&self, now: u64) -> bool {
         self.cmd
@@ -65,8 +74,11 @@ impl Dpc {
 
     /// Adds a write's interval, later than any before it.
     pub(super) fn extend_cmd(&mut self, busy: Busy) {
-        match self.cmd.back_mut() {
-            Some(last) if busy.rise <= last.fall => last.fall = last.fall.max(busy.fall),
+        match self.cmd.back() {
+            Some(last) if busy.rise <= last.fall => {
+                let fall = last.fall.max(busy.fall);
+                self.cmd.set(self.cmd.len() - 1, Busy { fall, ..last });
+            }
             _ => self.cmd.push_back(busy),
         }
     }
@@ -77,15 +89,16 @@ impl Dpc {
             .front()
             .is_some_and(|busy| !self.work_pending(busy.fall, now))
         {
-            self.cmd.pop_front();
+            self.cmd.drop_front(1);
         }
     }
 
     /// A stall at `now`: CMD_BUSY, if set, never clears, and no later
     /// command issues.
     pub(super) fn stall_cmd(&mut self, now: u64) {
-        self.cmd.retain(|busy| busy.rise <= now);
-        if let Some(open) = self.cmd.back_mut().filter(|busy| now < busy.fall) {
+        let cmd = self.cmd.edit();
+        cmd.retain(|busy| busy.rise <= now);
+        if let Some(open) = cmd.back_mut().filter(|busy| now < busy.fall) {
             open.fall = u64::MAX;
         }
     }
@@ -100,17 +113,17 @@ impl Dpc {
         let kept = self
             .cmd
             .partition_point(|busy| delay.work(busy.rise) == busy.rise);
-        if let Some(open) = kept.checked_sub(1).and_then(|at| self.cmd.get_mut(at)) {
-            open.fall = delay.work(open.fall);
+        self.cmd.delay(kept, delay.works());
+        if let Some(at) = kept.checked_sub(1)
+            && let Some(open) = self.cmd.get(at)
+        {
+            let fall = delay.work(open.fall);
+            self.cmd.set(at, Busy { fall, ..open });
         }
-        self.cmd.range_mut(kept..).for_each(|busy| {
-            busy.rise += delay.works();
-            busy.fall += delay.works();
-        });
     }
 
     pub(super) fn shift_cmd(&mut self, shift: impl Fn(u64) -> u64) {
-        for busy in &mut self.cmd {
+        for busy in self.cmd.edit() {
             busy.rise = shift(busy.rise);
             busy.fall = shift(busy.fall);
         }
@@ -287,8 +300,8 @@ mod tests {
         cleared.advance(GuestTime::from_ticks(59));
         assert!(cleared.cmd_busy(59));
         cleared.advance(GuestTime::from_ticks(60));
-        assert!(cleared.cmd.is_empty());
-        assert!(busy.snapshot(GuestTime::from_ticks(60)).cmd.is_empty());
+        assert!(cleared.cmd.len() == 0);
+        assert!(busy.snapshot(GuestTime::from_ticks(60)).cmd.len() == 0);
         assert_eq!(busy.snapshot(GuestTime::from_ticks(59)).cmd, busy.cmd);
         // A reset DPC with a pending interval is not in its reset state.
         let mut reset = Dpc::default();
@@ -351,7 +364,7 @@ mod tests {
     #[test]
     fn a_delay_moves_every_edge_after_its_start() {
         // Each interval ends before the next begins.
-        let cmd: std::collections::VecDeque<Busy> = (1..5)
+        let cmd: super::super::edges::Edges<Busy> = (1..5)
             .map(|at| 10 * at)
             .map(|rise| Busy {
                 rise,
@@ -360,21 +373,23 @@ mod tests {
             .collect();
         for now in 0..60 {
             for work in [0, 1, 100] {
-                let delay = super::super::contention::Delay::of(now, work, 200);
                 let mut dp = Dpc {
                     cmd: cmd.clone(),
                     ..Dpc::default()
                 };
                 let mut each = dp.clone();
-                dp.delay_cmd(delay);
-                each.shift_cmd(|tick| {
-                    if tick > now {
-                        tick + u64::from(work)
-                    } else {
-                        tick
-                    }
-                });
-                assert_eq!(dp.cmd, each.cmd, "{work} at {now}");
+                // The second delay finds what the first one left.
+                for now in [now, now + 8] {
+                    dp.delay_cmd(super::super::contention::Delay::of(now, work, 200));
+                    each.shift_cmd(|tick| {
+                        if tick > now {
+                            tick + u64::from(work)
+                        } else {
+                            tick
+                        }
+                    });
+                    assert_eq!(dp.cmd, each.cmd, "{work} at {now}");
+                }
             }
         }
     }
