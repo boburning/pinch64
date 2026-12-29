@@ -69,6 +69,7 @@ REQUIRED_TESTS = {
     },
     "FileShortcutTest": {
         "coldReopenRequiresTheSameBytesAndThePersistedGrant",
+        "aProfileOrEncodedAuthorityCannotLeaveAnUntrackedGrant",
         "neverAdoptAnExistingPermissionOrReplaceAnotherShortcut",
         "interruptedWritesNeverTakeAccessWithoutAConfirmedOwner",
         "destructionBeforeThePermissionCallCannotTakeOrReleaseIt",

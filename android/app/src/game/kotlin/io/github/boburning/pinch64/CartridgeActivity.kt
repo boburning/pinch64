@@ -139,7 +139,8 @@ class CartridgeActivity : NativeActivity() {
         val flags = data.flags
         val offered = flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0
         val persistable = flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0 &&
-            flags and Intent.FLAG_GRANT_PREFIX_URI_PERMISSION == 0 && !DocumentsContract.isTreeUri(uri)
+            flags and Intent.FLAG_GRANT_PREFIX_URI_PERMISSION == 0 && !DocumentsContract.isTreeUri(uri) &&
+            GameFile.supported(uri.toString()) && uri.buildUpon().authority(uri.authority).build() == uri
         val signal = CancellationSignal()
         opening = signal
         scope.launch {

@@ -203,6 +203,12 @@ These descriptor checks do not establish provider grant revocation.
 After playing a game and confirming End, choose **File shortcut** from
 Home, then **Remember**. This is optional. It needs a picker that offers
 [persistable access](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions).
+Shortcuts require a single document with a plain provider authority.
+Android [separates the source user](https://github.com/aosp-mirror/platform_frameworks_base/blob/master/core/java/android/content/ContentProvider.java#L2714-L2725)
+from the URI. A profile ID or encoded authority could prevent matching
+the persisted grant on Forget. Ordinary Open remains available for these
+documents. Escaped document IDs in the path are fine.
+
 The app rereads the document and requests persistent read access only
 for that file. It keeps one URI and the SHA-256 of the selected bytes
 in private storage excluded from backup. It saves no game image or
@@ -231,7 +237,9 @@ APK update. Move the test copy aside, retry while missing, then put a
 different valid cartridge at its URI. Both attempts must stay at Home
 without mounting new progress. Restore the test copy, open it through
 the shortcut and verify progress in the game. End, Forget and check
-the previous grant inventory and save bytes after process exit. Never
+the previous grant inventory and save bytes after process exit. This
+checks Android's reported permissions across app processes. It does
+not qualify abrupt device power loss. Never
 remove existing user grants to prepare this test.
 
 ### Reading a run

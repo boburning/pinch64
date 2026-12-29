@@ -17,6 +17,10 @@ private fun digest(bytes: ByteArray): String =
  * identifies games and selects their progress after a successful read.
  */
 internal data class GameFile(val uri: String, private val hash: String) {
+    init {
+        require(supported(uri))
+    }
+
     constructor(uri: String, bytes: ByteArray) : this(uri, digest(bytes))
 
     override fun toString() = "GameFile"
@@ -28,12 +32,18 @@ internal data class GameFile(val uri: String, private val hash: String) {
     }
 
     fun encode(): ByteArray {
-        require(uri.startsWith("content://") && uri.none { it.isISOControl() })
         val data = "1\n$hash\n$uri".toByteArray()
         return digest(data).toByteArray() + data
     }
 
     companion object {
+        // ContentResolver separates the source user from the decoded
+        // authority. The persisted list cannot match that original URI.
+        private val provider = Regex("content://[A-Za-z0-9_.-]+/")
+
+        fun supported(uri: String): Boolean =
+            provider.matchesAt(uri, 0) && uri.none { it.isISOControl() }
+
         fun decode(bytes: ByteArray): GameFile {
             // SHA-256 is 44 Base64 characters. Check the entire record
             // before trusting a locator to open a file or release a grant.

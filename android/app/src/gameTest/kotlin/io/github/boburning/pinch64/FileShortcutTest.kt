@@ -76,6 +76,25 @@ class FileShortcutTest {
     }
 
     @Test
+    fun aProfileOrEncodedAuthorityCannotLeaveAnUntrackedGrant() {
+        // Android removes the user ID and rebuilds the decoded authority.
+        // A subsequent inventory would only list the plain provider name.
+        for (authority in listOf("10@example", "10%40example", "%65xample", "")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store().remember(GameFile("content://$authority/document/1", bytes))
+            }
+            assertEquals(0, takes)
+            assertNull(store().current())
+        }
+        // Escapes in document IDs have no bearing on the authority.
+        val ok = GameFile("content://local.example_1/document/a%40b%2Fc", bytes)
+        store().remember(ok)
+        assertTrue(store().granted(ok))
+        store().forget(ok)
+        assertTrue(access.isEmpty())
+    }
+
+    @Test
     fun neverAdoptAnExistingPermissionOrReplaceAnotherShortcut() {
         for (mode in listOf(Access.ReadOnly, Access.Other)) {
             access[first.uri] = mode
