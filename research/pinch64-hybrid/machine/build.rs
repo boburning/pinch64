@@ -133,6 +133,21 @@ fn main() {
                     "fast::cartridge::reference(self, instruction)",
                 );
                 fs::write(dest, source).unwrap();
+            } else if name == "dp.rs" {
+                // Compare the live and decoded output modes before committing
+                // a restore. Extend only the borrowed record, never the DPC
+                // or its snapshot layout.
+                let source = replace_once(
+                    &text,
+                    "pub struct RdpStateRecord<'a> {",
+                    "pub struct RdpStateRecord<'a> {\n    pub(crate) output: RdpOutput,",
+                );
+                let source = replace_once(
+                    &source,
+                    "Some(RdpStateRecord {",
+                    "Some(RdpStateRecord {\n            output: self.output,",
+                );
+                fs::write(dest, source).unwrap();
             } else if name == "reference/fast.rs" {
                 fs::write(dest, cartridge_hooks(text)).unwrap();
                 fs::create_dir_all(modules.join("reference/fast")).unwrap();
