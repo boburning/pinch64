@@ -105,11 +105,14 @@ internal class DocumentChoice {
     private var pending = 0
     private var reading = false
     private var result: Selection? = null
+    private var candidate: GameFile? = null
+    private var played: GameFile? = null
     private var closed = false
 
     @Synchronized
     fun begin(): Int? {
         if (closed || pending != 0) return null
+        candidate = null
         pending = next
         next = next % 65535 + 1
         return pending
@@ -123,8 +126,10 @@ internal class DocumentChoice {
     }
 
     @Synchronized
-    fun finish(request: Int, document: Selection) {
-        if (request == pending && pending != 0 && result == null) result = document
+    fun finish(request: Int, document: Selection, offered: GameFile? = null) {
+        if (request != pending || pending == 0 || result != null) return
+        result = document
+        if (document.bytes != null) candidate = offered
     }
 
     @Synchronized
@@ -136,10 +141,28 @@ internal class DocumentChoice {
         return document
     }
 
+    // Only the session worker can confirm a successful game and clean End.
+    @Synchronized
+    fun gameClosed(eligible: Boolean) {
+        if (closed || pending != 0) return
+        played = if (eligible) candidate else null
+        candidate = null
+    }
+
+    @Synchronized
+    fun lastPlayed(): GameFile? = played
+
+    @Synchronized
+    fun forget(file: GameFile) {
+        if (played == file) played = null
+    }
+
     @Synchronized
     fun close() {
         closed = true
         result = null
+        candidate = null
+        played = null
         pending = 0
     }
 }

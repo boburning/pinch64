@@ -20,7 +20,7 @@ PACKAGE = "io.github.boburning.pinch64"
 LIBRARY = "libpinch64_android.so"
 MACHINES = {"arm64-v8a": "AArch64", "x86_64": "Advanced Micro Devices X86-64"}
 JNI_METHODS = ("load", "runField", "copyFrame", "haltReason", "videoError", "traceLine",
-               "reset", "saveState", "writeCheckpoint", "restoreState", "release", "fieldRate")
+               "reset", "saveState", "writePrivateFile", "restoreState", "release", "fieldRate")
 # Keep the named regressions even if a Gradle filter reports fewer tests and zero skips.
 REQUIRED_TESTS = {
     "AudioFocusTest": {
@@ -64,7 +64,17 @@ REQUIRED_TESTS = {
         "aLostGrantOrInterruptedProviderCannotPublishButRetryWorks",
         "cancellationAfterAChunkCannotPublishOrReadAnotherChunk",
         "rejectedLaunchAndObsoleteResultsCannotReplaceTheNextDocument",
+        "onlyTheWorkerClosingAPlayedGameCanOfferItsFile",
         "destroyedActivityCannotPublishAReadOrKeepAnUnreadResult",
+    },
+    "FileShortcutTest": {
+        "coldReopenRequiresTheSameBytesAndThePersistedGrant",
+        "neverAdoptAnExistingPermissionOrReplaceAnotherShortcut",
+        "interruptedWritesNeverTakeAccessWithoutAConfirmedOwner",
+        "destructionBeforeThePermissionCallCannotTakeOrReleaseIt",
+        "forgetVerifiesReleaseBeforeClearingAndCanBeRetried",
+        "aStaleConfirmationCannotRemoveTheNewShortcut",
+        "aDamagedRecordCannotSelectADifferentPermission",
     },
     "NativeLibraryTest": {
         "aRefusedCheckpointRetainsTheOriginalAndRetryPublishesACompleteState",
@@ -82,7 +92,7 @@ REQUIRED_TESTS = {
         "aCanceledReadStopsBetweenChunks",
     },
 }
-GAME_ONLY = {"AudioFocusTest", "DocumentChoiceTest"}
+GAME_ONLY = {"AudioFocusTest", "DocumentChoiceTest", "FileShortcutTest"}
 
 
 def require(condition, reason):

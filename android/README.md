@@ -137,8 +137,9 @@ uses `.MainActivity`. The neutral smoke workflow normally builds its own
 APK. Record which one you actually ran.
 
 1. Cancel Open, retry and choose a **local raw cartridge** you may use.
-   Android grants read access to that document. There is no library scan,
-   remembered grant or write to the source. Pipes, archives and clock
+   Open game uses temporary read access. Only a separate
+   [File shortcut](#file-shortcut) action can keep that access.
+   The app never writes to the source. Pipes, archives and clock
    cartridges are unsupported. See [document access](#cartridge-document-access)
    for the byte limit and refusal checks. The shared loader still validates
    the image, normalizes byte order and chooses launch hardware.
@@ -196,6 +197,42 @@ must still return the whole file. Declare a slice at offset 32 with length
 64 and require only bytes 32 through 95. Declare a length 256 bytes longer
 than the file and require refusal even when the prefix is itself a game.
 These descriptor checks do not establish provider grant revocation.
+
+### File shortcut
+
+After playing a game and confirming End, choose **File shortcut** from
+Home, then **Remember**. This is optional. It needs a picker that offers
+[persistable access](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions).
+The app rereads the document and requests persistent read access only
+for that file. It keeps one URI and the SHA-256 of the selected bytes
+in private storage excluded from backup. It saves no game image or
+running session there. Ordinary Open never replaces a shortcut.
+
+Choose **File shortcut → Open** after a cold start. The app checks the
+persisted permission and rejects changed content before sending any
+bytes to the game worker. The shared loader still identifies the
+normalized game and selects its progress. If a document moved, access
+expired or the file changed, use **Open game** to choose a file again.
+**File shortcut → Forget** releases the shortcut's persisted permission
+and removes the entry. Android can keep temporary picker access until
+the activity finishes. Game saves stay on the device.
+
+The app records the shortcut before taking the grant and releases the
+grant before clearing the record. An interruption can leave an entry
+without access. Forget that entry before remembering another file.
+An unreadable record blocks shortcut changes. Ordinary Open still works.
+
+For a device check use a fresh disposable document and an isolated
+profile. Check that Cancel and a failed Open cannot create a shortcut.
+After a clean End, cancel Remember once, then confirm. Verify exactly
+one new persisted read permission and no persisted write access. Check
+the same entry and progress after process exit and an in-place debug
+APK update. Move the test copy aside, retry while missing, then put a
+different valid cartridge at its URI. Both attempts must stay at Home
+without mounting new progress. Restore the test copy, open it through
+the shortcut and verify progress in the game. End, Forget and check
+the previous grant inventory and save bytes after process exit. Never
+remove existing user grants to prepare this test.
 
 ### Reading a run
 

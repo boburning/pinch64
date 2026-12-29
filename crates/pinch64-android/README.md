@@ -23,8 +23,8 @@ the session (load, reset, one field per request, state envelope) belongs to
 
 The Android lifecycle owner accepts only the latest program choice.
 If a load finishes after a newer choice, it releases the unused handle
-on the native dispatcher. The separate `writeCheckpoint` call takes
-the app-owned diagnostic path and serialized bytes. It uses
+on the native dispatcher. The separate `writePrivateFile` call takes a
+fixed app-private path and serialized bytes. It uses
 `pinch64_host::write_owned_state`, throws `IOException` before replacement
 on failure and returns false if the directory sync fails after replacement.
 Only a confirmed write returns true.
@@ -54,6 +54,12 @@ them and at End, including after confirmation. Errors retain the session
 for retry. A game with no file can start with an empty board. Recovery
 generations without a primary require attention. This path never opens
 the diagnostic `m1.state`.
+
+After a confirmed End the worker tells Android whether this game produced
+a field and stayed runnable. Only then can the user opt into a
+[file shortcut](../../android/README.md#file-shortcut). Android owns
+the document grant and stores the shortcut separately with
+`writePrivateFile`. Reopening still passes through ordinary game loading.
 
 See the [build and device journey](../../android/README.md#optional-cartridge-player)
 for the scope, checks and limitations.

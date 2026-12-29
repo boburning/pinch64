@@ -25,10 +25,27 @@ impl Platform {
         })
     }
 
-    pub(super) fn choose(&self) -> Result<bool> {
+    pub(super) fn choose(&self, shortcut: bool) -> Result<bool> {
         JavaVM::singleton()?.attach_current_thread(|env| {
-            env.call_method(&self.0, jni_str!("chooseCartridge"), jni_sig!("()Z"), &[])?
-                .z()
+            env.call_method(
+                &self.0,
+                jni_str!("chooseCartridge"),
+                jni_sig!("(Z)Z"),
+                &[JValue::Bool(shortcut)],
+            )?
+            .z()
+        })
+    }
+
+    pub(super) fn game_closed(&self, eligible: bool) -> Result<()> {
+        JavaVM::singleton()?.attach_current_thread(|env| {
+            env.call_method(
+                &self.0,
+                jni_str!("gameClosed"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(eligible)],
+            )?
+            .v()
         })
     }
 
