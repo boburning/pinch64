@@ -119,11 +119,12 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
         } else {
             phase
         };
-        // Up and down read a long warning. Left and right keep navigating.
+        // Up and down can read long text. Left and right keep navigating.
         let reading = || {
             let progress = ui.get_progress();
             !progress.details.is_empty()
                 || ui.get_showing_controls()
+                || ui.get_settings().showing
                 // The list of games takes the arrows, and its page the rest.
                 || ui.get_library().showing
                 || ui.get_folders().showing

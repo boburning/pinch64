@@ -5145,6 +5145,134 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
 }
 
 #[test]
+fn both_translated_launch_choices_fit_the_compact_settings_list() {
+    testing_backend();
+    for mode in ["long", "rtl"] {
+        let ui = AppWindow::new().unwrap();
+        pseudolocale(&ui, mode).unwrap();
+        ui.global::<Theme>().set_high_contrast(true);
+        ui.set_text_size(28.);
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        let mut screen = Screen {
+            home: true,
+            launch_editable: true,
+            ..Default::default()
+        };
+        ui.set_screen(screen.clone());
+        ui.show().unwrap();
+        ui.set_settings(crate::SettingsView {
+            showing: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        // Volume and the two launch settings are enabled in this fixture.
+        keystroke(&ui, Key::Tab);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        for (resume, value) in [(false, "bégîññîñg"), (true, "Çöñtîñüé")] {
+            screen.resumes = resume;
+            ui.set_screen(screen.clone());
+            draw(&ui);
+            draw(&ui);
+            let label = i_slint_backend_testing::ElementQuery::from_root(&ui)
+                .match_descendants()
+                .find_all()
+                .into_iter()
+                .filter_map(|item| item.accessible_label())
+                .find(|s| s.contains("öpéñš") && s.contains(value))
+                .expect("launch setting with its value");
+            within_scroll(&ui, "SettingsPanel", &label);
+            if resume {
+                capture(&ui, &format!("settings-compact-{mode}"));
+            }
+            keystroke(&ui, Key::Return);
+            assert_eq!(asked.take(), [Intent::ResumeGames]);
+        }
+        ui.hide().unwrap();
+    }
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
+fn read_a_setting_taller_than_the_list_without_changing_it() {
+    use MenuCommand::{Activate, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    // Make even a narrow desktop typeface wrap the action and its value.
+    ui.set_text_size(40.);
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.set_screen(Screen {
+        home: true,
+        launch_editable: true,
+        resumes: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    // The test backend only exposes visible items. Move off Volume first.
+    route(ScrollDown);
+    draw(&ui);
+    let row = button(&ui, "When a game opens · Continue where you left off");
+    let list = ElementHandle::find_by_element_id(&ui, "SettingsPanel::scroll")
+        .next()
+        .unwrap();
+    let top = || row.absolute_position().y - list.absolute_position().y;
+    let tail = || top() + row.size().height - list.size().height;
+    assert!(
+        top() >= -1. && tail() > 1.,
+        "top {}, tail {}",
+        top(),
+        tail()
+    );
+    // Reading even one page cancels a held press.
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    keystroke(&ui, Key::PageDown);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    assert!(top() < -1. && requests.borrow().is_empty());
+    keystroke(&ui, Key::PageUp);
+    assert!(top() >= -1.);
+    // A short D-pad press at a time, including the end of the value.
+    for _ in 0..6 {
+        if tail() <= 1. {
+            break;
+        }
+        route(ScrollDown);
+    }
+    assert!(
+        top() < -1. && tail().abs() <= 1.,
+        "top {}, tail {}",
+        top(),
+        tail()
+    );
+    route(Activate);
+    assert!(top() >= -1. && requests.borrow().is_empty());
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::ResumeGames]);
+    route(ScrollDown);
+    route(ScrollUp);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::ResumeGames]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_keyboard_reaches_every_setting_on_home() {
     use crate::SettingsView;
     testing_backend();

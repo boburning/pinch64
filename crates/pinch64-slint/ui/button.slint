@@ -13,6 +13,7 @@ export global Activation {
 export struct ActionViewport {
     scrollable: bool,
     retain-focus: bool,
+    read-tall-rows: bool,
     top: length,
     height: length,
     // Unless 0, the focused row comes into view when this changes, such as
@@ -43,6 +44,7 @@ export component ActionList inherits ScrollView {
     in property <length> edge-padding;
     // A settings save temporarily disables all the rows.
     in property <bool> retain-focus;
+    in property <bool> read-tall-rows;
 
     // These children scroll with the content. Cancel that displacement
     // to keep each cue at the end of the viewport it describes.
@@ -70,6 +72,7 @@ export component ActionList inherits ScrollView {
     out property <ActionViewport> bounds: {
         scrollable: true,
         retain-focus: root.retain-focus,
+        read-tall-rows: root.read-tall-rows,
         top: root.absolute-position.y,
         height: root.visible-height,
         follow: root.follow,

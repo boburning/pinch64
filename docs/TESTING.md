@@ -4709,13 +4709,23 @@ and
 `surface_tests::visibility_tests::the_resting_menu_shows_where_more_actions_remain`.
 Inspect `settings-columns.png` and `pause-middle-contrast.png`. At 420 × 400
 with double text, change a value and revisit it. Check both reading
-directions, the complete spoken name and a single focus stop. Try a
-window switch during the save, as in
+directions, the complete spoken name and a single focus stop. For
+`settings-compact-long.png` and `settings-compact-rtl.png`, run
+`surface_tests::visibility_tests::both_translated_launch_choices_fit_the_compact_settings_list`.
+Check both ends of the focused row, including the last line of its value.
+
+Try a window switch during the save, as in
 `surface_tests::a_return_during_a_save_keeps_the_same_home_setting_ready`.
-Only a fresh press should activate the row when it is ready. In Pause,
-try a list that fits, then shrink it. Check the cues at rest at the top,
+Only a fresh press should activate the row when it is ready. On Home,
+try a larger desktop font too. In Settings, use Page Up and Page Down
+to read without moving focus. If a row is taller than the list, check that
+Up and Down on the keyboard and D-pad reveal the rest of that row before
+moving on. Left and right on the D-pad change rows directly.
+
+In Pause, try a list that fits, then shrink it. Check the cues at rest at the top,
 in the middle and at the bottom. Drag the thumb and use the wheel over a
-row.
+row. Check the native accessibility tree too. Each action should have
+one name, and the two directional cues should introduce no nodes.
 
 For paired actions, try
 `contrast_tests::only_the_focused_footer_action_stands_out_beside_its_neighbor`.
