@@ -842,6 +842,68 @@ pub fn waiting_guest() -> Vec<u32> {
     })
 }
 
+/// Waits in turn for a word that a timer interrupt handler changes and for one
+/// that a PI DMA brings, summing COUNT after each. `in_wait` fills the branch
+/// delay slot of both waits.
+pub fn flag_guest(in_wait: u32) -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 1009),
+        mtc0(K0, COMPARE),
+        immediate(ADDIU, S4, S4, 1),
+        immediate(SW, T4, S4, 0),
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([
+        immediate(LUI, 0, T4, 0x8010),
+        immediate(LUI, 0, T5, 0xa460),
+        immediate(SW, T4, 0, 0),
+        immediate(LUI, 0, T6, 0x1000),
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 1009),
+        mtc0(K0, COMPARE),
+        immediate(ORI, 0, T0, 0x8001),
+        mtc0(T0, STATUS),
+        0,
+        0,
+        0,
+    ]);
+    let pass = words.len();
+    words.extend([
+        immediate(LW, T4, T1, 0),
+        // wait: lw t0, 0(t4); beq t0, t1, wait
+        immediate(LW, T4, T0, 0),
+        immediate(BEQ, T0, T1, 0xfffe),
+        in_wait,
+        mfc0(T2, COUNT),
+        addu(S0, S0, T2),
+        // The first word of the image, which is not zero, over a zero.
+        immediate(SW, T4, 0, 0x40),
+        immediate(LUI, 0, T0, 0x10),
+        immediate(ORI, T0, T0, 0x40),
+        immediate(SW, T5, T0, 0),
+        immediate(SW, T5, T6, 4),
+        immediate(ADDIU, 0, T0, 7),
+        immediate(SW, T5, T0, 0xc),
+        // wait: lui t3, 0x8010; lw t0, 0x40(t3); beq t0, zero, wait
+        immediate(LUI, 0, T3, 0x8010),
+        immediate(LW, T3, T0, 0x40),
+        immediate(BEQ, T0, 0, 0xfffd),
+        in_wait,
+        mfc0(T2, COUNT),
+        addu(S0, S0, T2),
+        immediate(ADDIU, S1, S1, 1),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 /// `first` adds words that run once before the passes.
 pub fn guest_after(first: impl FnOnce(&mut Vec<u32>)) -> Vec<u32> {
     let mut words = vec![mtc0(ZERO, STATUS)];

@@ -412,6 +412,34 @@ fn passing_the_laps_of_an_rsp_wait_changes_nothing() {
     }
 }
 
+/// The same for the CPU's waits for a word in RDRAM. Requests of one
+/// instruction leave no lap to pass, and neither does a store in each.
+#[test]
+fn passing_the_laps_of_a_cpu_wait_changes_nothing() {
+    let run = |guest, request, until: [u64; 4]| {
+        let mut run = Run::new(Host {
+            guest,
+            request,
+            ..Host::default()
+        });
+        until.map(|at| {
+            run.run_until(GuestTime::from_ticks(at));
+            let sums = [S0, S1, S4].map(|register| run.register(register));
+            (sums, run.machine.state_digest())
+        })
+    };
+    let times = [4_500_000, 5_000_001, 5_500_002, 6_000_003];
+    let expected = run(|| flag_guest(0), Some(1), times);
+    let [_, passes, interrupts] = expected[3].0;
+    assert!(passes > 500 && interrupts >= passes, "{:?}", expected[3].0);
+    for request in [None, Some(97)] {
+        assert!(run(|| flag_guest(0), request, times) == expected);
+    }
+    // The scratch word that it stores is part of the digest.
+    let stores = run(|| flag_guest(immediate(SW, T4, 0, 0x80)), None, times);
+    assert_eq!(stores.map(|at| at.0), expected.map(|at| at.0));
+}
+
 /// The RDP's work can be overdue when the RSP must wait for the host to draw.
 /// The state is whole there too.
 #[test]

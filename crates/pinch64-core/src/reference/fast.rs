@@ -46,7 +46,9 @@
 //! The RSP runs the exact engine's compiled blocks (`native-rsp`), built
 //! without the pipeline, where it has them. While DPC_CURRENT holds, whole laps
 //! of an RSP loop that waits for it to change pass without running
-//! ([`Machine::run_fast_rsp`]). Both change host time only.
+//! ([`Machine::run_fast_rsp`]). So do whole laps of a short CPU loop that waits
+//! for a word in RDRAM to change, to the end of its burst. All three change
+//! host time only.
 //!
 //! All guest state stays in [`Machine`]. [`FastState`] holds what the fast
 //! engine adds, and is there exactly while it runs the guest. Either engine
@@ -936,6 +938,7 @@ impl Machine {
             full_fpr: cop0.full_fpr_width(),
             fcsr,
             publish: None,
+            turn: None,
         };
         let end = burst.run();
         // As the exact step leaves it, if a conversion came last.

@@ -380,6 +380,7 @@ impl Bench {
             stepped_banks: 0,
             full_fpr: self.status & FR != 0,
             publish: None,
+            turn: None,
         };
         let end = burst.run();
         let fills = (burst.fills + burst.data_fills).cast_signed();
@@ -1242,4 +1243,245 @@ fn code_can_end_at_the_top_of_the_address_space() {
     let mut probe = blank(0xffff_fffc);
     write(&mut probe.ram, CODE + 0xffc, &[i(4, 0, 0, 8)]);
     assert_eq!(bench.burst(&mut probe, 100).0, End::Step);
+}
+
+/// A burst of one instruction never comes back to its own branch, so it cannot
+/// pass a lap. Returns why it ends, the instructions run and the time taken.
+fn single_steps(bench: &mut Bench, probe: &mut Probe, time: i64) -> (End, i64, i64) {
+    let (mut run, mut taken) = (0, 0);
+    while taken < time {
+        let (end, count, left) = bench.burst(probe, 1);
+        run += count;
+        taken += 1 - left;
+        if end != End::Time {
+            return (end, run, taken);
+        }
+    }
+    (End::Time, run, taken)
+}
+
+/// Compare a loop at `CODE` with the same one run in single instructions, for
+/// each of these times.
+fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>) {
+    let mut first = first.clone();
+    write(&mut first.ram, CODE, words);
+    for time in times {
+        let (mut whole, mut steps) = (Bench::new(), Bench::new());
+        let (mut fast, mut slow) = (first.clone(), first.clone());
+        let (end, count, left) = whole.burst(&mut fast, time);
+        let names = words
+            .iter()
+            .map(|word| format!("{word:08x}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            (end, count, time - left),
+            single_steps(&mut steps, &mut slow, time),
+            "{names} for {time}"
+        );
+        assert_eq!((fast.pc, fast.slot), (slow.pc, slow.slot), "{names}");
+        assert_eq!(fast.gpr, slow.gpr, "{names} for {time}");
+        assert!(fast.ram == slow.ram, "{names} for {time}");
+        assert!(whole.fetched == steps.fetched && whole.data == steps.data);
+    }
+}
+
+/// Loops that wait and loops that only look as if they did.
+#[test]
+fn passed_laps_leave_what_running_them_leaves() {
+    const LW: u32 = 0x23;
+    let mut rng = Rng(11);
+    let mut probe = blank(CODE);
+    for byte in &mut probe.ram[..0x8000] {
+        *byte = rng.pick(&[0, 0, 0, 1]);
+    }
+    // Two addresses share a data cache line index.
+    let far = DATA + (DATA_LINES * DATA_LINE) as u32;
+    for (index, base) in [DATA, DATA + 0x40, far].into_iter().enumerate() {
+        probe.gpr[1 + index] = base as i32 as u64;
+    }
+    probe.gpr[8] = 5;
+    let back = |words: usize| i(5, 5, 0, (words as u32 + 1).wrapping_neg());
+    check_loop(&[i(LW, 1, 5, 0), back(1), 0], &probe, 1..200);
+    // A branch to itself, and one with work in its slot.
+    check_loop(&[i(5, 8, 0, 0xffff), 0], &probe, 1..200);
+    check_loop(&[i(LW, 1, 5, 0), back(1), i(LW, 1, 6, 4)], &probe, 1..200);
+    // Each lap replaces the other's data line.
+    check_loop(
+        &[i(LW, 1, 5, 0), i(LW, 3, 6, 0), i(5, 8, 0, -3i32 as u32), 0],
+        &probe,
+        1..200,
+    );
+    // The first time round, the loop's start leads to a store, well before it,
+    // that replaces the start with a load. The line of that word is held.
+    let mut rewritten = probe.clone();
+    rewritten.gpr[4] = (CODE + 0x40) as i32 as u64;
+    rewritten.gpr[9] = u64::from(i(LW, 1, 5, 0));
+    let jump = |word: u32| 2 << 26 | (CODE + 4 * word) >> 2 & 0x3ff_ffff;
+    let mut words = vec![i(LW, 4, 6, 0), jump(18), 0, i(0x2b, 4, 9, 0), jump(18), 0];
+    words.resize(16, 0);
+    words.extend([jump(3), 0, i(5, 8, 0, -3i32 as u32), 0]);
+    check_loop(&words, &rewritten, 1..300);
+    // The burst starts at the branch, which tests what the slot of the lap
+    // before left. The second lap leaves another value.
+    let mut middle = blank(CODE + 4);
+    (middle.gpr[1], middle.gpr[5]) = (1, 1);
+    check_loop(
+        &[i(ADDIU, 0, 1, 0), back(1), i(ADDIU, 1, 5, 0)],
+        &middle,
+        1..200,
+    );
+    // The same at words 4 to 6, which words 0 to 3 lead back into: with the
+    // loop as it was, and with a start that now counts down. Words 9 to 11
+    // come first and fill the lines.
+    let mut back_in = blank(CODE + 4 * 9);
+    back_in.gpr[4] = (CODE + 4 * 4) as i32 as u64;
+    back_in.gpr[5] = 1;
+    back_in.gpr[9] = u64::from(i(ADDIU, 5, 5, 0xffff));
+    for first in [0, i(0x2b, 4, 9, 0)] {
+        let mut words = vec![first, i(ADDIU, 0, 5, 9), jump(5), 0];
+        words.extend([i(ADDIU, 0, 5, 0), back(1), 0]);
+        words.extend([jump(0), 0, i(LW, 4, 6, 0), jump(5), 0]);
+        check_loop(&words, &back_in, 1..200);
+    }
+    // JR leads to word 5, then to word 20, and from there to word 0 after as
+    // many instructions as a lap from word 0 has. Word 16 comes first.
+    let at = |word: u32| CODE + 4 * word;
+    let mut returns = blank(at(16));
+    returns.gpr[1] = DATA as i32 as u64;
+    returns.gpr[10] = at(5) as i32 as u64;
+    returns.gpr[11] = CODE as i32 as u64;
+    write(&mut returns.ram, DATA, &[at(20)]);
+    let mut words = vec![0; 5];
+    words.extend([i(LW, 1, 10, 0), r(8, 10, 0, 0, 0)]);
+    words.resize(16, 0);
+    words.extend([i(LW, 1, 6, 0), jump(6), 0, 0]);
+    words.extend([i(ADDIU, 11, 10, 0), jump(6), 0]);
+    check_loop(&words, &returns, 1..200);
+    // The branch's second register.
+    check_loop(
+        &[
+            i(ADDIU, 0, 1, 0),
+            i(5, 0, 5, -2i32 as u32),
+            i(ADDIU, 1, 5, 0),
+        ],
+        &middle,
+        1..200,
+    );
+    // The loop's first word replaces itself with a load, in a lap as long as
+    // any. Words 5 to 9 come first and fill the lines.
+    let mut itself = blank(at(5));
+    itself.gpr[1] = (DATA + 0x40) as i32 as u64;
+    itself.gpr[4] = CODE as i32 as u64;
+    itself.gpr[8] = 5;
+    itself.gpr[9] = u64::from(i(LW, 1, 5, 0));
+    write(&mut itself.ram, DATA + 0x40, &[7]);
+    {
+        let mut words = vec![i(0x2b, 4, 9, 0), i(5, 8, 0, -2i32 as u32), 0, 0, 0];
+        words.extend([i(LW, 4, 6, 0), i(LW, 1, 7, 0), jump(1), 0]);
+        check_loop(&words, &itself, 1..300);
+    }
+    // A count in memory.
+    let words = [
+        i(LW, 1, 5, 0),
+        i(ADDIU, 5, 6, 1),
+        i(0x2b, 1, 6, 0),
+        i(5, 8, 0, -4i32 as u32),
+        0,
+    ];
+    check_loop(&words, &probe, 1..300);
+    for _ in 0..1500 {
+        let length = rng.below(6) as usize + 1;
+        let mut words: Vec<u32> = (0..length)
+            .map(|_| {
+                let target = 5 + rng.below(4);
+                let source = rng.pick(&[0, 5, 6, 7, 8]);
+                let small = rng.below(8);
+                match rng.below(13) {
+                    0 => 0,
+                    // Into the loop, or a new base.
+                    12 if rng.below(2) == 0 => i(0x2b, 4, 9, 4 * small),
+                    12 => i(ADDIU, 1 + rng.below(3), 1 + rng.below(3), 4 * small),
+                    1 => i(15, 0, target, 0x8000),
+                    2 => i(ADDIU, source, target, small),
+                    3 => i(12, source, target, small),
+                    4 => i(0x2b, 1 + rng.below(3), source, 4 * small),
+                    5 => r(0x21, source, 5 + rng.below(4), target, 0),
+                    6 => i(0x2f, 1, 0x19, 0),
+                    _ => {
+                        let op = rng.pick(&[0x20, 0x21, 0x23, 0x24, 0x25, 0x27, 0x37]);
+                        i(op, 1 + rng.below(3), target, 8 * small)
+                    }
+                }
+            })
+            .collect();
+        let slot = rng.pick(&[0, words[0], words[length - 1], i(ADDIU, 6, 5, 0)]);
+        let taken = rng.pick(&[4, 5, 6, 7, 0x14, 0x15]);
+        let other = if taken & 6 == 4 { rng.pick(&[0, 8]) } else { 0 };
+        words.push(if rng.below(10) == 0 {
+            2 << 26 | CODE >> 2 & 0x3ff_ffff
+        } else {
+            let source = 5 + rng.below(4);
+            i(taken, source, other, (length as u32 + 1).wrapping_neg())
+        });
+        words.extend([
+            slot,
+            i(2, 0, 0, 0) | (CODE + 4 * (length as u32 + 2)) >> 2 & 0x3ff_ffff,
+            0,
+        ]);
+        let times = [rng.below(60), rng.below(300), rng.below(3000)];
+        let mut first = probe.clone();
+        first.pc += u64::from(4 * rng.below(length as u32 + 1));
+        first.gpr[4] = CODE as i32 as u64;
+        first.gpr[9] = u64::from(i(LW, 1, 5, 0));
+        first.gpr[5] = u64::from(rng.below(2));
+        first.gpr[6] = u64::from(rng.below(2));
+        check_loop(&words, &first, times.map(|time| i64::from(time) + 1));
+    }
+}
+
+/// Running these laps would take hours.
+#[test]
+fn a_wait_for_a_flag_passes_its_laps() {
+    let mut bench = Bench::new();
+    let mut probe = blank(CODE);
+    // LW, a tick for the branch that waits for it, BEQ and an empty slot.
+    write(
+        &mut probe.ram,
+        CODE,
+        &[i(0x23, 1, 5, 0), i(4, 5, 0, -2i32 as u32), 0],
+    );
+    probe.gpr[1] = DATA as i32 as u64;
+    let laps = 1_i64 << 40;
+    // One fill for the code and one for the flag.
+    let (end, count, left) = bench.burst(&mut probe, 2 * FILL + 4 * laps);
+    assert_eq!((end, count, left), (End::Time, 3 * laps, 0));
+    assert_eq!(probe.pc, CODE as i32 as u64);
+}
+
+/// The neighbor in RDRAM of a page is not the one in the address space.
+#[test]
+fn a_loop_across_pages_runs_the_words_mapped_there() {
+    let count = i(ADDIU, 6, 6, 1);
+    let wait = [i(0x23, 1, 5, 0), i(4, 5, 0, -2i32 as u32), 0];
+    let page = CODE as usize >> 12;
+    // The slot, or the load, that runs differs from what lies beside the
+    // branch in RDRAM.
+    for (start, at, word) in [(0xff8, 0x2_0000, count), (0xffc, 0x2_0ffc, count)] {
+        let mut probe = blank(CODE + 0x1000 * u32::from(start == 0xffc));
+        let mut bench = Bench::new();
+        write(&mut probe.ram, 0x1_0000 + start, &wait);
+        write(&mut probe.ram, at, &[word]);
+        if start == 0xff8 {
+            probe.pc += 0xff8;
+            bench.map[page + 1] = 0x2_0000;
+        } else {
+            bench.map[page + 1] = 0x1_1000;
+            bench.map[page] = 0x2_0000;
+        }
+        probe.gpr[1] = DATA as i32 as u64;
+        let (end, ..) = bench.burst(&mut probe, 1000);
+        assert_eq!(end, End::Time);
+        assert!(probe.gpr[6] > 200, "{} passes", probe.gpr[6]);
+    }
 }
