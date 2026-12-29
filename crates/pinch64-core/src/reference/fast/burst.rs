@@ -45,8 +45,7 @@ pub(super) struct Burst<'a> {
     /// caller puts them back.
     pub status: u32,
     pub write_latch: u64,
-    /// COP0's Cause. Nothing in a burst changes it, and none of its interrupts
-    /// is enabled in `status`.
+    /// COP0's Cause, which nothing in a burst changes.
     pub cause: u32,
     pub ram: &'a mut [u8],
     /// Hidden RDRAM values and the written-page bitmap, kept as

@@ -864,6 +864,10 @@ fn at_a_word(word: u32, status: u32) -> Machine {
     let mut rsp = crate::rsp::Rsp::default();
     assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 0x10));
     machine.rsp = Some(rsp);
+    // The video output opened a row in the bank of the code.
+    let mut ri = crate::ri::RdramInterface::default();
+    ri.video_read(0);
+    machine.ri = Some(ri);
     machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
     machine.fast_state().slice_end = SLICE;
     machine
@@ -917,6 +921,15 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
             step.pay_fast_stall();
             assert_eq!(burst.state_digest(), step.state_digest(), "{name}");
         }
+    }
+    // DMFC0 and DMTC0 of Status, and the word moves of Cause.
+    for word in [0x4028_6000, 0x40a8_6000, 0x4008_6800, 0x4088_6800] {
+        let mut machine = at_a_word(word, mode);
+        machine.cpu.gpr[8] = mode.into();
+        let before = machine.state_digest();
+        let progress = machine.burst_fast(&request, 0);
+        assert!(matches!(progress, Progress::Step { .. }), "{word:08x}");
+        assert_eq!(machine.state_digest(), before, "{word:08x}");
     }
 }
 

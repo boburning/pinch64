@@ -4,9 +4,9 @@
 //!
 //! Bounded bursts of ordinary instructions run over this machine's registers
 //! and RDRAM in [`burst`]. Anything that a burst does not implement, including
-//! every device register, COP0 operation, exception and unusual arithmetic
-//! case, goes to [`Machine::step`]. Nothing recognizes a title, a library or a
-//! routine.
+//! every device register, exception, unusual arithmetic case and COP0 operation
+//! but the usual moves of Status, goes to [`Machine::step`]. Nothing recognizes
+//! a title, a library or a routine.
 //!
 //! The timing differs from the exact engine's and is part of the guest's
 //! state, as [`PROFILE`]:
@@ -25,9 +25,9 @@
 //! * line fills delay the RDP's work as the exact engine's do, once for all
 //!   fills since the last time the devices caught up;
 //! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
-//!   and the CVT.W after one that selects another rounding mode. Those two run
-//!   in a burst only to save host time, and cost and record what an exact step
-//!   would;
+//!   and the CVT.W after one that selects another rounding mode. Those two, and
+//!   the moves of Status, run in a burst only to save host time, and cost and
+//!   record what an exact step would;
 //! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
@@ -890,7 +890,6 @@ impl Machine {
         } = map.as_mut();
         let fast = self.fast.as_mut().expect("the fast engine runs");
         let cop0 = self.cop0.as_ref().expect("checked");
-        debug_assert!(!cop0.interrupt_ready(rcp_interrupt), "taken before");
         let dp = self.dp.as_ref();
         let (hidden, written) = self
             .hidden_rdram
