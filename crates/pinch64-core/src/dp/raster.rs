@@ -775,7 +775,7 @@ mod tests {
                 }
             }
         }
-        // A whole column in front of the scissor counts, a part of one does not.
+        // The column that holds the edge counts whole.
         let from = |left: i32| {
             let edges = [
                 [0x0880_0000 | (72 * 4), ((72 * 4) << 16) | (64 * 4)],
