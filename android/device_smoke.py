@@ -122,7 +122,14 @@ class Phone:
         require(match, "native load unconfirmed")
         result["loaded_abi"] = match[1]
         (output / "loader.log").write_text(match[0] + "\n")
+        if match[1] != "arm64-v8a":
+            return "unexpected ABI"
         nodes = self.nodes((APP,))
+        for node in nodes:
+            if node["text"].startswith("The guest stopped:"):
+                return "guest stopped"
+            if node["text"].startswith("The scanout is outside the diagnostic subset"):
+                return "scanout rejected"
         require(any(n["text"] == "Running" for n in nodes), "no running diagnostic")
         surfaces = [bounds(n) for n in nodes if n["class"] == "android.view.SurfaceView"]
         require(len(surfaces) == 1 and self.focused(APP), "missing app surface")
@@ -130,35 +137,59 @@ class Phone:
         require(self.focused(APP) and self.shell("pidof", APP) == pid, "app changed")
         (output / "neutral.png").write_bytes(png)
         result["srgb"] = colors(png, surfaces[0])
-        result["outcome"] = "pass" if match[1] == "arm64-v8a" and matches(result["srgb"]) else "fail"
+        return None if matches(result["srgb"]) else "unexpected picture"
+
+    def installed(self, digest):
+        packages = self.shell("pm", "list", "packages", APP)
+        if "package:" + APP not in packages.splitlines():
+            return False
+        base = self.shell("pm", "path", APP).removeprefix("package:")
+        require(re.fullmatch(r"/data/app/[\w./=+~-]+/base\.apk", base), "unexpected package path")
+        return self.shell("sha256sum", base).startswith(digest + " ")
 
     def exercise(self, result, output):
-        require(b"Success" in self.adb("install", "-r", APK, timeout=180), "install failed")
-        base = self.shell("pm", "path", APP).removeprefix("package:")
-        require(re.fullmatch(r"/data/app/[\w./=+~-]+/base\.apk", base) and
-                self.shell("sha256sum", base).startswith(result["apk_sha256"] + " "),
-                "installed APK mismatch")
+        result["stage"] = "verify or install APK"
+        result["reused_apk"] = self.installed(result["apk_sha256"])
+        if not result["reused_apk"]:
+            require(b"Success" in self.adb("install", "-r", APK, timeout=180), "install failed")
+            require(self.installed(result["apk_sha256"]), "installed APK mismatch")
         name = "m1-" + secrets.token_hex(6) + ".bin"
         remote = "/sdcard/Download/" + name
         self.shell("test", "!", "-e", remote)
+        result.update(stage="copy fixture", staged_file=name, cleanup="pending")
+        write_result(output, result)
         try:
             self.adb("push", PROGRAM, remote)
             require(self.shell("sha256sum", remote).startswith(result["program_sha256"] + " "),
                     "fixture mismatch")
             since = self.shell("date", "+%s.%3N")
             require(re.fullmatch(r"\d+\.\d+", since), "device time unavailable")
+            result["stage"] = "launch and select document"
             self.shell("am", "start", "-S", "-W", "-n", APP + "/.MainActivity")
             self.tap((APP,), "OPEN")
             self.tap(PICKERS, "Show roots")
             self.tap(PICKERS, "Downloads")
+            result["stage"] = "select fixture"
             self.tap(PICKERS, name)
             time.sleep(1)
-            self.observe(result, output, since)
+            result["stage"] = "native load and picture"
+            failure = self.observe(result, output, since)
+            if failure:
+                result.update(outcome="fail", failure=failure)
         finally:
             try:
                 self.shell("am", "force-stop", APP)
             finally:
                 self.shell("rm", "-f", remote)
+        result.update(stage="finished", cleanup="complete")
+        if not failure:
+            result["outcome"] = "pass"
+
+
+def write_result(output, result):
+    path = output / "pending.json"
+    path.write_text(json.dumps(result, indent=2) + "\n")
+    path.replace(output / "result.json")
 
 
 def main(revision, port):
@@ -166,7 +197,8 @@ def main(revision, port):
     state = Path.home() / ".local/state/pinch64"
     state.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="android-m1-", dir=state))
-    result = dict(test="m1-input-video-audio/neutral", revision=revision,
+    result = dict(outcome="unavailable", test="m1-input-video-audio/neutral",
+                  revision=revision, stage="lease and prerequisites",
                   build="assembleDebug / cargo-ndk release", started_utc=time.time())
     with (state / "android-device.lock").open("a") as lease:
         try:
@@ -174,21 +206,21 @@ def main(revision, port):
             check_revision(revision)
             phone = Phone(port)
             phone.inspect(result)
+            result["stage"] = "assembleDebug"
             run("./gradlew", "--offline", "--no-daemon", "--dependency-verification=strict",
                 "assembleDebug", timeout=900)
             check_revision(revision)
+            result["stage"] = "device readiness"
             result.update(apk_sha256=digest(APK), program_sha256=digest(PROGRAM))
             phone.inspect(result)
             phone.exercise(result, output)
         except (Unavailable, OSError, ValueError, ET.ParseError, subprocess.SubprocessError,
                 ImageCms.PyCMSError) as error:
             # Never publish command lines, UI dumps, device identifiers or local paths.
-            result.update(outcome="unavailable", reason=str(error) if isinstance(error, Unavailable)
-                          else type(error).__name__)
+            result["reason"] = str(error) if isinstance(error, Unavailable) else type(error).__name__
         finally:
-            result.setdefault("outcome", "unavailable")
-            (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(output.name, result["outcome"], result.get("reason", ""))
+            write_result(output, result)
+    print(output.name, result["outcome"], result.get("failure", ""), result.get("reason", ""))
     return {"pass": 0, "fail": 1, "unavailable": 2}[result["outcome"]]
 
 

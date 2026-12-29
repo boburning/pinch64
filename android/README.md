@@ -181,13 +181,15 @@ requested revision pass that full commit ID instead of resolving HEAD.
 Never run unreviewed remote code on the device executor.
 
 The helper takes a nonblocking lease on
-`~/.local/state/pinch64/android-device.lock`, builds offline, replaces the
-debug installation, checks the installed APK digest and stages a unique copy
+`~/.local/state/pinch64/android-device.lock`, runs Gradle with `--offline` and checks
+the installed APK against the build's SHA-256. If missing or different, it
+installs the debug APK and verifies it again. It stages a unique copy
 of the public program in Downloads. It opens that file through the picker,
 checks the running app's native loader log and samples the four quadrant
 centers in the 4:3 image. It stops the app and removes its temporary copy
 before releasing the lease. It leaves the APK installed and preserves app
-data. Use the same lease for manual work. No automatic reconnect or hardware
+data. Wrapper bootstrap and Cargo have their own network settings.
+Use the same lease for manual work. No automatic reconnect or hardware
 CI check is required.
 
 The printed directory name is under `~/.local/state/pinch64/`. Keep the
@@ -195,9 +197,11 @@ result JSON, loader excerpt and screenshot private. Report only reviewed,
 non-identifying observations. Exit 0 requires an ARM64 load and black, red,
 green and blue in reading order within four sRGB levels per channel
 (allowing display profile rounding). Exit 1 indicates a different ABI or
-picture. Exit 2 means unavailable, including a busy lease, timeout, missing
-loader evidence or incompatible picker. Check the device after an interrupted
-transfer or cleanup error before running again.
+picture, guest halt or rejected scanout. Exit 2 means unavailable, including a
+busy lease, timeout, missing loader evidence or incompatible picker. Check the device
+after an interrupted
+transfer or cleanup error before running again. A pending cleanup record lists
+the temporary filename. A confirmed failure survives a cleanup error.
 
 ## Android evidence and limits
 

@@ -68,17 +68,57 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(run.call_args.args[-4:], ("5038", "-s", "only-this-usb", "get-state"))
         self.assertNotIn("only-this-usb", str(self.result()))
 
-    def test_picker_failure_cleans_only_the_staged_file(self):
+    def prepared_phone(self, cleanup=None):
         phone = smoke.Phone(5037)
         phone.adb = Mock(return_value=b"Success")
-        phone.shell = Mock(side_effect=["package:/data/app/test/base.apk", "apk  file", "",
-                                        "bin  file", "1234567890.000", "", "", ""])
+        phone.shell = Mock(side_effect=["package:" + smoke.APP, "package:/data/app/test/base.apk",
+                                        "apk  file", "",
+                                        "bin  file", "1234567890.000", "", "", cleanup])
+        return phone
+
+    def test_replacement_requires_digest_check(self):
+        phone = smoke.Phone(5037)
+        phone.adb = Mock(return_value=b"Success")
+        phone.installed = Mock(side_effect=[False, False])
+        with self.assertRaisesRegex(smoke.Unavailable, "installed APK mismatch"):
+            phone.exercise({"apk_sha256": "apk"}, self.home)
+        phone.adb.assert_called_once_with("install", "-r", smoke.APK, timeout=180)
+        self.assertEqual(phone.installed.call_count, 2)
+
+    def test_picker_failure_cleans_only_the_staged_file(self):
+        phone = self.prepared_phone()
         phone.tap = Mock(side_effect=smoke.Unavailable("wrong UI"))
         with self.assertRaises(smoke.Unavailable):
             phone.exercise(dict(apk_sha256="apk", program_sha256="bin"), self.home)
         remote = phone.adb.call_args.args[-1]
         self.assertRegex(remote, r"^/sdcard/Download/m1-[0-9a-f]{12}\.bin$")
         self.assertEqual(phone.shell.call_args.args, ("rm", "-f", remote))
+
+    @patch.object(smoke.time, "sleep")
+    def test_interrupted_cleanup_cannot_pass_or_hide_a_failure(self, sleep):
+        for failure, expected in [(None, "unavailable"), ("guest stopped", "fail")]:
+            phone = self.prepared_phone(KeyboardInterrupt())
+            phone.tap = Mock()
+            phone.observe = Mock(return_value=failure)
+            result = dict(outcome="unavailable", apk_sha256="apk", program_sha256="bin")
+            with self.assertRaises(KeyboardInterrupt):
+                phone.exercise(result, self.home)
+            self.assertEqual(result["outcome"], expected)
+            record = json.loads((self.home / "result.json").read_text())
+            self.assertEqual(record["cleanup"], "pending")
+            self.assertEqual(record["staged_file"], result["staged_file"])
+
+    def test_observed_contradictions_are_failures(self):
+        phone = smoke.Phone(5037)
+        for abi, label, reason in [
+            ("x86_64", "", "unexpected ABI"),
+            ("arm64-v8a", "The guest stopped: halt", "guest stopped"),
+            ("arm64-v8a", "The scanout is outside the diagnostic subset", "scanout rejected"),
+        ]:
+            log = f"Load base.apk!/lib/{abi}/libpinch64_android.so using loader: ok"
+            phone.shell = Mock(side_effect=["42", log])
+            phone.nodes = Mock(return_value=[{"text": label}])
+            self.assertEqual(phone.observe({}, self.home, "1234567890.000"), reason)
 
     def test_abi_requires_positive_load_evidence(self):
         phone = smoke.Phone(5037)
