@@ -4,6 +4,7 @@
 //! These use the ordinary core as an independent boot and register control.
 
 mod draw;
+mod events;
 mod restore;
 mod rsp;
 
