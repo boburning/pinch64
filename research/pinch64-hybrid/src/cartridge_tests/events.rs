@@ -147,7 +147,9 @@ fn an_idle_wait_reaches_the_timer_edge_before_reporting_an_inner_event() {
     );
     assert_eq!(c.observe_cpu().time.ticks(), start + 64);
     assert_eq!(c.stats(), stats);
+    assert_eq!(c.position(), super::position::at(6, 0));
     assert_eq!(c.run(budget(1)), interrupt(0));
+    assert_eq!(c.position(), super::position::at(6, 0));
     delivered(&c, CODE + 24, IP7);
     // Without the cut the wait consumes one budget unit for each tick.
     assert_eq!(c.state_digest(), ordinary(&cpu, 6 + 61));

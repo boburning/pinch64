@@ -12,5 +12,5 @@ mod kernel;
 mod word_tests;
 pub use kernel::{Kernel, Turn};
 pub use reference::fast::cartridge::{
-    CartridgeCpu, IncompleteCapture, InterpreterStats, PendingDraw,
+    CartridgeCpu, IncompleteCapture, InterpreterStats, PendingDraw, Position,
 };

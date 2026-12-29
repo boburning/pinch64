@@ -24,10 +24,14 @@ fn restoring_a_call_slot_keeps_the_link_and_hot_data_line() {
     // Neither the branch nor a second handoff can be run here.
     let mut reader = CartridgeCpu::request(boot(GUEST)).unwrap();
     reader.restore(&bytes).unwrap();
+    assert_eq!(reader.position(), super::position::at(6, 0));
     assert_eq!(reader.takeover(), Some(slot.time));
     assert_eq!(reader.observe_cpu(), slot);
     assert_eq!(reader.stats(), InterpreterStats::default());
     assert_eq!(reader.run(budget(100)), stopped(3));
+    assert_eq!(reader.position(), super::position::at(9, 0));
+    assert_eq!(reader.position(), whole.position());
+    assert_eq!(writer.position(), super::position::at(6, 0));
     assert_eq!(reader.observe_cpu().register(31), Some(CODE + 28));
     assert_eq!(reader.observe_word(PhysicalAddress(0x20004)), Some(0x1235));
     assert_eq!(reader.state_digest(), whole.state_digest());

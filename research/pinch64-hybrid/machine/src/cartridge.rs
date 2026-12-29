@@ -7,13 +7,73 @@
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
-use crate::reference::InstructionFlow;
+use crate::reference::{InstructionFlow, Step};
 use crate::{
     CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RdpCapture,
     RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, Snapshot,
     SnapshotError, VirtualAddress,
 };
 use pinch64_hybrid::{Access, Exit, Interpreter, Page, rsp::Prepared};
+
+/// CPU position since takeover, for ordering bus events within one run.
+/// A faulting instruction does not retire. Successive exceptions at the
+/// same retirement count must remain distinguishable. Guest time can also
+/// advance with neither counter changing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Position {
+    /// Instructions retired by both C and reference steps.
+    pub retired: u64,
+    /// Synchronous instruction exceptions, including fetch faults.
+    pub faults: u64,
+}
+
+// Count here, before the scheduler folds different exits together. A
+// watch delivered by this step faults. One postponed under EXL and later
+// sampled between steps does not. A drawing retry may never reach execute.
+pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
+    let result = m.step::<false, false>(None);
+    if m.fast_map
+        .as_ref()
+        .is_some_and(|map| map.research.is_some())
+    {
+        let position = &mut m.fast_state().position;
+        match result {
+            Ok(Step::Retired { .. }) => position.retired += 1,
+            // The cartridge always has COP0. The scheduler vectors a
+            // pending address error immediately on return.
+            Err(
+                ExecutionExit::AddressError { .. }
+                | ExecutionExit::AddressErrorDelivered { .. }
+                | ExecutionExit::WatchpointDelivered { .. }
+                | ExecutionExit::ArithmeticOverflowDelivered
+                | ExecutionExit::Cop0UnusableDelivered
+                | ExecutionExit::Cop1UnusableDelivered
+                | ExecutionExit::Cop2UnusableDelivered
+                | ExecutionExit::FloatingPointExceptionDelivered
+                | ExecutionExit::SoftwareExceptionDelivered { .. }
+                | ExecutionExit::ReservedInstructionDelivered { .. }
+                | ExecutionExit::TlbFaultDelivered { .. },
+            ) => position.faults += 1,
+            // Keep this exhaustive so a new exception needs a decision.
+            Ok(Step::Waiting)
+            | Err(
+                ExecutionExit::RdpOutputPending
+                | ExecutionExit::UnsupportedAddress { .. }
+                | ExecutionExit::UnsupportedInstruction { .. }
+                | ExecutionExit::RspUnsupportedInstruction { .. }
+                | ExecutionExit::TlbShutdown
+                | ExecutionExit::InterruptDelivered
+                | ExecutionExit::EventDue { .. }
+                | ExecutionExit::ReachedPc
+                | ExecutionExit::BudgetExhausted
+                | ExecutionExit::RetirementExhausted
+                | ExecutionExit::UnknownTarget
+                | ExecutionExit::RejectedAssumption,
+            ) => {}
+        }
+    }
+    result
+}
 
 /// Host observations of the C CPU interpreter. Fills and waits take
 /// guest time but do not retire instructions. A step request may also
@@ -103,7 +163,7 @@ impl Cpu {
         self.interpreter.invalidate();
     }
 
-    pub(super) fn run(&mut self, b: &mut Burst<'_>) -> End {
+    pub(super) fn run(&mut self, b: &mut Burst<'_>, position: &mut Position) -> End {
         let mut guest = pinch64_hybrid::Burst {
             gpr: b.gpr,
             fpr: b.fpr,
@@ -146,6 +206,7 @@ impl Cpu {
             self.stats.first_pc.get_or_insert(VirtualAddress(b.pc));
         }
         self.stats.retired += report.retired;
+        position.retired += report.retired;
         self.stats.fills += report.fills;
         self.stats.data_fills += report.data_fills;
         self.stats.stalls += report.stalls;
@@ -314,7 +375,8 @@ impl CartridgeCpu {
     /// leaves the session, including any outstanding draw, untouched.
     /// On success the host must rebuild any renderer from [`Self::rdp_state`]
     /// before continuing. The destination's RSP choice and deferral policy
-    /// stay in force. Discard prepared code, counters and translations.
+    /// stay in force. Rewind the CPU position and discard prepared code,
+    /// host counters and translations.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), SnapshotError> {
         let bytes = bytes
             .strip_prefix(CHECKPOINT)
@@ -384,6 +446,17 @@ impl CartridgeCpu {
 
     pub fn stats(&self) -> InterpreterStats {
         self.cpu().stats
+    }
+
+    /// Zero until actual takeover and after reset. A successful restore
+    /// rewinds the position even though it clears [`Self::stats`]. Skipped
+    /// idle laps consume request budget without advancing the position.
+    pub fn position(&self) -> Position {
+        self.machine
+            .fast
+            .as_ref()
+            .map(|fast| fast.position)
+            .unwrap_or_default()
     }
 
     /// Live instruction bytes in guest order for [`Prepared::compile`].
