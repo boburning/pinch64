@@ -33,7 +33,9 @@ export component ReportPanel inherits FocusScope {
         : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
         : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
         : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Try another folder.")
-        : @tr("Couldn’t prepare the report.");
+        : root.report.step == ReportStep.failed ? @tr("Couldn’t prepare the report.")
+        // A focused Save can outlive the transition to Closed.
+        : "";
     private property <bool> working: root.report.step == ReportStep.preparing
         || root.report.step == ReportStep.writing;
     private property <bool> failed: root.report.step == ReportStep.failed

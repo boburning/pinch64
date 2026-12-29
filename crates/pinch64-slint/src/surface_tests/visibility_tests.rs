@@ -1149,6 +1149,38 @@ fn home_notice_reading_does_not_steal_folder_navigation() {
 }
 
 #[test]
+fn outgoing_save_description_clears_when_the_report_closes() {
+    let ui = compact();
+    ui.show().unwrap();
+    ui.set_report(ReportView {
+        step: ReportStep::Saved,
+        content: "{}".into(),
+        ..Default::default()
+    });
+    draw(&ui);
+    let save = button(&ui, "Save report…");
+    assert_eq!(save.accessible_description().unwrap(), "Report saved.");
+
+    // The outgoing button can still send a description change while
+    // the accessibility adapter switches back to the previous page.
+    ui.set_report(ReportView::default());
+    assert!(save.accessible_description().is_none_or(|s| s.is_empty()));
+    draw(&ui);
+
+    ui.set_report(ReportView {
+        step: ReportStep::Failed,
+        ..Default::default()
+    });
+    draw(&ui);
+    assert_eq!(
+        button(&ui, "Close report")
+            .accessible_description()
+            .unwrap(),
+        "Couldn’t prepare the report."
+    );
+}
+
+#[test]
 fn opening_pause_with_long_notices_keeps_resume_in_view() {
     let ui = compact();
     ui.set_screen(Screen {
