@@ -8,6 +8,7 @@ sealed interface DiagnosticStatus {
     data object Running : DiagnosticStatus
     data object Reset : DiagnosticStatus
     data object StateSaved : DiagnosticStatus
+    data object StateSaveUnconfirmed : DiagnosticStatus
     data object StateLoaded : DiagnosticStatus
     data object NoSavedState : DiagnosticStatus
     data object NoDocumentPicker : DiagnosticStatus
@@ -27,6 +28,7 @@ sealed interface DiagnosticStatus {
             Running -> "Running"
             Reset -> "Reset"
             StateSaved -> "State saved"
+            StateSaveUnconfirmed -> "State replaced, but storage did not confirm it. Save again."
             StateLoaded -> "State loaded"
             NoSavedState -> "No saved state"
             NoDocumentPicker -> "No app on this device can choose a document"

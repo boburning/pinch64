@@ -21,6 +21,14 @@ the session (load, reset, one field per request, state envelope) belongs to
 | Trace | `trace_line` writes the shared per-field trace format, as the desktop and libretro adapters do. |
 | JNI (`jni` module) | Static native methods of `io.github.boburning.pinch64.Native`: `load` returns a handle that the app's lifecycle owner uses from one thread at a time and releases exactly once. The null handle throws `IllegalArgumentException`; any other stale handle is outside the contract. Invalid arguments throw `IllegalArgumentException`; JNI failures and panics throw `RuntimeException` and do not unwind into the JVM. |
 
+The Android lifecycle owner accepts only the latest program choice.
+If a load finishes after a newer choice, it releases the unused handle
+on the native dispatcher. The separate `writeCheckpoint` call takes
+the app-owned diagnostic path and serialized bytes. It uses
+`pinch64_host::write_owned_state`, throws `IOException` before replacement
+on failure and returns false if the directory sync fails after replacement.
+Only a confirmed write returns true.
+
 The JNI layer uses the [`jni`](https://crates.io/crates/jni) crate's
 default features only; it does not start or embed a JVM. The crate builds and
 tests on Linux, so it is a normal workspace member: `cargo test` runs its unit

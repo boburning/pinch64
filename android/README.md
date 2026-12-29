@@ -27,19 +27,29 @@ never depends on host time.
 
 - **Programs** are opened with the Storage Access Framework
   (`ACTION_OPEN_DOCUMENT`) and read through `ContentResolver`, so a document
-  need not be a file. The read belongs to the view model, so a rotation does
-  not drop it. It stops at 4 MiB (the base RDRAM size); the core still
+  need not be a file. The view model owns the choice through the read and
+  native load, including across rotation. A newer choice supersedes both.
+  A late native result cannot displace the current session or report an
+  error over a newer choice. The worker releases an obsolete handle before
+  starting another native call. Reads stop at 4 MiB (the base RDRAM size). The core still
   validates what fits. On a device with no document picker (an Automated Test
   Device emulator image, for one), Open reports that in the status line; while
   the guest is halted or its scanout is not shown, the next field's status
   replaces it.
 - **Video.** A scanout outside the diagnostic subset is not shown; the status
   line says why, and the previous frame stays until a new one is shown.
-- **State** is the shared envelope, the same bytes as a desktop state file. It
-  is saved to `m1.state` in app-specific storage through the platform's
-  `AtomicFile`, which also recovers the backup an interrupted write leaves on
-  older releases. One file; a rejected state leaves the session unchanged. It
-  is excluded from cloud backup and device-to-device transfer.
+- **State** uses the shared envelope at `m1.state` in app-specific storage.
+  The Android adapter recovers a legacy `AtomicFile` backup (`.bak`) before
+  reading or writing. It leaves an uncommitted `.new` alone. A failed
+  recovery stops the operation, including when both names point to
+  the same file and the backup remains. The shared Rust writer stages and syncs
+  the complete state before replacement. A failure before replacement
+  preserves the original. If the directory sync fails after replacement,
+  the app reports the unconfirmed save and asks for a retry.
+  The save result remains visible beside a halt or scanout error
+  until another command replaces it.
+  A rejected state leaves the session unchanged. The slot is separate
+  from cartridge progress and excluded from cloud backup and device transfer.
 - **Input.** Gamepads use Android's standard layout: A, B, L2 as Z, Start,
   D-pad, L1, R1, the left stick (outside the device's dead zone), and the
   right stick as C buttons. A D-pad reported as hat axes, and L2 reported as a
@@ -112,7 +122,7 @@ cd android
 Gradle checks both digests before calling Cargo. This build disables the
 release variant. The default build still includes only the diagnostic.
 Add the [host library property](#checks) to run the JNI tests. Without it
-the three host JNI tests are skipped.
+the host JNI tests are skipped.
 For the authored guest tests run
 `cargo test --locked -p pinch64-android --features game` on a host with
 the [renderer prerequisites](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
@@ -298,8 +308,13 @@ and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
 - **JVM unit tests** (`./gradlew testDebugUnitTest`):
   - the controller mapping, including hat axes, the trigger and clearing;
   - bounded document reads;
-  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures (including a provider's runtime exception), a newer document choice replacing a pending read, a missing document picker, and state storage.
-  - `AppStateStore` itself is not tested: `AtomicFile` is an Android framework class, and the JVM tests run against stubs.
+  - the lifecycle owner's release, pacing, halt, scanout, picker and state
+    rules against a recording session. Tests block a native load, then
+    choose another document or clear the owner before the load returns.
+    They check which session receives the next command, the visible error
+    and the order and count of releases.
+  - legacy slot recovery, uncertain entries and uncommitted stages in a
+    temporary directory.
 - **The real JNI library on the host JVM.** Set the `pinch64.hostLibrary` property to a host build of the library:
 
   ```sh
@@ -308,7 +323,11 @@ and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
   ./gradlew testDebugUnitTest -Ppinch64.hostLibrary=$PWD/../target/debug/libpinch64_android.so
   ```
 
-  `NativeLibraryTest` then runs the fixture through the native methods: it checks the README pictures, a restored state's continuation and rejections, including the null handle. Without the property those tests are reported as skipped. This exercises the JNI symbols, marshalling and handle release on Linux. It is not an Android run.
+  `NativeLibraryTest` exercises the README pictures, a restored state's
+  continuation, handle release and rejections including the null handle.
+  It blocks the shared writer's stage, checks the original bytes and
+  retries through the real JNI method. Without the property these Linux
+  host tests are reported as skipped. Android requires a separate run.
 
 ## Optional USB smoke check
 
@@ -362,8 +381,9 @@ the temporary filename. A confirmed failure survives a cleanup error.
 The neutral check above stops the app without touching the save slot.
 To check state commands separately, hold the same device lease throughout.
 Stop the app before inspecting its private `files/` directory with `run-as`.
-Skip the test if `m1.state.bak` or `m1.state.new` exists or the slot is
-uncertain. Keep a private backup of any `m1.state` and verify its digest
+Skip the test if a legacy `m1.state.bak`, `m1.state.new`, an unfinished
+`.partial` stage or an uncertain slot is present. Keep a private backup of
+any `m1.state` and verify its digest
 before replacing it. After the test, stop the app, restore the original
 and verify its digest, or remove only the test save if the slot was empty.
 If cleanup is interrupted, retain the backup until recovery is verified.
@@ -384,6 +404,15 @@ If cleanup is interrupted, retain the backup until recovery is verified.
    snapshot. Repeat before testing rotation and Home/return separately.
    A status change or static picture alone cannot demonstrate restored
    execution.
+
+For a controlled refusal only after setting aside the original, save a
+test state and record its digest. Create a new empty directory at the
+unused `files/m1.state.partial` staging name. Run Save again. Require a
+failure notice and the same digest for the test state. Remove only that
+empty directory with `rmdir`, retry Save and verify the updated state.
+Stop the app and restore the original as above. This tests a failure
+before replacement. It does not simulate a directory sync failure or
+process death.
 
 ## Android evidence and limits
 

@@ -21,6 +21,7 @@ class Reports(unittest.TestCase):
         for suite in ("ControllerInputTest", "DiagnosticViewModelTest", "StorageTest"):
             self.suite(suite, check.REQUIRED_TESTS[suite])
         self.jni = self.suite("NativeLibraryTest", (
+            "aRefusedCheckpointRetainsTheOriginalAndRetryPublishesACompleteState",
             "theFixturePresentsItsReadmePictures", "aRestoredStateContinuesWithTheSameTrace",
             "rejectionsThrowAndLeaveTheSessionUsable",
         ))
@@ -41,12 +42,12 @@ class Reports(unittest.TestCase):
     def test_separate_configurations(self):
         result = check.reports(self.build, False)
         self.assertEqual((result["jvm_passed"], len(result["jni_passed"]), result["lint_warnings"]),
-                         (26, 3, 1))
+                         (37, 4, 1))
         with self.assertRaisesRegex(ValueError, "AudioFocus"):
             check.reports(self.build, True)
         for suite in ("DocumentChoiceTest", "AudioFocusTest"):
             self.suite(suite, check.REQUIRED_TESTS[suite])
-        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 30)
+        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 41)
         with self.assertRaisesRegex(ValueError, "AudioFocus"):
             check.reports(self.build, False)
 
@@ -54,21 +55,19 @@ class Reports(unittest.TestCase):
         tree = ET.parse(self.jni)
         for case in tree.findall("testcase"):
             ET.SubElement(case, "skipped", message="pinch64.hostLibrary is not set")
-        for count in ("3", "0"):
+        for count in ("4", "0"):
             tree.getroot().set("skipped", count)
             tree.write(self.jni)
             with self.assertRaises(ValueError):
                 check.reports(self.build, False)
 
     def test_filtered_storage_case_with_consistent_counts(self):
-        # Three genuine successes but no aCanceledReadStopsBetweenChunks.
-        self.suite("StorageTest", ("aDocumentUpToTheLimitIsReadWhole", "aLargerDocumentIsRefused",
-                                   "aStalledProviderCannotSpinOnAnEmptyRead"))
+        self.suite("StorageTest", check.REQUIRED_TESTS["StorageTest"] - {"aCanceledReadStopsBetweenChunks"})
         with self.assertRaisesRegex(ValueError, "aCanceledReadStopsBetweenChunks"):
             check.reports(self.build, False)
 
     def test_jni_names_matter_even_when_the_total_matches(self):
-        self.suite("NativeLibraryTest", ("unrelated", "tests", "passed"))
+        self.suite("NativeLibraryTest", ("four", "unrelated", "tests", "passed"))
         with self.assertRaisesRegex(ValueError, "missing NativeLibraryTest"):
             check.reports(self.build, False)
         self.jni.unlink()

@@ -18,6 +18,8 @@ use jni::strings::JNIString;
 use jni::sys::{jboolean, jdouble, jint, jlong};
 use jni::{Env, EnvUnowned, jni_str};
 use pinch64_core::ControllerState;
+use pinch64_host::{WriteStateError, write_owned_state};
+use std::path::Path;
 
 /// Throw `IllegalArgumentException` with `message`; the native method then
 /// returns its default value. `throw_new` never returns `Ok` (a successful
@@ -204,6 +206,33 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_saveState<'caller
         // SAFETY: the lifecycle owner's handle contract.
         let state = unsafe { instance(env, handle) }?.save_state();
         env.byte_array_from_slice(&state)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Publish the app-private diagnostic checkpoint. Only a directory sync
+/// failure can make the new bytes visible without confirming the write.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_boburning_pinch64_Native_writeCheckpoint<'caller>(
+    mut env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    path: JString<'caller>,
+    state: JByteArray<'caller>,
+) -> jboolean {
+    env.with_env(|env| -> Result<jboolean, Error> {
+        let path = path.try_to_string(env)?;
+        let bytes = env.convert_byte_array(&state)?;
+        match write_owned_state(Path::new(&path), &bytes) {
+            Ok(()) => Ok(true),
+            Err(WriteStateError::DirectorySync(_)) => Ok(false),
+            Err(WriteStateError::BeforeReplacement(error)) => {
+                env.throw_new(
+                    jni_str!("java/io/IOException"),
+                    JNIString::new(error.to_string()),
+                )?;
+                Ok(false)
+            }
+        }
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
