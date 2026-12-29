@@ -138,8 +138,8 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   functions with `cranelift` or `RandomState` in their names because their
   counts vary between runs. Functions that training never entered, such as the
   renderer's, are removed after the merge: a count of zero would have them
-  built for size, and [that made one game 11% slower](https://github.com/boburning/pinch64/issues/1264)
-  than no profile on a Steam Deck. Calls into generated RSP code are removed too:
+  built for size, and [one game's heaviest second took 14% more CPU time](https://github.com/boburning/pinch64/issues/1264#issuecomment-8194995879)
+  than without a profile on a Steam Deck. Calls into generated RSP code are removed too:
   the profile tells that code apart by address, and an allocator may or may not
   reuse a released one. `--verify` repeats the training and
   compares the resulting packages byte for byte. The indexed profile also
