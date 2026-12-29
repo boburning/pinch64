@@ -418,6 +418,47 @@ impl DeviceOutput {
         assert!(self.subsystem.is_some());
     }
 
+    /// Retries must not leave libasound's configuration behind.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_alsa_release(&mut self, sdl: &Sdl) {
+        assert!(self.subsystem.is_none());
+        let Some(alsa) = Alsa::load() else {
+            println!("libasound is not installed; skipped its release check");
+            return;
+        };
+        // `alsa` keeps the library loaded, so its state stays readable.
+        let symbol = |name: &std::ffi::CStr| {
+            unsafe { sdl3::sys::loadso::SDL_LoadFunction(alsa.0.as_ptr(), name.as_ptr()) }
+                .expect("libasound exports its configuration")
+        };
+        // ALSA declares `int snd_config_update(void)`. Opening a device
+        // calls it, but that device may belong to the person testing.
+        let update = unsafe {
+            std::mem::transmute::<unsafe extern "C" fn(), unsafe extern "C" fn() -> std::ffi::c_int>(
+                symbol(c"snd_config_update"),
+            )
+        };
+        // `snd_config` is a pointer variable, not a function.
+        let config = symbol(c"snd_config") as *const *const std::ffi::c_void;
+        let configured = || !unsafe { *config }.is_null();
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_AUDIO_DRIVER",
+            "alsa",
+            &sdl3::hint::Hint::Override
+        ));
+        for _ in 0..2 {
+            self.subsystem = Some(sdl.audio().unwrap());
+            assert_eq!(
+                self.subsystem.as_ref().unwrap().current_audio_driver(),
+                "alsa"
+            );
+            assert!(unsafe { update() } >= 0);
+            assert!(configured());
+            self.quit_subsystem();
+            assert!(!configured());
+        }
+    }
+
     pub(crate) fn check_migration_deadline(&mut self, sdl: &Sdl) {
         // Exercise the deferred decision with dummy SDL's real physical
         // device and an invalid ID standing in for a retired endpoint.

@@ -535,6 +535,49 @@ impl Drop for PlaybackStream {
     }
 }
 
+/// A reference to the libasound that SDL's ALSA driver loads.
+#[cfg(target_os = "linux")]
+struct Alsa(std::ptr::NonNull<sdl3::sys::loadso::SDL_SharedObject>);
+
+#[cfg(target_os = "linux")]
+impl Alsa {
+    fn load() -> Option<Self> {
+        // SAFETY: The name is a C string. SDL loads the same library, so
+        // this adds a reference and runs no new initializers.
+        let library = unsafe { sdl3::sys::loadso::SDL_LoadObject(c"libasound.so.2".as_ptr()) };
+        std::ptr::NonNull::new(library).map(Self)
+    }
+
+    /// Free libasound's cached configuration. It loads again on next use.
+    fn free_configuration(&self) {
+        // SAFETY: The library stays loaded while `self` lives.
+        let function = unsafe {
+            sdl3::sys::loadso::SDL_LoadFunction(
+                self.0.as_ptr(),
+                c"snd_config_update_free_global".as_ptr(),
+            )
+        };
+        if let Some(function) = function {
+            // SAFETY: ALSA declares `int snd_config_update_free_global(void)`
+            // and locks the configuration itself.
+            unsafe {
+                std::mem::transmute::<
+                    unsafe extern "C" fn(),
+                    unsafe extern "C" fn() -> std::ffi::c_int,
+                >(function)();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Alsa {
+    fn drop(&mut self) {
+        // SAFETY: `load` took this reference and nothing else releases it.
+        unsafe { sdl3::sys::loadso::SDL_UnloadObject(self.0.as_ptr()) };
+    }
+}
+
 /// SDL subsystem and stream lifetime stay on the application thread. SDL
 /// owns its callback thread and migrates a default playback stream when able.
 pub(crate) struct DeviceOutput {
@@ -548,6 +591,7 @@ pub(crate) struct DeviceOutput {
 impl Drop for DeviceOutput {
     fn drop(&mut self) {
         self.disconnect();
+        self.quit_subsystem();
     }
 }
 
@@ -562,8 +606,31 @@ impl DeviceOutput {
             .as_ref()
             .is_some_and(|audio| matches!(audio.current_audio_driver(), "pulseaudio" | "pipewire"))
         {
-            self.subsystem = None;
+            self.quit_subsystem();
         }
+    }
+
+    /// Shut the audio driver down, so that SDL selects one afresh.
+    ///
+    /// SDL 3.4 unloads libasound without freeing the configuration that the
+    /// library caches, over 100 KiB each time. Without a usable device the
+    /// player retries every second, so free it here.
+    fn quit_subsystem(&mut self) {
+        let Some(subsystem) = self.subsystem.take() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if subsystem.current_audio_driver() == "alsa" {
+            // Hold the library while SDL lets go of it. SDL has joined its
+            // ALSA threads and closed its devices once the drop returns.
+            let alsa = Alsa::load();
+            drop(subsystem);
+            if let Some(alsa) = alsa {
+                alsa.free_configuration();
+            }
+            return;
+        }
+        drop(subsystem);
     }
 
     pub(crate) fn new(sdl: &Sdl, buffer: Arc<AudioBuffer>) -> Self {
@@ -653,7 +720,7 @@ impl DeviceOutput {
         // ALSA default while Pulse is down. Let SDL select again after
         // unsuccessful opens, including drivers with no endpoints.
         if cfg!(target_os = "linux") && self.stream.is_none() {
-            self.subsystem = None;
+            self.quit_subsystem();
         }
         self.retry_at = Instant::now() + Duration::from_secs(1);
     }
