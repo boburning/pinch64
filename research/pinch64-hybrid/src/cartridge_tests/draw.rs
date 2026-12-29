@@ -65,28 +65,33 @@ fn pending(c: &mut CartridgeCpu) -> PendingDraw<'_> {
 }
 
 fn draw_fill(c: &mut CartridgeCpu, input: u32, color: u32) {
+    draw_at(c, FB, input, color);
+}
+
+fn draw_at(c: &mut CartridgeCpu, fb: u32, input: u32, color: u32) {
     let before = c.observe_cpu();
     let draw = pending(c);
     let list = draw.capture();
     let mut expected = FILL;
+    expected[0][1] = fb;
     expected[4][1] = color;
     assert!(!list.incomplete);
     assert!(list.commands.iter().eq(expected));
     assert!(list.submission_boundaries.is_empty());
     let mut data = [0; 16];
     let mut hidden = [0; 8];
-    assert!(draw.read_rdram(FB, &mut data));
-    assert!(draw.read_hidden_rdram(FB, &mut hidden));
+    assert!(draw.read_rdram(fb, &mut data));
+    assert!(draw.read_hidden_rdram(fb, &mut hidden));
     let coverage = |word: u32| [word >> 16, word].map(|v| 3 * (v as u8 & 1)).repeat(4);
     assert_eq!(data.as_slice(), input.to_be_bytes().repeat(4));
     assert_eq!(hidden.as_slice(), coverage(input));
     draw.finish(RdpCompletion {
         writes: &[RdpWrite {
-            address: FB,
+            address: fb,
             bytes: &color.to_be_bytes().repeat(4),
         }],
         hidden: &[RdpHiddenWrite {
-            address: FB,
+            address: fb,
             values: &coverage(color),
         }],
         tmem: None,
@@ -94,7 +99,7 @@ fn draw_fill(c: &mut CartridgeCpu, input: u32, color: u32) {
     .unwrap();
     assert_eq!(c.observe_cpu(), before);
     assert!(c.pending_draw().unwrap().is_none());
-    assert_eq!(c.observe_word(PhysicalAddress(FB)), Some(color));
+    assert_eq!(c.observe_word(PhysicalAddress(fb)), Some(color));
 }
 
 #[test]
@@ -858,4 +863,40 @@ fn bus_distinguishes_a_latched_watch_from_the_completed_retry() {
             (1, position, fetch),
         ]
     );
+}
+
+#[test]
+fn a_deferred_code_page_excludes_reference_coverage_until_publication() {
+    use super::functions::{prepare, share};
+    // The color image shares a 4 KiB page with the function, but no
+    // instruction bytes. Only the actual load should force publication.
+    let fb = 0x10fc0;
+    let mut cpu = vec![0x3c0e_8010, 0x3c0f_8001, 0x35ef_0fc0];
+    rsp::write(&mut cpu, 15, 0, &[OLD; 4]);
+    let mut fill = FILL;
+    fill[0][1] = fb;
+    send(&mut cpu, &fill);
+    let submitted = cpu.len() as u64;
+    cpu.extend([
+        0x2408_0002,
+        0x4088_9000, // WatchLo forces steps from here until cleared
+        0x8df0_0000, // LW s0, 0(t7)
+        0x4080_9000,
+        0x2411_002a,
+        STOP,
+    ]);
+    let mut c = guest(&cpu, true);
+    c.set_cpu_functions(Some(prepare(super::LOAD, &cpu)));
+    for _ in 0..2 {
+        assert_eq!(c.run(budget(1000)).exit, ExecutionExit::RdpOutputPending);
+        // DPC_START and DPC_END are inside. MTC0 sees the read guard.
+        share(&c, [submitted - 2, 1, 2, 1]);
+    }
+    draw_at(&mut c, fb, OLD, COLOR);
+    assert_eq!(c.run(budget(1000)), stopped(3));
+    assert_eq!(
+        &c.observe_cpu().registers()[16..=17],
+        &[u64::from(COLOR), 42]
+    );
+    share(&c, [submitted - 1, 1, 4, 1]);
 }
