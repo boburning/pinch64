@@ -1481,6 +1481,31 @@ Before takeover or if the four counts do not sum to the
 [retirement position](#check-the-cartridge-cpu-position), the report is
 absent. This includes restoring a checkpoint with earlier retirements.
 
+### Count CPU fallback words
+
+For a local diagnostic, call `CartridgeCpu::start_fallback_record` before
+takeover with the prepared functions and a limit of 1 to 262,144 distinct
+(PC, word) pairs. Generated dispatch stays active. The count starts at
+takeover, which can be in the IPL3 loader. A pending exact slot before
+that boundary stays out. Replacing the functions or successfully resetting
+or restoring the machine discards the recording.
+
+`finish_fallback_record` returns the private observations once, only if
+the three noncompiled paths reconcile separately with `cpu_share`.
+It leaves the code installed. Each retirement uses the instruction fetched
+before any store, including a live delay slot. A reference step counts
+only on success. Annulled slots, faults and unsupported stops contribute
+no words. Skipped idle ticks and the budget charged for them are separate.
+
+Only aligned, sign-extended 32-bit PCs become keys. Preserve variants at
+one PC separately. Count unrepresentable PCs and missing fetches separately
+too. Once full, keep counting retained pairs and count each retirement of
+a new pair as dropped. Treat any such loss as partial. Keep these addresses,
+words and counts private, outside logs and snapshots. The table includes
+slow paths inside prepared code. Deciding which pairs can extend a map
+requires the matching image, map and build plan. No call targets or
+speed results follow from these counts.
+
 ### Check the cartridge RSP interpreter
 
 On the same host, run just the

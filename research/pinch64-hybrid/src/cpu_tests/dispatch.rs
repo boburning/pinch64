@@ -370,6 +370,15 @@ fn a_budget_or_single_step_can_stop_between_forms_of_a_function() {
 
 #[test]
 fn mixed_bursts_match_the_interpreter_at_every_budget_cut() {
+    mixed_cuts(false);
+}
+
+#[test]
+fn fallback_keeps_only_the_unknown_load_at_every_budget_cut() {
+    mixed_cuts(true);
+}
+
+fn mixed_cuts(record: bool) {
     // Sum 1000 down to 1 through RAM. Each SW waits for the LW and
     // each LW waits for ADDU. Leave the LW unknown to the compiler.
     let mut cpu = prepared(
@@ -404,7 +413,20 @@ fn mixed_bursts_match_the_interpreter_at_every_budget_cut() {
                 let budget = 1 + (i * 37 % 73);
                 b.budget = budget;
                 reference.budget = budget;
-                let mut mixed = cpu.run(b);
+                let mut mixed = if record {
+                    let mut output = [[0; 2]; 74];
+                    let report = cpu.run_with_fallback(b, &mut output);
+                    let n = (report.retired - report.native.retired) as usize;
+                    assert!(
+                        output[..n]
+                            .iter()
+                            .all(|row| *row == [START + 12, 0x8c83_0000])
+                    );
+                    assert!(output[n..].iter().all(|row| *row == [0; 2]));
+                    report
+                } else {
+                    cpu.run(b)
+                };
                 let native = std::mem::take(&mut mixed.native);
                 assert!(native.by_word <= native.retired && native.retired <= mixed.retired);
                 assert_eq!(mixed, base.run(reference), "cut {i}");
@@ -428,5 +450,65 @@ fn mixed_bursts_match_the_interpreter_at_every_budget_cut() {
             assert_eq!((b.pc, b.gpr[2], b.gpr[5]), (START + 32, 500_500, 1000));
             assert_eq!(&b.ram[0x4000..0x4004], &1u32.to_be_bytes());
         });
+    });
+}
+
+#[test]
+fn fallback_output_preserves_dispatch_and_the_fetch_before_a_slot_store() {
+    let mut cpu = prepared("80000000 24020006,00000000x,24420001,0000000d");
+    const BLANK: [u64; 2] = [u64::MAX; 2];
+    ordinary(|_, b| {
+        // The unknown word between two generated words is a live ADDIU.
+        let mut output = [BLANK; 3];
+        install(b, 0, &[0x2402_0006, 0x2442_0002, 0x2442_0001, 13]);
+        let mixed = cpu.run_with_fallback(b, &mut output);
+        assert_eq!(
+            (mixed.exit, mixed.retired, mixed.native.retired, b.gpr[2]),
+            (Exit::Step, 3, 2, 9)
+        );
+        assert_eq!(output, [[START + 4, 0x2442_0002], BLANK, BLANK]);
+
+        // JAL with a store that replaces itself. A tiny output must
+        // neither clobber the canaries nor truncate the live pair.
+        for capacity in 0..=2 {
+            output.fill(BLANK);
+            install(b, 0x40, &[0x0c00_0018, 0xac22_0044]);
+            b.gpr[1] = START;
+            b.gpr[2] = 0x2403_0007;
+            b.budget = 1;
+            let pair = cpu.run_with_fallback(b, &mut output[..capacity]);
+            assert_eq!(
+                (pair.exit, pair.retired, pair.native.retired),
+                (Exit::Quantum, 2, 0)
+            );
+            assert_eq!((b.pc, b.gpr[31]), (START + 0x60, START + 0x48));
+            assert_eq!(b.ram[0x44..0x48], 0x2403_0007_u32.to_be_bytes());
+            let expected = [[START + 0x40, 0x0c00_0018], [START + 0x44, 0xac22_0044]];
+            assert_eq!(output[..capacity], expected[..capacity]);
+            assert!(output[capacity..].iter().all(|row| *row == BLANK));
+        }
+    });
+}
+
+#[test]
+fn single_fallback_retirements_keep_a_pending_slot_separate() {
+    let mut cpu = prepared("80000000 0c000008,24020003");
+    ordinary(|_, b| {
+        install(b, 0, &[0x0c00_0008, 0x2402_0003]);
+        let mut output = [[0; 2]];
+        b.single = true;
+        b.budget = 0;
+        assert_eq!(cpu.run_with_fallback(b, &mut output).retired, 0);
+        assert_eq!(output, [[0; 2]]);
+        b.budget = 1;
+        let link = cpu.run_with_fallback(b, &mut output);
+        assert_eq!((link.retired, link.native.retired), (1, 0));
+        assert_eq!(output, [[START, 0x0c00_0008]]);
+        assert_eq!(b.slot, Some((START, START + 32)));
+        b.single = false;
+        let slot = cpu.run_with_fallback(b, &mut output);
+        assert_eq!((slot.retired, slot.native.retired), (1, 0));
+        assert_eq!(output, [[START + 4, 0x2402_0003]]);
+        assert_eq!((b.slot, b.pc, b.gpr[2]), (None, START + 32, 3));
     });
 }

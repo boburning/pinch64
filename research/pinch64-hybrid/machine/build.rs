@@ -79,6 +79,12 @@ fn cartridge_hooks(mut source: String) -> String {
         };",
         ),
         (
+            "Progress::Used((end - now).min(budget))",
+            "let charged = (end - now).min(budget);
+            cartridge::idle(self, end - now, charged);
+            Progress::Used(charged)",
+        ),
+        (
             "let stepped = self.step::<false, false>(None);",
             "let stepped = cartridge::step(self);",
         ),

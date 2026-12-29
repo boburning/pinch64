@@ -3,6 +3,8 @@
 //! Deliberately shallow build. A warms C, calls unmapped B, then calls C
 //! again. All execution stays on one Fast v1 cartridge.
 
+mod record;
+
 use super::super::{
     events::{advance, interrupt},
     rsp,

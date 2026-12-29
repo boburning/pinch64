@@ -201,6 +201,14 @@ impl Interpreter {
     /// part. Only actual interpreter or data accesses can ask for publication.
     /// RAM and its side tables must describe the installation at construction.
     pub fn run(&mut self, burst: &mut Burst<'_>) -> Report {
-        ffi::run(self, burst)
+        ffi::run(self, burst, None)
+    }
+
+    /// Run the same dispatch and write the first interpreted retirements
+    /// as `[full PC, fetched word]`. The written length is the lesser of the
+    /// output length and `report.retired - report.native.retired`. A buffer
+    /// one longer than the budget also fits a final branch's delay slot.
+    pub fn run_with_fallback(&mut self, burst: &mut Burst<'_>, output: &mut [[u64; 2]]) -> Report {
+        ffi::run(self, burst, Some(output))
     }
 }

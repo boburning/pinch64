@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The raw context lasts exactly one call. Keep its layout in step with
-//! csrc/sem.h, including the unused observer fields.
+//! csrc/sem.h, including the optional fallback output.
 
 pub(crate) mod loader;
 
@@ -77,9 +77,9 @@ context! {
     generation: *const u32,
     inexact_missing: u32,
     inexact_reads: u64,
-    observe: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u64)>,
-    observe_with: *mut c_void,
-    call: u64,
+    fallback: *mut [u64; 2],
+    fallback_limit: u64,
+    fallback_count: u64,
 }
 
 unsafe extern "C" {
@@ -127,9 +127,20 @@ unsafe extern "C" fn clear(with: *mut c_void, physical: u32, store: i32) -> i32 
     (callbacks.clear)(physical & !7, store != 0).into()
 }
 
-pub(super) fn run(cpu: &mut Interpreter, b: &mut Burst<'_>) -> Report {
+pub(super) fn run(
+    cpu: &mut Interpreter,
+    b: &mut Burst<'_>,
+    output: Option<&mut [[u64; 2]]>,
+) -> Report {
     let single = b.single;
     with_context(cpu, b, |c, functions| {
+        // The slice is an exclusive borrow for this burst. The interpreter
+        // writes two u64s per row, only below this limit. No pointer survives
+        // the call and neither dispatch nor the guest can select the buffer.
+        if let Some(rows) = output {
+            c.fallback = rows.as_mut_ptr();
+            c.fallback_limit = rows.len() as u64;
+        }
         if let Some(index) = functions
             && !single
         {
@@ -216,12 +227,13 @@ fn with_context(
         generation: null(),
         inexact_missing: b.inexact_missing.into(),
         inexact_reads: 0,
-        observe: None,
-        observe_with: null_mut(),
-        call: 0,
+        fallback: null_mut(),
+        fallback_limit: 0,
+        fallback_count: 0,
     };
     let functions = cpu.functions.as_ref();
     let why = execute(&mut c, functions);
+    assert_eq!(c.fallback_count, c.interpreted.min(c.fallback_limit));
     // No retirement credit for a request to step. The scheduler owns it.
     const STEP: i32 = 2;
     let step_inside = why == STEP

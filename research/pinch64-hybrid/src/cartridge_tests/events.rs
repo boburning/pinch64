@@ -465,3 +465,31 @@ fn bus_orders_the_sp_interrupt_before_the_semaphore_read() {
         );
     }
 }
+
+#[test]
+fn fallback_record_separates_idle_time_from_budget_and_retirements() {
+    let mut words = TIMER.to_vec();
+    words[2] = 0x2409_001f; // T+64
+    words.extend([0x1000_ffff, 0]);
+    let mut c = payload(&words);
+    let code = super::functions::prepare(super::LOAD, &words[..6]);
+    assert!(c.start_fallback_record(code, 10));
+    advance(&mut c, 4);
+    let start = c.observe_cpu().time.ticks();
+    advance(&mut c, 2);
+    // The arm consumed three ticks. Charge just one budget unit for
+    // the remaining 61 ticks. The unmapped idle pair does not retire.
+    advance(&mut c, 1);
+    assert_eq!(c.observe_cpu().time.ticks(), start + 64);
+    assert_eq!(c.run(budget(1)), interrupt(0));
+    assert_eq!(c.position(), super::position::at(6, 0));
+    super::functions::share(&c, [3, 0, 3, 0]);
+    let record = c.finish_fallback_record().unwrap();
+    assert_eq!((record.idle_ticks, record.idle_budget), (61, 1));
+    assert_eq!(record.words.len(), 3);
+    for i in [1, 4, 5] {
+        // only the MTC0s
+        let pair = (super::LOAD + 4 * i as u32, words[i]);
+        assert_eq!(record.words[&pair].stepped_inside, 1);
+    }
+}
