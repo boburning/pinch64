@@ -5907,6 +5907,66 @@ fn a_controller_can_read_an_appearance_error_before_retrying() {
 }
 
 #[test]
+fn read_a_warning_clipped_above_volume_with_the_controller() {
+    use MenuCommand::{Activate, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    ui.set_text_size(28.);
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.set_screen(Screen {
+        home: true,
+        volume: 100,
+        ..Default::default()
+    });
+    let warning = "Check the\nprofile\nfolder.";
+    ui.set_settings_warning(warning.into());
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SettingsPanel::scroll")
+        .next()
+        .unwrap();
+    let message = ElementHandle::find_by_accessible_label(&ui, warning)
+        .find(|item| item.size().height > 0.)
+        .unwrap();
+    let top = || message.absolute_position().y - list.absolute_position().y;
+    let volume = button(&ui, "Volume · 100%");
+    let end = || volume.absolute_position().y + volume.size().height - list.absolute_position().y;
+    // The warning fits by itself, but not with the scope and the first row.
+    assert!(message.size().height < list.size().height && top() < -1.);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    for _ in 0..4 {
+        if top() >= -1. {
+            break;
+        }
+        route(ScrollUp);
+    }
+    assert!(top() >= -1. && top() + message.size().height <= list.size().height + 1.);
+    for _ in 0..4 {
+        if end() <= list.size().height + 1. {
+            break;
+        }
+        route(ScrollDown);
+    }
+    within_scroll(&ui, "SettingsPanel", "Volume · 100%");
+    assert!(requests.borrow().is_empty());
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::Volume]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_keyboard_reaches_every_setting_on_home() {
     use crate::SettingsView;
     testing_backend();

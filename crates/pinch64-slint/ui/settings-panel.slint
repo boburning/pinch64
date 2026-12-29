@@ -57,7 +57,11 @@ export component SettingsPanel inherits FocusScope {
         let down = event.text == Key.DownArrow && end > scroll.visible-height + 1px;
         if (event.text != Key.PageUp && event.text != Key.PageDown
                 && !(scroll.notice-overflow && (up || down))) { return reject; }
-        scroll.read-page(event.text == Key.PageDown || down);
+        if (down && volume.has-focus && end <= scroll.visible-height * 1.5) {
+            scroll.reveal-row(volume.y, volume.height);
+        } else {
+            scroll.read-page(event.text == Key.PageDown || down);
+        }
         return accept;
     }
     PanelSurface { }
@@ -84,8 +88,11 @@ export component SettingsPanel inherits FocusScope {
         scroll := ActionList {
             retain-focus: true;
             read-tall-rows: true;
-            has-notice: (!root.roomy && root.problem != "") || root.warning != "";
-            notice-bottom: scope-line.y - rows.spacing;
+            // Even a short warning can be clipped above Volume. Let Up
+            // read back to the top and Down bring the same row back.
+            has-notice: volume.has-focus || (!root.roomy && root.problem != "") || root.warning != "";
+            notice-bottom: volume.has-focus ? volume.y + min(volume.height, self.visible-height)
+                : scope-line.y - rows.spacing;
             edge-padding: rows.padding;
             vertical-stretch: 1;
             // A message in the list comes first.
