@@ -761,7 +761,7 @@ impl Movie {
             return Err(format!("no `{TRACE}` line follows the controller script"));
         }
         let trace: Vec<String> = lines.map(str::to_owned).collect();
-        let script = check_script(&script_text, trace.len())?;
+        let script = check_script(&script_text, first_script_line, trace.len())?;
         check_disks(drive.as_ref(), &disks, trace.len())?;
         check_devices(&devices, voice.as_ref(), &script, &paks)?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
@@ -978,10 +978,10 @@ fn check_cheats(lines: &[String], first: usize, script: &Script) -> Result<Optio
         .map_err(|error| format!("the `cheat` lines (line 1 is file line {first}): {error}"))
 }
 
-fn check_script(text: &str, rows: usize) -> Result<Script, String> {
-    // Script lines count from the first line after `cartridge`, file line 5.
+/// Check the controller script, whose first line is file line `first`.
+fn check_script(text: &str, first: usize, rows: usize) -> Result<Script, String> {
     let script = Script::parse(text)
-        .map_err(|error| format!("controller script (line 1 is file line 5): {error}"))?;
+        .map_err(|error| format!("controller script (line 1 is file line {first}): {error}"))?;
     if script.program().is_none() {
         return Err("the controller script names no program".to_owned());
     }
@@ -1826,6 +1826,9 @@ mod tests {
         let bad_pak = text.replacen("trace\n", "pak 0 9 none\ntrace\n", 1);
         let error = Movie::parse(&bad_pak).unwrap_err();
         assert!(error.starts_with(&format!("line {number}:")), "{error}");
+        let bad_script = text.replacen("start boot", "bogus\nstart boot", 1);
+        let error = Movie::parse(&bad_script).unwrap_err();
+        assert!(error.contains("file line 6): line 2"), "{error}");
     }
 
     #[test]

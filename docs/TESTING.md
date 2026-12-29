@@ -1731,9 +1731,9 @@ entry whose `request` differs from `planned`, even when every trace row matches.
 A damaged file, a version 1 file (which has no `cartridge` line), another
 `render` value or another timing profile or version is refused before boot.
 Other timing takes the guest elsewhere, so such a replay would only diverge.
-The message names both profiles. So is a `cartridge` line that differs
-from what this build resolves for the image: a core update that resolves
-the image's save board (which can come from the header-hint table),
+The message names both profiles. A replay is also refused before boot if its
+`cartridge` line differs from what this build resolves for the image: a core
+update that resolves the image's save board (which can come from the header-hint table),
 television or clock differently would run another machine. The message
 names both lines, even when the save supplied would no longer fit the
 board, and no save, Pak or SD card output is written. Record the run again

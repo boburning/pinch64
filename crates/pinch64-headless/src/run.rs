@@ -2978,7 +2978,7 @@ fn read_movie(
     let wanted = Timing::of(&engine.timing_profile());
     if *movie.timing() != wanted {
         return Err(format!(
-            "{label}: the movie was recorded for the timing profile `{}`, but this run asks for `{wanted}`; `--fast` asks for the fast one, and no option for the exact one",
+            "{label}: the movie was recorded for the timing profile `{}`, but this run asks for `{wanted}`; `--fast` asks for the fast one, no option for the exact one, and another version needs a build that has it",
             movie.timing()
         ));
     }
