@@ -709,6 +709,62 @@ class TaskContext(unittest.TestCase):
         self.assertEqual(result["older_comments_omitted"], 0)
         self.assertIn("historical_ownership", {x["field"] for x in result["unknown"]})
 
+    def test_recent_comments_exposes_unread_links_without_fetching_them(self):
+        api = self.reader(23)
+        links = [c["html_url"] for c in api.comments]
+        api.item["body"] = "\n".join(links + [links[0], comment(24, "", 2)["html_url"]])
+        result = work.context(api, 1, recent_comments_only=True)
+        self.assertEqual(result["issue"]["body"], api.item["body"])
+        self.assertEqual([c["id"] for c in result["comments"]], list(range(14, 24)))
+        self.assertEqual(result["older_comments_omitted"], 13)
+        self.assertEqual(result["unread_comment_pointers"], 13)
+        self.assertIn("--comment", result["comment_discovery"])
+        self.assertIn("historical_ownership", {x["field"] for x in result["unknown"]})
+        self.assertFalse(any("/issues/comments/" in path for _, path, _ in api.requests))
+        self.assertEqual(result["dependencies/blocked_by"], [])
+        self.assertEqual(api.writes, 0)
+        with self.assertRaisesRegex(ValueError, "--comment"):
+            work.context(api, 1, [1], recent_comments_only=True)
+
+    def test_missing_pointer_is_unknown_even_when_all_recent_comments_fit(self):
+        api = self.reader(1)
+        api.item["body"] = comment(99, "old claim")["html_url"]
+        result = work.context(api, 1, recent_comments_only=True)
+        self.assertEqual(result["older_comments_omitted"], 0)
+        self.assertEqual(result["unread_comment_pointers"], 1)
+        self.assertIn("comment_pointers", {x["field"] for x in result["unknown"]})
+        self.assertEqual(api.writes, 0)
+
+    def test_open_issue_links_find_related_work_and_keep_failed_checks(self):
+        api = self.reader(1)
+        url = f"{work.WEB}/issues/1"
+        api.extra[work.API + "/pulls?state=open&per_page=100"] = [
+            {"number": 2, "body": f"[evidence]({url}#issuecomment-9) and {url}."},
+            {"number": 3, "body": f"{url}0 #11 https://github.com/other/repo/issues/1"},
+            {"number": 4, "body": f"{work.WEB}/pull/1 {url}abc"},
+        ]
+        api.extra[f"{work.API}/pulls/2"] = dict(number=2, state="open", head={"sha": HEAD})
+        api.extra[f"{work.API}/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"] = {
+            "total_count": 1, "workflow_runs": [dict(run(2, HEAD, "pull_request"), conclusion="failure")]}
+        for recent in (False, True):
+            result = work.context(api, 1, recent_comments_only=recent, defer_closed_ci=True)
+            self.assertEqual([pr["number"] for pr in result["pull_requests"]], [2])
+            self.assertEqual(result["pull_requests"][0]["ci"][0]["conclusion"], "failure")
+        self.assertEqual(api.writes, 0)
+
+    def test_recent_comments_keeps_the_pr_limit_and_explicit_pr_selection(self):
+        api = self.reader()
+        api.extra[work.API + "/pulls?state=open&per_page=100"] = [
+            {"number": n, "body": f"{work.WEB}/issues/1"} for n in range(2, 23)]
+        with self.assertRaisesRegex(ValueError, "20 PR links"):
+            work.context(api, 1, recent_comments_only=True)
+        api.extra[f"{work.API}/pulls/3"] = dict(number=3, state="closed", head={"sha": HEAD})
+        selected = work.context(api, 1, prs=[3], recent_comments_only=True, defer_closed_ci=True)
+        self.assertEqual([pr["number"] for pr in selected["pull_requests"]], [3])
+        self.assertTrue(selected["pull_requests"][0]["ci_deferred"])
+        self.assertEqual(selected["unread_comment_pointers"], 0)
+        self.assertEqual(api.writes, 0)
+
     def test_recent_page_must_belong_to_this_issue_before_expansion(self):
         for invalid in (comment(11, "foreign", 2), {"id": 11}, None):
             api = self.reader(11)

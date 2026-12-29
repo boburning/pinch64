@@ -385,11 +385,18 @@ the parent when its scope or acceptance matters.
   Check the live Project independently. Never substitute a null reopening ID,
   infer a receipt or replay a label. Status and finish check history again
   before acting. Agreement cannot rule out missing pairs of events.
-- Repeat `--comment ID` or `--pr NUMBER` to replace the corresponding automatic
-  discovery. Recent comments remain included. Above 20 distinct comment pointers
-  the command stops before reading history. Inspect the linked issue and select
-  the evidence you need. Check current claims and open PRs separately when
-  narrowing the selection.
+- By default, more than 20 distinct same-issue comment pointers stop the read
+  before history. For a first look, `context 11 --recent-comments` keeps the
+  issue body and latest ten comments without following comment pointers.
+  `unread_comment_pointers` counts distinct body pointers outside that window.
+  Earlier claims, decisions and PR links can be missing. Follow relevant sources
+  before acting. Repeat `--comment ID` instead to add selected evidence to the
+  recent window, replacing automatic comment discovery.
+- Automatic PR discovery checks links in the issue and included comments, and
+  looks for `#NUMBER` or a canonical Pinch64 issue URL in open PR bodies.
+  A citation alone establishes no ownership. The 20-PR limit still applies.
+  Repeat `--pr NUMBER` to replace PR discovery. Check claims and open PRs
+  separately when narrowing the selection.
 - `older_comments_before_expansion` counts comments outside the recent window.
   `older_comments_omitted` counts those still absent after pointer reads against
   the observed total. A zero does not prove stable history or ownership.
@@ -453,6 +460,16 @@ the original evidence rather than copying it.
 
 Use Issues and Project #3 by default when asked to add, prioritize or refine
 work. A roadmap request alone does not start a repository delivery.
+
+Describe the outcome or decision and what must still work. Distinguish binding
+constraints and their sources from suggested methods. When the distinction
+matters, say what the implementer can vary and what evidence would change the
+decision. For example, [#2394's revised comparison](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199307823)
+kept equality between threaded and serial runs under the same profile while
+making the 2% timing threshold a reporting reference. Link superseded criteria
+beside the current ones so the original result can still be understood.
+Use the [research guidance](WORK_SELECTION.md#research-and-effectiveness) for
+experiments. Routine work needs no extra form.
 
 1. Search open and recently closed issues and PRs by topic or package ID.
    Check the relevant cards, claims and dependencies. Read the matching plan
