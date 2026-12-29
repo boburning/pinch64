@@ -426,7 +426,7 @@ fn rename_if_there(from: &Path, to: &Path) -> io::Result<bool> {
 }
 
 /// Keep other windows from renaming states in this directory. Each holds it
-/// for a few renames only, so wait for that long.
+/// for a few renames or one small file, so wait for that long.
 fn lock_state_directory(path: &Path) -> io::Result<impl Sized> {
     let mut tries = 100;
     loop {

@@ -4826,6 +4826,12 @@ impl Active {
         }
     }
 
+    /// Take the slot as another window left it.
+    fn show_slot(&mut self, slot: usize) -> Option<Arc<str>> {
+        self.states[slot] = None;
+        self.state_files.show(slot)
+    }
+
     /// Put back the state that this slot's newest one replaced, or take that
     /// back. The game stays where it is.
     fn undo_save(&mut self, slot: usize) -> StateResult {
@@ -5971,6 +5977,10 @@ fn run(
                     let slot = exchange.output.lock().unwrap().state_slot;
                     let result = active.state_files.protect(slot, on);
                     let mut output = exchange.output.lock().unwrap();
+                    // The choice was for the state that the window showed.
+                    if result == StateResult::SlotChanged {
+                        output.states[slot] = active.show_slot(slot);
+                    }
                     output.finish_state_action(result, false);
                     output.pending = Pending::None;
                 }
@@ -6015,6 +6025,11 @@ fn run(
                     // Saving can only add one. A refused file stays.
                     if result == StateResult::Captured {
                         output.states[slot] = Some(saved_at(SystemTime::now()));
+                    } else if result == StateResult::SlotProtected && active.states[slot].is_none()
+                    {
+                        // Another window may have saved there. This one's own
+                        // state stays until the player chooses again.
+                        output.states[slot] = active.show_slot(slot);
                     }
                     output.finish_state_action(result, active.session.halted().is_some());
                     output.undo_load = active.undo_load;

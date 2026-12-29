@@ -3265,8 +3265,13 @@ fn windows_respect_what_another_one_protected() {
     let newer = Arc::new(active.point().unwrap());
     other.write(0, newer, None);
     other.finish();
-    assert_eq!(stale.protect(0, true), StateResult::SlotChanged);
-    assert!(!other.protects(0));
+    for _ in 0..2 {
+        // Asking again doesn't help until the window shows what is there.
+        assert_eq!(stale.protect(0, true), StateResult::SlotChanged);
+        assert!(!other.protects(0));
+        stale.protects(0);
+    }
+    stale.show(0);
     assert_eq!(stale.protect(0, true), StateResult::Protected);
     assert!(other.protects(0));
 }
@@ -3322,7 +3327,7 @@ fn states_stay_when_nobody_can_tell_which_are_protected() {
 
 #[test]
 fn a_paused_game_protects_the_current_slot() {
-    let (_scratch, mut player) = advancing_player("protect-row", true);
+    let (scratch, mut player) = advancing_player("protect-row", true);
     wait_for(&mut player, &|view| view.revision.field >= 2);
     let idle = |view: &Observation| view.pending == Pending::None;
     assert!(player.request(Action::CaptureState));
@@ -3344,10 +3349,74 @@ fn a_paused_game_protects_the_current_slot() {
             (Phase::Paused, result, protection)
         );
     }
+    // Another window saved an older point there. The first request only shows
+    // that one.
+    let path = fs::read_dir(scratch.0.join("states")).unwrap();
+    let path = path
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|kind| kind == "state"))
+        .unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[7] = if bytes[7] == b'0' { b'1' } else { b'0' };
+    fs::write(&path, bytes).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(400 * 24 * 3600);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(old).unwrap();
+    for (result, protection) in [
+        (StateResult::SlotChanged, Protection::Off),
+        (StateResult::Protected, Protection::On),
+    ] {
+        assert!(player.request(Action::ProtectState(true)));
+        let view = wait_for(&mut player, &idle);
+        assert_eq!((view.state_result, view.protection), (result, protection));
+        assert_eq!(view.state_saved, saved_at(old));
+    }
     // There is nothing to protect in an empty slot.
     assert!(player.next_state_slot());
     assert!(!player.request(Action::ProtectState(true)));
     player.finish().unwrap();
+}
+
+#[test]
+fn protection_is_for_the_state_that_the_window_shows() {
+    let scratch = Scratch::new("protect-shown");
+    let mut player = Player::new(|| {}).unwrap();
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let own = save_at_next_step(&mut active, SHOWN[0]);
+    active.state_files.finish();
+    step(&mut active);
+    let newer = active.session.machine().state_digest();
+    let point = Arc::new(active.point().unwrap());
+    let mut other = StateFiles::new(&active.progress, &active.session);
+    for slot in [0, 1] {
+        other.write(slot, point.clone(), shown(SHOWN[1]));
+        other.finish();
+        assert_eq!(other.protect(slot, true), StateResult::Protected);
+    }
+    let mut active = opened(active).publish(&mut player.exchange.output.lock().unwrap());
+    // This window still has its own state, and no choice changes the other.
+    assert_eq!(active.capture_state(0), StateResult::SlotProtected);
+    assert_eq!(load_first(&mut active), own);
+    for on in [false, true] {
+        assert_eq!(active.state_files.protect(0, on), StateResult::SlotChanged);
+        assert!(other.protects(0));
+    }
+    assert!(active.show_slot(0).is_some());
+    let picture = active.state_files.pictures().get(0).unwrap();
+    assert_eq!(picture.rgba()[..4], SHOWN[1]);
+    assert_eq!(
+        active.state_files.protect(0, false),
+        StateResult::Unprotected
+    );
+    assert_eq!(load_first(&mut active), newer);
+    // A slot that was empty when this window looked.
+    assert_eq!(active.capture_state(1), StateResult::SlotProtected);
+    assert!(active.states[1].is_none());
+    assert!(active.show_slot(1).is_some());
+    assert_eq!(
+        active.state_files.protect(1, false),
+        StateResult::Unprotected
+    );
 }
 
 /// The states and pictures of three points, by the color in the picture.

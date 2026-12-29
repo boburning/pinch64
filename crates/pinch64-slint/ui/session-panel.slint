@@ -690,7 +690,9 @@ export component SessionPanel inherits FocusScope {
                             color: Theme.text;
                         }
                         if root.progress.protected : Explanation {
-                            text: root.progress.protection-unknown
+                            text: root.progress.unkept
+                                ? @tr("Another window protected the state that is kept in this slot. To save, choose another slot.")
+                                : root.progress.protection-unknown
                                 ? @tr("Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it.")
                                 : @tr("To save, choose another slot or stop protecting this state.");
                         }

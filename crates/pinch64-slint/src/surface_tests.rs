@@ -3855,6 +3855,12 @@ fn desktop_controls_on_the_semantic_backend() {
     requested.set(Intent::Quit);
     button(&ui, "Stop protecting this state").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Protect);
+    protected.unkept = true;
+    ui.set_progress(protected.clone());
+    assert!(shown(
+        "Another window protected the state that is kept in this slot. To save, choose another slot."
+    ));
+    protected.unkept = false;
     protected.protection_unknown = true;
     ui.set_progress(protected);
     assert!(shown(

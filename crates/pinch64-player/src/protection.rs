@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
 };
 
-use pinch64_host::edit_owned_state;
+use pinch64_host::{WriteStateError, edit_owned_state};
 
 use crate::states::{DIGEST, STATE_SLOTS};
 
@@ -54,24 +54,33 @@ impl Protected {
         }
     }
 
-    /// Protect a slot's state or stop that. `states` gives what the slots
-    /// have, once no other window can change them, or None to leave it. If the
-    /// file can't be read, every other state is protected from now on.
+    /// Protect this state in a slot, or none there, if `unchanged` still says
+    /// so once no other window can change the slots. If the file can't be
+    /// read, `states` are the ones that every other slot protects from now on.
     pub(crate) fn set(
         &self,
         slot: usize,
-        on: bool,
-        states: impl FnOnce() -> io::Result<Option<Slots>>,
+        state: Option<&Digest>,
+        unchanged: impl FnOnce() -> io::Result<bool>,
+        states: impl FnOnce() -> io::Result<Slots>,
     ) -> io::Result<bool> {
         let changed = edit_owned_state(&self.0, || {
-            let Some(states) = states()? else {
+            if !unchanged()? {
                 return Ok(None);
-            };
-            let mut slots = self.read().unwrap_or(states);
-            slots[slot] = states[slot].filter(|_| on);
+            }
+            let mut slots = self.read().or_else(|_| states())?;
+            slots[slot] = state.copied();
             Ok(Some(encode(&slots).into_bytes()))
         });
-        changed.map_err(io::Error::other)
+        match changed {
+            Ok(changed) => Ok(changed),
+            Err(WriteStateError::DirectorySync(error)) => {
+                // The new list is there.
+                report_error!("write which states are protected: {error}");
+                Ok(true)
+            }
+            Err(WriteStateError::BeforeReplacement(error)) => Err(error),
+        }
     }
 
     fn read(&self) -> io::Result<Slots> {
