@@ -24,8 +24,9 @@ Honor active claims and coordinate any remaining scope with their owners.
 Finish small, nearly complete slices when that costs less than stopping.
 This order does not reopen stopped experiments, adopt another backend or
 change [D33](DECISIONS.md#d33-delivery-boundaries) or
-[D34](DECISIONS.md#d34-delivery-boundaries). Record live priorities and next
-checks in the owning issues and Project #3.
+[D34](DECISIONS.md#d34-delivery-boundaries). Change live ordering through the
+[shared priority controls](WORK_SELECTION.md) on the owning issues in Project #3;
+keep next checks in their claims.
 
 Reserve beta for a coherent, dependable product with a demonstrated reason for
 its intended players to choose Pinch64. Its scope and timing follow the

@@ -10,9 +10,9 @@ The [documentation index](docs/README.md) links the shared engineering contracts
 [Project #3](https://github.com/users/boburning/projects/3) hold live work,
 ownership, dependencies, and acceptance.
 
-1. Check [AGENTS.md](AGENTS.md) and the issue. Use
-   [claim and handoff](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice) to select
-   a ready slice, check for overlap, and make your ownership visible.
+1. Check [AGENTS.md](AGENTS.md), the [live priorities and next-task query](docs/WORK_SELECTION.md),
+   and the selected issue. Use [claim and handoff](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice)
+   to check a ready slice for overlap and make your ownership visible.
 2. Work in an owned checkout. Update the affected contracts alongside behavior,
    and use [focused tests](docs/TESTING.md#choose-the-smallest-useful-boundary)
    with independent expectations.
