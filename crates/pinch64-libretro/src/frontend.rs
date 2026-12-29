@@ -109,10 +109,16 @@ const DEBUG_BOARDS: &CStr = c"pinch64_debug_boards";
 
 const GAMESHARK_BUTTON: &CStr = c"pinch64_gameshark_button";
 
+const ENGINE: &CStr = c"pinch64_engine";
+
+/// The fast engine is qualified on x86-64 only (decision D34). Other hosts
+/// don't offer the choice.
+const FAST_ENGINE: bool = cfg!(target_arch = "x86_64");
+
 /// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 9] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 9 + FAST_ENGINE as usize] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none|transfer",
@@ -162,7 +168,22 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 9] = [
         GAMESHARK_BUTTON,
         c"GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on",
     ),
+    #[cfg(target_arch = "x86_64")]
+    (
+        ENGINE,
+        c"Engine (reload game, fast needs less CPU but times games less exactly); accurate|fast",
+    ),
 ];
+
+/// The engine that the option asks for, read at load. Only an explicit
+/// `fast` leaves the accurate one.
+fn engine() -> pinch64_core::Engine {
+    if FAST_ENGINE && option(ENGINE, |value| value == b"fast").unwrap_or(false) {
+        pinch64_core::Engine::Fast
+    } else {
+        pinch64_core::Engine::Exact
+    }
+}
 
 /// Whether the debug boards option is on, read at load.
 fn debug_boards() -> bool {
@@ -3963,6 +3984,7 @@ fn load(
                         "a booted drive holds the disk its saved writes were read for"
                     );
                 }
+                session.set_engine(engine());
                 // A frontend can persist the old default of "disabled" without
                 // the player ever choosing it. Require an explicit opt-in before
                 // a state load can replace progress, even on an upgrade.
@@ -4032,7 +4054,11 @@ fn load(
                     cart.session.machine().uses_pal_video_clock(),
                     Some(CARTRIDGE_SAMPLE_RATE),
                     cart.save_memory.has_extended_sram(),
-                    Some((cart.stick_deadzone, cart.protect_saves)),
+                    Some((
+                        cart.stick_deadzone,
+                        cart.protect_saves,
+                        cart.session.requested_engine(),
+                    )),
                 ),
                 Content::Program(_) => (false, None, false, None),
             };
@@ -4063,12 +4089,18 @@ fn load(
             if let Some(report) = save_board_report {
                 info_text(&report);
             }
-            if let Some((stick_deadzone, protect_saves)) = cartridge_options {
+            if let Some((stick_deadzone, protect_saves, engine)) = cartridge_options {
                 stick_deadzone.report();
                 info_text(if protect_saves {
                     "Pinch64: state loads protect saves\n"
                 } else {
                     "Pinch64: state loads can roll back saves\n"
+                });
+                info_text(match engine {
+                    pinch64_core::Engine::Exact => "Pinch64: accurate engine\n",
+                    pinch64_core::Engine::Fast => {
+                        "Pinch64: fast engine, which takes over once the game's code runs\n"
+                    }
                 });
             }
             // Both the launch logs and the warning can replace or clear

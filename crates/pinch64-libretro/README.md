@@ -63,7 +63,8 @@ memory is supported independently of save states.
 
 ### CPU, RSP and states
 
-The CPU always runs on the reference interpreter. On x86-64 every build
+Games run on the accurate engine unless you choose the
+[fast one](#engine). Neither compiles CPU code. On x86-64 every build
 runs local RSP work as compiled blocks by default; set
 `PINCH64_NATIVE_RSP=0` before starting the frontend to keep the RSP on the
 interpreter when troubleshooting.
@@ -71,6 +72,21 @@ interpreter when troubleshooting.
 States contain no generated code. They load in this version and in some
 [other versions](#states-from-another-version). Keep the original core
 and its states together. Ordinary save files keep their [layout](#save-file-layout).
+
+### Engine
+
+**Engine** (`pinch64_engine`) defaults to **accurate**. If a game does not
+hold its speed on your PC, choose **fast**: it needs much less CPU but times
+the game less exactly, so some games may behave differently. The standalone
+player already uses it. Close and reload the game to apply a change. Missing
+or unknown values select the accurate engine, and only x86-64 builds offer the
+choice.
+
+The fast engine takes over once the game's own code runs, so every game starts
+on the accurate one. The log names the chosen engine at load. Ordinary saves
+work with both. A state loads whichever engine made it, and the chosen engine
+goes on from there. Other timing can still lead a game a slightly different
+way, so compare both engines from the same state before reporting a fault.
 
 ### Keep ZIP games and their saves together
 
