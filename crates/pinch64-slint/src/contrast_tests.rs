@@ -621,7 +621,9 @@ fn true_black_changes_the_bars_without_tinting_or_moving_the_game() {
     // Fit an opaque 4:3 picture between two 80-pixel bars. Include dark
     // and bright pixels right up to the boundary on each side.
     let mut picture = slint::SharedPixelBuffer::new(640, 480);
-    for (y, row) in picture.make_mut_slice().chunks_exact_mut(640).enumerate() {
+    let (rows, rest) = picture.make_mut_slice().as_chunks_mut::<640>();
+    assert!(rest.is_empty());
+    for (y, row) in rows.iter_mut().enumerate() {
         row[..320].fill(Rgba8Pixel::new(1, 2, (y % 256) as u8, 255));
         row[320..].fill(Rgba8Pixel::new(231, 255, 197, 255));
     }
@@ -643,11 +645,11 @@ fn true_black_changes_the_bars_without_tinting_or_moving_the_game() {
         } else {
             Rgba8Pixel::new(11, 10, 14, 255)
         };
-        for (row, source) in image
-            .as_slice()
-            .chunks_exact(800)
-            .zip(picture.as_slice().chunks_exact(640))
-        {
+        let (rows, rest) = image.as_slice().as_chunks::<800>();
+        let (expected, tail) = picture.as_slice().as_chunks::<640>();
+        assert!(rest.is_empty() && tail.is_empty());
+        assert_eq!((rows.len(), expected.len()), (480, 480));
+        for (row, source) in rows.iter().zip(expected) {
             assert!(row[..80].iter().chain(&row[720..]).all(|p| *p == bar));
             assert_eq!(&row[80..720], source);
         }
