@@ -256,7 +256,12 @@ In a private, process-filtered log, record the exact revision, APK digest,
 ABI, page size, OS, driver and renderer profile at open. The Android window
 uses Slint and Skia. The guest uses the host renderer on the system Vulkan
 driver, including the [32-bit storage fallback](../crates/pinch64-rdp/generated/README.md#android-storage32)
-where selected. This path uses the exact machine.
+where selected. This path uses the exact machine. On the [tested Adreno
+640 driver](../docs/DEPENDENCIES.md#parallel-rdp-integration), check for
+`async_fallback`. A cold draw can use a specialization while the generic
+rasterizer compiles. Measure controls before, during and after the first
+draw. It can still wait for specialization, and closing waits for any
+compilation already running.
 
 For consecutive uninterrupted `Pinch64` reports, check that tick ranges
 join. Divide their total tick delta by 93,750,000 and by the sum of

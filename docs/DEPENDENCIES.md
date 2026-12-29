@@ -987,6 +987,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   policy as on Linux. Keep the shader bank, pipeline keys and frontend
   worker rules unchanged. Recheck both cold and warm playback on a driver
   or pin change. Remove the patch when upstream avoids the first-use stall.
+- **Android rasterizer compilation.** Use the same cold rasterizer patch
+  on Pinch64-owned ARM64 Android storage32 devices matching the Adreno 640
+  and proprietary driver build `83a0eede45` (version `0x801f6000`, Vulkan
+  1.1.128) in [the shim](../crates/pinch64-rdp/native/shim.cpp). Compiling
+  the generic rasterizer on the first draw delayed End and suspension.
+  Start it on demand. Preparing it at launch made even a quick End before
+  the first draw wait for the worker. The override above still applies.
+  On a pin, bank or driver change recheck the profile, cold first pass,
+  later draws and early shutdown against ordinary asynchronous compilation.
+  Remove this selection when the driver or upstream avoids the stall.
 - **Queued compute pipelines.** On any device using a compiler worker,
   the [Granite patch](../crates/pinch64-rdp/native/queued-compute-pipeline.patch)
   checks both cache maps under the existing reader lock before compilation.
