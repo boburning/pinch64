@@ -56,7 +56,7 @@
 
 use super::*;
 use crate::dp::contention;
-use burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, PAGES, UNFILLED};
+use burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, PAGES, Rounds, UNFILLED};
 
 mod burst;
 #[cfg(test)]
@@ -943,6 +943,7 @@ impl Machine {
             cause: cop0.cause(rcp_interrupt),
             publish: None,
             turn: None,
+            rounds: Rounds::new(left),
         };
         let end = burst.run();
         // As the exact step leaves it, if a conversion came last.

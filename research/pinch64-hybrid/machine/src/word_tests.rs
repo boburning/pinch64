@@ -52,6 +52,7 @@ fn fast(case: &Sample) -> (bool, State) {
         clear: &|_, _, _| true,
         publish: None,
         turn: None,
+        rounds: burst::Rounds::new(1),
         fetched: &mut [0; FETCH_LINES],
         data: &mut case.data(),
         fills: 0,

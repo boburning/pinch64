@@ -407,6 +407,7 @@ impl Bench {
             full_fpr: probe.status & FR != 0,
             publish: None,
             turn: None,
+            rounds: Rounds::new(left),
         };
         let end = burst.run();
         let fills = (burst.fills + burst.data_fills).cast_signed();
@@ -1397,13 +1398,16 @@ fn single_steps(bench: &mut Bench, probe: &mut Probe, time: i64) -> (End, i64, i
 
 /// Compare a loop at `CODE` with the same one run in single instructions, for
 /// each of these times.
-fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>) {
+/// Returns why the last one ended.
+fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>) -> End {
+    let mut last = End::Time;
     let mut first = first.clone();
     write(&mut first.ram, CODE, words);
     for time in times {
         let (mut whole, mut steps) = (Bench::new(), Bench::new());
         let (mut fast, mut slow) = (first.clone(), first.clone());
         let (end, count, left) = whole.burst(&mut fast, time);
+        last = end;
         let names = words
             .iter()
             .map(|word| format!("{word:08x}"))
@@ -1417,8 +1421,17 @@ fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>
         assert_eq!((fast.pc, fast.slot), (slow.pc, slow.slot), "{names}");
         assert_eq!(fast.gpr, slow.gpr, "{names} for {time}");
         assert!(fast.ram == slow.ram, "{names} for {time}");
+        assert!(fast.hidden == slow.hidden, "{names} for {time}");
+        assert_eq!(fast.fpr, slow.fpr, "{names} for {time}");
+        assert_eq!(
+            (fast.hi, fast.lo, fast.fcsr, fast.status, fast.write_latch),
+            (slow.hi, slow.lo, slow.fcsr, slow.status, slow.write_latch),
+            "{names} for {time}"
+        );
         assert!(whole.fetched == steps.fetched && whole.data == steps.data);
+        assert_eq!(whole.written, steps.written);
     }
+    last
 }
 
 /// Loops that wait and loops that only look as if they did.
@@ -1646,6 +1659,210 @@ fn a_wait_that_counts_passes_its_laps() {
     assert_eq!((end, count, left), (End::Time, 2 * laps, 0));
     assert_eq!(probe.pc, CODE as i32 as u64);
     assert_eq!(probe.gpr[4], 7 + laps.cast_unsigned());
+}
+
+/// A loop that calls a function at word 16, which saves registers on the stack
+/// and turns interrupts off and on, and then runs `rest`.
+fn calling_loop(rest: &[u32]) -> (Vec<u32>, Probe) {
+    const LW: u32 = 0x23;
+    let mut words = vec![3 << 26 | (CODE + 64) >> 2 & 0x3ff_ffff, i(ADDIU, 0, 4, 3)];
+    words.extend(rest);
+    words.extend([2 << 26 | CODE >> 2 & 0x3ff_ffff, 0]);
+    assert!(words.len() <= 16);
+    words.resize(16, 0);
+    words.extend([i(ADDIU, 29, 29, -16i32 as u32), i(0x3f, 29, 31, 8)]);
+    words.extend([
+        i(0x2b, 29, 4, 4),
+        MFC0_STATUS | 8 << 16,
+        r(0x24, 8, 7, 9, 0),
+    ]);
+    words.extend([MTC0_STATUS | 9 << 16, i(LW, 1, 5, 0), MTC0_STATUS | 8 << 16]);
+    words.extend([i(0x37, 29, 31, 8), i(LW, 29, 4, 4)]);
+    words.extend([r(8, 31, 0, 0, 0), i(ADDIU, 29, 29, 16)]);
+    let mut probe = blank(CODE);
+    // No interrupt that is pending may come in.
+    probe.status = CU1 | FR | IE;
+    probe.gpr[1] = DATA as i32 as u64;
+    probe.gpr[2] = (DATA + 0x40) as i32 as u64;
+    probe.gpr[29] = (DATA + 0x800) as i32 as u64;
+    probe.gpr[7] = -2i64 as u64;
+    probe.fpr[2] = u64::from(1.5_f32.to_bits());
+    (words, probe)
+}
+
+/// A loop at `CODE` around `word`. Before it, `first` and then divisions run,
+/// for longer than a burst waits before it first keeps its state.
+fn loop_after_divisions(word: u32, first: u32) -> (Vec<u32>, Probe) {
+    let mut words = vec![
+        word,
+        i(5, 11, 0, -2i32 as u32),
+        0,
+        i(ADDIU, 0, 11, 1),
+        first,
+    ];
+    words.extend([r(0x1b, 4, 4, 0, 0); 4]);
+    words.extend([2 << 26 | CODE >> 2 & 0x3ff_ffff, 0]);
+    // The branch is not taken yet, but the line of the loop is held.
+    let (_, mut probe) = calling_loop(&[]);
+    probe.pc = (CODE + 4) as i32 as u64;
+    (probe.gpr[4], probe.gpr[5]) = (3, 2);
+    (words, probe)
+}
+
+/// Loops of any shape that come back to the same state, and loops in which
+/// one thing differs.
+#[test]
+fn passed_rounds_leave_what_running_them_leaves() {
+    let times = || (100..700).step_by(7).chain((700..6000).step_by(211));
+    let load = |rt| i(0x23, 2, rt, 0);
+    let rests: &[&[u32]] = &[
+        &[],
+        // It takes two rounds to come back.
+        &[i(14, 10, 10, 1)],
+        // A count, in a register, a word and a byte, and stores that the next
+        // one undoes.
+        &[
+            i(0x24, 2, 10, 1),
+            i(ADDIU, 10, 10, 1),
+            i(0x28, 2, 10, 1),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[i(ADDIU, 10, 10, 1)],
+        &[
+            load(10),
+            i(ADDIU, 10, 10, 1),
+            i(0x2b, 2, 10, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[i(0x28, 2, 4, 1), i(0x28, 2, 0, 1)],
+        &[i(0x29, 2, 4, 2), i(0x29, 2, 0, 2)],
+        // Counts in LO, HI and a floating-point register, and flags in FCSR and
+        // Status that change to and fro.
+        &[
+            r(0x12, 0, 0, 10, 0),
+            i(ADDIU, 10, 10, 1),
+            r(0x13, 10, 0, 0, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[
+            r(0x10, 0, 0, 10, 0),
+            i(ADDIU, 10, 10, 1),
+            r(0x11, 10, 0, 0, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[0x4602_0000],
+        &[
+            0x444a_f800,
+            i(14, 10, 10, 0x40),
+            0x44ca_f800,
+            i(ADDIU, 0, 10, 0),
+        ],
+        &[
+            MFC0_STATUS | 10 << 16,
+            i(14, 10, 10, 0x200),
+            MTC0_STATUS | 10 << 16,
+            i(ADDIU, 0, 10, 0),
+            i(ADDIU, 0, 8, 0),
+            i(ADDIU, 0, 9, 0),
+        ],
+        // A line written back in each round, which takes time only if it
+        // has changed.
+        &[i(0x2f, 29, 0x19, 0xfff4), i(0x2f, 2, 1, 0)],
+        &[i(0x2f, 2, 0x10, 0)],
+        // Two addresses that share a data line index.
+        &[load(10), i(0x23, 3, 11, 0)],
+        // Division and multiplication wait.
+        &[r(0x1b, 4, 4, 0, 0), r(0x18, 4, 4, 0, 0)],
+        // An inner loop that counts.
+        &[
+            i(ADDIU, 0, 10, 9),
+            i(5, 10, 0, 0xffff),
+            i(ADDIU, 10, 10, 0xffff),
+        ],
+    ];
+    for rest in rests {
+        let (words, mut probe) = calling_loop(rest);
+        probe.gpr[3] = probe.gpr[2] + (DATA_LINES * DATA_LINE) as u64;
+        assert_eq!(check_loop(&words, &probe, times()), End::Time);
+        probe.pc = (CODE + 64) as i32 as u64;
+        (probe.gpr[4], probe.gpr[31]) = (3, (CODE + 8) as i32 as u64);
+        assert_eq!(check_loop(&words, &probe, times()), End::Time);
+    }
+
+    // The state is kept just before the first time round. Only then does Hit
+    // Writeback find a changed line, which takes time.
+    let (words, probe) = loop_after_divisions(i(0x2f, 2, 0x19, 0), i(0x2b, 2, 4, 0));
+    assert_eq!(check_loop(&words, &probe, times()), End::Time);
+    // A burst converts only once in the mode that this CTC1 selects. The first
+    // round leaves every register as it was, so only that tells it apart.
+    let (words, mut probe) = loop_after_divisions(0x4600_1124, CTC1_FCSR | 5 << 16);
+    write(&mut probe.ram, CODE, &words);
+    (probe.gpr[5], probe.fpr[4]) = (0x1006, 2);
+    let (end, _, left) = Bench::new().burst(&mut probe, 5000);
+    assert!(end == End::Step && left > 4000, "{end:?} {left}");
+    assert_eq!((probe.pc, probe.fpr[4]), (CODE as i32 as u64, 2));
+
+    // Any mix of such words.
+    let mut rng = Rng(23);
+    for _ in 0..1500 {
+        let rest: Vec<u32> = (0..rng.below(12))
+            .map(|_| {
+                let (target, source) = (10 + rng.below(4), 8 + rng.below(6));
+                let place = 4 * rng.below(4);
+                match rng.below(16) {
+                    0 | 1 => i(14, target, target, 1),
+                    2 => i(ADDIU, source, target, 1),
+                    3..=5 => i(12, source, target, 7),
+                    6 | 7 => i(ADDIU, 0, target, place),
+                    8 => i(0x2b, 2, source, place),
+                    9 => i(0x28, 2, source, rng.below(16)),
+                    10 => i(0x29, 2, source, 2 * rng.below(8)),
+                    11 | 12 => i(0x23, 2, target, place),
+                    13 => i(0x2f, 2, rng.pick(&CACHE_OPERATIONS), place),
+                    14 => r(rng.pick(&[0x10, 0x12]), 0, 0, target, 0),
+                    _ => r(rng.pick(&[0x18, 0x11, 0x13]), source, 0, 0, 0),
+                }
+            })
+            .collect();
+        let (words, mut probe) = calling_loop(&rest);
+        for value in &mut probe.gpr[10..14] {
+            *value = u64::from(rng.below(3));
+        }
+        let times = [rng.below(700), rng.below(3000), rng.below(9000)];
+        assert_eq!(
+            check_loop(&words, &probe, times.map(|time| i64::from(time) + 1)),
+            End::Time
+        );
+    }
+}
+
+/// Running these rounds would take hours.
+#[test]
+fn a_wait_that_calls_functions_passes_its_rounds() {
+    // Divisions on both sides of a branch make each part of the round longer
+    // than the first time between two kept states.
+    let div = r(0x1b, 4, 4, 0, 0);
+    let long = [div, div, div, div, 0x1000_0001, 0, div, div, div, div];
+    for (rest, delay) in [
+        (&[][..], 0),
+        (&[i(14, 10, 10, 1)], 0),
+        (&[], 100),
+        (&long, 0),
+    ] {
+        let (mut words, mut probe) = calling_loop(rest);
+        // A loop that ends comes first.
+        probe.pc = u64::from(CODE + 4 * words.len() as u32) as i32 as u64;
+        words.extend([
+            i(ADDIU, 0, 11, delay),
+            i(5, 11, 0, 0xffff),
+            i(ADDIU, 11, 11, 0xffff),
+            2 << 26 | CODE >> 2 & 0x3ff_ffff,
+            0,
+        ]);
+        write(&mut probe.ram, CODE, &words);
+        let (end, _, left) = Bench::new().burst(&mut probe, 1 << 40);
+        assert!(end == End::Time && left > -FILL);
+    }
 }
 
 /// The neighbor in RDRAM of a page is not the one in the address space.

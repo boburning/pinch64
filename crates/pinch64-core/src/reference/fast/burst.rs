@@ -92,6 +92,8 @@ pub(super) struct Burst<'a> {
     pub publish: Option<(u32, bool)>,
     /// The last short loop's turn. `None` at the start.
     pub turn: Option<Turn>,
+    /// Made for `left` at the start.
+    pub rounds: Rounds,
 }
 
 /// Where a short loop branched back, and the counts at that time.
@@ -110,6 +112,66 @@ pub(super) struct Turn {
 
 /// The most instructions before the branch in a loop that [`Turn`] follows.
 const SHORT_LOOP: u64 = 6;
+
+/// Looks for a round, through any code, that leaves everything as it was.
+/// Every later round in the burst then does the same.
+///
+/// It keeps the state after one branch, and compares when control comes back
+/// there. The next one to keep comes after twice as much time, so that long
+/// rounds get their turn and a burst keeps only a few. A try fails if
+/// that branch belongs to an inner loop with more turns than [`Self::TRIES`].
+pub(super) struct Rounds {
+    /// Where the kept state was. Without one, an address at which the loop
+    /// hardly ever looks for it.
+    pc: u64,
+    /// Time left at the start of the burst, and when to keep the next state.
+    start: i64,
+    due: i64,
+    /// A store has changed RDRAM since, or CACHE the records of lines, or
+    /// no state is kept. Later stores then need no comparison.
+    changed: bool,
+    /// Comparisons left. Then the state is dropped, to save host time.
+    tries: u32,
+    kept: Option<State>,
+}
+
+/// What instructions in a burst can read, but for memory, and the counts.
+struct State {
+    gpr: [u64; 32],
+    fpr: [u64; 32],
+    hi_lo: (u64, u64),
+    fcsr: u32,
+    converts: bool,
+    status: u32,
+    left: i64,
+    fills: u64,
+    stalls: u64,
+}
+
+impl Rounds {
+    /// Not a multiple of four.
+    const NOWHERE: u64 = 1;
+    /// The time after which the first state is kept.
+    const FIRST: i64 = 128;
+    const TRIES: u32 = 8;
+
+    pub fn new(left: i64) -> Self {
+        Self {
+            pc: Self::NOWHERE,
+            start: left,
+            due: left.saturating_sub(Self::FIRST),
+            changed: true,
+            tries: 0,
+            kept: None,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.pc = Self::NOWHERE;
+        self.changed = true;
+        self.kept = None;
+    }
+}
 
 /// Why a burst ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -361,6 +423,9 @@ impl Burst<'_> {
                         if open && before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
                             spent = self.pass_laps(before, pc, link, at, spent);
                         }
+                        if pc == self.rounds.pc || self.left - spent <= self.rounds.due {
+                            spent = self.pass_rounds(pc, spent);
+                        }
                         at = at & !0xfff | pc as u32 & 0xffc;
                         (pc ^ before) & !0xffc != 0
                     }
@@ -468,6 +533,64 @@ impl Burst<'_> {
                 own
             })
             .then_some(count)
+    }
+
+    /// After a branch to `pc` and its slot, see [`Rounds`]. Returns the time
+    /// taken and not yet in `left`.
+    ///
+    /// Games wait like this in a loop that calls functions, which save
+    /// registers on the stack and turn interrupts off and on. Only host time
+    /// changes.
+    #[inline(never)]
+    fn pass_rounds(&mut self, pc: u64, mut spent: i64) -> i64 {
+        let left = self.left - spent;
+        if self.rounds.pc == pc
+            && let Some(kept) = &self.rounds.kept
+        {
+            // No line was filled, so none will be. Nothing in a burst reads
+            // the hidden bits or COP0's last write. This round has left them
+            // as any later one would.
+            let same = !self.rounds.changed
+                && kept.fills == self.fills + self.data_fills
+                && kept.gpr == *self.gpr
+                && kept.fpr == *self.fpr
+                && kept.hi_lo == (*self.hi, *self.lo)
+                && (kept.fcsr, kept.converts) == (*self.fcsr, self.converts)
+                && kept.status == self.status;
+            if same {
+                let round = kept.left - left;
+                let rounds = left.max(0) / round;
+                spent += rounds * round;
+                self.stalls += rounds.cast_unsigned() * (self.stalls - kept.stalls);
+                self.rounds.forget();
+                return spent;
+            }
+            self.rounds.tries -= 1;
+            if self.rounds.changed || self.rounds.tries == 0 {
+                self.rounds.forget();
+            }
+        }
+        if left <= self.rounds.due {
+            self.rounds = Rounds {
+                pc,
+                start: self.rounds.start,
+                due: left.saturating_sub(self.rounds.start - left),
+                changed: false,
+                tries: Rounds::TRIES,
+                kept: Some(State {
+                    gpr: *self.gpr,
+                    fpr: *self.fpr,
+                    hi_lo: (*self.hi, *self.lo),
+                    fcsr: *self.fcsr,
+                    converts: self.converts,
+                    status: self.status,
+                    left,
+                    fills: self.fills + self.data_fills,
+                    stalls: self.stalls,
+                }),
+            };
+        }
+        spent
     }
 
     /// On a page with deferred RDP output, whether the word after PC can be
@@ -622,12 +745,18 @@ impl Burst<'_> {
 
     #[inline(always)]
     fn write<const N: usize>(&mut self, at: u32, bytes: [u8; N]) {
+        if !self.rounds.changed {
+            self.rounds.changed = self.read(at) != bytes;
+        }
         let at = at as usize;
         self.ram[at..at + N].copy_from_slice(&bytes);
     }
 
     #[inline(always)]
     fn store_byte(&mut self, at: u32, value: u8) {
+        if !self.rounds.changed {
+            self.rounds.changed = self.ram[at as usize] != value;
+        }
         self.ram[at as usize] = value;
         // Of the two hidden bits, an odd byte sets the lower one, and an even
         // one clears the upper one.
@@ -1200,6 +1329,7 @@ impl Burst<'_> {
     fn cache(&mut self, word: Word) -> Done {
         // Refuse an uncovered selector before even translating its operand.
         require(crate::integer_ir::supported_cache_op(word.rt()))?;
+        self.rounds.changed = true;
         let address = self.address(word, 4)?;
         let physical = if sign(address as u32) == address && address as u32 >> 30 == 2 {
             address as u32 & 0x1fff_ffff
