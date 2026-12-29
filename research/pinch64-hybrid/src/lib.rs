@@ -16,6 +16,16 @@ mod region;
 pub mod rsp;
 pub mod timing;
 
+/// Host CPU time for the command-line trial. Never a guest clock or an
+/// input to execution. A missing reading leaves timing out of the result.
+pub fn thread_cpu_time() -> Option<std::time::Duration> {
+    use rustix::time::{ClockId, DynamicClockId, clock_gettime_dynamic};
+    clock_gettime_dynamic(DynamicClockId::Known(ClockId::ThreadCPUTime))
+        .ok()?
+        .try_into()
+        .ok()
+}
+
 const PAGE: usize = 4096;
 const NO_READ: u32 = 1;
 const NO_WRITE: u32 = 2;

@@ -341,6 +341,7 @@ fn a_task_started_before_takeover_finishes_without_restarting() {
     wait_for_halt(&mut cpu);
     cpu.extend([0x8d12_0080, STOP]);
     let (mut rust, mut c) = pair_at(&cpu, at);
+    assert!(c.running_rsp().is_none());
     let pending = c.snapshot_bytes().unwrap();
     let before = c.observe_cpu().register(16).unwrap();
     assert!(before > 0);

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise the opt-in CLI with an authored IPL3 cartridge and fresh builds."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+ROM = runpy.run_path(str(ROOT / "tools/bench/roms.py"))
+
+
+def guest():
+    # Install a kernel that counts syscalls in s5 and resumes after them.
+    # Leave the general vector outside the plan. Then run the existing
+    # VI and arithmetic workload alongside a scalar and vector RSP task.
+    handler = [
+        0x401A7000,  # mfc0 k0, EPC
+        0x275A0004,  # addiu k0, k0, 4
+        0x409A7000,  # mtc0 k0, EPC
+        0x26B50001,  # addiu s5, s5, 1
+        0x42000018,  # eret
+    ]
+    words = [0x40806000, 0x3C08A000]  # clear Status and use the uncached vector
+    for i, word in enumerate(handler):
+        words += ROM["store"](8, 0x180 + 4 * i, word)
+    words += [0x24150000] + [0x0000000C] * 4
+    return words + ROM["rsp_compute"]()
+
+
+class CartridgeRun(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.cart = self.root / "guest.z64"
+        self.plan = self.root / "cpu plan"
+        self.record = self.root / "first run"
+        self.bus = self.record / "bus.log"
+        self.identity = self.record / "identity.json"
+        words = guest()
+        self.cart.write_bytes(ROM["image"](words))
+        # The compatibility IPL3 loads its payload at 0x80000400.
+        self.plan.write_text("80000400 " + ",".join(f"{w:08x}" for w in words) + "\n")
+
+    def invoke(self, *args, status=0):
+        result = subprocess.run([BINARY, "cartridge", *args], capture_output=True,
+                                check=False, text=True, timeout=60)
+        self.assertEqual(result.returncode, status, result.stderr[-1000:])
+        if status:
+            self.assertFalse(result.stdout)
+            return result.stderr
+        return json.loads(result.stdout)
+
+    def test_kernel_fields_recording_and_replay(self):
+        args = ("run", "--fields", "2", self.cart)
+        control = self.invoke(*args, "--record", self.record)
+        other = self.root / "second run"
+        built = self.invoke(*args, "--record", other, "--plan", self.plan)
+        report = control["report"]
+        self.assertEqual(built["report"], report)
+        self.assertEqual(report["rom_sha256"], hashlib.sha256(self.cart.read_bytes()).hexdigest())
+        self.assertRegex(report["state_digest"], "^[a-f0-9]{64}$")
+        self.assertEqual(report["timing"], {
+            "name": "fast", "version": 1,
+            "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
+                      "line_fill_ticks": 44, "rsp_half_ticks": 3}})
+        self.assertEqual(report["drawing_percent"], 100)
+        self.assertGreater(report["rsp"]["compiled"], 0)
+        self.assertEqual(report["cpu"]["gpr"][21], 4)
+        self.assertGreater(report["cpu"]["gpr"][11], 0)  # completed compute laps
+        first, last = report["fields"]
+        self.assertLess(report["takeover_ticks"], first["event_tick"])
+        self.assertLess(first["event_tick"], last["event_tick"])
+        self.assertLess(first["at"]["retired"], last["at"]["retired"])
+        self.assertEqual(last["ticks"], report["cpu"]["time"])
+        self.assertEqual(last["at"]["faults"], 4)
+        retired = last["at"]["retired"]
+        self.assertGreaterEqual(retired, 11 * report["cpu"]["gpr"][11] - 2)
+        self.assertEqual(control["share"]["compiled"], 0)
+        self.assertGreater(built["share"]["compiled"], retired // 2)
+        for run in (control, built):
+            self.assertGreater(run["thread_cpu_ns"], 0)
+            share = run["share"]
+            self.assertEqual(sum(share[k] for k in (
+                "compiled", "interpreted", "stepped_inside", "stepped_outside")), retired)
+            self.assertLessEqual(share["by_word"], share["compiled"])
+
+        for path in self.bus, self.identity:
+            self.assertTrue(path.read_bytes() == (other / path.name).read_bytes())
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.assertEqual(self.record.stat().st_mode & 0o077, 0)
+        receipt = json.loads(self.identity.read_bytes())
+        self.assertEqual(receipt["at"], last["at"])
+        self.assertEqual((receipt["starts"], receipt["checkpoints"]), (1, 2))
+        args = ("bus-replay", "--identity", self.identity, self.bus)
+        plain = self.invoke(*args)
+        generated = self.invoke(*args, "--plan", self.plan)
+        # An old plan with the right entry PC but a different first word
+        # must leave the whole function, including interior entries, to fallback.
+        self.plan.write_text(self.plan.read_text().replace("40806000", "40806001", 1))
+        self.assertEqual(self.invoke(*args, "--plan", self.plan), plain)
+        self.assertEqual(plain["compiled"], 0)
+        self.assertGreater(generated["compiled"], generated["interpreted"])
+        for result in plain, generated:
+            self.assertEqual((result["faults"], result["checkpoints"]), (4, 2))
+            self.assertEqual(sum(result[k] for k in ("compiled", "interpreted", "stepped")),
+                             retired)
+
+    def test_wrong_receipt_and_truncated_log(self):
+        self.invoke("run", "--fields", "1", self.cart, "--record", self.record)
+        args = ("bus-replay", "--identity", self.identity, self.bus)
+        original = self.identity.read_bytes()
+        receipt = json.loads(original)
+        receipt["sha256"][0] ^= 1
+        self.identity.write_text(json.dumps(receipt))
+        self.invoke(*args, "--plan", self.plan, status=1)
+        self.identity.write_bytes(original)
+        os.truncate(self.bus, self.bus.stat().st_size - 1)
+        self.invoke(*args, status=1)
+        self.invoke("bus-replay", self.bus, status=2)
+
+    def test_refuse_bad_requests_and_preserve_existing_files(self):
+        self.invoke("run", "--fields", "0", self.cart, status=2)
+        args = ("run", "--fields", "1", "--record", self.record, self.cart)
+        self.plan.write_text("not a plan")
+        self.invoke(*args, "--plan", self.plan, status=1)
+        self.assertFalse(self.record.exists())
+        self.record.mkdir()
+        self.bus.write_bytes(b"previous run")
+        self.invoke(*args, status=1)
+        self.assertEqual(self.bus.read_bytes(), b"previous run")
+        self.assertFalse(self.identity.exists())
+        link = self.root / "alias"
+        link.symlink_to(self.record)
+        self.invoke("run", "--fields", "1", "--record", link, self.cart, status=1)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.bus.read_bytes(), b"previous run")
+
+    def test_an_idle_wait_and_a_stalled_exception_are_distinct(self):
+        # Branching to itself with video off spends time without retiring
+        # every lap. Only the actual CPU work should reach the receipt.
+        self.cart.write_bytes(ROM["image"]([0x1000FFFF, 0] * 8))
+        run = self.invoke("run", "--fields", "1", "--record", self.record, self.cart)
+        stop, = run["report"]["fields"]
+        self.assertIsNone(stop["event_tick"])
+        self.assertGreater(stop["ticks"], run["report"]["takeover_ticks"])
+        replay = self.invoke("bus-replay", "--identity", self.identity, self.bus)
+        self.assertEqual(replay["interpreted"] + replay["stepped"], stop["at"]["retired"])
+        self.assertLess(stop["at"]["retired"], stop["ticks"] - run["report"]["takeover_ticks"])
+
+        # A reserved function at the vector delivers again forever without
+        # changing the machine or advancing guest time.
+        words = [0x40806000, 0x3C08A000] + ROM["store"](8, 0x180, 5) + [5] + [0] * 16
+        self.cart.write_bytes(ROM["image"](words))
+        failed = self.root / "stalled"
+        reason = self.invoke("run", "--fields", "1", "--record", failed, self.cart, status=1)
+        self.assertTrue(reason.startswith("cartridge stalled at "), reason)
+        self.assertFalse((failed / "identity.json").exists())
+
+    def test_stop_during_live_execution_gives_no_receipt(self):
+        self.cart.write_bytes(ROM["image"]([0xBD120000] + [0] * 15))
+        self.invoke("run", "--fields", "1", self.cart, "--record", self.record, status=1)
+        self.assertTrue(self.bus.is_file())
+        self.assertFalse(self.identity.exists())
+
+
+if __name__ == "__main__":
+    BINARY = Path(sys.argv.pop(1)).resolve()
+    unittest.main()

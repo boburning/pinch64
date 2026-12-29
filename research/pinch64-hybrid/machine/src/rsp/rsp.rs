@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 impl Rsp {
+    pub(crate) fn cartridge_entry(&self) -> Option<u16> {
+        (!self.halted && !self.single_step).then_some(self.pc)
+    }
+
     /// Use the scheduler's whole-word allowance. Single stepping and
     /// anything with a device side effect need the regular step.
     pub(crate) fn run_cartridge(

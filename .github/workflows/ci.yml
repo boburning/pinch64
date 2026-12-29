@@ -416,6 +416,12 @@ jobs:
           grep -Fxq 'test bus::stream::tests::replay::random_and_the_full_cop0_source_come_from_the_cpu ... ok' "$RUNNER_TEMP/fast-words.log"
           cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
           python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
+          python3 -I -B research/pinch64-hybrid/tools/check_native_run.py target/debug/pinch64-hybrid -v 2>&1 | tee "$RUNNER_TEMP/cartridge.log"
+          grep -Fxq 'test_kernel_fields_recording_and_replay (__main__.CartridgeRun.test_kernel_fields_recording_and_replay) ... ok' "$RUNNER_TEMP/cartridge.log"
+          grep -Fxq 'test_wrong_receipt_and_truncated_log (__main__.CartridgeRun.test_wrong_receipt_and_truncated_log) ... ok' "$RUNNER_TEMP/cartridge.log"
+          grep -Fxq 'test_refuse_bad_requests_and_preserve_existing_files (__main__.CartridgeRun.test_refuse_bad_requests_and_preserve_existing_files) ... ok' "$RUNNER_TEMP/cartridge.log"
+          grep -Fxq 'test_an_idle_wait_and_a_stalled_exception_are_distinct (__main__.CartridgeRun.test_an_idle_wait_and_a_stalled_exception_are_distinct) ... ok' "$RUNNER_TEMP/cartridge.log"
+          grep -Fxq 'test_stop_during_live_execution_gives_no_receipt (__main__.CartridgeRun.test_stop_during_live_execution_gives_no_receipt) ... ok' "$RUNNER_TEMP/cartridge.log"
       - name: Run the workspace tests
         # Keep the player in the workspace graph. Ask Cargo whether selecting
         # just its library reuses the test executable we ran, without Slint.
