@@ -158,6 +158,7 @@ pub struct RunOptions<'a> {
     pub symbols: Option<&'a Path>,
     /// A per-field controller script for ports 1–4, in the desktop's format.
     pub input: Option<&'a Path>,
+    pub input_timing: Option<&'a Path>,
     pub poll_input: Option<&'a Path>,
     /// Report the controller states supplied to the requests that run.
     pub input_digest: bool,
@@ -464,6 +465,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
         options.input.map(|p| ("--input", p)),
+        options.input_timing.map(|p| ("--input-timing", p)),
         options.poll_input.map(|p| ("--poll-input", p)),
         options.verify_trace.map(|p| ("--verify-trace", p)),
         options.movie.map(|p| ("--movie", p)),
@@ -996,6 +998,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         (None, None) => None,
     };
+    let script_timing = options
+        .input_timing
+        .map(|path| {
+            let (_, script, digest) = script.as_ref().ok_or("--input-timing requires --input")?;
+            timing::Timing::from_script(path, script, digest)
+        })
+        .transpose()
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     // Attached media that a script's declared start excludes: what each is
     // and its option.
     let attached: Vec<_> = [
@@ -1440,6 +1450,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     problems.extend(kiosk_error);
     problems.extend(pictures.problem());
     problems.extend(state_outs.problems());
+    let script_timing = script_timing
+        .map(|recorded| recorded.compare_script(&timing, first_request + fields.len() as u32));
     let route = route.map(|route| route.finish(fields.len() as u32, requests, halt.is_some()));
     problems.extend(route.iter().flat_map(route::Report::problems));
     if let Some(kiosk) = &mut kiosk {
@@ -2099,6 +2111,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             println!("State digest {state_digest}");
             timing.print("");
+            if let Some(comparison) = &script_timing {
+                comparison.print();
+            } else if options.input.is_some() {
+                println!("Script timing unknown (no --input-timing)");
+            }
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 println!("RSP blocks {stats}");
@@ -2368,6 +2385,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "rdp")]
             if options.render {
                 json["timing_contract"] = timing.contract().into();
+            }
+            if options.input.is_some() {
+                json["script_timing"] = serde_json::json!(script_timing);
             }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();
