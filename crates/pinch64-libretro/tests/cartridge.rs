@@ -5714,13 +5714,24 @@ fn set_cheat(index: c_uint, enabled: bool, code: &std::ffi::CStr) {
 
 #[test]
 fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
+    // Only the accurate engine keeps a data cache.
+    for engine in [c"accurate", c"fast"] {
+        cheats_reach_the_value_the_game_reads(engine);
+    }
+}
+
+fn cheats_reach_the_value_the_game_reads(engine: &'static std::ffi::CStr) {
     // The guest reads its own 3 without a cheat.
-    let mut core = Core::load(&cheat_target()).unwrap();
+    let mut core = Core::load_with(&cheat_target(), || {
+        *ENGINE_OPTION.lock().unwrap() = Some(engine);
+    })
+    .unwrap();
     core.run(RUNS);
     assert_eq!(core.first_word(), 3);
     drop(core);
 
     let mut core = Core::load_with(&cheat_target(), || {
+        *ENGINE_OPTION.lock().unwrap() = Some(engine);
         // The state load below rolls back saved progress.
         *PROTECT_OPTION.lock().unwrap() = Some(c"allow rollback");
         *MESSAGES.lock().unwrap() = Some(MessageFrontend {

@@ -4434,6 +4434,43 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    /// What `engine_environment` answers for the engine option.
+    static ENGINE_VALUE: Mutex<Option<&'static CStr>> = Mutex::new(None);
+
+    unsafe extern "C" fn engine_environment(command: c_uint, data: *mut c_void) -> bool {
+        if command != sys::RETRO_ENVIRONMENT_GET_VARIABLE {
+            return false;
+        }
+        // SAFETY: the core passes a `retro_variable` with a valid key.
+        let variable = unsafe { &mut *data.cast::<sys::retro_variable>() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { CStr::from_ptr(variable.key) }, ENGINE);
+        let value = *ENGINE_VALUE.lock().unwrap();
+        variable.value = value.map_or(core::ptr::null(), CStr::as_ptr);
+        value.is_some()
+    }
+
+    #[test]
+    fn only_accurate_leaves_the_fast_engine_where_it_is_offered() {
+        use pinch64_core::Engine::{Exact, Fast};
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the instance lock serializes access to the frontend.
+        unsafe { retro_set_environment(Some(engine_environment)) };
+        let default = if FAST_ENGINE { Fast } else { Exact };
+        for (value, expected) in [
+            (None, default),
+            (Some(c""), default),
+            (Some(c"Accurate"), default),
+            (Some(c"fast"), default),
+            (Some(c"accurate"), Exact),
+        ] {
+            *ENGINE_VALUE.lock().unwrap() = value;
+            assert_eq!(engine(), expected, "{value:?}");
+        }
+        // SAFETY: as above.
+        unsafe { retro_set_environment(Some(plain_environment)) };
+    }
+
     #[cfg(feature = "rdp")]
     #[test]
     fn the_log_names_the_timing_that_runs_the_game() {

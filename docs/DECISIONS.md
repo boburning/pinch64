@@ -893,7 +893,9 @@ and of speed it loses, go on.
 machine as a core option. The owner
 [decided this on December 29, 2026](https://github.com/boburning/pinch64/issues/2304#issuecomment-8201908883)
 after a [check in RetroArch on the reference PC](https://github.com/boburning/pinch64/issues/15#issuecomment-8201523610).
-The conditions below cover the standalone player. A Steam Deck and sound by ear are not checked yet.
+That check covered three games for about a minute each. Longer play, a real gamepad, other GPUs, a
+Steam Deck and sound by ear are not checked yet. The conditions below cover the standalone player, but
+a fault that threatens progress is handled in the same way for both.
 
 **Early drawing** is not part of this decision. The [early hand-off of drawing commands](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
 stays parked and off until the owner decides on it, as [D33](#d33-delivery-boundaries) says. If it is

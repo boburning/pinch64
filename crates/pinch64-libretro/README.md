@@ -16,6 +16,9 @@ A compatible older state can then replace newer progress. Before opening
 a game, turn off **Load State Automatically**. Then
 [check save protection for that game](#protect-saves-from-state-loads).
 
+On x86-64, versions after Preview 23 run games on the [fast engine](#engine)
+unless you choose otherwise. Earlier ones had only the accurate one.
+
 **Downloaded core.** Extract the RetroArch core ZIP for your operating system
 and architecture from [Releases](https://github.com/boburning/pinch64/releases).
 Install its core and `pinch64_libretro.info` using the destinations below; no
@@ -77,8 +80,8 @@ and its states together. Ordinary save files keep their [layout](#save-file-layo
 
 **Engine** (`pinch64_engine`) defaults to **fast**, the engine that the
 standalone player uses. It needs less CPU but times the game less exactly. If
-a game goes wrong, try **accurate**, which needs about twice the CPU. Close and
-reload the game to apply a change. Missing or unknown values select the fast
+a game goes wrong, try **accurate**, which needed about twice the CPU in three
+measured games. Close and reload the game to apply a change. Missing or unknown values select the fast
 engine. Only x86-64 builds offer the choice; others run the accurate engine.
 
 The fast engine takes over once the game's own code runs, so every game starts
