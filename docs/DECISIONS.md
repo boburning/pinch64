@@ -841,9 +841,9 @@ and of speed it loses, go on.
   anything changes.
 - The exact machine for two-player rooms, any other network play and input recordings.
 
-**Libretro.** The decision covers games started in the standalone player. The libretro core may
-later offer the runtime as a core option, and its default stays exact. Changing that needs its own
-check and decision.
+**Libretro.** The decision covers games started in the standalone player. The libretro core
+offers the runtime as a core option on x86-64, and its default stays exact. Changing that needs its
+own check and decision.
 
 **Early drawing** is not part of this decision. The [early hand-off of drawing commands](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
 stays parked and off until the owner decides on it, as [D33](#d33-delivery-boundaries) says. If it is

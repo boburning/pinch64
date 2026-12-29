@@ -712,6 +712,8 @@ static BIO_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static DEBUG_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The GameShark button option, or `None` for its default.
 static GAMESHARK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value of `pinch64_engine`, or none for an unset option.
+static ENGINE_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -933,6 +935,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *DEBUG_OPTION.lock().unwrap()
             } else if key == c"pinch64_gameshark_button" {
                 *GAMESHARK_OPTION.lock().unwrap()
+            } else if key == c"pinch64_engine" {
+                *ENGINE_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1187,6 +1191,7 @@ impl Core {
         *BIO_OPTION.lock().unwrap() = None;
         *DEBUG_OPTION.lock().unwrap() = None;
         *GAMESHARK_OPTION.lock().unwrap() = None;
+        *ENGINE_OPTION.lock().unwrap() = None;
         *MICE.lock().unwrap() = [[0; 4]; 4];
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2785,6 +2790,83 @@ fn a_cartridge_state_replays_the_same_fields_and_save() {
     assert!(!unserialize(&state));
 }
 
+/// Counts in RDRAM, as fast as its engine runs it, and once in SRAM.
+#[cfg(target_arch = "x86_64")]
+fn pace_probe() -> Vec<u8> {
+    let mut code = vec![
+        0x3c08_a460, // lui t0, PI
+        0x3c0e_8020, // lui t6, 0x8020: the counter
+    ];
+    configure_ntsc_vi(&mut code);
+    code.extend([
+        0x8dcf_0000, // loop: lw t7, 0(t6)
+        0x25ef_0001, // addiu t7, t7, 1
+        0x1000_fffd, // b loop
+        0xadcf_0000, // sw t7, 0(t6)
+    ]);
+    compatibility_rom(code, true)
+}
+
+/// The engines take different times for the same code, so a guest's count in
+/// one field tells which of them ran it.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn only_an_explicit_choice_at_load_leaves_the_accurate_engine() {
+    let rom = pace_probe();
+    let load = |choice| {
+        Core::load_with(&rom, || {
+            allow_rollback();
+            *ENGINE_OPTION.lock().unwrap() = choice;
+        })
+        .unwrap()
+    };
+    let field = |core: &mut Core| {
+        let before = system_word(core.system_ram(), 0x20_0000);
+        core.run(1);
+        system_word(core.system_ram(), 0x20_0000) - before
+    };
+    let play = |core: &mut Core| {
+        core.run(RUNS);
+        field(core)
+    };
+    let accurate = play(&mut load(Some(c"accurate")));
+    let fast = play(&mut load(Some(c"fast")));
+    let near = |pace: u32, engine: u32| pace.abs_diff(engine) < engine / 500;
+    assert!(
+        accurate > 1000 && !near(fast, accurate),
+        "{fast} {accurate}"
+    );
+    for other in [None, Some(c"exact"), Some(c"Fast"), Some(c"")] {
+        assert_eq!(play(&mut load(other)), accurate, "{other:?}");
+    }
+
+    // The choice lasts from load to unload, over a reset and a state load.
+    for (choice, own, other, others) in [
+        (c"accurate", accurate, c"fast", fast),
+        (c"fast", fast, c"accurate", accurate),
+    ] {
+        let mut core = load(Some(choice));
+        *ENGINE_OPTION.lock().unwrap() = Some(other);
+        *OPTION_UPDATE.lock().unwrap() = Some(true);
+        assert_eq!(play(&mut core), own, "{choice:?} after an update");
+        *OPTION_UPDATE.lock().unwrap() = None;
+        core.reset();
+        assert_eq!(play(&mut core), own, "{choice:?} after a reset");
+        let state = serialize();
+        let ahead = [field(&mut core), field(&mut core)];
+        assert!(unserialize(&state));
+        assert_eq!([field(&mut core), field(&mut core)], ahead, "{choice:?}");
+        drop(core);
+
+        // The other engine goes on from the state at its own pace.
+        let mut core = load(Some(other));
+        assert!(unserialize(&state));
+        core.run(1);
+        let pace = field(&mut core);
+        assert!(near(pace, others), "{pace} {others} from {choice:?}");
+    }
+}
+
 #[test]
 fn a_direct_load_program_still_offers_states_and_no_save_memory() {
     let program = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
@@ -3168,6 +3250,12 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             (
                 "pinch64_gameshark_button".to_owned(),
                 "GameShark button for 88, 89, A8 and A9 cheats (reload game, controller 1 Select, not with a Voice Recognition Unit); off|on".to_owned()
+            ),
+            // The fast engine is qualified on x86-64 only.
+            #[cfg(target_arch = "x86_64")]
+            (
+                "pinch64_engine".to_owned(),
+                "Engine (reload game, fast needs less CPU but times games less exactly); accurate|fast".to_owned()
             ),
         ]
     );
