@@ -4834,6 +4834,9 @@ failed open or a save result takes priority. Clear the message and
 check that the file types return. At large sizes, compare
 `home-file-hint.png` with `home-open-return.png`. Read up from Open game
 and check that a first press on an offscreen command only reveals it.
+At 420 × 400, Home uses the space below the wordmark without an outer
+frame. Enlarge each dimension in turn and return to the starting size.
+Check that the introduction and action return to their original positions.
 
 Try a BPS patch first, then a separate run with an unnamed cheat
 code in a text file. Try both Open game and a single local file drop

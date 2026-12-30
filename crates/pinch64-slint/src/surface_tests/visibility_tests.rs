@@ -7368,6 +7368,19 @@ fn home_offers_drops_only_while_available() {
     ui.set_text_size(16.);
     draw(&ui);
     assert_eq!(open.absolute_position(), top);
+    // Give the compact list both outside margins. Crossing the two
+    // layout thresholds and coming back must not leave the top hidden.
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    assert_eq!(list.size().width, 420.);
+    for (width, height, compact) in [(520., 400., false), (420., 520., false), (420., 400., true)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        draw(&ui);
+        assert_eq!(list.size().width == width, compact);
+        within_list(&ui, "AppWindow::home", "Open game");
+    }
+    assert_eq!(open.absolute_position(), top);
     let position = slint::LogicalPosition::new(top.x + open.size().width / 2., top.y + 6.);
     let button = slint::platform::PointerEventButton::Left;
     ui.window()
@@ -7416,7 +7429,11 @@ fn read_file_hints_and_reveal_open_game_before_acting() {
             top >= -1. && top + title.size().height <= list.size().height + 1.
         })
     };
-    for pad in [true, false] {
+    // With the wider list, some fonts now leave part of the action
+    // visible at 56 px. Also exercise a wholly hidden action.
+    for (size, pad) in [(72., true), (72., false), (56., true), (56., false)] {
+        ui.set_text_size(size);
+        draw(&ui);
         within_list(&ui, id, "Open game");
         assert!(!title_visible());
         assert!(row.accessible_description().unwrap().contains("N64"));
@@ -7433,12 +7450,20 @@ fn read_file_hints_and_reveal_open_game_before_acting() {
                 break;
             }
         }
-        assert!(title_visible() && offset() >= list.size().height);
+        assert!(title_visible());
+        assert!(offset() + row.size().height > list.size().height + 1.);
+        if size == 72. {
+            assert!(offset() >= list.size().height);
+        }
         // A first press on an offscreen target only reveals it.
         if pad {
-            capture(&ui, "home-file-hint");
+            if size == 56. {
+                capture(&ui, "home-file-hint");
+            }
             route(MenuCommand::Activate);
-            capture(&ui, "home-open-return");
+            if size == 56. {
+                capture(&ui, "home-open-return");
+            }
         } else {
             keystroke(&ui, Key::Return);
         }

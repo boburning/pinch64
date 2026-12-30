@@ -583,6 +583,10 @@ export component AppWindow inherits Window {
     callback choose(string, int);
     callback observe(bool);
     private property <image> brand: Theme.dark-appearance ? root.dark-wordmark : root.light-wordmark;
+    private property <bool> small-wordmark: root.width < 510px;
+    private property <bool> short-window: root.height < 500px;
+    // Give Home the whole area below the mark when both dimensions are tight.
+    private property <bool> compact-home: root.screen.home && root.small-wordmark && root.short-window;
     private property <bool> busy: root.screen.waiting || root.screen.modal;
     // Go to the next or previous control, as Tab does.
     callback move-focus(bool);
@@ -860,10 +864,12 @@ export component AppWindow inherits Window {
                     flex-wrap: no-wrap;
                     alignment: stretch;
                     padding: 12px;
+                    padding-top: root.compact-home ? 8px : self.padding;
+                    padding-bottom: self.padding-top;
                     spacing: 8px;
                     // Leave room for both actions before showing the wordmark.
                     property <length> mark-width: !root.screen.home ? 110px
-                        : self.width < 510px ? 96px : 136px;
+                        : root.small-wordmark ? 96px : 136px;
                     property <bool> use-image: !Theme.high-contrast && root.brand.width > 0;
                     property <bool> branded: !root.screen.playing
                         || actions.preferred-width + self.mark-width + 2 * self.spacing + 2 * self.padding <= self.width;
@@ -1472,9 +1478,9 @@ export component AppWindow inherits Window {
                         private property <bool> show-actions: root.screen.home && !root.screen.waiting && !root.screen.failed;
                         x: (parent.width - self.width + (parent.welcome ? parent.art-width + 32px : 0px)) / 2;
                         y: (parent.height - self.height) / 2;
-                        width: min(520px, stage.width - 40px);
-                        height: min(content.min-height, stage.height - 24px);
-                        PanelSurface { }
+                        width: root.compact-home ? stage.width : min(520px, stage.width - 40px);
+                        height: root.compact-home ? stage.height : min(content.min-height, stage.height - 24px);
+                        PanelSurface { framed: !root.compact-home; }
                         home := ActionList {
                             edge-padding: content.padding;
                             has-notice: root.home-result != "";
@@ -1489,10 +1495,10 @@ export component AppWindow inherits Window {
                             content := VerticalLayout {
                                 width: home.visible-width;
                                 alignment: start;
-                                padding: root.height < 500px ? 14px : 24px;
-                                spacing: root.height < 500px ? 8px : 14px;
+                                padding: root.short-window ? 14px : 24px;
+                                spacing: root.short-window ? 8px : 14px;
                                 feedback := VerticalLayout {
-                                    spacing: content.spacing;
+                                    spacing: root.compact-home && !home.has-notice ? content.spacing / 2 : content.spacing;
                                     Text {
                                         horizontal-alignment: Theme.reading;
                                         text: root.screen.failed ? @tr("Session stopped")
@@ -1605,7 +1611,7 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                                 for game[index] in panel.show-actions ? root.recent-games : [] : HorizontalLayout {
-                                    spacing: root.height < 500px ? 8px : 14px;
+                                    spacing: content.spacing;
                                     // Forget leaves when its game is found. Keep its focus here.
                                     private property <bool> forgetting;
                                     private property <bool> found: game.found;
