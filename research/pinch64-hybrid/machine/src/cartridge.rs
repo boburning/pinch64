@@ -706,6 +706,14 @@ impl CartridgeCpu {
         self.machine.observe_word(address)
     }
 
+    /// All installed RDRAM, with the limits of [`Self::observe_word`]. `None`
+    /// if the guest has mapped its modules in more than one piece.
+    pub fn observe_rdram(&self) -> Option<&[u8]> {
+        [8, 4]
+            .into_iter()
+            .find_map(|mib| self.machine.observe_bytes(PhysicalAddress(0), mib << 20))
+    }
+
     pub fn debug_registers(&self) -> DebugRegisters {
         self.machine.debug_registers()
     }

@@ -65,6 +65,10 @@ enum Task {
         /// Bind fallback words to their trusted run report. Repeat in order.
         #[arg(long,num_args=2,value_names=["WORDS","RUN"])]
         fallback_record: Vec<PathBuf>,
+        /// Join a run's memory file to the image for its step and all later
+        /// ones. Repeat in the order of the records that have one.
+        #[arg(long, requires = "fallback_record", value_name = "MEMORY")]
+        fallback_memory: Vec<PathBuf>,
         /// Score a fixed whole retire record without using it for placement.
         #[arg(long, requires = "fallback_record")]
         holdout: Option<PathBuf>,
@@ -178,6 +182,7 @@ fn run(command: Task) -> Result<(u8, Value)> {
             no_sweep,
             check_sweep,
             fallback_record,
+            fallback_memory,
             holdout,
             image,
             records,
@@ -201,17 +206,30 @@ fn run(command: Task) -> Result<(u8, Value)> {
             let (text, summary) = if fallback_record.is_empty() {
                 build(&records, &image, options)?
             } else {
+                let mut dumps = fallback_memory.iter();
                 let files = fallback_record.as_chunks::<2>().0.iter().map(|pair| {
+                    let run = parse_json(&read("trusted run", &pair[1])?)?;
+                    let named = run["fallback"].get("memory_sha256").is_some();
                     Ok(Fallback {
                         words: read_input(&pair[0], FALLBACK_LIMIT)?,
-                        run: parse_json(&read("trusted run", &pair[1])?)?,
+                        memory: named
+                            .then(|| dumps.next())
+                            .flatten()
+                            .map(|path| read("memory", path))
+                            .transpose()?,
+                        run,
                     })
                 });
                 let holdout = holdout
                     .as_ref()
                     .map(|path| RetireRecord::parse(&read("holdout", path)?))
                     .transpose()?;
-                rebuild(records, &image, options, files, holdout.as_ref())?
+                let rebuilt = rebuild(records, &image, options, files, holdout.as_ref())?;
+                ensure!(
+                    dumps.next().is_none(),
+                    "a memory file has no fallback record that names one"
+                );
+                rebuilt
             };
             write_new(&out, text.as_bytes(), "map file")?;
             Ok((0, summary))

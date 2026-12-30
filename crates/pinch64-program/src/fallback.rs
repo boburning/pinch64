@@ -5,7 +5,7 @@
 //! live report. A fallback subset never serves as a complete retire record.
 
 use crate::{
-    BuildOptions, CodeMap, Relocation, RetireRecord, build, digest,
+    BuildOptions, CodeMap, Relocation, RetireRecord, build, derive_image, digest,
     input::{fields, is_sha},
     map::{Coverage, Match, Span},
     native::{check_contract, check_live, contract, count, partition},
@@ -15,6 +15,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 pub const FALLBACK_LIMIT: usize = 32 * 1024 * 1024;
 const PATHS: [&str; 3] = ["interpreted", "stepped_inside", "stepped_outside"];
@@ -24,6 +25,8 @@ const OMISSIONS: [&str; 3] = ["unrepresentable", "unknown", "dropped"];
 pub struct Fallback {
     pub words: Vec<u8>,
     pub run: Value,
+    /// RDRAM at the end of that run, if its receipt names one.
+    pub memory: Option<Vec<u8>>,
 }
 
 struct Artifacts {
@@ -126,16 +129,34 @@ struct Observation {
 }
 
 impl Fallback {
+    /// Main memory can hold code that the cartridge only has compressed.
+    /// The run's receipt alone decides whether a dump belongs to it.
+    fn check_memory(&self) -> Result<()> {
+        let named = self.run["fallback"].get("memory_sha256");
+        ensure!(
+            named.is_some() == self.memory.is_some(),
+            "expected exactly the memory file that the run receipt names"
+        );
+        if let (Some(named), Some(memory)) = (named, &self.memory) {
+            ensure!(
+                *named == digest(memory),
+                "memory file differs from the run receipt"
+            );
+        }
+        Ok(())
+    }
+
     /// Bind raw bytes to the receipt and reconcile every retirement with
     /// the independently emitted CPU share, including every omission path.
     fn observe(&self, expected: &Value) -> Result<Observation> {
         let run = &self.run;
         let receipt = &run["fallback"];
-        fields(
-            receipt,
-            &["sha256", "inputs", "pairs", "observations_complete"],
-            "fallback receipt",
-        )?;
+        self.check_memory()?;
+        let mut keys = vec!["sha256", "inputs", "pairs", "observations_complete"];
+        if self.memory.is_some() {
+            keys.push("memory_sha256");
+        }
+        fields(receipt, &keys, "fallback receipt")?;
         ensure!(
             self.words.len() <= FALLBACK_LIMIT,
             "fallback record larger than {FALLBACK_LIMIT} bytes"
@@ -375,10 +396,12 @@ fn change(
 
 /// Replay an ordered sequence one file at a time. A fixed whole-route
 /// holdout contributes only to the final comparison, never to placement.
+/// A run's memory file joins the end of the image for its own step and all
+/// later ones, so every offset in the earlier maps stays valid.
 pub fn rebuild(
     mut records: Vec<RetireRecord>,
     image: &[u8],
-    options: BuildOptions,
+    mut options: BuildOptions,
     inputs: impl IntoIterator<Item = Result<Fallback>>,
     holdout: Option<&RetireRecord>,
 ) -> Result<(String, Value)> {
@@ -388,31 +411,38 @@ pub fn rebuild(
         record.require_retirements()?;
     }
     let original = records.len();
-    let (mut text, mut summary) = build(&records, image, options)?;
+    let mut image = Cow::Borrowed(image);
+    let (mut text, mut summary) = build(&records, &image, options)?;
     let cartridge = records[0].cartridge.clone();
     ensure!(
         holdout.is_none_or(|r| r.cartridge == cartridge),
         "the holdout names another cartridge"
     );
-    let initial = Artifacts::reproduce(&text, image, options.derived_image, &cartridge)?;
+    let initial = Artifacts::reproduce(&text, &image, options.derived_image, &cartridge)?;
     let mut latest = None;
     let mut steps = Vec::new();
     let mut runtime = None;
     for input in inputs {
         let before = latest.as_ref().unwrap_or(&initial);
-        let observation = input?.observe(&before.inputs)?;
+        let input = input?;
+        let observation = input.observe(&before.inputs)?;
         ensure!(
             runtime.as_ref().is_none_or(|r| r == &observation.runtime),
             "fallback records from different runtimes"
         );
         runtime = Some(observation.runtime.clone());
-        let (selected, mut step) = observation.select(&before.map, image, &cartridge)?;
-        let next = if let Some(subset) = selected {
-            records.push(subset);
-            (text, summary) = build(&records, image, options)?;
+        let (selected, mut step) = observation.select(&before.map, &image, &cartridge)?;
+        let grown = input.memory.is_some();
+        if let Some(memory) = input.memory {
+            image = Cow::Owned(derive_image(&image, &[memory])?.0);
+            options.derived_image = true;
+        }
+        let next = if grown || selected.is_some() {
+            records.extend(selected);
+            (text, summary) = build(&records, &image, options)?;
             Some(Artifacts::reproduce(
                 &text,
-                image,
+                &image,
                 options.derived_image,
                 &cartridge,
             )?)
@@ -429,7 +459,7 @@ pub fn rebuild(
             &[],
             &before.map,
             &next.as_ref().unwrap_or(before).map,
-            image,
+            &image,
         );
         steps.push(step);
         if next.is_some() {
@@ -439,7 +469,7 @@ pub fn rebuild(
     ensure!(!steps.is_empty(), "no fallback observations");
     let after = &latest.as_ref().unwrap_or(&initial).map;
     let compare =
-        |r: &RetireRecord| change(&r.instructions, &r.targets, &initial.map, after, image);
+        |r: &RetireRecord| change(&r.instructions, &r.targets, &initial.map, after, &image);
     summary["fallback"] = json!({"contract":contract(),"steps":steps,"retire_record_timing":"unspecified",
         "original":records[..original].iter().map(compare).collect::<Vec<_>>(),"holdout":holdout.map(compare)});
     Ok((text, summary))

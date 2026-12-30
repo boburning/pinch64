@@ -5,7 +5,7 @@
 //! or final newlines would invalidate earlier private receipts.
 
 use pinch64_program::{
-    BuildOptions, FALLBACK_LIMIT, Fallback, RetireRecord, Sweep, digest, rebuild,
+    BuildOptions, CodeMap, FALLBACK_LIMIT, Fallback, RetireRecord, Sweep, digest, rebuild,
 };
 use serde_json::{Value, json};
 use std::{fs, process::Command};
@@ -91,7 +91,11 @@ fn evidence(data: &Value, run: &Value) -> Fallback {
     let words = serde_json::to_vec(data).unwrap();
     let mut run = run.clone();
     run["fallback"]["sha256"] = json!(digest(&words));
-    Fallback { words, run }
+    Fallback {
+        words,
+        run,
+        memory: None,
+    }
 }
 
 fn replay(file: Fallback) -> Option<(String, Value)> {
@@ -213,7 +217,14 @@ fn rehashed_corruption_still_fails_the_inner_contract() {
     ] {
         let mut run = run.clone();
         run["fallback"]["sha256"] = json!(digest(&words));
-        assert!(replay(Fallback { words, run }).is_none());
+        assert!(
+            replay(Fallback {
+                words,
+                run,
+                memory: None
+            })
+            .is_none()
+        );
     }
 }
 
@@ -355,6 +366,100 @@ fn ordered_rebuild_checks_derived_image_runtime_and_whole_route_holdout() {
     assert_eq!(outcome["steps"][1]["selected_pairs"], 8);
     assert_eq!(outcome["holdout"]["gained"], json!({"exact":16,"masked":0}));
     assert_eq!(outcome["holdout"]["after"], json!({"exact":24,"masked":0}));
+}
+
+/// Function 5 runs, but only the run's own memory holds it.
+fn unpacked() -> (Vec<u8>, Value, Value) {
+    let mut memory = vec![0; 0x2000];
+    for (pc, w) in function(5) {
+        let at = (pc & 0x1fff_ffff) as usize;
+        memory[at..at + 4].copy_from_slice(&w.to_be_bytes());
+    }
+    let (data, mut run) = capture(Some(5), 0);
+    run["fallback"]["memory_sha256"] = json!(digest(&memory));
+    (memory, data, run)
+}
+
+#[test]
+fn memory_of_the_run_places_code_that_the_cartridge_lacks() {
+    let (memory, data, run) = unpacked();
+    let (cartridge_only, plain) = capture(Some(5), 0);
+    let (text, s) = replay(evidence(&cartridge_only, &plain)).unwrap();
+    assert_eq!(digest(text.as_bytes()), MAP);
+    assert_eq!(s["fallback"]["steps"][0]["observed"]["gained"]["exact"], 0);
+
+    let with = |data: &Value, run: &Value| Fallback {
+        memory: Some(memory.clone()),
+        ..evidence(data, run)
+    };
+    let (text, s) = replay(with(&data, &run)).unwrap();
+    let step = &s["fallback"]["steps"][0];
+    assert_eq!(step["observed"]["gained"], json!({"exact":32,"masked":0}));
+    assert_eq!(step["observed"]["lost"], json!({"exact":0,"masked":0}));
+    let whole = [image(), memory.clone()].concat();
+    assert_eq!(s["image_sha256"], digest(&whole));
+    let map = CodeMap::parse(text.as_bytes()).unwrap();
+    let (plan, _) = map.plan(&whole).unwrap();
+    let words: Vec<_> = function(5).map(|(_, w)| format!("{w:08x}")).collect();
+    let line = format!("{:08x} {}", BASE + 256 * 5, words.join(","));
+    assert!(plan.lines().any(|l| l == line), "{plan}");
+
+    // The next run names the image with the memory in it. It has nothing new.
+    let (mut later, mut next) = capture(None, 0);
+    for (key, value) in [
+        ("derived_image_sha256", digest(&whole)),
+        ("map_sha256", digest(text.as_bytes())),
+        ("plan_sha256", digest(plan.as_bytes())),
+    ] {
+        later["inputs"][key] = json!(value);
+    }
+    next["fallback"]["inputs"] = later["inputs"].clone();
+    let options = BuildOptions {
+        derived_image: false,
+        sweep: Sweep::Off,
+    };
+    let both = |later: &Value, next: &Value| {
+        rebuild(
+            vec![parse(&record(0..1))],
+            &image(),
+            options,
+            [Ok(with(&data, &run)), Ok(evidence(later, next))],
+            None,
+        )
+    };
+    assert_eq!(both(&later, &next).unwrap().0, text);
+    later["inputs"]["derived_image_sha256"] = Value::Null;
+    next["fallback"]["inputs"] = later["inputs"].clone();
+    assert!(both(&later, &next).is_err());
+}
+
+#[test]
+fn memory_needs_the_receipt_of_its_own_run() {
+    let (memory, data, run) = unpacked();
+    let try_with = |run: &Value, memory: Option<&[u8]>| {
+        replay(Fallback {
+            memory: memory.map(<[u8]>::to_vec),
+            ..evidence(&data, run)
+        })
+        .is_some()
+    };
+    assert!(try_with(&run, Some(&memory)));
+    assert!(!try_with(&run, None));
+    let mut changed = memory.clone();
+    changed[0] ^= 1;
+    assert!(!try_with(&run, Some(&changed)));
+    let mut unnamed = run.clone();
+    unnamed["fallback"]
+        .as_object_mut()
+        .unwrap()
+        .remove("memory_sha256");
+    assert!(!try_with(&unnamed, Some(&memory)));
+    assert!(try_with(&unnamed, None));
+    for bad in [&memory[..0], &memory[..0x1ffe]] {
+        let mut run = run.clone();
+        run["fallback"]["memory_sha256"] = json!(digest(bad));
+        assert!(!try_with(&run, Some(bad)));
+    }
 }
 
 #[test]

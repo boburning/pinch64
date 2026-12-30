@@ -105,6 +105,10 @@ struct Fallback {
     /// Bind a separate map image, only for a plan made from a derived image.
     #[arg(long, requires = "fallback_record", value_name = "IMAGE")]
     derived_image: Option<PathBuf>,
+    /// Also write all of RDRAM after the last request to a new private file.
+    /// It holds code that the cartridge only has compressed.
+    #[arg(long, requires = "fallback_record", value_name = "FILE")]
+    fallback_memory: Option<PathBuf>,
     /// Maximum distinct PC and word pairs to retain (default and maximum 262144).
     #[arg(long, requires = "fallback_record", value_name = "PAIRS")]
     fallback_limit: Option<NonZeroU32>,

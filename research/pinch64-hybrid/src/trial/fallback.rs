@@ -47,6 +47,7 @@ fn map_digest(path: &Path) -> Result<String, Error> {
 
 pub(super) struct Capture<'a> {
     path: &'a Path,
+    memory: Option<&'a Path>,
     inputs: Value,
     limit: usize,
 }
@@ -80,7 +81,7 @@ impl<'a> Capture<'a> {
     pub(super) fn start(
         cpu: &mut CartridgeCpu,
         path: &'a Path,
-        options: &Fallback,
+        options: &'a Fallback,
         plan: &Path,
         bus: Option<&Path>,
         rom: [u8; 32],
@@ -93,17 +94,21 @@ impl<'a> Capture<'a> {
         }
         // Fail early on existing names, including dangling symlinks.
         // Publication still has to refuse a new file racing this check.
-        if !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-            || path
-                .parent()
-                .is_none_or(|p| !p.as_os_str().is_empty() && !p.is_dir())
-        {
-            return Err("expected a new fallback file in an existing directory".into());
+        let memory = options.fallback_memory.as_deref();
+        let mut outputs = vec![("fallback", path)];
+        outputs.extend(memory.map(|path| ("memory", path)));
+        for &(_, path) in &outputs {
+            if !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                || path
+                    .parent()
+                    .is_none_or(|p| !p.as_os_str().is_empty() && !p.is_dir())
+            {
+                return Err("expected a new fallback file in an existing directory".into());
+            }
         }
-        if let Some(dir) = bus {
-            check_output_paths(&[], &[("bus", dir), ("fallback", path)])
-                .map_err(|_| "expected separate bus and fallback outputs")?;
-        }
+        outputs.extend(bus.map(|dir| ("bus", dir)));
+        check_output_paths(&[], &outputs)
+            .map_err(|_| "expected separate bus and fallback outputs")?;
         let map = map_digest(
             options
                 .fallback_map
@@ -131,6 +136,7 @@ impl<'a> Capture<'a> {
         }
         Ok(Self {
             path,
+            memory,
             inputs,
             limit,
         })
@@ -139,6 +145,7 @@ impl<'a> Capture<'a> {
     pub(super) fn write(
         self,
         record: FallbackRecord,
+        rdram: Option<&[u8]>,
         report: &Value,
         share: CpuShare,
     ) -> Result<Value, Error> {
@@ -184,14 +191,24 @@ impl<'a> Capture<'a> {
         if bytes.len() > RECORD_LIMIT {
             return Err("fallback record too large".into());
         }
+        // Refuse before the first file appears.
+        let memory = match self.memory {
+            Some(path) => Some((path, rdram.ok_or("cannot read all of RDRAM")?)),
+            None => None,
+        };
         create_owned_state(self.path, &bytes).map_err(|_| "cannot publish fallback file")?;
         // Keep the receipt with the separate trusted run. No instruction
         // bytes or addresses in this addition to the command's output.
-        Ok(json!({
+        let mut receipt = json!({
             "sha256": sha256_hex(&bytes),
             "inputs": self.inputs,
             "pairs": file.words.len(),
             "observations_complete": complete,
-        }))
+        });
+        if let Some((path, rdram)) = memory {
+            create_owned_state(path, rdram).map_err(|_| "cannot publish fallback memory")?;
+            receipt["memory_sha256"] = json!(sha256_hex(rdram));
+        }
+        Ok(receipt)
     }
 }

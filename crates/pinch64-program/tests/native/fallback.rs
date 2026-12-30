@@ -288,6 +288,7 @@ fn refuse_incomplete_requests_and_inputs_without_naming_them() {
         ["--plan", PLAN, "--fallback-map", MAP],
         ["--plan", PLAN, "--derived-image", CART],
         ["--plan", PLAN, "--fallback-limit", "1"],
+        ["--plan", PLAN, "--fallback-memory", "memory"],
     ] {
         invoke(&w, &mut command(&w, "1", &args), 2);
     }
@@ -339,6 +340,11 @@ fn stop_and_output_collisions_leave_no_new_record() {
     );
     invoke(&w, &mut cmd, 1);
     assert!(!w.path("both").exists());
+    for taken in [OUT, "both", CART] {
+        let both = ["--record", "both", "--fallback-memory", taken];
+        observe(&w, "1", &both, 1);
+        assert!(!w.path("both").exists() && !w.path(OUT).exists());
+    }
     w.put(OUT, b"previous");
     observe(&w, "1", &[], 1);
     assert_eq!(w.bytes(OUT), b"previous");

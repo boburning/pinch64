@@ -21,12 +21,28 @@ const CALLEE: [u32; 10] = [
     0x2631_0009,
 ];
 
-fn route() -> Vec<u32> {
+/// `packed` stores the function's words complemented. The guest turns them
+/// back in RDRAM before the countdown, so the cartridge never holds them.
+fn route(packed: bool) -> Vec<u32> {
     // Use the same kernel, four syscalls and RSP task. The first field
     // stops in a countdown, before any visit to the target through JALR.
     let mut code = guest();
     code.truncate(code.len() - compute().len());
     code.extend(program_vi(None));
+    if packed {
+        code.extend([
+            0x3c0c_a001,
+            0x358c_0400, // t4 = TARGET, uncached
+            0x240d_0000 + CALLEE.len() as u32,
+            0x8d8e_0000,
+            0x01c0_7027,
+            0xad8e_0000, // complement one word
+            0x258c_0004,
+            0x25ad_ffff,
+            0x15a0_fffa,
+            0,
+        ]);
+    }
     code.extend([
         0x2410_0000,
         0x2411_0000,
@@ -47,27 +63,120 @@ fn route() -> Vec<u32> {
     let target = ((TARGET - ENTRY) / 4) as usize;
     assert!(code.len() < target);
     code.resize(target, 0);
-    code.extend(CALLEE);
+    code.extend(CALLEE.map(|word| if packed { !word } else { word }));
     code
+}
+
+/// Run the command line with a private umask, set only for this child.
+fn invoke(w: &Work, bin: &Path, args: &[&str]) -> Value {
+    let mut cmd = w.cmd(
+        Path::new("/bin/sh"),
+        &["-c", r#"umask 077; exec "$@""#, "sh"],
+    );
+    cmd.arg(bin).args(args);
+    serde_json::from_slice(&w.output(&mut cmd, 0, 120).0).unwrap()
+}
+
+#[test]
+#[ignore = "requires ordinary and Linux research binaries and clang"]
+fn unpacked_function_rebuilt_from_the_memory_of_the_run() {
+    let w = Work::new();
+    w.put(CART, production(&route(true), ENTRY).0);
+    let tool = |args: &[&str]| invoke(&w, Path::new(PROGRAM), args);
+    let live = |args: &[&str]| {
+        let run = ["cartridge", "run", CART, "--fields", "2"];
+        invoke(&w, &sibling("pinch64-hybrid"), &[&run[..], args].concat())
+    };
+    invoke(
+        &w,
+        &sibling("pinch64"),
+        &[
+            "cartridge",
+            "run",
+            CART,
+            "--fields",
+            "1",
+            "--format",
+            "json",
+            "--retire-record",
+            "seed",
+        ],
+    );
+    let build = ["map-build", "--no-sweep", CART, "seed", "--out"];
+    tool(&[&build[..], &["old"]].concat());
+    tool(&["native-plan", "old", CART, "before"]);
+    let shallow = live(&[
+        "--plan",
+        "before",
+        "--fallback-map",
+        "old",
+        "--fallback-record",
+        "observations",
+        "--fallback-memory",
+        "memory",
+    ]);
+    private(&w.path("memory"));
+    let memory = w.bytes("memory");
+    assert_eq!(memory.len(), 4 << 20);
+    assert_eq!(shallow["fallback"]["memory_sha256"], digest(&memory));
+    let at = (TARGET & 0x1fff_ffff) as usize;
+    let callee = CALLEE.map(u32::to_be_bytes).concat();
+    assert_eq!(memory[at..at + callee.len()], callee);
+    let cart = w.bytes(CART);
+    assert!(!cart.windows(callee.len()).any(|bytes| bytes == callee));
+
+    w.put("trusted run", shallow.to_string());
+    let result = tool(
+        &[
+            &build[..],
+            &["new", "--fallback-record", "observations", "trusted run"],
+            &["--fallback-memory", "memory"],
+        ]
+        .concat(),
+    );
+    tool(&["derived-image", "--out", "whole", CART, "memory"]);
+    assert_eq!(result["image_sha256"], hash(&w.path("whole")));
+    tool(&["native-plan", "new", "whole", "after"]);
+    let control = live(&[]);
+    let full = live(&[
+        "--plan",
+        "after",
+        "--fallback-map",
+        "new",
+        "--derived-image",
+        "whole",
+        "--fallback-record",
+        "later",
+    ]);
+    assert_eq!(control["report"], shallow["report"]);
+    assert_eq!(control["report"], full["report"]);
+    let returns = n(&control["report"]["cpu"]["gpr"][18]);
+    assert!(returns > 10_000);
+    let gain = CALLEE.len() as u64 * returns;
+    assert!(n(&full["share"]["compiled"]) >= n(&shallow["share"]["compiled"]) + gain);
+
+    // The next rebuild starts from the cartridge and joins the memory again.
+    w.put("later run", full.to_string());
+    tool(
+        &[
+            &build[..],
+            &["newer", "--fallback-record", "observations", "trusted run"],
+            &["--fallback-record", "later", "later run"],
+            &["--fallback-memory", "memory"],
+        ]
+        .concat(),
+    );
 }
 
 #[test]
 #[ignore = "requires ordinary and Linux research binaries and clang"]
 fn observed_function_rebuilt_and_executed() {
     let w = Work::new();
-    let (rom, offset) = production(&route(), ENTRY);
+    let (rom, offset) = production(&route(false), ENTRY);
     w.put(CART, rom);
     let ordinary = sibling("pinch64");
     let hybrid = sibling("pinch64-hybrid");
-    let invoke = |bin: &Path, args: &[&str]| -> Value {
-        // Set the inherited mask only for this child, leaving other tests alone.
-        let mut cmd = w.cmd(
-            Path::new("/bin/sh"),
-            &["-c", r#"umask 077; exec "$@""#, "sh"],
-        );
-        cmd.arg(bin).args(args);
-        serde_json::from_slice(&w.output(&mut cmd, 0, 120).0).unwrap()
-    };
+    let invoke = |bin: &Path, args: &[&str]| invoke(&w, bin, args);
     let tool = |args: &[&str]| invoke(Path::new(PROGRAM), args);
     for (n, file) in [("1", "one field"), ("2", "two fields")] {
         invoke(
