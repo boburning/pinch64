@@ -118,11 +118,13 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     view.expansion_active = true;
     view.changed_boot_code = true;
     view.picture = Picture::Missing;
+    view.wider_view = Some(pinch64_player::WiderView(true));
     view.state_name = "private castle".into();
     view.archive_labels = ["private/game.z64".to_owned()].into();
     view.save_digest = [0xba; 32];
     view.notes[0][3].name = *b"private pak note";
     view.frame = FrameUpdate::Replace(Frame {
+        wider: false,
         field: view.revision.field,
         width: 1,
         height: 1,
@@ -191,6 +193,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     assert_eq!(session["active_memory_mib"], 8);
     assert_eq!(session["changed_boot_code"], true);
     assert_eq!(session["first_picture"], "missing");
+    assert_eq!(session["wider_view"], true);
     assert_eq!(
         session["picture_quality"],
         json!({

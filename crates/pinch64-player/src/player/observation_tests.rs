@@ -17,7 +17,7 @@ fn a_slow_observer_gets_only_the_latest_owned_frame_and_sees_retirement_once() {
                 rgba: vec![[field as u8, 10, 20, 255]],
             };
             out.pictures
-                .submit(&player.exchange, field, Some(image.into()));
+                .submit(&player.exchange, field, Some(image.into()), false);
         }
     }
     wake.recv_timeout(Duration::from_secs(5)).unwrap();

@@ -25,7 +25,7 @@ work can proceed without closing every parent or qualifying every future host.
 | AA, filtering, VI appearance and downsampling | M6-20 with M4-09, using applicable M3 evidence | Start [clarity comparisons](TESTING.md#image-clarity-comparisons) at 1×. Offer a proven option with measured cost and an immediate or clearly explained restart-based return. |
 | Shader/CRT presets and capture | M6-20 early optional slices | One qualified existing preset workflow and one player-facing screenshot/capture path; distinguish raw game output from the composed image. |
 | HD texture replacement | M6-20 later independent slice | One documented pack-format/revision scope with import, enable/disable, removal, bounded loading and memory, and original-texture fallback. |
-| True widescreen and ultrawide game modifications | [M6-25 / #499](https://github.com/boburning/pinch64/issues/499) | A revision-qualified wider-view pilot with HUD, culling, menus, cutscenes and applicable splitscreen evidence. |
+| True widescreen and ultrawide game modifications | [M6-25 / #499](https://github.com/boburning/pinch64/issues/499) | A revision-qualified wider-view pilot with HUD, culling, menus, cutscenes and applicable splitscreen evidence. The Slint player has a [Wider 3D view](../crates/pinch64-slint/README.md#wider-3d-view) for each game, off by default, without evidence for particular games. |
 | Game FPS patches and guest-changing control patches | M6-25, independently qualified families | Exact-revision recipes with actual game-behavior, input/audio, progress and restore evidence. |
 | Player-facing cheats | M6-25, scoped mechanism pilot | A documented supported code subset and revision association, explicit activation/removal semantics and controlled state/replay interactions. |
 | Fast-forward and slow motion | [M4-04 / #11](https://github.com/boburning/pinch64/issues/11) and [M4-09 / #370](https://github.com/boburning/pinch64/issues/370), later optional slices | Deliberate host speed controls with hold/toggle/reset, clear effective speed and an explicit audio policy. Their addition does not gate M4 or beta. The Slint player has fast-forward (Tab hold, Shift+Tab toggle, Back with the right trigger) with optional pitch-preserving sound (muted by default), measured speed and a pause-menu limit (unlimited by default), and muted slow motion at a chosen 25–75% speed (F8 hold, Shift+F8 toggle, Back with the left trigger), with both keys rebindable in the Keyboard panel and both pad shortcuts in the Gamepads panel ([player](../crates/pinch64-player/README.md#fast-forward-and-slow-motion)). |
@@ -112,7 +112,9 @@ Identify these as separate outcomes:
   including supported native anamorphic widescreen when that mode is active.
 - **Enhanced wider view:** an M6-25 game modification, or a separately qualified
   renderer mechanism, reveals additional world content. It needs scoped
-  game/revision evidence rather than a universal switch claim.
+  game/revision evidence rather than a universal switch claim. The Slint player's
+  [Wider 3D view](../crates/pinch64-slint/README.md#wider-3d-view) is a choice for
+  each game, off by default, and claims no particular game.
 - **Stretch:** a deliberate output preference that changes proportions.
 - **Crop/zoom:** a deliberate output preference that removes existing image area.
 

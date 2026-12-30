@@ -2020,8 +2020,15 @@ successful run paired with its own complete report.
 A game that keeps its code compressed runs words that the cartridge image
 lacks. Add `--fallback-memory "$private/memory.bin"` to write all of RDRAM
 after the last request to another new private file, by the same rules. The
-receipt then has a `memory_sha256`. The file holds what is in memory at
-that moment, with the [limits of any dump](#derive-an-image-from-guest-memory).
+receipt then has a `memory_sha256`. The file starts with what is in memory
+at that moment, with the [limits of any dump](#derive-an-image-from-guest-memory).
+Copies of earlier 4 KiB pages can follow, for code at KSEG0 and KSEG1
+addresses that RDRAM no longer holds, such as a title screen's. When the
+run first retires a word outside the compiled code, it copies the word's
+page and both neighbors within 16,384 instructions. Unbroken rows of
+copies that hold a lost word go to the file. The run keeps at most 1,024
+copies, those of code that stays in RDRAM included, and skips a group that
+no longer fits.
 
 **Format.** `pinch64-native-fallback` version 1 is a bounded JSON
 observation from [CPU takeover](#count-cpu-fallback-words). The source of
@@ -2096,9 +2103,10 @@ receipt and joins it to the end of the image for that step and all later
 ones. Keep giving the original image. The new map belongs to the longer
 image, so make that with `derived-image --out WHOLE ORIGINAL MEMORY...`
 before `native-plan`, and pass it to the next run as `--derived-image`.
-The whole must fit in 64 MiB, and code that stays in memory is in every
-file, which slowly makes its words less distinct. Two or three files are
-the intended use.
+The whole must fit in 64 MiB. Code that stays in memory repeats in every
+file and beside each earlier scene. The builder counts a word again only
+where the 256-byte block around it differs, and stops placing code by a
+word after 64 occurrences. Two or three files are the intended use.
 
 - `fallback.steps` gives one result per pair. `paths` splits actual C
   retirements and both kinds of reference step. Across all overlays, a
@@ -2307,9 +2315,11 @@ from retire records alone, before the bus log of that issue exists.
   a game copied from the cartridge to RAM is found this way, and two
   overlays that ran at one address become two sections. All code placed
   at one offset is one section.
-  - A word that the image holds at most 8 times is an anchor. A run goes
-    on over gaps of up to 0x10000 bytes with nothing retired, and ends
-    after 8 retired words in a row that the image lacks.
+  - A word that the image holds at most 8 times is an anchor. Up to 64
+    times is enough where the others lie in aligned 256-byte blocks that
+    repeat an earlier block. A run goes on over gaps of up to 0x10000
+    bytes with nothing retired, and ends after 8 retired words in a row
+    that the image lacks.
   - A placement needs three different anchors among at least eight words
     that the image holds, and the image must hold nine in ten of the
     retired words between the first and the last anchor.
@@ -4028,7 +4038,7 @@ gate this serves is the window alone:
   save makes another machine of it, and the comparison goes on and says
   so. The execution engine and the host are not settings here. Values
   are compared and never printed.
-  The [wider-view trial](../../docs/TESTING.md#headless-cartridge-field-runs)
+  The [wider view](../../docs/TESTING.md#headless-cartridge-field-runs)
   changes what the guest draws and when. The optional `wider_view` must
   be `true` if present. Audio comparisons and all five runs of a save
   check need the same view. Sweeps, cold starts, poll replays and surveys

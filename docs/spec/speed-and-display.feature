@@ -114,8 +114,8 @@ Feature: Change speed, picture and capture without changing the game
 
       Examples:
         | size           | picture                                                                |
-        | Fit            | the largest 4:3 picture that fits                                      |
-        | Whole multiple | the largest 4:3 picture whose height is a multiple of the game's lines |
+        | Fit            | the largest 4:3 picture that fits, or 16:9 with "Wider 3D view"        |
+        | Whole multiple | the largest one whose height is a multiple of the game's lines         |
         | Stretch        | a picture that fills the window with changed proportions               |
 
     @implemented @edge
@@ -208,6 +208,23 @@ Feature: Change speed, picture and capture without changing the game
       When I change size, crop, scaling, television lines or softer flashing
       Then the game still renders at the same resolution
       And its guest-visible memory, timing and screenshots are unchanged
+
+  Rule: A wider 3D view changes what one game draws
+
+    @implemented
+    Scenario: Show more at the sides of a game's 3D scenes
+      Given "Wider 3D view" is "Off" by default
+      When I choose it while I play alone
+      Then this game's picture is 16:9 when play goes on, with more at the sides of its 3D scenes
+      And the row says that scores, menus and other flat pictures look stretched
+      And other games stay as they are, and "Play with another player" never uses it
+      And the next time I open this game it is on again
+
+    @implemented @edge
+    Scenario: The game's wider view setting can't be read
+      Given the "wider-view-….bin" file of this game is damaged
+      When I open "Picture…" in the pause menu
+      Then "Wider 3D view" offers to reset it, and the game plays without a wider view
 
   Rule: These choices have their own pages in the pause menu
 

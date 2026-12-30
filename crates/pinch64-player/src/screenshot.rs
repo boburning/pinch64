@@ -7,6 +7,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use image::RgbImage;
+use image::imageops::{self, FilterType};
 use pinch64_host::cartridge_clock::WallClock;
 
 /// The profile folder that holds screenshots.
@@ -18,15 +20,16 @@ const NAME_BYTES: usize = 150;
 const ATTEMPTS: u32 = 100;
 
 /// Save an opaque RGBA picture as `<game> <local date and time>.png` and
-/// return its path. Lines or columns are repeated to the shown 4:3 shape.
+/// return its path. Lines or columns are repeated to the shown 4:3 shape. A
+/// `wider` picture is then stretched to the 16:9 it is shown in.
 pub fn save(
     profile: &Path,
     game: &str,
-    width: u32,
-    height: u32,
+    size: (u32, u32),
+    wider: bool,
     rgba: &[u8],
 ) -> io::Result<PathBuf> {
-    let png = encode(width, height, rgba)?;
+    let png = encode(size, wider, rgba)?;
     let folder = profile.join(FOLDER);
     fs::create_dir_all(&folder)?;
     let (date, [hour, minute, second]) = local_time(WallClock::now());
@@ -64,7 +67,7 @@ fn repeats(width: u32, height: u32) -> (u32, u32) {
 }
 
 /// PNG bytes of an RGBA picture in its shown shape, without alpha.
-fn encode(width: u32, height: u32, rgba: &[u8]) -> io::Result<Vec<u8>> {
+fn encode((width, height): (u32, u32), wider: bool, rgba: &[u8]) -> io::Result<Vec<u8>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "picture size mismatch");
     let pixels = (width as usize)
         .checked_mul(height as usize)
@@ -88,6 +91,14 @@ fn encode(width: u32, height: u32, rgba: &[u8]) -> io::Result<Vec<u8>> {
             rgb.extend_from_within(start..end);
         }
     }
+    let (rgb, out_width) = if wider {
+        let wide = out_width.checked_mul(4).ok_or_else(invalid)?.div_ceil(3);
+        let picture = RgbImage::from_raw(out_width, out_height, rgb).ok_or_else(invalid)?;
+        let stretched = imageops::resize(&picture, wide, out_height, FilterType::Triangle);
+        (stretched.into_raw(), wide)
+    } else {
+        (rgb, out_width)
+    };
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, out_width, out_height);
     encoder.set_color(png::ColorType::Rgb);
@@ -198,7 +209,7 @@ mod tests {
         assert_eq!(repeats(320, 480), (2, 1));
         assert_eq!(repeats(1, 1), (1, 1));
         let rgba = [1, 2, 3, 255, 4, 5, 6, 255];
-        let png = encode(2, 1, &rgba).unwrap();
+        let png = encode((2, 1), false, &rgba).unwrap();
         let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut pixels).unwrap();
@@ -210,12 +221,28 @@ mod tests {
         );
         // Three repeats give three lines, not a doubling run.
         let rgba = [9, 8, 7, 255].repeat(4);
-        let png = encode(4, 1, &rgba).unwrap();
+        let png = encode((4, 1), false, &rgba).unwrap();
         let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut pixels).unwrap();
         assert_eq!((info.width, info.height), (4, 3));
         assert_eq!(&pixels[..info.buffer_size()], [9, 8, 7].repeat(12));
+        // A wider view is saved as 16:9, with its left and right in place.
+        let rgba = [[[250, 0, 0, 255]; 320], [[0, 0, 250, 255]; 320]].concat();
+        let png = encode((640, 240), true, &rgba.as_flattened().repeat(240)).unwrap();
+        let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width, info.height), (854, 480));
+        let line = &pixels[..854 * 3];
+        assert_eq!(
+            (&line[..3], &line[400 * 3..][..3]),
+            (&[250, 0, 0][..], &[250, 0, 0][..])
+        );
+        assert_eq!(
+            (&line[454 * 3..][..3], &line[853 * 3..]),
+            (&[0, 0, 250][..], &[0, 0, 250][..])
+        );
     }
 
     #[test]
@@ -248,8 +275,8 @@ mod tests {
         );
         let profile = &profile.0;
         let rgba = [255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 7, 1, 2, 3, 255];
-        let first = save(profile, "Game", 2, 2, &rgba).unwrap();
-        let second = save(profile, "Game", 2, 2, &rgba).unwrap();
+        let first = save(profile, "Game", (2, 2), false, &rgba).unwrap();
+        let second = save(profile, "Game", (2, 2), false, &rgba).unwrap();
         assert_ne!(first, second);
         assert_eq!(first.parent().unwrap(), profile.join(FOLDER));
         for path in [&first, &second] {
@@ -264,7 +291,7 @@ mod tests {
                 [255, 0, 0, 0, 255, 0, 0, 0, 255, 1, 2, 3]
             );
         }
-        assert!(save(profile, "Game", 3, 2, &rgba).is_err());
-        assert!(save(profile, "Game", 0, 0, &[]).is_err());
+        assert!(save(profile, "Game", (3, 2), false, &rgba).is_err());
+        assert!(save(profile, "Game", (0, 0), false, &[]).is_err());
     }
 }

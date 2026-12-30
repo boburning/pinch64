@@ -91,7 +91,8 @@ rules as the speed shortcuts in
 `screenshot::save` writes the picture it is given (in the Slint player,
 the game picture last shown), at
 the guest's own size without alpha, with whole lines or columns repeated
-to the shown 4:3 shape, as a PNG named
+to the shown 4:3 shape, or stretched to 16:9 if the game drew it with a wider
+view, as a PNG named
 `<game> <local date and time>.png`. It never replaces a file: a name taken
 in the same second gets a number.
 
@@ -243,6 +244,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `delete_own_display` deletes it. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
+| `wider-view-<digest>.bin` | Whether one game shows more of its 3D scenes at both sides. `change_wider_view` turns it on or off, or returns it to off if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
 | `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
@@ -817,6 +819,10 @@ reason `unavailable`. While the worker reports sustained pressure, `limit` is
 `no_picture_setting_helps` at scale 1 and `original_resolution_may_help`
 above it. It is null otherwise. The flag changes
 neither the scale nor the guest clock.
+
+`wider_view` says whether the open game shows more of its 3D scenes at both sides.
+It is null in a game with another player, and if the game's choice can't be used,
+which leaves it off.
 
 `input_sampling` counts changes to the mapped keyboard and gamepad states
 before combining them and applying port and stick settings. A connect

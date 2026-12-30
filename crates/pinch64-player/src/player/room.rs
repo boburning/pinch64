@@ -1447,7 +1447,7 @@ impl Run {
                 output.pictured = true;
                 if let Some(frame) = frame.filter(|image| image.width > 0 && image.height > 0) {
                     let field = output.fields;
-                    output.pictures.publish(field, frame);
+                    output.pictures.publish(field, frame, false);
                 } else {
                     output.pictures.clear();
                 }

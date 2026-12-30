@@ -255,6 +255,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         Picture::Missing => "missing",
         Picture::Refused => "refused_by_boot_code",
     });
+    session["wider_view"] = json!(view.wider_view.map(|pinch64_player::WiderView(on)| on));
     let scale = view.vulkan.map(|v| v.render_scale).filter(|&s| s > 0);
     session["picture_quality"] = json!({
         "mode": "fixed",

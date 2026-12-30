@@ -6,9 +6,17 @@
 use super::*;
 use pinch64_host::Scanout;
 
+/// A picture that nobody has read yet.
+struct Waiting {
+    field: u64,
+    frame: PendingScanout,
+    /// As in [`Frame::wider`].
+    wider: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Pictures {
-    pending: Option<(u64, PendingScanout)>,
+    pending: Option<Waiting>,
     // Only the single reader can start another read. Replacing the output
     // (including at End) or clearing it revokes the current read's right
     // to publish, even when a new game reuses the same field numbers.
@@ -52,17 +60,23 @@ impl Pictures {
         exchange: &Exchange,
         field: u64,
         frame: Option<PendingScanout>,
+        wider: bool,
     ) {
         let Some(frame) = frame else {
             self.clear();
             return;
         };
-        if self.pending.replace((field, frame)).is_none() && self.can_start() {
+        let waiting = Waiting {
+            field,
+            frame,
+            wider,
+        };
+        if self.pending.replace(waiting).is_none() && self.can_start() {
             exchange.readback.notify_one();
         }
     }
 
-    pub(super) fn publish(&mut self, field: u64, scanout: Scanout) {
+    pub(super) fn publish(&mut self, field: u64, scanout: Scanout, wider: bool) {
         if scanout.rgba.is_empty() {
             // A dark field.
             self.update = FrameUpdate::Clear;
@@ -73,6 +87,7 @@ impl Pictures {
             width: scanout.width,
             height: scanout.height,
             pixels: scanout.rgba,
+            wider,
         });
     }
 
@@ -86,7 +101,7 @@ impl Pictures {
 }
 
 impl Exchange {
-    fn next_picture(&self) -> Option<(u64, PendingScanout)> {
+    fn next_picture(&self) -> Option<Waiting> {
         let mut output = self
             .readback
             .wait_while(self.output.lock().unwrap(), |output| {
@@ -103,7 +118,12 @@ impl Exchange {
         wake: &Wake,
         read: impl Fn(PendingScanout) -> Result<Scanout, RdpError>,
     ) {
-        while let Some((field, frame)) = self.next_picture() {
+        while let Some(Waiting {
+            field,
+            frame,
+            wider,
+        }) = self.next_picture()
+        {
             // Never wait for the GPU or call the adapter under the output lock.
             let result = read(frame).map_err(|error| {
                 // The session also checks the fence and halts on device loss.
@@ -116,7 +136,7 @@ impl Exchange {
             // Publish even if another field is waiting. A busy reader must
             // still make visible progress when the guest outruns it.
             if let Ok(frame) = result {
-                output.pictures.publish(field, frame);
+                output.pictures.publish(field, frame, wider);
             }
             drop(output);
             wake();
@@ -209,7 +229,8 @@ mod tests {
             let exchange = &self.player.exchange;
             let mut out = exchange.observation();
             out.fields = field;
-            out.pictures.submit(exchange, field, Some(picture(color)));
+            out.pictures
+                .submit(exchange, field, Some(picture(color)), false);
         }
 
         fn notified(&mut self) -> Observation {
@@ -258,6 +279,34 @@ mod tests {
     }
 
     #[test]
+    fn each_picture_keeps_the_shape_it_was_drawn_for() {
+        let mut test = HeldPictures::new();
+        test.player.exchange.observation().phase = Phase::Playing;
+        // The next field can change the shape while one is being read.
+        for (field, wider) in [(1, false), (2, true)] {
+            let exchange = &test.player.exchange;
+            let frame = Some(picture(10));
+            let mut out = exchange.observation();
+            out.pictures.submit(exchange, field, frame, wider);
+            drop(out);
+            if field == 1 {
+                test.started.recv_timeout(TIMEOUT).unwrap();
+            }
+        }
+        for (field, wider) in [(1, false), (2, true)] {
+            if field == 2 {
+                test.started.recv_timeout(TIMEOUT).unwrap();
+            }
+            test.release.send(()).unwrap();
+            let FrameUpdate::Replace(frame) = test.notified().frame else {
+                panic!("picture {field} missing");
+            };
+            assert_eq!((frame.field, frame.wider), (field, wider));
+        }
+        test.player.finish().unwrap();
+    }
+
+    #[test]
     fn interrupted_delivery_cancels_the_read_and_its_replacement() {
         let session =
             CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();
@@ -276,7 +325,7 @@ mod tests {
                 let exchange = &test.player.exchange;
                 let mut out = exchange.observation();
                 match change {
-                    Change::Dark => out.pictures.submit(exchange, 3, None),
+                    Change::Dark => out.pictures.submit(exchange, 3, None, false),
                     Change::Restore => out.retire_frame(&session),
                     Change::Rewind => out.pictures.rewind(),
                 }
@@ -320,7 +369,7 @@ mod tests {
             exchange
                 .observation()
                 .pictures
-                .submit(exchange, 2, Some(dark.into()));
+                .submit(exchange, 2, Some(dark.into()), false);
         }
         test.release.send(()).unwrap();
         let FrameUpdate::Replace(frame) = test.notified().frame else {
@@ -391,7 +440,7 @@ mod tests {
         {
             let out = test.player.exchange.observation();
             assert!(!out.pictures.can_start());
-            assert_eq!(out.pictures.pending.as_ref().unwrap().0, 25);
+            assert_eq!(out.pictures.pending.as_ref().unwrap().field, 25);
         }
         for field in 26..=50 {
             test.submit(field, field as u8);
@@ -431,7 +480,7 @@ mod tests {
         exchange
             .observation()
             .pictures
-            .submit(&exchange, 1, Some(picture(1)));
+            .submit(&exchange, 1, Some(picture(1)), false);
         wake.recv_timeout(TIMEOUT).unwrap();
         assert!(matches!(
             player.observe(false).frame,
@@ -440,7 +489,7 @@ mod tests {
         exchange
             .observation()
             .pictures
-            .submit(&exchange, 2, Some(picture(2)));
+            .submit(&exchange, 2, Some(picture(2)), false);
         failed.recv_timeout(TIMEOUT).unwrap();
         assert!(player.finish().is_err());
     }
