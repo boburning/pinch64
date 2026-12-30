@@ -54,6 +54,30 @@ new owner-approval ceremony. Routine choices within accepted scope proceed
 autonomously; existing architecture, spending, privacy, and authorization limits
 still apply.
 
+### Choose an engineering tool
+
+Start with the [task index](README.md), the command's callers and its
+tests. Extend the smallest existing owner or use a supported tool. Explain
+the gap a new entry point fills in the usual PR rationale.
+
+- Keep machine behavior, save and state formats, and shared emulator facts
+  in the owning Rust crate. Expose what observers need through an existing
+  command. Preserve [independent expectations](TESTING.md#evidence-and-independent-expectations)
+  that can detect a faulty producer.
+- Use Python where it simplifies host coordination, independent checks,
+  analysis or access to specialist libraries. Keep bootstrap lightweight
+  and platform wrappers small. Document runtime and optional dependencies
+  with the command.
+- Keep disposable work in owned scratch space. When another contributor,
+  workflow or published result will rely on it, record the command, inputs,
+  assumptions, supported hosts and a failure case in its guide or study.
+  Reconsider the implementation when shared domain logic, repeated drift,
+  missing host capabilities or measured cost justify the change.
+
+When replacing or retiring a tool, check its callers, recovery steps,
+historical evidence, independent controls and source obligations before
+removing the old path.
+
 ## Ownership and supported integration
 
 Add a dependency at its first actual use, in the package that owns the work. Keep
