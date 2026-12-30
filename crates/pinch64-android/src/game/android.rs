@@ -5,6 +5,7 @@ use super::{
     confirmation::{Confirmation, Decision, Wake},
     platform::Platform,
 };
+use crate::window::GameWindow;
 use ndk::trace::{Section, is_trace_enabled};
 use pinch64_host::{Pacer, Scanout, pace_for};
 use slint::android::AndroidApp;
@@ -16,11 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-slint::slint! {
-    #[edition = "1.19"]
-    export { GameWindow } from "ui/game.slint";
-}
 
 enum Command {
     Active(bool),

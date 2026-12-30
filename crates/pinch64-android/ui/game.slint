@@ -77,40 +77,71 @@ export component GameWindow inherits Window {
                 clicked => { root.end-game(); }
             }
         }
-        if !root.playing: VerticalLayout {
-            alignment: center;
-            spacing: 20px;
-            Text {
-                text: "Cartridge player";
-                font-size: 25px;
-                font-weight: 700;
-                color: #f5f8fc;
-                horizontal-alignment: center;
-            }
-            Text {
-                horizontal-alignment: center;
-                font-size: 16px;
-                wrap: word-wrap;
-                color: #c9d2dd;
-                text: root.message;
-            }
-            Text {
-                horizontal-alignment: center;
-                font-size: 14px;
-                wrap: word-wrap;
-                color: #abbcc9;
-                text: "Single touch. Arrows move the stick. Games save here, with a Controller Pak on port 1 when needed.";
-            }
-            HorizontalLayout {
-                alignment: center;
-                Control {
-                    width: 188px;
-                    height: 54px;
-                    enabled: !root.busy;
-                    label: root.busy ? "Opening…" : "Open game";
-                    primary: true;
-                    clicked => { root.open-game(false); }
+        if !root.playing: stopped := Rectangle {
+            vertical-stretch: 1;
+            // Fit the explanation around the file actions. Use the wrapped
+            // text heights, since the same error takes more lines after rotation.
+            property <length> space: max(0px, self.height - open.height);
+            property <length> spare: self.space - notice.height - hint.height - heading.height;
+            property <length> gap: self.spare >= 3 * 20px ? 20px : 8px;
+            details := Flickable {
+                width: parent.width;
+                height: min(self.content-height, max(0px, parent.space - parent.gap));
+                y: (parent.space - self.height - parent.gap) / 2;
+                content-width: self.width;
+                content-height: hint.y + hint.height;
+                function rewind() { self.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.instant); }
+                changed width => { self.rewind(); }
+                changed height => { self.rewind(); }
+                heading := Text {
+                    y: 0px;
+                    width: details.width;
+                    height: self.preferred-height;
+                    visible: stopped.spare >= 3 * stopped.gap;
+                    text: "Cartridge player";
+                    font-size: 25px;
+                    font-weight: 700;
+                    color: #f5f8fc;
+                    horizontal-alignment: center;
                 }
+                notice := Text {
+                    y: heading.visible ? heading.height + stopped.gap : 0px;
+                    width: details.width;
+                    height: self.preferred-height;
+                    horizontal-alignment: center;
+                    font-size: 16px;
+                    wrap: word-wrap;
+                    color: #c9d2dd;
+                    text: root.message;
+                    changed text => { details.rewind(); }
+                }
+                hint := Text {
+                    y: notice.y + notice.height + stopped.gap;
+                    width: details.width;
+                    height: self.preferred-height;
+                    horizontal-alignment: center;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    color: #abbcc9;
+                    text: "Single touch. Arrows move the stick. Games save here, with a Controller Pak on port 1 when needed.";
+                }
+            }
+            if details.content-height > details.height: Rectangle {
+                x: stopped.width + 4px;
+                width: 3px;
+                height: details.height * (details.height / details.content-height);
+                y: details.y - details.content-y * (details.height / details.content-height);
+                background: #9dabb4;
+            }
+            open := Control {
+                x: (parent.width - self.width) / 2;
+                y: details.y + details.height + parent.gap;
+                width: 188px;
+                height: 54px;
+                enabled: !root.busy;
+                label: root.busy ? "Opening…" : "Open game";
+                primary: true;
+                clicked => { root.open-game(false); }
             }
         }
         if root.playing: Rectangle {
