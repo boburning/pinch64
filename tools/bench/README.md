@@ -1945,7 +1945,8 @@ a plan [builds fresh functions](#run-prepared-cpu-functions-on-a-cartridge).
 There is no command to load an existing module. Both live modes use
 the same fast timing, full drawing cost and RSP. Between CPU requests
 the runner prepares Cranelift code for a newly observed running IMEM
-image. Short tasks can finish entirely in the RSP interpreter. An
+image and keeps it for the next time. Short tasks can finish entirely in
+the RSP interpreter. An
 unsupported operation stops the command. A failed recording can leave
 partial files. Trust only a successful run and its own separate identity
 with the same build.
@@ -2128,7 +2129,8 @@ umask 077
 - One request to the guest in eight, each of up to 16,384 instructions, is
   sampled for the words that the interpreter ran. Code that ran in two
   fields or more is taken from RDRAM together with what its branches reach,
-  up to a function's return and at most 2,048 words to either side. Each
+  up to a function's return and at most 2,048 words to either side, in up
+  to 16 versions for code that changes in memory. Each
   processor but one compiles about 500 words at a time, most used for their
   length first.
 - The result goes in between two fields. When that happens depends on the

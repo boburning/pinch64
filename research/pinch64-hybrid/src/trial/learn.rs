@@ -109,17 +109,19 @@ impl Lessons {
     }
 
     fn install(&mut self, cpu: &mut CartridgeCpu, field: u64) {
-        let ready = self.compiling.extract_if(.., |c| {
-            c.thread.as_ref().is_some_and(JoinHandle::is_finished)
-        });
+        let finished = |c: &mut Compiling| c.thread.as_ref().is_some_and(JoinHandle::is_finished);
+        let ready: Vec<_> = self.compiling.extract_if(.., finished).collect();
         let mut new = None;
         for mut done in ready {
             let thread = done.thread.take().expect("just checked");
-            let (code, took) = thread.join().expect("the compiler thread panicked");
+            let Ok((code, took)) = thread.join() else {
+                self.stop("a compiler thread panicked");
+                continue;
+            };
             let code = match code {
                 Ok(code) => code,
                 Err(error) => {
-                    self.stopped.get_or_insert(error.to_string());
+                    self.stop(&error.to_string());
                     continue;
                 }
             };
@@ -142,6 +144,12 @@ impl Lessons {
         }
     }
 
+    fn stop(&mut self, reason: &str) {
+        self.stopped.get_or_insert_with(|| reason.into());
+        self.sampler = None;
+        self.learner = Learner::default();
+    }
+
     fn look(&mut self, cpu: &CartridgeCpu, field: u64) {
         let idle = self.compilers - self.compiling.len();
         // The guest can map its memory modules apart for a while.
@@ -151,14 +159,18 @@ impl Lessons {
         for lesson in self.learner.choose(rdram, idle, LESSON_WORDS) {
             let plan = lesson.plan.clone();
             self.plans.push(plan.clone());
-            self.compiling.push(Compiling {
-                lesson,
-                chosen_at: field,
-                thread: Some(thread::spawn(move || {
-                    let start = Instant::now();
-                    (Prepared::compile(&plan), start.elapsed())
-                })),
+            let thread = thread::Builder::new().spawn(move || {
+                let start = Instant::now();
+                (Prepared::compile(&plan), start.elapsed())
             });
+            match thread {
+                Ok(thread) => self.compiling.push(Compiling {
+                    lesson,
+                    chosen_at: field,
+                    thread: Some(thread),
+                }),
+                Err(error) => return self.stop(&error.to_string()),
+            }
         }
     }
 
@@ -174,7 +186,8 @@ impl Lessons {
     }
 
     pub(super) fn finish(mut self) -> Result<Value, Error> {
-        // The first match runs, so what was chosen last comes first.
+        // The first match runs, so what was chosen last comes first. In the
+        // run the order was that in which the compilers finished.
         for plan in self.plans.iter().rev() {
             self.file.write_all(plan.as_bytes())?;
         }

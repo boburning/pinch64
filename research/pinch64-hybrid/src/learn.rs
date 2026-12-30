@@ -23,6 +23,11 @@ mod tests;
 /// function is chosen in parts.
 const REACH: u32 = 4 * 2048;
 
+/// Versions of the code at one start. A region with data that keeps changing
+/// would otherwise be compiled for as long as the guest runs, and every one
+/// is compared on entry. Commercial games loaded up to three.
+const VERSIONS: usize = 16;
+
 /// How often sampled words ran, and in which of the guest's fields.
 struct Heat {
     count: u64,
@@ -112,7 +117,8 @@ impl Learner {
         let mut chosen: Vec<_> = regions(seeds.keys().copied(), live)
             .into_iter()
             .filter_map(|region| {
-                if self.knows(&region) {
+                let versions = self.known.get(&region.start).map_or(0, Vec::len);
+                if versions == VERSIONS || self.knows(&region) {
                     return None;
                 }
                 let ran = seeds.range(region.start..region.end());

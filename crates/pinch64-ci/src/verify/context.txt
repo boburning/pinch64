@@ -16,3 +16,4 @@ learn::tests::at_mapped_addresses_only_what_ran_is_known
 learn::tests::an_earlier_scene_gives_way
 learn::tests::memory_without_a_return_gives_a_region_of_bounded_length
 learn::tests::the_compiler_takes_every_line_at_the_edges_of_memory
+learn::tests::code_with_changing_data_is_given_up

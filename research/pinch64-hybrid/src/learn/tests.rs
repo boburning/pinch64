@@ -163,7 +163,7 @@ fn an_earlier_scene_gives_way() {
     for field in [1, 2] {
         ran(&mut learner, field, &code, 0, 8);
     }
-    // Every look halves the counts, also when it can take nothing.
+    // Every choice halves the counts, also one without room.
     for _ in 0..3 {
         assert!(learner.choose(&rdram, 0, 100).is_empty());
     }
@@ -225,4 +225,19 @@ fn the_compiler_takes_every_line_at_the_edges_of_memory() {
         }
         assert_eq!(plan.lines().count(), 6, "{plan}");
     }
+}
+
+#[test]
+fn code_with_changing_data_is_given_up() {
+    let mut learner = Learner::default();
+    let mut chosen = 0;
+    for n in 0..40 {
+        // A branch leads past a word that is new each time.
+        let code = [0x1000_0002, NOP, n, JR_RA, NOP];
+        for field in [2 * n, 2 * n + 1] {
+            ran(&mut learner, field.into(), &code, 0, 10);
+        }
+        chosen += learner.choose(&memory(&code), 1, 100).len();
+    }
+    assert_eq!(chosen, super::VERSIONS);
 }
