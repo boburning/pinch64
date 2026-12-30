@@ -16,8 +16,9 @@ corrections.**
 
 - **Routine and product work is delegated and fast.** In the 150 most recent merged PRs the median
   time from opening to merge was 23 minutes. Product packages ran for hundreds of comments with at
-  most one or two owner decisions. Agents departed from an issue's suggested method without asking, and reviewers
-  judged the result. Independent review found a code defect in 5 of 11 sampled production PRs.
+  most one or two owner decisions. Agents departed from an issue's suggested method without asking,
+  and reviewers judged the result. Independent review found a code defect in 5 of 11 sampled
+  production PRs.
 - **Execution research runs on an allowlist.** D33 names the experiments that are authorized and
   ends two sections with "Nothing else is authorized." In ten days the owner made about 56 recorded
   decisions about execution research. About 16 were permission to investigate and 4 were about
