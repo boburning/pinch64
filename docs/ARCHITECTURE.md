@@ -6990,7 +6990,7 @@ persisted snapshots retain D31's current compatibility boundary.
 `Machine::set_engine` lets a host run the same guest on the
 [fast engine](../crates/pinch64-core/src/reference/fast.rs). It is off unless
 a host asks for it. The [player](../crates/pinch64-player/README.md) does on
-x86-64, in rooms too, or wherever a developer forces it, the headless
+x86-64, in rooms too, unless a developer forces either engine, the headless
 tool with `--fast`, and the
 [libretro core](../crates/pinch64-libretro/README.md#engine) on x86-64 unless
 its option says otherwise

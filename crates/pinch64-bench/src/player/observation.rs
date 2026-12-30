@@ -118,7 +118,13 @@ fn slint(identity: &mut Value, session: &Value, backend: &Value) -> Result<()> {
         .cloned()
         .unwrap_or(json!("exact"));
     identity["timing"] = timing(session)?;
-    identity["room"] = json!(session["room"] == true || session["timing_reason"] == "room");
+    // Reports without the field gave a room as the reason for its engine. One
+    // whose engine was forced doesn't say that it was a room.
+    let room = match session.get("room") {
+        Some(room) => room.as_bool().context("invalid room")?,
+        None => session["timing_reason"] == "room",
+    };
+    identity["room"] = json!(room);
     identity["rsp_engine"] = session["rsp_engine"].clone();
     identity["render_scale"] = quality["scale"].clone();
     Ok(())

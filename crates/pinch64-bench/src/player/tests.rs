@@ -253,8 +253,19 @@ fn timing_requires_one_version_and_a_consistent_restore_history() -> Result<()> 
     room["session"]["room"] = json!(true);
     assert!(pair(&room, &room).is_ok());
     assert!(pair(&room, &v).is_err() && pair(&v, &room).is_err());
+    room["session"]["room"] = json!("true");
+    assert!(pair(&room, &room).is_err());
     let mut values = markers(187_500_000).map(|v| profiled(v, 1));
     let exact = json!({"name":"exact","version":1,"costs":{}});
+    // A room before the field existed.
+    let mut alone = v.clone();
+    alone["session"]["timing_contract"] = json!("exact");
+    alone["session"]["timing_reason"] = json!("default");
+    alone["session"]["timing"] = json!({"requested":exact,"running":exact,"last_restore":null});
+    room = alone.clone();
+    room["session"]["timing_reason"] = json!("room");
+    assert!(pair(&room, &room).is_ok() && pair(&alone, &alone).is_ok());
+    assert!(pair(&room, &alone).is_err() && pair(&alone, &room).is_err());
     let restored = json!({"profile":exact,"matches_request":false});
     for report in &mut values {
         report["session"]["timing"]["last_restore"] = restored.clone();
