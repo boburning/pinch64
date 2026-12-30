@@ -765,6 +765,9 @@ class ReleaseWorkflow(unittest.TestCase):
                 self.assertIn("PROFILE: ${{ env.CANDIDATE == 'true' && '--pgo' || '' }}", player)
                 self.assertEqual(re.findall(r"player\.py (--revision .*) --out", player),
                                  ['--revision "%COMMIT%" --tests --source --verify %PROFILE%'])
+                notice = player.split("- name: Report a failed candidate\n")[1]
+                self.assertIn("if: (failure() || cancelled()) && env.CANDIDATE == 'true'", notice)
+                self.assertIn("::error title=", notice)
         publish = workflow.split("\n  publish:\n")[1]
         self.assertIn("needs: [plan, reserve, linux, windows, player-linux, player-windows]", publish)
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}', publish)

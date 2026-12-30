@@ -224,16 +224,18 @@ the profile is reproducible, or that the profile-guided player and its tests
 pass. A manual run, a `player-candidate-*` tag and every
 [preview](../../docs/DEVELOPMENT.md#preview-releases) build prove those. A
 failure there stops the preview, and the run says that PRs skip this build.
-Before merging a change to the profile steps, dispatch the workflow:
+Before merging a change to the profile steps, the trainer, the training scene,
+`tools/bench/roms.py` or the toolchain, dispatch the workflow. Other changes
+can also upset the profile's reproducibility, and then the next preview fails.
 
 ```sh
 gh workflow run windows-player.yml --ref BRANCH
 ```
 
-In 11 successful profile-guided jobs on December 28 and 29, 2026, the job took
-50 to 86 minutes of its 90. Two instrumented builds and two training
-runs took 21 to 40 of those, two optimized builds 21 to 36 and the tests 5 to 7.
-Without the profile work the same jobs would have taken 29 to 47 minutes.
+The 31 successful profile-guided jobs of December 28 and 29, 2026 took 50 to 90
+minutes of their 90. In a sample of 11, two instrumented builds and two training
+runs took 21 to 40 minutes, two optimized builds 21 to 36 and the tests 5 to 7.
+Without the profile work those 11 would have taken 29 to 47 minutes.
 [Measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8204781987)
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint

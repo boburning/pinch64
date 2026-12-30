@@ -1351,8 +1351,8 @@ The [Windows player workflow](../.github/workflows/windows-player.yml)
 builds and tests the native package for packaging changes. Both workflows
 gate [preview releases](#preview-releases). Neither supplies `Required`.
 On PRs neither builds the profile-guided player that a release ships. Before
-merging a change to the profile steps in `player.py`, dispatch the candidate
-workflows on the branch. See [what each run proves](../tools/package/README.md#candidate-and-release-scope).
+merging a change to the profile steps, their inputs or the toolchain, dispatch
+the candidate workflows on the branch. See [what each run proves](../tools/package/README.md#candidate-and-release-scope).
 For changes to `check_player.py` or `check_libretro.py`, dispatch the
 Linux candidate workflow to exercise the extracted package. Verify the
 tested SHA and investigate and record failures in the PR. Keep physical
@@ -1694,8 +1694,9 @@ A separate manual run never becomes an automatic PR result.
 
 The five platform workflows each have a single job. The waiter requires that
 job and its named, unconditional commands to pass, including the Linux
-player's PR development commands. On a PR the Windows player skips only the
-profile tools and the candidate's failure notice. Each workflow owns verification inside
+player's PR development commands. On a PR the Windows player skips the profile
+tools, the release upload and the candidate's failure notice. Each workflow
+owns verification inside
 conditional routes. A renamed step or a change in job layout needs explicit
 reconciliation against the accepted check before delivery.
 
@@ -2148,7 +2149,8 @@ with interpolated P90 from ten observations and P95 from twenty.
 - The report separates successful first attempts by observed job scope and
   Windows player step. PR runs of the Windows player count as `package check`
   since they stopped building with a profile, and as `candidate` before.
-  Check `inspect` for reduced runs, failures, reruns and incomplete results. A reduced run shows which jobs skipped. Verify
+  Check `inspect` for reduced runs, failures, reruns and incomplete results.
+  A reduced run shows which jobs skipped. Verify
   the actual selection against the tested diff before relying on that scope.
   For integrated pushes, the report reads expected CI jobs and unconditional
   commands from the workflow at that main revision. PRs use the trusted

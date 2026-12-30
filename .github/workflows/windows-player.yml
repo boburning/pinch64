@@ -148,8 +148,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Report a failed candidate
-        if: failure() && env.CANDIDATE == 'true'
+        # A job that reaches its timeout is canceled, not failed.
+        if: (failure() || cancelled()) && env.CANDIDATE == 'true'
         run: |
-          $message = 'The Windows candidate failed. Pull requests do not run the profile-guided build, so changes merged since the last passing candidate are suspects.'
-          Write-Host "::error title=Windows candidate failed::$message"
+          $message = 'The Windows candidate failed, timed out or was canceled. Pull requests do not run the profile-guided build, so changes merged since the last passing candidate are suspects.'
+          Write-Host "::error title=Windows candidate did not pass::$message"
           Add-Content $env:GITHUB_STEP_SUMMARY $message
