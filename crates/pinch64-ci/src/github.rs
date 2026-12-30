@@ -145,7 +145,7 @@ pub fn capture(
     capture_until(command, deadline, limit, None)
 }
 
-fn capture_until(
+pub fn capture_until(
     command: &mut Command,
     deadline: Option<Instant>,
     limit: Duration,
@@ -258,7 +258,13 @@ impl GitHub {
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1");
         self.writes += 1;
-        let (ok, output) = capture(&mut cmd, self.deadline, Duration::from_secs(90))?;
+        let (ok, output) = capture_until(
+            &mut cmd,
+            self.deadline,
+            Duration::from_secs(90),
+            self.interrupted.as_deref(),
+        )
+        .with_context(|| format!("Unconfirmed {method} for {path}. Read back before retrying."))?;
         ensure!(
             ok,
             "Unconfirmed {method} for {path}. Read back before retrying."
