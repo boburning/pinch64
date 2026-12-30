@@ -41,8 +41,11 @@ internal data class GameFile(val uri: String, private val hash: String) {
         // authority. The persisted list cannot match that original URI.
         private val provider = Regex("content://[A-Za-z0-9_.-]+/")
 
+        // UTF-8 encoding replaces unpaired surrogates. The stored URI must
+        // name exactly the permission we take and later release on Forget.
         fun supported(uri: String): Boolean =
-            provider.matchesAt(uri, 0) && uri.none { it.isISOControl() }
+            provider.matchesAt(uri, 0) && uri.none { it.isISOControl() } &&
+                Charsets.UTF_8.newEncoder().canEncode(uri)
 
         fun decode(bytes: ByteArray): GameFile {
             // SHA-256 is 44 Base64 characters. Check the entire record
