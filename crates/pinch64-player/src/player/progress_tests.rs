@@ -776,7 +776,7 @@ fn speed_settings_never_save_during_play_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x0A\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x04\x00\x00\x60"
+        b"P64SPD\x0B\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x04\xFF\x00\x00\x60"
             .to_vec()
     );
 
@@ -837,7 +837,7 @@ fn speed_settings_never_save_during_play_and_apply_once_saved() {
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],
-            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3, 4],
+            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3, 4, 255],
             rewind: true,
             rewind_key: crate::speed::key::TAB,
         }
@@ -4088,7 +4088,7 @@ fn a_switch_preflights_the_destination_title_and_window_accessory_choices() {
     // must refuse the old selection before boot (no new card or profile
     // publication), rather than simply fail the post-boot state restore.
     {
-        let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+        let _desktop = desktop_io_test();
         let mut player = Player::new(|| {}).unwrap();
         player.expansion = settings.expansion;
         player.requested_paks = settings.requested_paks;
@@ -4117,7 +4117,7 @@ fn a_switch_preflights_the_destination_title_and_window_accessory_choices() {
         .unwrap();
     assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
     {
-        let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+        let _desktop = desktop_io_test();
         let mut player = Player::new(|| {}).unwrap();
         player.expansion = settings.expansion;
         player.requested_paks = settings.requested_paks;
@@ -4265,7 +4265,7 @@ fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
 
     // A valid but different cheat choice after preflight must not open
     // progress. The real launch worker checks the codes before boot.
-    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let _desktop = desktop_io_test();
     fs::write(&codes, "80003001 0065\n").unwrap();
     let mut player = Player::new(|| {}).unwrap();
     assert!(player.open_switch(path, game.add_on, profile.clone(), identity, None));
@@ -4284,7 +4284,7 @@ fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
 fn a_switch_checks_actual_destination_identity_before_any_progress() {
     use std::io::Write as _;
 
-    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let _desktop = desktop_io_test();
     let scratch = Scratch::new("switch-launch");
     let profile = scratch.0.join("unopened");
     let path = scratch.0.join("game.z64");

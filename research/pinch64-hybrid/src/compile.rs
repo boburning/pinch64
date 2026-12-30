@@ -4,12 +4,12 @@
 //! Only the private build performed by `Prepared::compile` can reach the loader.
 
 pub use crate::ffi::loader::Prepared;
-use crate::native::Function;
+use crate::native::{Fetch, Function};
 pub use crate::region::most as max_stalls;
 use rustix::fs::OFlags;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -60,9 +60,9 @@ pub struct Built {
     words: usize,
     /// Of these, at addresses that go through the TLB.
     mapped_functions: usize,
-    /// In KSEG1, across a boundary of KSEG0 or KSEG1, or up to the end of
-    /// KUSEG. The interpreter runs them.
     left_out: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    left_out_by_reason: BTreeMap<&'static str, usize>,
     libraries: usize,
 }
 
@@ -96,18 +96,24 @@ fn write(plan: &str, output: &Path) -> io::Result<Build> {
     for (index, line) in plan.lines().enumerate() {
         let function = Function::from_line(line)
             .ok_or_else(|| io::Error::other(format!("invalid plan on line {}", index + 1)))?;
-        if function.mapped() {
-            built.mapped_functions += 1;
-        } else if !function.in_kseg0() {
-            built.left_out += 1;
-            continue;
+        match function.fetch() {
+            Ok(Fetch::Mapped) => built.mapped_functions += 1,
+            Ok(Fetch::Direct) => {}
+            Err(reason) => {
+                *built.left_out_by_reason.entry(reason).or_default() += 1;
+                built.left_out += 1;
+                continue;
+            }
         }
         built.functions += 1;
         built.words += function.len();
         parts.extend(function.split());
     }
     if parts.is_empty() {
-        return Err(io::Error::other("no functions in cached or mapped memory"));
+        return Err(io::Error::other(format!(
+            "no eligible functions: {:?}",
+            built.left_out_by_reason
+        )));
     }
 
     // A previous build, even an incomplete one, is never an input.
@@ -175,6 +181,9 @@ pub fn version() -> io::Result<String> {
         inputs.extend(header.as_bytes());
     }
     inputs.extend(include_bytes!("native.rs"));
+    inputs.extend(include_bytes!(
+        "../../../crates/pinch64-program/src/native_span.rs"
+    ));
     inputs.extend(include_bytes!("region.rs"));
     inputs.extend(include_bytes!("compile.rs"));
     Ok(sha256_hex(&inputs))

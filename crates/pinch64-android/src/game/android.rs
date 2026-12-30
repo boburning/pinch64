@@ -3,8 +3,10 @@
 use super::{
     End, Game,
     confirmation::{Confirmation, Decision, Wake},
+    lifecycle::{Event, Lifecycle},
     pictures::{Picture, Pictures, Ready},
     platform::Platform,
+    worker::{Mounted, Worker},
 };
 use crate::window::GameWindow;
 use ndk::trace::{Section, is_trace_enabled};
@@ -14,6 +16,7 @@ use slint::android::android_activity::{MainEvent, PollEvent};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -65,30 +68,39 @@ fn android_main(app: AndroidApp) {
 }
 
 fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
+    let platform = Arc::new(Platform::new(&app)?);
     let root = app.internal_data_path().ok_or("no app storage")?;
-    let platform = Platform::new(&app)?;
     let (sender, requests) = mpsc::channel();
     let events = sender.clone();
-    let lifecycle = Cell::new((false, false, false));
+    let lifecycle = Cell::new(Lifecycle::default());
+    let activity = Arc::downgrade(&platform);
     slint::android::init_with_event_listener(app, move |event| {
         let PollEvent::Main(event) = event else {
             return;
         };
-        let (mut resumed, mut focused, mut surface) = lifecycle.get();
-        let was_active = resumed && focused && surface;
-        match event {
-            MainEvent::Resume { .. } => resumed = true,
-            MainEvent::Pause | MainEvent::Stop | MainEvent::Destroy => resumed = false,
-            MainEvent::GainedFocus => focused = true,
-            MainEvent::LostFocus => focused = false,
-            MainEvent::InitWindow { .. } => surface = true,
-            MainEvent::TerminateWindow { .. } => surface = false,
+        let event = match event {
+            MainEvent::Resume { .. } => Event::Resume {
+                focused: activity
+                    .upgrade()
+                    .is_some_and(|p| p.focused_on_resume().unwrap_or(false)),
+            },
+            MainEvent::Pause | MainEvent::Stop | MainEvent::Destroy => Event::Pause,
+            MainEvent::GainedFocus => Event::Focus(true),
+            MainEvent::LostFocus => Event::Focus(false),
+            MainEvent::InitWindow { .. } => Event::Surface(true),
+            MainEvent::TerminateWindow { .. } => Event::Surface(false),
             _ => return,
-        }
-        lifecycle.set((resumed, focused, surface));
-        let active = resumed && focused && surface;
+        };
+        let mut window = lifecycle.get();
+        let change = window.update(event);
+        lifecycle.set(window);
+        let Lifecycle {
+            resumed,
+            focused,
+            surface,
+        } = window;
         eprintln!("Pinch64: resumed={resumed} focus={focused} surface={surface}");
-        if was_active != active {
+        if let Some(active) = change {
             Command::Active(active).post(&events);
         }
     })?;
@@ -121,15 +133,29 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let view = ui.as_weak();
-    let worker = std::thread::Builder::new()
-        .name("cartridge".into())
-        .spawn(move || {
-            play(root, platform, view, requests);
-        })?;
+    // Leave the incoming connection in its slot until the new window
+    // exists. The Activity retires it if initialization failed.
+    let worker = match platform.previous_player()? {
+        Some(worker) => {
+            ui.set_playing(true);
+            ui.set_busy(true);
+            worker
+        }
+        None => Worker::start()?,
+    };
+    let activity = platform.clone();
+    let detached = worker.attach(move |mounted| play(root, activity, view, requests, mounted))?;
     let result = ui.run();
     Command::Quit.post(&sender);
     let _join = trace("Pinch64.join");
-    worker.join().map_err(|_| "cartridge worker stopped")?;
+    let retiring = if detached.recv()? {
+        platform.retain_player(worker)?
+    } else {
+        Some(worker)
+    };
+    if let Some(worker) = retiring {
+        worker.join()?;
+    }
     result?;
     Ok(())
 }
@@ -224,12 +250,29 @@ impl Interval {
     }
 }
 
-fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Receiver<Command>) {
-    let mut game: Option<Game> = None;
+fn play(
+    root: PathBuf,
+    platform: Arc<Platform>,
+    view: Weak<GameWindow>,
+    requests: Receiver<Command>,
+    mounted: Option<Mounted>,
+) -> Option<Mounted> {
+    let (mut game, mut stopped) = if let Some(mut current) = mounted {
+        let window = view.clone();
+        current.attach(move |ready| present(&window, ready));
+        eprintln!(
+            "Pinch64: reattached ticks={} stopped={}",
+            current.game.ticks(),
+            current.stopped.is_some()
+        );
+        status(&view, true, current.stopped.clone().unwrap_or_default());
+        (Some(current.game), current.stopped)
+    } else {
+        (None, None)
+    };
     let mut choosing = false;
     let mut confirming = None;
     let mut active = false;
-    let mut stopped = false;
     let mut sound = false;
     let mut pacer = Pacer::new(60.0);
     let mut deadline = Instant::now();
@@ -237,7 +280,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
     loop {
         // Check commands even when every deadline is overdue.
         let waiting = choosing || confirming.is_some();
-        let request = if active && (waiting || (game.is_some() && !stopped)) {
+        let request = if active && (waiting || (game.is_some() && stopped.is_none())) {
             let wait = if waiting {
                 Duration::from_millis(80)
             } else {
@@ -263,7 +306,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     interval = None;
                     continue;
                 }
-                if game.is_none() || choosing || (stopped && confirming.is_none()) {
+                if game.is_none() || choosing || (stopped.is_some() && confirming.is_none()) {
                     continue;
                 }
                 Wake::Resume
@@ -273,7 +316,9 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     continue;
                 }
                 if confirming.is_none() {
-                    if !stopped && let Some(game) = &mut game {
+                    if stopped.is_none()
+                        && let Some(game) = &mut game
+                    {
                         game.button(mask, down);
                     }
                     continue;
@@ -301,13 +346,13 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 if matches!(end, Ok(End::Writing)) {
                     // Do not spin the machine to complete a pending operation.
                     // Keep the same mount and continue at its normal pace.
-                    if stopped && active {
+                    if stopped.is_some() && active {
                         sound = platform.start_sound().unwrap_or(false);
                         deadline = Instant::now();
                         pacer = Pacer::new(60.0);
                         interval = None;
                     }
-                    stopped = false;
+                    stopped = None;
                     status(
                         &view,
                         true,
@@ -324,12 +369,13 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                         if platform.confirm_end(state != End::Ready).is_ok() {
                             confirming = Some(Confirmation::new(state));
                         } else {
-                            stopped = true;
-                            status(&view, true, "Could not confirm. Retry End game.".into());
+                            let error = "Could not confirm. Retry End game.".to_owned();
+                            stopped = Some(error.clone());
+                            status(&view, true, error);
                         }
                     }
                     Err(error) => {
-                        stopped = true;
+                        stopped = Some(error.clone());
                         status(&view, true, error);
                     }
                 }
@@ -374,7 +420,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 let field = match game.run() {
                     Ok(field) => field,
                     Err(error) => {
-                        stopped = true;
+                        stopped = Some(error.clone());
                         game.pause();
                         sound = false;
                         let _ = platform.stop_sound();
@@ -416,13 +462,13 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     continue;
                 }
                 Err(error) => {
-                    stopped = true;
+                    stopped = Some(error.clone());
                     status(&view, true, error);
                     continue;
                 }
                 Ok(Decision::Close(requested)) => {
                     let _retire = trace("Pinch64.retire");
-                    stopped = false;
+                    stopped = None;
                     eprintln!("Pinch64: closed ticks={}", current.ticks());
                     let eligible = requested == End::Ready
                         && current.saw_field
@@ -433,7 +479,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     status(&view, false, "Game closed.".into());
                     continue;
                 }
-                Ok(Decision::Resume) => stopped = false,
+                Ok(Decision::Resume) => stopped = None,
             }
         }
         sound = platform.start_sound().unwrap_or(false);
@@ -455,9 +501,10 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
         interval = Some(Interval::new(deadline, ticks));
     }
     let _ = platform.stop_sound();
-    if let Some(game) = &mut game
-        && !matches!(game.prepare_end(), Ok(End::Ready))
-    {
-        eprintln!("Pinch64: could not confirm game progress at activity destruction");
+    let mut game = game?;
+    if let Some(mut dialog) = confirming {
+        // A retired Activity's dialog cannot authorize End in a new window.
+        stopped = dialog.poll(&mut game, Wake::Timeout, Some(-1)).err();
     }
+    Some(Mounted { game, stopped })
 }

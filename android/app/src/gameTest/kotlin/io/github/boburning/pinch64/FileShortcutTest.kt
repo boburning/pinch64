@@ -46,6 +46,23 @@ class FileShortcutTest {
     }
 
     @Test
+    fun forgetRevokesEligibilityBeforeClearingTheShortcut() {
+        store().remember(first)
+        var forgotten: GameFile? = null
+        val shortcut = FileShortcut(grants, { visible }) {
+            assertNull(it)
+            assertEquals(first, forgotten)
+            visible = it
+            true
+        }
+        shortcut.forget(first, onForgotten = {
+            assertEquals(Access.None, grants.persisted(it.uri))
+            forgotten = it
+        })
+        assertNull(store().current())
+    }
+
+    @Test
     fun coldReopenRequiresTheSameBytesAndThePersistedGrant() {
         store().remember(first)
         val cold = store()

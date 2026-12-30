@@ -219,19 +219,20 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 Phase::Paused | Phase::Interrupted,
                 MenuCommand::Next | MenuCommand::ScrollDown,
             ) => Key::Tab,
-            // Back with a bumper or the top face button: the bound quick
-            // save, quick load and screenshot keys, under the same guards.
+            // Send the bound key so gamepad shortcuts follow the same guards.
             (
                 Pending::None,
                 Phase::Playing | Phase::Paused,
                 MenuCommand::QuickSave
                 | MenuCommand::QuickLoad
+                | MenuCommand::FrameAdvance
                 | MenuCommand::NextSlot
                 | MenuCommand::Screenshot,
             ) => {
                 let hotkey = match command {
                     MenuCommand::QuickSave => Hotkey::QuickSave,
                     MenuCommand::QuickLoad => Hotkey::QuickLoad,
+                    MenuCommand::FrameAdvance => Hotkey::FrameAdvance,
                     MenuCommand::NextSlot => Hotkey::NextSlot,
                     _ => Hotkey::Screenshot,
                 };

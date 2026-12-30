@@ -18,11 +18,15 @@ use std::sync::Arc;
 
 /// The ordinary core at the first word, from there on the Fast engine.
 fn control(words: &[u32]) -> exact::Machine {
+    control_at(words, CODE)
+}
+
+fn control_at(words: &[u32], pc: u64) -> exact::Machine {
     let image = exact::CartridgeImage::from_bytes(cartridge(words)).unwrap();
     let mut m = exact::Machine::start_cartridge_ipl3(image).unwrap();
     let entry = m.run(exact::RunRequest {
         instruction_budget: 10_000_000,
-        stop_at: Some(exact::VirtualAddress(CODE)),
+        stop_at: Some(exact::VirtualAddress(pc)),
         event_at: None,
     });
     assert_eq!(entry.exit, exact::ExecutionExit::ReachedPc);

@@ -4,6 +4,8 @@
 //! kernel does, while a timer interrupt keeps coming. The Fast engine of the
 //! ordinary core is the control for when each interrupt comes in.
 
+mod programs;
+
 use super::{CODE, LOAD, STOP, budget, bus, control, payload, prepare, stopped};
 use pinch64_core as exact;
 use pinch64_hybrid_machine::BusEvent;
@@ -194,6 +196,10 @@ fn a_status_move_entered_by_a_jump_fills_no_line() {
 struct Numbers(u64);
 
 impl Numbers {
+    fn seeded(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
     fn below(&mut self, bound: u32) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -220,7 +226,11 @@ fn plain(q: &mut Numbers) -> u32 {
 /// A guest that copies a random loop to `to` and runs it there. Returns its
 /// words and where the loop starts.
 fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
-    let mut q = Numbers(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    random_guest_after(seed, to, Vec::new(), 200)
+}
+
+fn random_guest_after(seed: u64, to: u32, mut words: Vec<u32>, laps: u16) -> (Vec<u32>, usize) {
+    let mut q = Numbers::seeded(seed);
     let mut lap = vec![
         0x3c02_3400,
         0x3442_8001, // v0: the timer and IE
@@ -250,8 +260,8 @@ fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
     let back = -(lap.len() as i32) - 1;
     lap.extend([0x1640_0000 | back as u32 & 0xffff, plain(&mut q), 0, STOP]);
 
-    let (mut words, start) = guest();
-    words.truncate(start);
+    let (setup, start) = guest();
+    words.extend_from_slice(&setup[..start]);
     words.extend([
         0x3c1b_a002, // k1 = data in KSEG1
         0x3c02_3400,
@@ -264,9 +274,20 @@ fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
         0x34a5_8001, // a1: another FR
         0xad02_0040,
         0xad03_0044,
-        0x2412_00c8, // s2 = 200 laps
+        0x2412_0000 | u32::from(laps), // s2
     ]);
-    let from = LOAD + 4 * (words.len() as u32 + 13);
+    // A direct jump keeps the high nibble of the caller's PC.
+    let jump = if to >> 29 == 5 {
+        &[
+            0x3c0d_0000 | to >> 16,
+            0x35ad_0000 | to & 0xffff,
+            0x01a0_0008,
+            0,
+        ][..] // JR t5
+    } else {
+        &[0x0800_0000 | to >> 2 & 0x03ff_ffff, 0][..]
+    };
+    let from = LOAD + 4 * (words.len() as u32 + 11 + jump.len() as u32);
     words.extend([
         0x3c0c_0000 | from >> 16,
         0x358c_0000 | from & 0xffff, // t4 = the loop here
@@ -279,9 +300,8 @@ fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
         0x25ce_ffff,
         0x15c0_fffb, // BNE t6, zero, back to the load
         0x25ad_0004,
-        0x0800_0000 | to >> 2 & 0x03ff_ffff,
-        0,
     ]);
+    words.extend_from_slice(jump);
     let start = words.len();
     assert_eq!(LOAD + 4 * start as u32, from);
     words.extend(lap);
@@ -291,9 +311,10 @@ fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
 #[test]
 fn random_loops_with_status_moves_match_the_fast_engine() {
     let mut interrupts = 0;
-    for seed in 1..=16 {
+    for seed in 1..=32 {
         // Any place in a line, in one of four RDRAM banks.
-        let to = 0x8003_0000 + ((seed as u32 % 4) << 20) + 4 * (seed as u32 % 8);
+        let base = if seed <= 16 { 0x8003_0000 } else { 0xa003_0000 };
+        let to = base + ((seed as u32 % 4) << 20) + 4 * (seed as u32 % 8);
         let (words, start) = random_guest(seed, to);
         let code = prepare(to, &words[start..words.len() - 1]);
         let mut control = control(&words);

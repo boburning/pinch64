@@ -48,7 +48,7 @@ fn a_slow_observer_gets_only_the_latest_owned_frame_and_sees_retirement_once() {
 
 #[test]
 fn rejected_requests_do_not_replace_a_completed_result_or_consume_a_revision() {
-    let _devices = crate::player::DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = crate::player::desktop_io_test();
     let (send, wakes) = mpsc::channel();
     let mut player = Player::new(move || {
         let _ = send.send(());
@@ -181,7 +181,7 @@ fn startup_wait_belongs_to_the_accepted_request_and_ends_at_shutdown() {
         Shutdown,
     }
 
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     for release in [Release::Ready, Release::Cancel, Release::Shutdown] {
         let (waiting, prepared) = mpsc::channel();
         let (released, done) = mpsc::channel();
@@ -230,7 +230,7 @@ fn startup_wait_belongs_to_the_accepted_request_and_ends_at_shutdown() {
 
 #[test]
 fn ordinary_and_paused_starts_need_no_window() {
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     for paused in [false, true] {
         let mut player = Player::spawn(move |_, requests| {
             let Action::Open(request) = requests.recv().unwrap() else {
@@ -260,7 +260,7 @@ fn ordinary_and_paused_starts_need_no_window() {
 
 #[test]
 fn unreadable_startup_game_finishes_before_window_ready() {
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     let (send, wakes) = mpsc::channel();
     let mut player = Player::new(move || {
         let _ = send.send(());
@@ -284,7 +284,7 @@ fn unreadable_startup_game_finishes_before_window_ready() {
 
 #[test]
 fn a_patch_that_can_not_be_used_starts_nothing() {
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     let fixtures =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pinch64-headless/tests/fixtures");
     let patch = fixtures.join("libdragon-overlay/patched.bps");
@@ -337,7 +337,7 @@ fn a_patch_that_can_not_be_used_starts_nothing() {
 
 #[test]
 fn a_game_with_changed_boot_code_gets_as_far_as_its_save() {
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     let directory = tempfile::tempdir().unwrap();
     let mut bytes = crate::guest::rom(vec![0x1000_ffff, 0]);
     bytes[0x3c..0x40].copy_from_slice(b"ED\0\x10"); // a 512-byte EEPROM
@@ -369,7 +369,7 @@ fn a_save_imported_with_a_patch_belongs_to_the_patched_game() {
     use std::fs;
     use std::io::Write as _;
 
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pinch64-headless/tests/fixtures");
     let game = fixtures.join("libdragon-overlay/overlay.z64");
     let other = fixtures.join("libdragon-crash/crash.z64");
@@ -484,7 +484,7 @@ fn a_save_imported_with_a_patch_belongs_to_the_patched_game() {
 
 #[test]
 fn cheats_that_can_not_be_used_start_nothing() {
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     let game = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
     let directory = tempfile::tempdir().unwrap();
@@ -550,7 +550,7 @@ fn cheats_that_can_not_be_used_start_nothing() {
 
 #[test]
 fn cheats_for_a_patched_game_use_its_own_saves() {
-    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = desktop_io_test();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../pinch64-headless/tests/fixtures/libdragon-overlay");
     const PATCHED: &str = "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe";

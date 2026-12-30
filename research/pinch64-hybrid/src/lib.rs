@@ -211,7 +211,7 @@ impl Interpreter {
 
     /// Would this reference step be inside a matching function part?
     /// Check before the step, including when the scheduler skipped a burst.
-    /// `readable` must confirm direct KSEG0 read access for each physical
+    /// `readable` must confirm direct RDRAM read access for each physical
     /// 4 KiB page, without publication. `translate` gives the physical
     /// address of a fetch through the TLB, if it hits. This grants no
     /// execution permission.

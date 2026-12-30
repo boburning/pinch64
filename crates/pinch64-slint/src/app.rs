@@ -2113,7 +2113,12 @@ impl Desktop {
             self.menu.invalidate();
             ui.set_recovery(recovery);
         }
-        let hotkeys = self.player.speed().hotkeys;
+        let speed = self.player.speed();
+        let pad = speed.shortcuts[pinch64_player::speed::Shortcut::FrameAdvance as usize];
+        if ui.get_advance_pad() != i32::from(pad) {
+            ui.set_advance_pad(i32::from(pad));
+        }
+        let hotkeys = speed.hotkeys;
         if self.hotkeys != Some(hotkeys) {
             self.hotkeys = Some(hotkeys);
             ui.set_hotkeys(keyboard::hotkey_keys(hotkeys));
