@@ -4,6 +4,7 @@
 //! the existing scheduler and keep their own privileged code and devices.
 
 mod fallback;
+mod interrupts;
 mod switching;
 
 use super::{

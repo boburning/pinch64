@@ -279,6 +279,7 @@ impl Kernel {
             hi: &mut m.hi_lo.hi,
             lo: &mut m.hi_lo.lo,
             fcsr: &mut fcsr,
+            interrupts: None,
             cop1: cop0.cop1_usable(),
             full_fpr: cop0.full_fpr_width(),
             inexact_missing: self.inexact_missing,

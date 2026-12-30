@@ -89,6 +89,10 @@ impl Machine {
                 stop_at: None,
                 event_at: Some(GuestTime::from_ticks(end)),
             };
+            // A write to Status that let an interrupt in is an event of its own,
+            // so every other one runs here. Lines from an earlier event may
+            // have fallen since and must not hold it back.
+            self.cop0.as_mut().unwrap().cause &= !crate::checkpoint::INPUT_LINES;
             let progress = self.burst_fast(&request, 0);
             let retired = self.fast_state().position.retired - before.retired;
             if retired != 0 {

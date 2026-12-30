@@ -25,6 +25,7 @@ fn check(module: &Module, index: usize, immediate: u16) {
         hi: &mut 0,
         lo: &mut 0,
         fcsr: &mut 0,
+        interrupts: None,
         cop1: false,
         full_fpr: true,
         inexact_missing: false,

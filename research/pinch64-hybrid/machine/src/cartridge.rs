@@ -17,7 +17,7 @@ use crate::{
     RunRequest, Snapshot, SnapshotError, VirtualAddress,
 };
 use pinch64_hybrid::{
-    Access, Exit, Interpreter, Page, compile::Prepared as CpuFunctions, rsp::Prepared,
+    Access, Exit, Interpreter, Interrupts, Page, compile::Prepared as CpuFunctions, rsp::Prepared,
 };
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -255,6 +255,11 @@ impl Cpu {
             hi: b.hi,
             lo: b.lo,
             fcsr: b.fcsr,
+            interrupts: Some(Interrupts {
+                status: &mut b.status,
+                write_latch: &mut b.write_latch,
+                cause: b.cause,
+            }),
             cop1: b.cop1,
             full_fpr: b.full_fpr,
             inexact_missing: self.inexact_missing,
@@ -314,6 +319,7 @@ impl Cpu {
         b.fills = report.fills;
         b.data_fills = report.data_fills;
         b.stalls = report.stalls;
+        b.stepped_banks = report.stepped_banks;
         match report.exit {
             Exit::Quantum => End::Time,
             Exit::Step => End::Step,

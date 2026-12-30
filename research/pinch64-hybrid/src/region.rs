@@ -35,6 +35,7 @@ pub fn most(word: u32) -> usize {
             3 | 4 => 57,
             _ => 4,
         },
+        0x10 if rs == 4 && moves_status(word) => 1,
         CACHE => match word >> 16 & 31 {
             0x00 | 0x09 | 0x18 => 5,
             0x08 | 0x11 => 6,
@@ -46,6 +47,11 @@ pub fn most(word: u32) -> usize {
         _ if accesses(word) => 1,
         _ => 0,
     }
+}
+
+/// MFC0 or MTC0 of Status, which `op_10` in `sem.h` can complete.
+fn moves_status(word: u32) -> bool {
+    word >> 26 == 0x10 && matches!(word >> 21 & 31, 0 | 4) && word & 0xffff == 12 << 11
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -70,7 +76,7 @@ pub(crate) fn kind(word: u32) -> Kind {
         1 if rt & !0x13 != 0 || (rt & 0x10 != 0 && rs == 31) => Kind::Refused,
         2 | 3 => Kind::Jump,
         1 | 4..=7 | 0x14..=0x17 => Kind::Branch,
-        0x10 => Kind::Refused,
+        0x10 if !moves_status(word) => Kind::Refused,
         0x11 if rs == 8 && rt & !3 == 0 => Kind::Branch,
         0x11 if rs == 8 || rs == 6 => Kind::Refused,
         0x12
@@ -115,6 +121,7 @@ pub(crate) fn call_on(word: u32, text: &str) -> String {
         0x11 => return format!("fp_other(c, {text})"),
         0x25 | 0x27 => format!("op_{:02x}", op - 4),
         0x08..=0x0f
+        | 0x10
         | 0x19
         | 0x20..=0x24
         | 0x26

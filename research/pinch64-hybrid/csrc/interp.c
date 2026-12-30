@@ -32,7 +32,7 @@ typedef int (*Slot)(Ctx *, u64 *, u32);
 #define SLOT(e) \
   static int slot_##e(Ctx *c, u64 *r, u32 w) { \
     w = known(w, e); \
-    return branch_kind(w) == NOT_BRANCH && op(c, r, w, 1); \
+    return branch_kind(w) == NOT_BRANCH && slot_op(c, r, w); \
   }
 EACH(SLOT)
 #undef SLOT
@@ -71,6 +71,7 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
     if (is_in(LOADS, w) && !ends_page(pc)) wait = waits(w, be32(p + 4));
     *spent += 1 + wait;
     c->stalls += wait;
+    ran_at(c, w, (u32)(p - c->ram));
     retire(c, pc, w, p);
     *at = pc + 4;
     return NEXT_WORD;
@@ -157,7 +158,7 @@ static const Run runs[128] = {EACH(NAME)};
 static int run_slot_alone(Ctx *c) {
   const u8 *p = fetch(c, c->pc);
   const u32 w = p ? be32(p) : 0;
-  if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return 0;
+  if (!p || branch_kind(w) != NOT_BRANCH || !slot_op(c, c->r, w)) return 0;
   c->slot = 0;
   c->left--;
   retire(c, c->pc, w, p);
@@ -174,6 +175,7 @@ static int run_single(Ctx *c) {
   const int kind = branch_kind(w);
   if (kind == NOT_BRANCH) {
     if (!op(c, c->r, w, 1)) return STEP;
+    ran_at(c, w, (u32)(p - c->ram));
     c->pc = pc + 4;
   } else {
     if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) return STEP;
@@ -252,7 +254,8 @@ int hybrid_layout(const size_t *layout, size_t count) {
   static const size_t expected[] = {
     sizeof(Ctx), _Alignof(Ctx),
     FIELD(r), FIELD(f), FIELD(hi), FIELD(lo),
-    FIELD(fcsr), FIELD(ram), FIELD(hidden), FIELD(written),
+    FIELD(fcsr), FIELD(status), FIELD(write_latch), FIELD(cause),
+    FIELD(stepped_banks), FIELD(ram), FIELD(hidden), FIELD(written),
     FIELD(map), FIELD(code_pages), FIELD(code_lines), FIELD(pc),
     FIELD(branch_pc), FIELD(resume_pc), FIELD(left), FIELD(fetched),
     FIELD(fills), FIELD(fill_cost), FIELD(data), FIELD(unwritten),

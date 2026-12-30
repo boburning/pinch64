@@ -132,7 +132,6 @@ fn check_effects(mut trace: Vec<(u64, Position, BusEvent)>, timer: bool, compare
     assert_eq!(trace, effects);
     let mut expected = vec![
         (at(0, 0), CODE, 0, 0),
-        (at(27, 0), CODE + 0x5c, 0, 0x8001),
         (at(29, 0), CODE + 0x64, 0, 0),
         (at(30, 0), CODE + 0x68, 0, u64::from(compare)),
     ];
@@ -140,9 +139,9 @@ fn check_effects(mut trace: Vec<(u64, Position, BusEvent)>, timer: bool, compare
         expected.push((at(36, 0), VECTOR, 0x8000, 0));
     }
     assert_eq!(writes, expected);
-    assert_eq!(times[3], times[2] + 1);
+    assert_eq!(times[2], times[1] + 1);
     if timer {
-        assert_eq!(times[4], times[2] + 52);
+        assert_eq!(times[3], times[1] + 52);
     }
 }
 
@@ -168,7 +167,7 @@ fn route(timer: bool, replace: bool) {
         assert_eq!(m.debug_registers().cause.unwrap() & 0x8000, 0);
     }
     // The only reference steps so far are four MTC0s and the MI store.
-    share(&native, [28, 0, 5, 0]);
+    share(&native, [29, 0, 4, 0]);
     let saved = plain.snapshot_bytes().unwrap();
     assert!(native.snapshot_bytes().unwrap() == saved);
     if timer {
@@ -183,7 +182,7 @@ fn route(timer: bool, replace: bool) {
             assert_eq!(ex.cause & 0x8000_807c, 0x8000); // IP7, no BD
             assert_eq!(m.position(), at(36, 0));
         }
-        share(&native, [28, 3, 5, 0]);
+        share(&native, [29, 3, 4, 0]);
         assert_eq!(native.state_digest(), plain.state_digest());
     }
     let irq = u64::from(timer);
@@ -197,7 +196,7 @@ fn route(timer: bool, replace: bool) {
     }
     // Only B's mask read and the handler's MTC0, store and ERET step.
     let outside = 1 + 3 * irq;
-    share(&native, [28, 10 + irq, 5, outside]);
+    share(&native, [29, 10 + irq, 4, outside]);
     let total = 50 + 4 * irq;
     for m in [&mut plain, &mut native] {
         assert_eq!(m.run(budget(100)), stopped(6));
@@ -209,8 +208,8 @@ fn route(timer: bool, replace: bool) {
     // The second call and slot are generated. Replacing the first
     // word of C must exclude its entire four-word part on re-entry.
     let missed = if replace { 4 } else { 0 };
-    share(&native, [34 - missed, 10 + irq + missed, 5, outside]);
-    share(&plain, [0, total - 5 - outside, 0, 5 + outside]);
+    share(&native, [35 - missed, 10 + irq + missed, 4, outside]);
+    share(&plain, [0, total - 4 - outside, 0, 4 + outside]);
     assert_eq!(native.state_digest(), plain.state_digest());
     assert_eq!(native.stats(), plain.stats());
 
@@ -224,15 +223,15 @@ fn route(timer: bool, replace: bool) {
     check_effects(trace, timer, compare);
 
     // Replay reserves a slot before a recorded event. The JAL before
-    // the MI store and the last word before each of the Status and
-    // Count writes run singly. The final JR can complete its slot.
-    let compiled = 31 - missed;
+    // the MI store and the last word before each of the logged writes
+    // to Status and Count run singly. The final JR can complete its slot.
+    let compiled = 33 - missed;
     assert_eq!(
         id.replay_with_functions(&bytes[..], code.clone()).unwrap(),
         ReplayCounts {
             compiled,
-            interpreted: total - compiled - 5 - outside,
-            stepped: 5 + outside,
+            interpreted: total - compiled - 4 - outside,
+            stepped: 4 + outside,
             checkpoints: 1,
             faults: 0,
         }
@@ -274,7 +273,7 @@ fn route(timer: bool, replace: bool) {
     assert_eq!(m.run(budget(100)), stopped(if timer { 18 } else { 50 }));
     assert_eq!(m.position(), at(total, 0));
     assert_eq!(m.state_digest(), plain.state_digest());
-    share(&m, [34 - missed, 10 + irq + missed, 5, outside]);
+    share(&m, [35 - missed, 10 + irq + missed, 4, outside]);
 }
 
 #[test]
@@ -304,6 +303,6 @@ fn an_unsupported_word_in_an_omitted_callee_stops_before_return() {
         assert_eq!(m.observe_cpu().register(20), Some(1));
         assert_eq!(m.position(), at(40, 0));
     }
-    share(&native, [28, 4, 5, 3]);
+    share(&native, [29, 4, 4, 3]);
     assert_eq!(native.state_digest(), plain.state_digest());
 }

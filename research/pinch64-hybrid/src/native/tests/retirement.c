@@ -17,7 +17,8 @@ int hybrid_interpret(Ctx *, int);
 
 typedef struct {
   u64 r[32], f[32], hi, lo, written;
-  u32 fcsr, fetched[512], data[512];
+  u64 write_latch;
+  u32 status, fcsr, fetched[512], data[512];
   u8 unwritten[512][16];
   u32 posted[POSTED], posts;
   u8 posted_old[POSTED][16];
@@ -59,6 +60,8 @@ static void bind_state(Ctx *ctx, State *state) {
   ctx->hi = &state->hi;
   ctx->lo = &state->lo;
   ctx->fcsr = &state->fcsr;
+  ctx->status = &state->status;
+  ctx->write_latch = &state->write_latch;
   ctx->ram = state->ram;
   ctx->hidden = state->hidden;
   ctx->written = &state->written;
@@ -113,6 +116,7 @@ static void compare_at(int line, int exit, u64 retired, u64 by_word) {
   CHECK(c.inexact_reads == control.inexact_reads && c.stale == control.stale);
   CHECK(c.publish == control.publish && c.publish_at == control.publish_at);
   CHECK(c.publish_store == control.publish_store);
+  CHECK(c.stepped_banks == control.stepped_banks);
   CHECK(!memcmp(&s, &ref, sizeof s));
   if (failures != previous)
     fprintf(stderr, "comparison at line %d, exit %d, wanted %d\n", line, actual, exit);
@@ -262,6 +266,57 @@ static void memory(void) {
   CHECK(!s.r[3] && c.stalls == 1 && c.left == 22 && be32(s.ram + 0x404) == 13);
 }
 
+static void interrupts(void) {
+  // Coprocessor 1, 64-bit FPRs, all interrupts unmasked and enabled.
+  enum { ON = 0x3400ff01, OFF = 0x3400ff00, PENDING = 0x400 };
+  const u64 p = sx(0x80000400), high = 0x1234567800000000ull;
+  start(status, 20);
+  s.status = OFF;
+  s.r[3] = high | ON;
+  compare(NEXT, 3, 0);
+  // One fill, three words and the wait of the write.
+  CHECK(c.pc == p + 12 && c.left == 13 && c.stalls == 1 && c.stepped_banks == 1);
+  CHECK(s.r[2] == OFF && s.r[4] == 7 && s.status == ON && s.write_latch == (high | ON));
+
+  // The fill leaves too little time for the rest of the block.
+  start(status, 5);
+  s.status = ON;
+  s.r[3] = OFF;
+  c.cause = PENDING;
+  compare(QUANTUM, 2, 1);
+  CHECK(c.pc == p + 8 && c.left == -1 && s.r[2] == ON && s.status == OFF && !s.r[4]);
+
+  // An interrupt would come in, unless an exception holds it back.
+  for (u32 level = 0; level < 3; ++level) {
+    start(status, 20);
+    s.status = OFF | 2 * level;
+    s.r[3] = ON | 2 * level;
+    c.cause = PENDING;
+    compare(level ? NEXT : STEP, level ? 3 : 1, 0);
+    CHECK(s.status == (level ? ON | 2 * level : OFF) && c.pc == p + (level ? 12 : 4));
+  }
+
+  // Any other bit belongs to the exact step.
+  for (int bit = 0; bit < 32; ++bit) {
+    if (bit == 0 || (bit >= 8 && bit < 16)) continue;
+    start(status, 20);
+    s.status = OFF;
+    s.r[3] = OFF ^ (1u << bit);
+    compare(STEP, 1, 0);
+    CHECK(s.status == OFF && !s.write_latch && !c.stalls && c.pc == p + 4);
+  }
+
+  // So do the other registers, a slot, and a caller without COP0 state.
+  start(count, 20);
+  compare(STEP, 0, 0);
+  start(status_slot, 20);
+  compare(STEP, 1, 1);
+  CHECK(c.slot && c.pc == p + 4 && !s.r[2] && !c.stepped_banks);
+  start(status, 20);
+  c.status = 0;
+  CHECK(guest.run(&c) == STEP && c.pc == p && c.left == 20);
+}
+
 static void handoff(void) {
   const u64 p = sx(0x80000400);
   start(unknown, 20);
@@ -285,6 +340,7 @@ int main(void) {
   for (u32 i = 0; i < 1 << 20; ++i) map[i] = NO_READ | NO_WRITE;
   transfers();
   memory();
+  interrupts();
   handoff();
   return failures != 0;
 }

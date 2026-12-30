@@ -32,6 +32,10 @@ context! {
     hi: *mut u64,
     lo: *mut u64,
     fcsr: *mut u32,
+    status: *mut u32,
+    write_latch: *mut u64,
+    cause: u32,
+    stepped_banks: u32,
     ram: *mut u8,
     hidden: *mut u8,
     written: *mut u64,
@@ -181,6 +185,10 @@ fn with_context(
         clear: b.clear,
     };
     let with = (&raw mut callbacks).cast();
+    let (status, write_latch, cause) = match &mut b.interrupts {
+        Some(on) => (&raw mut *on.status, &raw mut *on.write_latch, on.cause),
+        None => (null_mut(), null_mut(), 0),
+    };
     let mut c = Ctx {
         r: b.gpr.as_mut_ptr(),
         f: b.fpr.as_mut_ptr(),
@@ -189,6 +197,10 @@ fn with_context(
         // COP1 enabled, nearest rounding and Inexact exception disabled.
         fast_fp: (b.cop1 && *b.fcsr & (3 | 1 << 7) == 0).into(),
         fcsr: b.fcsr,
+        status,
+        write_latch,
+        cause,
+        stepped_banks: 0,
         ram: b.ram.as_mut_ptr(),
         hidden: b.hidden.as_mut_ptr(),
         written: b.written.as_mut_ptr(),
@@ -278,5 +290,6 @@ fn with_context(
         data_fills: c.data_fills,
         stalls: c.stalls,
         inexact_reads: c.inexact_reads,
+        stepped_banks: c.stepped_banks as u8,
     }
 }
