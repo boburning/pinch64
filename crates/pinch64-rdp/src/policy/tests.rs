@@ -217,6 +217,18 @@ fn independent_import_blockers_and_refusal_precedence() {
     }
 }
 
+#[test]
+fn driver_fields_match_raw_bytes_through_the_terminator() {
+    // All bits set is 0xff on both signed and unsigned c_char targets.
+    let mut driver = [!0; 256];
+    driver[1] = 0;
+    assert!(matches_field(&driver, c"\xff"));
+    assert!(!matches_field(&driver, c"\xfe"));
+
+    driver[1] = 1;
+    assert!(!matches_field(&driver, c"\xff"));
+}
+
 fn field(s: &str) -> [c_char; 256] {
     let mut result = [0; 256];
     for (dst, byte) in result.iter_mut().zip(s.bytes()) {
