@@ -848,6 +848,47 @@ Exit 0 means the rounds were read and says nothing about the threshold.
 Exit 2 means they could not be used. The reading is for the host and
 workload that were measured.
 
+### Count instructions before a device run
+
+On Linux, a count of host instructions can drop a weak speed idea before
+anyone books a Steam Deck. On a noisy shared host it still repeats to within
+a few instructions. Install Valgrind from the distribution (3.22 was used here), then count both
+[build copies](#compare-builds). Raise `--fields` until the scene does the
+work the change is about.
+
+```sh
+for label in base candidate; do
+  valgrind --tool=callgrind --smc-check=all-non-file \
+    --toggle-collect='*run_field_observing_exceptions*' \
+    --callgrind-out-file="$comparison/$label.callgrind" \
+    "$comparison/$label/pinch64" cartridge run --fast --fields 60 \
+    "$comparison/compute.z64" --format json > "$comparison/$label.json"
+done
+grep -H '^summary:' "$comparison"/*.callgrind
+```
+
+The toggle limits the count to emulating fields. A summary of 0 means that
+the function was renamed or the build has no symbols. The count includes the
+fields from power-on. To leave them out, count a shorter run as well and
+subtract it. A count takes about 40 times as long as the run itself. Counts
+of retail cartridges follow the rules for
+[retail output](#limit-noise-on-shared-hosts).
+
+[Four ideas with Steam Deck results](https://github.com/boburning/pinch64/issues/2534#issuecomment-8230830927)
+were counted afterwards to see what this shows:
+
+- The Deck showed 0.2 to 1.2 times the counted saving, about half in the
+  middle. If the count hardly falls, a change meant to do less work is not
+  worth a device run. If it falls by several percent, measure on the device
+  before claiming a gain.
+- Large differences came out in the right order. Two ideas that were equal on
+  the Deck differed by a factor of two in instructions, so do not choose
+  between close ideas this way.
+- A count says nothing about branch prediction, memory layout or waiting.
+  Callgrind's own cache and branch model (`--cache-sim`, `--branch-sim`) made
+  the estimate worse: it predicted losses where the Deck showed gains.
+- No idea that lost on the Deck was available to test.
+
 ### Classify where fetched code came from
 
 From the repository root, `cargo xtask program --help` lists the offline
