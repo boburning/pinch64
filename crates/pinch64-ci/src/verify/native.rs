@@ -128,6 +128,8 @@ pub fn hybrid() -> Result<()> {
             "fallback::refuse_incomplete_requests_and_inputs_without_naming_them",
             "fallback::stop_and_output_collisions_leave_no_new_record",
             "fallback::store_replacement_and_idle_budget_are_distinct",
+            "live::a_failing_compiler_ends_the_learning_and_not_the_run",
+            "live::code_learned_during_a_run_leaves_the_guest_as_it_was",
             "learn::one_command_equals_the_separate_steps",
             "learn::coverage_after_the_countdown_in_each_learning_round",
             "learn::another_script_checks_only_the_final_plan",

@@ -15,7 +15,7 @@ mod kernel;
 mod word_tests;
 pub use bus::{BusEvent, BusIdentity, BusTiming, ReplayCounts, ReplayDivergence, ReplayFailure};
 pub use checkpoint::{RegisterDifference, ReplayCheckpoint, ReplayMismatch};
-pub use fallback::{FallbackCounts, FallbackRecord, MAX_FALLBACK_PAIRS};
+pub use fallback::{FallbackCounts, FallbackRecord, FallbackSampler, MAX_FALLBACK_PAIRS};
 pub use kernel::{Kernel, Turn};
 pub use reference::fast::cartridge::{
     CartridgeCpu, CpuShare, IncompleteCapture, InterpreterStats, PendingDraw, Position,

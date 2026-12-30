@@ -2029,6 +2029,35 @@ fn passed_rounds_leave_what_running_them_leaves() {
         ],
         &[i(0x28, 2, 4, 1), i(0x28, 2, 0, 1)],
         &[i(0x29, 2, 4, 2), i(0x29, 2, 0, 2)],
+        // As two functions called in turn save their return addresses, in a
+        // word, a doubleword and in part of one.
+        &[i(0x2b, 2, 4, 4), i(0x2b, 2, 0, 4)],
+        &[i(0x3f, 2, 7, 8), i(0x3f, 2, 0, 8)],
+        &[i(0x2a, 2, 7, 1), i(0x2e, 2, 7, 6), i(0x3f, 2, 0, 0)],
+        // The first store of a word that a count then follows.
+        &[
+            load(10),
+            i(0x2b, 2, 0, 0),
+            i(ADDIU, 10, 10, 1),
+            i(0x2b, 2, 10, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        // A count in the second word of a doubleword.
+        &[
+            i(0x37, 2, 10, 8),
+            i(ADDIU, 10, 10, 1),
+            i(0x3f, 2, 10, 8),
+            i(ADDIU, 0, 10, 0),
+        ],
+        // A count after more words have changed than the shortcut remembers.
+        &[
+            i(0x3f, 2, 7, 8),
+            i(0x3f, 2, 0, 8),
+            load(10),
+            i(ADDIU, 10, 10, 1),
+            i(0x2b, 2, 10, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
         // Counts in LO, HI and a floating-point register, and flags in FCSR and
         // Status that change to and fro.
         &[
@@ -2139,6 +2168,16 @@ fn a_wait_that_calls_functions_passes_its_rounds() {
     for (rest, delay) in [
         (&[][..], 0),
         (&[i(14, 10, 10, 1)], 0),
+        (&[i(0x2b, 2, 4, 4), i(0x2b, 2, 0, 4)], 0),
+        (
+            &[
+                i(0x3f, 2, 7, 8),
+                i(0x28, 2, 4, 9),
+                i(0x3f, 2, 0, 8),
+                i(0x28, 2, 0, 9),
+            ],
+            0,
+        ),
         (&[], 100),
         (&long, 0),
     ] {
@@ -2306,4 +2345,87 @@ fn a_host_store_and_an_exact_cache_step_show_a_kept_line() {
         .execute_cache(address, 0x19, ExecutionExit::BudgetExhausted)
         .unwrap();
     assert_eq!(held(&machine), kept & !UNWRITTEN);
+}
+
+/// RSP code that waits for a STATUS bit, and what it then reads, whether its
+/// laps pass or the slices are too short for one.
+#[test]
+fn a_wait_for_a_dpc_status_bit_ends_when_the_bit_changes() {
+    const MFC0: u32 = 0x4000_0000;
+    const MTC0: u32 = 0x4080_0000;
+    for bit in [0x10, 0x40, 0x100] {
+        let words = [
+            i(ADDIU, 0, 17, 2), // Commands come from DMEM.
+            MTC0 | 17 << 16 | 11 << 11,
+            i(ADDIU, 0, 4, 0x200),
+            i(ADDIU, 0, 5, 0x380),
+            // Offer them, then wait while the bit is set.
+            MTC0 | 4 << 16 | 8 << 11,
+            MTC0 | 5 << 16 | 9 << 11,
+            MFC0 | 8 << 16 | 11 << 11,
+            i(12, 8, 8, bit),
+            i(5, 8, 0, -3i32 as u32),
+            0,
+            // Note STATUS and CLOCK.
+            MFC0 | 9 << 16 | 11 << 11,
+            i(0x2b, 18, 9, 0x600),
+            MFC0 | 9 << 16 | 12 << 11,
+            i(0x2b, 18, 9, 0x604),
+            i(ADDIU, 18, 18, 8),
+            i(12, 18, 18, 0x1ff),
+            0x0800_0004,
+            0,
+        ];
+        let mut rsp = crate::rsp::Rsp::default();
+        rsp.enable_cpu_clock();
+        let mut write = |at: u32, word| assert!(rsp.write_local_word(PhysicalAddress(at), word));
+        for (at, &word) in (0x0400_1000..).step_by(4).zip(&words) {
+            write(at, word);
+        }
+        // Uploads to TMEM from an image, among empty commands.
+        for (at, command) in (0x0400_0200..0x0400_0380).step_by(8).zip(0..) {
+            let command = match command % 12 {
+                0 => 0x3d10_0000_0010_0000,
+                1 => 0x3510_0000_0700_0000,
+                3 => 0x3300_0000_070f_f100,
+                _ => 0_u64,
+            };
+            write(at, (command >> 32) as u32);
+            write(at + 4, command as u32);
+        }
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
+        let run = |slice: u64| {
+            let mut machine = Machine::load_kernel_test_program(
+                PhysicalAddress(0x1000),
+                VirtualAddress(0xffff_ffff_8000_1000),
+                &[0; 64],
+            )
+            .unwrap();
+            machine.dp = Some(crate::dp::Dpc::default());
+            assert!(machine.set_rdp_output(crate::dp::RdpOutput::Host));
+            machine.cpu_stall = Some(Default::default());
+            machine.rsp = Some(rsp.clone());
+            machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
+            for tick in (0..=60_000).step_by(slice as usize) {
+                machine.cpu.time = crate::GuestTime::from_ticks(tick);
+                while !machine.sync_fast().unwrap() {
+                    let _ = machine.take_rdp_commands();
+                    machine.complete_rdp(&[]).unwrap();
+                }
+            }
+            let noted = machine.rsp.as_ref().unwrap();
+            let noted: Vec<_> = (0x0400_0600..0x0400_0800)
+                .step_by(4)
+                .map(|at| noted.read_local_word(PhysicalAddress(at)))
+                .collect();
+            (machine.state_digest(), noted)
+        };
+        // A lap takes six ticks.
+        let stepped = run(5);
+        let noted = stepped.1[..64].iter();
+        assert!(noted.copied().all(|word| word != Some(0)), "{bit:x}");
+        for slice in [100, 3_000, 60_000] {
+            assert!(run(slice) == stepped, "{bit:x} {slice}");
+        }
+    }
 }

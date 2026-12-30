@@ -11,6 +11,7 @@ compile_error!("the research interpreters require Linux x86-64");
 pub mod compile;
 #[allow(unsafe_code)]
 mod ffi;
+pub mod learn;
 mod native;
 mod region;
 pub mod rsp;
@@ -172,6 +173,9 @@ pub struct Report {
 pub struct Interpreter {
     bytes: u32,
     map: Box<[u32]>,
+    /// Pages that the map holds, so that a guest that changes its TLB often
+    /// does not clear all of it each time.
+    filled: Vec<u32>,
     code_pages: Box<[u8]>,
     code_lines: Box<[u8]>,
     functions: Option<ffi::loader::Index>,
@@ -185,6 +189,7 @@ impl Interpreter {
         Self {
             bytes: bytes as u32,
             map: vec![UNFILLED; 1 << 20].into_boxed_slice(),
+            filled: Vec::new(),
             code_pages: vec![0; bytes / PAGE].into_boxed_slice(),
             code_lines: vec![0; bytes / region::LINE].into_boxed_slice(),
             functions: None,
@@ -225,7 +230,9 @@ impl Interpreter {
     /// Forget cached translations, including refusals. Call after restoring
     /// state or changing address translations, permissions or deferred pages.
     pub fn invalidate(&mut self) {
-        self.map.fill(UNFILLED);
+        for page in self.filled.drain(..) {
+            self.map[page as usize] = UNFILLED;
+        }
     }
 
     /// Run live words, interpreting single steps, pending slots and misses.

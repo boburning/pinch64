@@ -1824,8 +1824,11 @@ export component AppWindow inherits Window {
 
     Announcement { text: root.update-news; }
     Announcement { text: root.open-with-news; }
-    // The focus stays on the row that was used.
-    Announcement { text: root.settings.showing ? root.screen.status : ""; }
+    // Focus stays on the row. Alternate between two permanent announcers so
+    // a retry changes the label even if the reader never saw the error clear.
+    // A new node could reuse the visible error’s ID with the same label.
+    Announcement { text: root.settings.showing && root.screen.status-odd ? root.screen.status : ""; }
+    Announcement { text: root.settings.showing && !root.screen.status-odd ? root.screen.status : ""; }
     Announcement { text: root.screen.playing && root.screen.refused ? root.refused-text : ""; }
 
     // A hotkey result such as "State saved" is shown over the game or on

@@ -840,7 +840,20 @@ result needs its own declaration, and the first result stays.
 
 `--control` reads a second file in which both sides ran the same build. If
 its interval does not contain 1, the host or the order of runs biases the
-comparison. `--resolve 1.03` reports how many rounds this spread needs for an
+comparison. Without `--control` the report has a `no_control` field, and
+standard error repeats it: no same-build control was read, so a bias of the
+host or of the order of runs cannot be told apart from a difference.
+
+`smallest_difference_from_one` is always in the report. Its `above` is the
+half-width of the interval and its `below` is the reciprocal. The interval
+leaves out 1 only when the estimate is past one of them. These rounds at
+this spread cannot show a ratio nearer to 1 as a difference. A true ratio of
+exactly that size passes it in only about half of such runs. When a
+declaration says what its rounds can show, quote this field from an earlier
+run of the same comparison, or `control.half_width` from a control file. [#2475](https://github.com/boburning/pinch64/issues/2475) recorded a
+missing control and a missing statement of this value as its own slips.
+
+`--resolve 1.03` reports how many rounds this spread needs for an
 interval no wider than a factor of 1.03 each way, which helps to choose the
 round count for a later declaration.
 
@@ -1999,7 +2012,8 @@ a plan [builds fresh functions](#run-prepared-cpu-functions-on-a-cartridge).
 There is no command to load an existing module. Both live modes use
 the same fast timing, full drawing cost and RSP. Between CPU requests
 the runner prepares Cranelift code for a newly observed running IMEM
-image. Short tasks can finish entirely in the RSP interpreter. An
+image and keeps it for the next time. Short tasks can finish entirely in
+the RSP interpreter. An
 unsupported operation stops the command. A failed recording can leave
 partial files. Trust only a successful run and its own separate identity
 with the same build.
@@ -2187,6 +2201,51 @@ cargo xtask program learn --interpreter target/release/pinch64 \
 - After an interruption repeat the command with `--resume`. Finished runs
   are kept, and other inputs, options or binaries are refused. A run can
   outlive a killed command. Until it ends, a resume is refused too.
+
+### Learn while a cartridge runs
+
+`--learn` starts with no map, dump or plan and adds native code to the
+running guest. It is a research option of this command and absent from
+player builds.
+
+```sh
+umask 077
+"$bin" cartridge run --fields 5400 --discard-draws --share-by-request \
+  --input "$private/play.txt" --learn "$private/learned.plan" "$rom" \
+  > "$private/live.json"
+```
+
+- One request to the guest in eight, each of up to 16,384 instructions, is
+  sampled for the words that the interpreter ran. Code that ran in two
+  fields or more is taken from RDRAM together with what its branches reach,
+  up to a function's return and at most 2,048 words to either side, in up
+  to 128 versions for code that changes in memory. Each
+  processor but one compiles about 500 words at a time, most used for their
+  length first.
+- The result goes in between two fields. When that happens depends on the
+  host, and the guest must not notice: compare `report` with a run without
+  `--learn`, as [above](#run-and-replay-a-cartridge-from-the-research-cli).
+- The run keeps to the console's speed, so that compiling takes its share
+  of play. In `learned`, `most_behind_ns` says how far a slow host fell
+  behind and `waited_ns` how long the guest waited for choosing and
+  installing. `lessons` has the request in which each part was chosen and
+  installed.
+- A compiler or loader that fails ends the learning and not the run.
+  `stopped` then has the reason. Every lesson keeps a file descriptor open,
+  so the process limit on those also ends it.
+- After a successful run the new private file is a
+  [plan](#write-a-native-function-plan) of all that was chosen, also of
+  what was not installed in time. Give it to `--plan` in the next session of
+  the same cartridge. It is empty if nothing was chosen.
+- Code at mapped addresses is taken only as far as the sample saw it.
+  KSEG1 stays interpreted. `--learn` excludes `--plan`, `--record` and a
+  fallback record.
+- The command waits for its compilers before it ends, also after an error.
+  A signal that kills it can leave them running, and their private temporary
+  directories behind.
+
+`share_by_request` shows how soon native code took over. It is coverage, no
+measure of speed.
 
 ### Rebuild a map from fallback
 

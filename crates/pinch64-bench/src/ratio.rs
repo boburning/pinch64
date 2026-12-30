@@ -16,6 +16,11 @@ const LIMIT: usize = 4 * 1024 * 1024;
 const MIN: usize = 3;
 const MAX: usize = 10_000;
 
+/// #2475 found afterwards that its device rounds had no same-build control.
+/// Say so in the report and on standard error, so the omission is a choice.
+const NO_CONTROL: &str = "No same-build control was read. A bias of the host or of the order \
+    of runs cannot be told apart from a difference.";
+
 /// Two-sided 95% Student critical values for 1 through 30 degrees of
 /// freedom. For larger samples, retain the expansion used by the gate.
 fn critical(freedom: usize) -> f64 {
@@ -132,6 +137,13 @@ impl Interval {
             "round_min":rounded(self.min),"round_max":rounded(self.max)})
     }
 
+    /// The interval leaves out 1 only when the estimate is above the
+    /// half-width or below its reciprocal. This many rounds at this spread
+    /// cannot show a ratio nearer to 1 as a difference.
+    fn smallest_difference(&self) -> Value {
+        json!({"above":rounded(self.half_width),"below":rounded(self.half_width.recip())})
+    }
+
     fn reading(&self, threshold: f64) -> Result<Value> {
         let needed = threshold * self.half_width;
         ensure!(
@@ -179,12 +191,16 @@ impl Options {
     pub fn run(self) -> Result<ExitCode> {
         let report = self.report().map_err(|e| anyhow!("paired_ratio: {e}"))?;
         super::json_report(&report)?;
+        if let Some(note) = report["no_control"].as_str() {
+            eprintln!("paired_ratio: {note}");
+        }
         Ok(ExitCode::SUCCESS)
     }
 
     fn report(self) -> Result<Value> {
         let interval = Interval::load(&self.rounds)?;
-        let mut result = json!({"schema":1,"confidence":0.95,"comparison":interval.report()});
+        let mut result = json!({"schema":1,"confidence":0.95,"comparison":interval.report(),
+            "smallest_difference_from_one":interval.smallest_difference()});
         if let Some(threshold) = self.threshold {
             result["threshold"] = interval.reading(threshold)?;
         }
@@ -195,6 +211,8 @@ impl Options {
             let control = Interval::load(&path)?;
             result["control"] = control.report();
             result["control"]["contains_one"] = (control.low <= 1.0 && control.high >= 1.0).into();
+        } else {
+            result["no_control"] = NO_CONTROL.into();
         }
         Ok(result)
     }
