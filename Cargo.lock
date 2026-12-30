@@ -4192,6 +4192,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-package"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "pinch64-player"
 version = "0.1.0"
 dependencies = [

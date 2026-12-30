@@ -1,0 +1,15 @@
+[package]
+name = "pinch64-package"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Build, verify and assemble Pinch64 packages and corresponding source"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+walkdir = "2.5.0"

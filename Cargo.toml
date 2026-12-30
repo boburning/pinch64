@@ -8,6 +8,7 @@ members = [
     "crates/pinch64-host",
     "crates/pinch64-libretro",
     "crates/pinch64-native",
+    "crates/pinch64-package",
     "crates/pinch64-player",
     "crates/pinch64-slint",
     "crates/pinch64-rdp",
