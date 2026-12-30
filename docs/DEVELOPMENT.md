@@ -1754,10 +1754,9 @@ codex exec resume --json UUID - <FOLLOW_UP >>LOG
   reassessed, waits for CI and [merges](#ci-and-merge-contract). Without a
   qualifying review it leaves the merge pending and reports.
 - **Say what it may ask for.** An automatic reviewer decides requests for
-  access beyond the sandbox, and a refusal stands and
-  is reported. Cloud threads start
-  read-only, so allow requests for the checkout, its build folders and its
-  own issue, branch and pull request. Told not to ask, Codex can't edit or
+  access beyond the sandbox. A refusal stands and is reported. Cloud threads
+  start read-only, so allow requests for the checkout, its build folders and
+  its own issue, branch and pull request. Told not to ask, Codex can't edit or
   build there.
 - **Keep the UUID** with the issue and branch in the existing handoff. Resume
   by UUID, since `--last` can pick another runner's thread. After a timeout
