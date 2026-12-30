@@ -10,7 +10,7 @@ use pinch64_host::CARTRIDGE_FIELD_BUDGET;
 use pinch64_hybrid::{rsp, thread_cpu_time};
 use pinch64_hybrid_machine::{
     BusIdentity, BusTiming, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, ExecutionExit,
-    Machine,
+    Machine, RdpCompletion, RdpOutput,
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -34,6 +34,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             fields,
             plan,
             record,
+            discard_draws,
             fallback,
             rom,
         } => run(
@@ -41,6 +42,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             fields.get(),
             plan.as_deref(),
             record.as_deref(),
+            discard_draws,
             &fallback,
         ),
         Cartridge::BusReplay {
@@ -92,6 +94,9 @@ fn prepare(path: &Path) -> Result<Arc<compile::Prepared>, Error> {
     Ok(Arc::new(compile::Prepared::compile(&plan)?))
 }
 
+/// Field requests that may end before the CPU takes over.
+const MAX_BOOT_FIELDS: u32 = 600;
+
 fn private_file(path: &Path) -> std::io::Result<File> {
     File::options()
         .write(true)
@@ -113,6 +118,7 @@ fn run(
     fields: u32,
     plan: Option<&Path>,
     record: Option<&Path>,
+    discard_draws: bool,
     fallback: &Fallback,
 ) -> Result<Value, Error> {
     if fallback.fallback_record.is_some() && !rom.is_file() {
@@ -124,7 +130,10 @@ fn run(
         .read_to_end(&mut bytes)?;
     let image = CartridgeImage::from_bytes(bytes)?;
     let digest = image.sha256();
-    let boot = Machine::start_cartridge_ipl3(image)?;
+    let mut boot = Machine::start_cartridge_ipl3(image)?;
+    if discard_draws && !boot.set_rdp_output(RdpOutput::Host) {
+        return Err("cannot take the cartridge's drawing commands".into());
+    }
     let mut cpu = CartridgeCpu::request_with_rsp(boot)
         .map_err(|_| "cartridge or host cannot use the research engine")?;
     let capture = if let Some(output) = fallback.fallback_record.as_deref() {
@@ -148,11 +157,12 @@ fn run(
     }
 
     let mut stops = Vec::new();
+    let mut boot_fields = 0;
     let mut prepared = None;
     // Exclude plan compilation, the final digest and file close. This
     // measurement never enters a guest result or a timing decision.
     let start = thread_cpu_time();
-    for i in 0..fields {
+    while stops.len() < fields as usize {
         let event = next_field(&mut cpu, &mut prepared).map_err(|error| -> Error {
             if capture.is_some() {
                 // A stop can include the private instruction or address.
@@ -162,7 +172,13 @@ fn run(
             }
         })?;
         if cpu.takeover().is_none() {
-            return Err("field request ended before takeover".into());
+            // A commercial boot can cross fields before its program starts.
+            // The run counts fields from takeover, so go on without one.
+            boot_fields += 1;
+            if boot_fields == MAX_BOOT_FIELDS {
+                return Err("no takeover in the boot's fields".into());
+            }
+            continue;
         }
         stops.push(json!({
             "event_tick": event,
@@ -170,7 +186,7 @@ fn run(
             "at": cpu.position(),
         }));
         // Finish adds the checkpoint for the last request.
-        if record.is_some() && i + 1 < fields && !cpu.checkpoint_bus_log() {
+        if record.is_some() && stops.len() < fields as usize && !cpu.checkpoint_bus_log() {
             return Err("cannot record field checkpoint".into());
         }
     }
@@ -200,6 +216,9 @@ fn run(
         "share": share,
         "thread_cpu_ns": elapsed.map(|time| time.as_nanos()),
     });
+    if discard_draws {
+        result["report"]["draws_discarded"] = json!(true);
+    }
     if let Some(capture) = capture {
         let words = cpu
             .finish_fallback_record()
@@ -207,6 +226,19 @@ fn run(
         result["fallback"] = capture.write(words, &result["report"], share)?;
     }
     Ok(result)
+}
+
+/// Finish a pending submission as if it had drawn nothing. Its guest time is
+/// the same as with a renderer.
+fn discard_draw(cpu: &mut CartridgeCpu) -> Result<(), Error> {
+    if let Some(draw) = cpu
+        .pending_draw()
+        .map_err(|_| "incomplete drawing commands")?
+    {
+        draw.finish(RdpCompletion::default())
+            .map_err(|_| "cannot finish a discarded draw")?;
+    }
+    Ok(())
 }
 
 fn next_field(
@@ -240,6 +272,8 @@ fn next_field(
         match report.exit {
             ExecutionExit::EventDue { at } => return Ok(Some(at.ticks())),
             ExecutionExit::BudgetExhausted => continue,
+            // Only a machine that draws, see `run`, ends a request here.
+            ExecutionExit::RdpOutputPending => discard_draw(cpu)?,
             ExecutionExit::InterruptDelivered
             | ExecutionExit::AddressErrorDelivered { .. }
             | ExecutionExit::WatchpointDelivered { .. }

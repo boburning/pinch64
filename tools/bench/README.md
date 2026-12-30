@@ -1914,20 +1914,27 @@ a plan [builds fresh functions](#run-prepared-cpu-functions-on-a-cartridge).
 There is no command to load an existing module. Both live modes use
 the same fast timing, full drawing cost and RSP. Between CPU requests
 the runner prepares Cranelift code for a newly observed running IMEM
-image. Short tasks can finish entirely in the RSP interpreter. There is
-no renderer. An unsupported operation stops the command. A failed
-recording can leave partial files. Trust only a successful run and its
-own separate identity with the same build.
+image. Short tasks can finish entirely in the RSP interpreter. An
+unsupported operation stops the command. A failed recording can leave
+partial files. Trust only a successful run and its own separate identity
+with the same build.
+
+There is no renderer, so a commercial game stops at its first drawing.
+Add `--discard-draws` to every run of the comparison to complete drawing
+in its guest time without changing memory. The report then has
+`draws_discarded`. A game that reads its own pictures can take another
+path than it does with a renderer.
 
 Compare the complete `report` objects, including the final machine
-digest. Each entry in `fields` is one bounded request. It records the
-position since takeover, current guest tick and VI event tick. A null
-`event_tick` means the request budget expired. The CPU `share` counts
-actual retirements, excluding skipped idle laps. `by_word` is a subset
-of `compiled`. The separate `thread_cpu_ns` reading, when available,
-covers the field loop including RSP preparation and intermediate
-checkpoints. It excludes CPU compilation, the final checkpoint, close
-and final digest. Keep it out of the equality check.
+digest. Each entry in `fields` is one bounded request. A commercial boot
+can pass VI fields before takeover, and `--fields` doesn't count those.
+An entry records the position since takeover, current guest tick and VI
+event tick. A null `event_tick` means the request budget expired. The
+CPU `share` counts actual retirements, excluding skipped idle laps.
+`by_word` is a subset of `compiled`. The separate `thread_cpu_ns`
+reading, when available, covers the field loop including RSP preparation
+and intermediate checkpoints. It excludes CPU compilation, the final
+checkpoint, close and final digest. Keep it out of the equality check.
 
 Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
 and prints its five counters as JSON. The command requires a named JSON

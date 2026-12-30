@@ -205,6 +205,39 @@ class CartridgeRun(unittest.TestCase):
         self.assertTrue(reason.startswith("cartridge stalled at "), reason)
         self.assertFalse((failed / "identity.json").exists())
 
+    def test_a_drawing_guest_needs_discarded_draws(self):
+        # Fill eight RGBA16 pixels. Then keep the word that was there before
+        # in s0, so the report shows whether anything was drawn.
+        commands = [0x3F100003, 0x00200000, 0x3E000000, 0x00210000, 0x2D000000, 0x00010008,
+                    0x2F300000, 0, 0x37000000, 0x43215678, 0x3600C004, 0, 0x29000000, 0]
+        words = [ROM["lui"](15, 0xA020)] + ROM["store"](15, 0, 0x12341235)
+        words += [ROM["lui"](14, 0xA010)]
+        for i, word in enumerate(commands):
+            words += ROM["store"](14, 4 * i, word)
+        words += [ROM["lui"](13, 0xA410)] + ROM["store"](13, 0, 0x100000)
+        words += ROM["store"](13, 4, 0x100000 + 4 * len(commands))
+        # Wait until the pipe has taken the list (DPC_STATUS.DMA_BUSY).
+        words += [ROM["lw"](12, 0x0C, 13), ROM["andi"](12, 12, 0x100),
+                  ROM["bne"](12, 0, -3), 0, ROM["lw"](16, 0, 15)]
+        words += guest()
+        self.cart.write_bytes(ROM["image"](words))
+        self.plan.write_text("80000400 " + ",".join(f"{w:08x}" for w in words) + "\n")
+        args = ("run", "--fields", "2", self.cart)
+        reason = self.invoke(*args, status=1)
+        self.assertIn("UnsupportedAddress", reason)  # the store to DPC_END
+        args = (*args, "--discard-draws")
+        control = self.invoke(*args, "--record", self.record)
+        report = control["report"]
+        self.assertIs(report["draws_discarded"], True)
+        self.assertEqual(report["cpu"]["gpr"][16], 0x12341235)
+        self.assertEqual(report["cpu"]["gpr"][21], 4)
+        built = self.invoke(*args, "--plan", self.plan)
+        self.assertEqual(built["report"], report)
+        self.assertGreater(built["share"]["compiled"], 0)
+        replay = self.invoke("bus-replay", "--identity", self.identity, self.bus)
+        self.assertEqual(replay["interpreted"] + replay["stepped"],
+                         report["fields"][-1]["at"]["retired"])
+
     def test_stop_during_live_execution_gives_no_receipt(self):
         self.cart.write_bytes(ROM["image"]([0xBD120000] + [0] * 15))
         self.invoke("run", "--fields", "1", self.cart, "--record", self.record, status=1)
