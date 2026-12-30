@@ -249,6 +249,9 @@ runs took 21 to 40 minutes, two optimized builds 21 to 36 and the tests 5 to 7.
 Without the profile work, the source archive and the rebuild, those 11 would
 have taken 17 to 28 minutes.
 [Measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8204781987)
+Those jobs also built the whole desktop player with instrumentation. Training
+now builds only what the trainer uses.
+[Later measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8208307509)
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the

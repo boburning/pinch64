@@ -85,6 +85,8 @@ class ProfileGuided(unittest.TestCase):
         build, build_env = next((c, e) for c, e in self.commands if c[:2] == ["cargo", "build"])
         # Every selected package shapes the features, but only the trainer is built.
         self.assertEqual(build, BUILD + training.TRAINER_ARGS + ["--bin", "pinch64-trainer", "--offline"])
+        # Cargo refuses the trainer without its feature.
+        self.assertIn("pinch64-headless/trainer", build[build.index("pinch64-headless") + 2].split(","))
         self.assertEqual(self.env["CARGO_ENCODED_RUSTFLAGS"], "--remap-path-prefix=/a=/b")
         for cmd, env in self.commands:
             if cmd[:2] not in (["rustc", "--print"], ["cargo", "tree"]):

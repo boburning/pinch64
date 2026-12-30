@@ -168,7 +168,7 @@ def train(source, work, env, offline, build, package_args):
     drop_generated_targets(text)
     drop_unreached(text)
     run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
-    # The instrumented build is a second full release tree. Keep only the profile.
+    # The instrumented build is a separate release tree. Keep only the profile.
     for directory in (target, raw):
         shutil.rmtree(directory)
     return add_flag(env, f"-Cprofile-use={merged}"), {
