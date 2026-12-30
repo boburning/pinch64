@@ -8,7 +8,9 @@ use std::{path::Path, process::Command};
 
 #[path = "fingerprint.rs"]
 mod fingerprint;
-pub(crate) use fingerprint::{check_name, digest_reader, hash_entry, regular_files, relative_name};
+#[cfg(target_os = "linux")]
+pub(crate) use fingerprint::relative_name;
+pub(crate) use fingerprint::{check_name, digest_reader, hash_entry, regular_files};
 pub use fingerprint::{hex, sha256, source_tree_sha256};
 
 /// (crate, unmodified Cargo version, location in the corresponding source).
