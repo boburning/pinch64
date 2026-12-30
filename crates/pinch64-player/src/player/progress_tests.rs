@@ -10,6 +10,8 @@ use crate::guest;
 
 use super::*;
 
+mod pak_ports;
+
 const FLASH_BYTES: usize = 128 * 1024;
 const SECTOR_BYTES: usize = 16 * 1024;
 const ERASE_BUSY: u64 = 0x0002_0002;
