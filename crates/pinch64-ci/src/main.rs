@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod cleanup;
+mod metrics;
 mod verify;
 mod watch;
+mod workflows;
 
 use clap::{Parser, Subcommand};
 use pinch64_ci::{GitHub, required_state};
@@ -22,6 +24,8 @@ enum Task {
     Cleanup(cleanup::Cleanup),
     /// Wait for an exact candidate from the accepted checkout. No merge.
     Wait(watch::Wait),
+    /// Measure a bounded window of runs. Never authorizes delivery.
+    Metrics(metrics::Metrics),
     /// Print the status of Required on this exact main push.
     RequiredState { sha: String },
     /// Run one existing workflow step with its pass and negative controls.
@@ -33,6 +37,7 @@ enum Task {
 
 fn main() -> anyhow::Result<ExitCode> {
     match Args::parse().command {
+        Task::Metrics(metrics) => return Ok(metrics.run()),
         Task::Wait(wait) => return Ok(wait.run()),
         Task::Cleanup(action) => return Ok(action.run()),
         Task::RequiredState { sha } => {

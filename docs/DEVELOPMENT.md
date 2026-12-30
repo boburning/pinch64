@@ -1839,7 +1839,7 @@ owns verification inside
 conditional routes. A renamed step or a change in job layout needs explicit
 reconciliation against the accepted check before delivery.
 
-The [trigger reader](../crates/pinch64-ci/src/watch/workflows.rs) handles our literal positive
+The [trigger reader](../crates/pinch64-ci/src/workflows.rs) handles our literal positive
 paths, single-segment wildcards and final `/**`. Keep it and its tests in
 sync with trigger syntax. An unsupported filter, incomplete comparison or
 more than 3,000 PR files needs explicit inspection. GitHub can filter on
@@ -2273,10 +2273,10 @@ Include the start and exclude the end. This example includes a superseded push.
 
 ```sh
 git fetch --no-tags origin main
-python3 -I tools/ci/ci_metrics.py 2026-12-25T02:30:00Z 2026-12-25T02:35:00Z
+cargo xtask ci metrics 2026-12-25T02:30:00Z 2026-12-25T02:35:00Z
 ```
 
-The [report](../tools/ci/ci_metrics.py) reads merged PRs and workflow runs
+The [report](../crates/pinch64-ci/src/metrics/mod.rs) reads merged PRs and workflow runs
 created on PRs and main pushes, with one REST job read per run. Use `--main`
 to omit PR runs. Narrow a window reaching 1,000 results per query. Compare
 similar scopes over natural traffic. The JSON gives seconds and sample sizes,

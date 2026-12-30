@@ -175,6 +175,10 @@ pub fn commands(path: &str, directory: &Path) -> Result<Names> {
         "Unrecognized platform workflow {path:?}"
     );
     let text = fs::read_to_string(directory.join(name))?.replace("\r\n", "\n");
+    commands_in(&text, true).with_context(|| format!("Inspect platform commands in {path}"))
+}
+
+pub fn commands_in(text: &str, platform: bool) -> Result<Names> {
     let mut required = Names::new();
     for step in text.split("\n      - name: ").skip(1) {
         let mut lines = step.lines();
@@ -184,7 +188,7 @@ pub fn commands(path: &str, directory: &Path) -> Result<Names> {
         }
         // The player workflow explicitly selects the development route on PRs.
         if let Some(line) = lines.find(|s| s.starts_with("        if:"))
-            && line != "        if: env.CANDIDATE != 'true'"
+            && !(platform && line == "        if: env.CANDIDATE != 'true'")
         {
             continue;
         }
@@ -193,7 +197,7 @@ pub fn commands(path: &str, directory: &Path) -> Result<Names> {
             "Ambiguous command name {label}"
         );
     }
-    ensure!(!required.is_empty(), "Inspect platform commands in {path}");
+    ensure!(!required.is_empty(), "No unconditional command found");
     Ok(required)
 }
 

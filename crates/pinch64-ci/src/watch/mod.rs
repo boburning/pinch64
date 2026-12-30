@@ -5,7 +5,7 @@ mod progress;
 mod state;
 #[cfg(test)]
 mod tests;
-mod workflows;
+use crate::workflows;
 
 use anyhow::{Context, Result, ensure};
 use clap::{ArgGroup, Args};
