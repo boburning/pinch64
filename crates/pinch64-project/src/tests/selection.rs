@@ -52,6 +52,7 @@ fn run(api: &mut Repo) -> Value {
         &Options {
             limit: 5,
             skips: vec![],
+            timeout: 180,
         },
     )
     .unwrap();
@@ -117,6 +118,7 @@ fn ordering_skips_and_limits_do_not_claim_or_rerank_issues() {
             &Options {
                 limit: 1,
                 skips: vec!["2:device unavailable".to_owned()],
+                timeout: 180,
             },
         )
         .unwrap();
@@ -133,7 +135,12 @@ fn ordering_skips_and_limits_do_not_claim_or_rerank_issues() {
         (1, vec!["2:".into()]),
         (1, vec!["1:x".into(), "1:y".into()]),
     ] {
-        assert!(candidates(&mut api, &Options { limit, skips }).is_err());
+        let options = Options {
+            limit,
+            skips,
+            timeout: 180,
+        };
+        assert!(candidates(&mut api, &options).is_err());
     }
     assert!(api.requests.is_empty());
 }
@@ -266,4 +273,82 @@ fn missing_cyclic_conflicting_or_repeated_inputs_are_never_a_complete_queue() {
         assert_eq!(result["result"], "unconfirmed");
         assert_eq!(result["candidates"], json!([]));
     }
+}
+
+/// One open issue per page, each page linking to the next.
+struct Paged {
+    pages: u64,
+    served: u64,
+}
+impl Api for Paged {
+    fn send(&mut self, r: Request<'_>) -> Result<Reply> {
+        assert_eq!(r.method, "GET");
+        self.served += 1;
+        let n = self.served;
+        let mut page = reply(json!([ranked(n)]));
+        if n < self.pages {
+            let next = format!(
+                "<https://api.github.com/{}&page={}>; rel=\"next\"",
+                open(),
+                n + 1
+            );
+            page.headers.insert("link".into(), next);
+        }
+        Ok(page)
+    }
+}
+
+#[test]
+fn a_backlog_longer_than_twenty_pages_is_still_a_complete_ranking() {
+    let mut api = Paged {
+        pages: 25,
+        served: 0,
+    };
+    let options = Options {
+        limit: 5,
+        skips: vec![],
+        timeout: 180,
+    };
+    let result = candidates(&mut api, &options).unwrap();
+    assert_eq!(result["complete"], true);
+    assert_eq!(result["counts"]["open_issues"], 25);
+    assert_eq!(api.served, 25);
+}
+
+#[test]
+fn a_read_past_its_deadline_is_an_incomplete_ranking_that_names_the_flag() {
+    use crate::api::Client;
+    let mut api = Client::new(true, Some(std::time::Instant::now()));
+    let options = Options {
+        limit: 5,
+        skips: vec![],
+        timeout: 1,
+    };
+    let result = candidates(&mut api, &options).unwrap();
+    assert_eq!(result["result"], "unconfirmed");
+    assert_eq!(result["complete"], false);
+    assert!(result["unknown"].to_string().contains("--timeout"));
+    assert_eq!(api.reads, 0);
+}
+
+#[test]
+fn only_next_and_audit_carry_a_deadline_and_each_takes_it_from_its_flag() {
+    use clap::Parser;
+    use std::time::Instant;
+    let started = Instant::now();
+    let parsed = |args: &[&str]| {
+        let argv = std::iter::once("project").chain(args.iter().copied());
+        crate::Options::try_parse_from(argv).map(|options| {
+            crate::deadline(&options.action, started)
+                .unwrap()
+                .map(|end| (end - started).as_secs())
+        })
+    };
+    assert_eq!(parsed(&["next"]).unwrap(), Some(180));
+    assert_eq!(parsed(&["next", "--timeout", "900"]).unwrap(), Some(900));
+    assert_eq!(parsed(&["audit"]).unwrap(), Some(180));
+    assert_eq!(parsed(&["audit", "--timeout", "240"]).unwrap(), Some(240));
+    assert_eq!(parsed(&["context", "1"]).unwrap(), None);
+    assert!(parsed(&["next", "--timeout", "0"]).is_err());
+    assert!(parsed(&["context", "1", "--timeout", "5"]).is_err());
 }

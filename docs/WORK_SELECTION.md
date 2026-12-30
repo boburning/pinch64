@@ -76,6 +76,10 @@ An `unconfirmed` result with `complete: false` is not a complete ranking. Reconc
 its unknown inputs before selecting work; displayed candidates are observations
 for inspection, not permission to proceed.
 
+The query reads every page of open issues. It stops after 180 seconds by default
+and then reports the ranking as incomplete. If the backlog needs longer, repeat
+it with `--timeout SECONDS`.
+
 The result is a candidate list, not a reservation or proof of readiness. For the
 leading candidate, use [task context](DEVELOPMENT.md#task-context-and-updates) and
 read the current acceptance and relevant parent decision. Establish:

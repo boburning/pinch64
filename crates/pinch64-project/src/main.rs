@@ -19,12 +19,12 @@ mod source;
 mod sync;
 mod update;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use api::Client;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 #[command(
@@ -63,12 +63,25 @@ enum Action {
     Snapshot,
 }
 
+/// Only the two whole-backlog reads carry a deadline, each from its own
+/// `--timeout`. Past it they report what they did not read.
+fn deadline(action: &Action, started: Instant) -> Result<Option<Instant>> {
+    let seconds = match action {
+        Action::Next(args) => args.timeout,
+        Action::Audit(args) => args.timeout,
+        _ => return Ok(None),
+    };
+    started
+        .checked_add(Duration::from_secs(seconds))
+        .map(Some)
+        .context("Invalid --timeout")
+}
+
 fn main() -> Result<ExitCode> {
     let options = Options::parse();
     let started = Instant::now();
     let summary = matches!(&options.action, Action::Audit(args) if args.summary);
-    let deadline = matches!(options.action, Action::Next(_) | Action::Audit(_))
-        .then(|| started + std::time::Duration::from_secs(180));
+    let deadline = deadline(&options.action, started)?;
     let mut api = Client::new(options.public, deadline);
     if matches!(&options.action, Action::Finish(args) if args.example) {
         println!("{}", serde_json::to_string_pretty(&finish::example())?);

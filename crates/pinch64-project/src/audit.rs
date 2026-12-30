@@ -23,6 +23,9 @@ use time::format_description::well_known::Rfc3339;
 pub struct Options {
     #[arg(long, default_value_t = 200)]
     pub limit: usize,
+    /// Read budget in seconds. The default fits the hosted job's five minutes.
+    #[arg(long, default_value_t = 180, value_parser = clap::value_parser!(u64).range(1..))]
+    pub timeout: u64,
     #[arg(long)]
     pub summary: bool,
 }
@@ -218,6 +221,10 @@ impl Report {
     }
 }
 
+/// The issue limit, the 20 newest comments and the deadline bound one run.
+/// The weekly job has no reader to rerun it and changes nothing, so whatever
+/// a bound leaves out is reported as unknown with partial coverage, never
+/// as a failure and never as consistency.
 pub fn inspect(api: &mut dyn Api, limit: usize, deadline: Instant) -> Result<Value> {
     ensure!(
         (1..=1000).contains(&limit),
