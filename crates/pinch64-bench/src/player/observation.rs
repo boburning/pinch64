@@ -60,6 +60,7 @@ fn timing(session: &Value) -> Result<Value> {
     let reason = text(session, "timing_reason")?;
     ensure!(
         session["timing_contract"] == running
+            // Older players gave `room` as the reason of every room.
             && matches!(reason, "room" | "developer" | "default" | "not_switched")
             && (reason == "not_switched") == (requested != running)
             && (reason != "room" || (running == "exact" && restored.is_null())),
@@ -117,6 +118,13 @@ fn slint(identity: &mut Value, session: &Value, backend: &Value) -> Result<()> {
         .cloned()
         .unwrap_or(json!("exact"));
     identity["timing"] = timing(session)?;
+    // Reports without the field gave a room as the reason for its engine. One
+    // whose engine was forced doesn't say that it was a room.
+    let room = match session.get("room") {
+        Some(room) => room.as_bool().context("invalid room")?,
+        None => session["timing_reason"] == "room",
+    };
+    identity["room"] = json!(room);
     identity["rsp_engine"] = session["rsp_engine"].clone();
     identity["render_scale"] = quality["scale"].clone();
     // Reports from before the setting have none.

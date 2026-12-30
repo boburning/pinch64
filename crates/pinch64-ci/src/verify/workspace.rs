@@ -95,16 +95,13 @@ pub fn player() -> Result<()> {
     let mut accurate = library(&["player::progress_tests"]);
     accurate.env("PINCH64_ENGINE", "accurate");
     passed(accurate, &[])?;
-    // A room on the engine that only a developer can choose for it.
-    let mut fast_room = library(&[
-        "a_room_runs_on_the_exact_engine",
-        "each_player_draws_the_game",
-    ]);
-    fast_room.env("PINCH64_ENGINE", "fast");
+    // A room on the engine that hosts without the fast one use.
+    let mut accurate_room = library(&["a_room_runs_on_the_engine", "each_player_draws_the_game"]);
+    accurate_room.env("PINCH64_ENGINE", "accurate");
     passed(
-        fast_room,
+        accurate_room,
         &[
-            "player::room::tests::a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other",
+            "player::room::tests::a_room_runs_on_the_engine_of_a_game_alone",
             "player::room_tests::each_player_draws_the_game_with_its_own_settings",
         ],
     )

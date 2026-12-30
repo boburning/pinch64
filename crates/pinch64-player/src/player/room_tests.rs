@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Two whole players in rooms over loopback, each on its own worker and in
-//! real time, without a renderer.
+//! real time. All but one play without a renderer.
 
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -265,7 +265,7 @@ fn assert_plain_runs_match(
         let save = save.map(Box::from);
         let mut plain = CartridgeSession::boot_with_accessory(bytes, save, hardware, None).unwrap();
         plain.set_cheats(Some(Cheats::parse(cheats, 8 << 20).unwrap()));
-        plain.set_engine(EngineChoice::at_launch().in_room().engine());
+        plain.set_engine(EngineChoice::at_launch().engine());
         plain
     };
     let mut plain = boot();
@@ -487,6 +487,64 @@ fn each_player_uses_its_own_buttons_for_the_game() {
     assert_eq!(guest.pad_source(0, 0), Some(0));
 }
 
+// The Windows runner has no Vulkan device, as for the rooms in the player's window.
+#[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+#[test]
+fn a_room_goes_on_while_a_picture_is_drawn() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (reading, started) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut host = Player::with_reader(
+        || {},
+        move |frame| {
+            let _ = reading.send(());
+            // Until the test lets go, and never for ever if it fails.
+            let _ = released.recv_timeout(Duration::from_secs(60));
+            frame.finish()
+        },
+    )
+    .unwrap();
+    let drawn = |player: &mut Player, plan| {
+        player.request(Action::Open(OpenGame {
+            room: Some(Box::new(Request {
+                plan,
+                profile: game.parent().unwrap().to_owned(),
+                rendered: true,
+            })),
+            ..OpenGame::for_room(game.clone())
+        }))
+    };
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 2,
+        fit_delay: false,
+        nearby: false,
+        internet: None,
+        progress: None,
+    };
+    assert!(drawn(&mut host, plan));
+    let invite = invitation(&mut host);
+    let mut guest = Player::new(|| {}).unwrap();
+    assert!(drawn(&mut guest, RoomPlan::Join(invite)));
+    started.recv_timeout(Duration::from_secs(60)).unwrap();
+    // The host's first picture is not finished, and both play on.
+    let ran = requests(&host);
+    until_ran(&host, ran + 20);
+    until_ran(&guest, ran + 20);
+    let pictured = |view: &Observation| matches!(view.frame, FrameUpdate::Replace(_));
+    until(&mut guest, pictured);
+    drop(release);
+    until(&mut host, pictured);
+    let [ours, theirs] = [trace(&host), trace(&guest)];
+    let both = ours.len().min(theirs.len());
+    assert!(both >= 20);
+    assert_eq!(ours[..both], theirs[..both]);
+    end(&mut guest);
+    end(&mut host);
+}
+
 #[test]
 fn each_player_draws_the_game_with_its_own_settings() {
     let table = Table::new();
@@ -564,11 +622,10 @@ fn each_player_draws_the_game_with_its_own_settings() {
     }
     let view = host.observe(false);
     assert_eq!((view.display, view.own_display), (shared, Some(false)));
-    // The report names an engine that a developer forced. Players have no choice.
-    let chosen = EngineChoice::at_launch().in_room();
-    let forced = matches!(chosen, EngineChoice::Forced(_));
+    // The report names the engine.
+    let chosen = EngineChoice::at_launch();
     let engine = view.engine.map(|engine| (engine.chosen, engine.running));
-    assert_eq!(engine, forced.then_some((chosen, chosen.engine())));
+    assert_eq!(engine, Some((chosen, chosen.engine())));
 
     // One that comes once the game goes on, or has stopped, ends nothing.
     let late = |player: &mut Player, phase| {
@@ -1411,7 +1468,7 @@ fn plain_paks(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], pak: &[u8]) -> V
     let bytes = std::fs::read(game).unwrap();
     let mut plain =
         CartridgeSession::boot_with_accessory(bytes, None, hardware, Some(pak)).unwrap();
-    plain.set_engine(EngineChoice::at_launch().in_room().engine());
+    plain.set_engine(EngineChoice::at_launch().engine());
     let mut paks = vec![plain.controller_pak().unwrap().to_vec()];
     for (ports, state) in trace {
         plain.run_field_with_ports(*ports);
@@ -2535,9 +2592,10 @@ fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
     until(&mut guest, away);
     assert!(host.request(Action::GoOnAlone));
     let gone = |view: &Observation| view.room.as_ref().unwrap().departed;
-    let view = until(&mut host, |view| gone(view).is_some());
+    // A look at the room as the other one goes can still show it as away.
+    let view = until(&mut host, |view| gone(view).is_some() && !away(view));
     assert_eq!(gone(&view), Some(Reason::Lost));
-    assert!(!away(&view) && paused(&view));
+    assert!(paused(&view));
     assert!(host.request(Action::Resume));
     assert!(guest.request(Action::Resume));
     until(&mut guest, playing);

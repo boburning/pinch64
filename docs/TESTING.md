@@ -3857,7 +3857,7 @@ The fast engine, which the packaged player and libretro use by default on x86-64
 [its own tests](../crates/pinch64-core/src/reference/fast/tests.rs), and a
 [wide check of games](DECISIONS.md#condition-for-switching-it-on) comes before
 the beta. See [D34](DECISIONS.md#d34-delivery-boundaries) for the scope
-of the solo default and the separate rules for rooms and input recordings.
+of the default, including rooms, and the separate rules for input recordings.
 Both engines use compiled RSP blocks. The walk doesn't record those blocks,
 so also run its ROM once and require them:
 
@@ -4245,7 +4245,7 @@ real connections.
 
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
-players in real time over loopback, without a renderer. Both must record the
+players in real time over loopback, all but one without a renderer. Both must record the
 same controllers for every request, also from a second gamepad on one of
 them, and the same machine after every sixteenth, and a separate machine given those controllers must match. One
 test changes the buttons that a single machine sees, and both players must

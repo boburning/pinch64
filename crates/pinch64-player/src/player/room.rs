@@ -370,7 +370,7 @@ impl Machine {
             report_error!("open game: {error}");
             Problem::Boot
         })?;
-        let engine = EngineChoice::at_launch().in_room();
+        let engine = EngineChoice::at_launch();
         session.set_engine(engine.engine());
         session.set_cheats(cheats);
         let mut together = [kept_save, kept_pak];
@@ -392,6 +392,8 @@ impl Machine {
                             _ => Problem::Renderer,
                         }
                     })?;
+            // As in a game alone, the guest runs on while a picture is drawn.
+            session.set_pending_pictures(true);
             session.prepare_pipelines();
             if !session.attach_renderer(renderer) {
                 return Err(Problem::Renderer);
@@ -843,7 +845,7 @@ fn play_in(
                 }
             }),
             input_digest: wanted_input_digest(),
-            engine: matches!(machine.engine, EngineChoice::Forced(_)).then(|| EngineUse {
+            engine: Some(EngineUse {
                 chosen: machine.engine,
                 running: session.engine(),
                 last_restore: None,
@@ -1378,8 +1380,7 @@ impl Run {
             }
         }
         let field = outcome == CartridgeField::Field;
-        // Room scanouts are already in host memory.
-        let frame = field.then(|| machine.session.take_frame());
+        let frame = field.then(|| machine.session.take_pending_frame());
         let end = Instant::now();
         let pace = pace_for(ticks - before);
         if room.departed().is_none()
@@ -1424,7 +1425,10 @@ impl Run {
                 // than running the request.
                 let slowed = exchange.drag.load(Ordering::Relaxed) != 0;
                 let due = !slowed && output.room_trace.len() % 16 == 15;
-                let state = due.then(|| machine.session.machine().state_digest());
+                let state = due.then(|| {
+                    machine.session.finish_drawing();
+                    machine.session.machine().state_digest()
+                });
                 output.room_trace.push((ports, state));
             }
             if let Some(view) = &mut output.room {
@@ -1445,12 +1449,8 @@ impl Run {
             if let Some(frame) = frame {
                 output.fields += 1;
                 output.pictured = true;
-                if let Some(frame) = frame.filter(|image| image.width > 0 && image.height > 0) {
-                    let field = output.fields;
-                    output.pictures.publish(field, frame, false);
-                } else {
-                    output.pictures.clear();
-                }
+                let field = output.fields;
+                output.pictures.submit(exchange, field, frame, false);
             } else {
                 output.refused = !output.pictured && machine.session.boot_refused();
             }
@@ -1579,18 +1579,12 @@ mod tests {
         assert!(machine.session.has_changed_boot_code());
     }
 
-    /// Both players must get the same results, whatever computer they use.
+    /// Both players must get the same results, so the contract names it.
     #[test]
-    fn a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other() {
+    fn a_room_runs_on_the_engine_of_a_game_alone() {
         let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
         let mut machine = Machine::boot((image, None), None, None, false).unwrap();
-        for engine in [Engine::Exact, Engine::Fast] {
-            let default = EngineChoice::Default(engine).in_room();
-            assert_eq!(default, EngineChoice::Default(Engine::Exact));
-            let forced = EngineChoice::Forced(engine);
-            assert_eq!(forced.in_room(), forced);
-        }
-        assert_eq!(machine.engine, EngineChoice::at_launch().in_room());
+        assert_eq!(machine.engine, EngineChoice::at_launch());
         let chosen = machine.engine.engine();
         for _ in 0..3 {
             machine.run(Default::default(), 0);
@@ -1600,6 +1594,28 @@ mod tests {
         let profile = chosen.timing_profile();
         let line = format!("\ntiming {} {}\n", profile.name, profile.version);
         assert!(contract.contains(&line), "{contract}");
+    }
+
+    /// The worker gets each picture unfinished, so it never waits for it.
+    #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+    #[test]
+    fn a_drawn_room_does_not_wait_for_its_pictures() {
+        let mut code = crate::guest::vi_ntsc(0x10_0000);
+        code.extend([0x1000_ffff, 0]);
+        let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, true).unwrap();
+        let mut fields = 0;
+        for _ in 0..60 {
+            if machine.run(Default::default(), 0) == CartridgeField::Field {
+                fields += 1;
+                assert!(machine.session.frame().is_none(), "it waited");
+                if let Some(picture) = machine.session.take_pending_frame() {
+                    assert!(!picture.finish().unwrap().rgba.is_empty());
+                    return;
+                }
+            }
+        }
+        panic!("no picture in {fields} fields");
     }
 
     /// A pause that this player took back too late, and asks for again before

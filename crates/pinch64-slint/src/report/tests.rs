@@ -259,7 +259,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
     // The report says what runs the game, and why.
     use pinch64_player::{Engine, EngineChoice::*, EngineUse};
     for (engine, contract, reason) in [
-        (None, "exact", "room"),
+        (None, "exact", "unavailable"),
         (
             Some((Default(Engine::Exact), Engine::Exact)),
             "exact",
@@ -294,12 +294,16 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         let session = &capture(&view)["session"];
         assert_eq!(session["timing_contract"], contract);
         assert_eq!(session["timing_reason"], reason);
+        assert_eq!(session["room"], false);
         let timing = &session["timing"];
         assert_eq!(timing["running"]["name"], contract);
         assert_eq!(timing.get("last_restore"), Some(&Value::Null));
         let chosen = engine.map_or(Engine::Exact, |(choice, _)| choice.engine());
         assert_eq!(timing["requested"], json!(chosen.timing_profile()));
     }
+    view.room = Some(pinch64_player::RoomView::default());
+    assert_eq!(capture(&view)["session"]["room"], true);
+    view.room = None;
     view.revision.timeline = 3;
     view.guest_ticks = (1 << 55) + 7;
     view.pacing_health = PacingHealth {

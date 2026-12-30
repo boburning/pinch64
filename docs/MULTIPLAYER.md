@@ -643,7 +643,11 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
 - **Terms.** The host sends its [session contract](#deterministic-session-contract)
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
-  difference. The invitation stays good, so the guest can try again. No
+  difference. The invitation stays good, so the guest can try again. The terms
+  name the timing profile and whether RSP code is compiled. Rooms use the engine of a
+  game alone ([D34](DECISIONS.md#d34-delivery-boundaries)): the fast one on x86-64 and
+  the exact one elsewhere. RSP code is compiled only on x86-64 too, unless a developer
+  changes either. So an x86-64 player and one on another processor don't get a room. No
   ROM or firmware is sent. A save or Pak that the terms name is sent only if the
   host adds it (**Progress**), and must otherwise already be the same file.
 - **Play.** An entry is what a player holds when a request is about to run,

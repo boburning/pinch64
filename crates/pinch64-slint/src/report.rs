@@ -336,7 +336,7 @@ fn worker(session: &mut Value, view: &Observation) {
         })),
     });
     session["timing_reason"] = json!(match chosen {
-        None => "room",
+        None => "unavailable",
         Some(chosen) if chosen.engine() != running => "not_switched",
         Some(EngineChoice::Forced(_)) => "developer",
         Some(EngineChoice::Default(_)) => "default",
@@ -347,6 +347,8 @@ fn worker(session: &mut Value, view: &Observation) {
         Some(false) => "reference",
         None => "unavailable",
     });
+    // Its pace includes waiting for the other players.
+    session["room"] = json!(view.room.is_some());
     if let Some(digest) = view.input_digest {
         session["input_sha256"] = json!(hex(&digest));
     }
