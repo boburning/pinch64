@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{passed, test};
-use anyhow::{Context, Result, ensure};
-use serde_json::Value;
-use std::process::Stdio;
+use anyhow::Result;
 
 // The renderer and Slint have their own steps. The tooling runs in the
 // unconditional repository job, also on PRs that skip the native suite.
@@ -47,108 +45,65 @@ pub fn tools() -> Result<()> {
     )
 }
 
-fn workspace() -> Vec<&'static str> {
+/// Every crate without a job of its own. The features are those that the player
+/// and libretro select in the core and host. Without them, those crates would
+/// lose tests or run another combination.
+pub fn run() -> Result<()> {
     let mut selection = vec![
         "--workspace",
-        "--exclude",
-        "pinch64-rdp",
-        "--exclude",
-        "pinch64-slint",
+        "--features",
+        "pinch64-host/rdp,pinch64-host/archive-content,\
+         pinch64-core/native-rsp,pinch64-core/rdp-output-window",
     ];
-    for name in TOOLS {
+    for name in [
+        "pinch64-rdp",
+        "pinch64-slint",
+        "pinch64-player",
+        "pinch64-room",
+        "pinch64-libretro",
+    ]
+    .iter()
+    .chain(TOOLS)
+    {
         selection.extend(["--exclude", name]);
     }
-    selection
+    super::run(&mut test(&selection))?;
+    super::run(&mut test(&["-p", "pinch64-slint"]))
 }
 
-const PLAYER: &[&str] = &["-p", "pinch64-player", "--lib"];
-
-fn artifact(stdout: &[u8]) -> Result<Option<String>> {
-    let mut found = None;
-    for result in serde_json::Deserializer::from_slice(stdout).into_iter::<Value>() {
-        let record = result?;
-        if record["reason"] == "compiler-artifact"
-            && record["profile"]["test"] == true
-            && record["target"]["name"] == "pinch64_player"
-            && record["target"]["kind"] == serde_json::json!(["lib"])
-        {
-            ensure!(found.is_none(), "Multiple player library test executables");
-            let name = record["executable"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .context("No player test executable")?;
-            found = Some((record["fresh"] == true).then(|| name.to_owned()));
-        }
-    }
-    found.context("Missing player library test artifact")
-}
-
-fn executable(selection: &[&str]) -> Result<Option<String>> {
-    let output = test(selection)
-        .args(["--no-run", "--message-format=json-render-diagnostics"])
-        .stderr(Stdio::inherit())
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "Cargo could not resolve the player tests"
-    );
-    artifact(&output.stdout)
-}
-
-pub fn run() -> Result<()> {
-    let selection = workspace();
-    super::run(test(&selection).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
-    // Only Cargo can tell whether the combined and standalone feature sets
-    // produced the same executable without either probe rebuilding it.
-    let combined = executable(&selection)?;
-    let standalone = executable(PLAYER)?;
-    match (combined, standalone) {
-        (Some(a), Some(b)) if a == b => {
-            println!("Workspace ran the standalone player tests at {a}")
-        }
-        _ => super::run(&mut test(PLAYER))?,
-    }
-    let mut accurate = test(PLAYER);
-    accurate
-        .env("PINCH64_ENGINE", "accurate")
-        .args(["--", "player::progress_tests"]);
+/// The player service, rooms and libretro. The last two change no feature of the
+/// player's own graph, so its tests run as a standalone player builds.
+pub fn player() -> Result<()> {
+    const PLAYER: &[&str] = &[
+        "-p",
+        "pinch64-player",
+        "-p",
+        "pinch64-room",
+        "-p",
+        "pinch64-libretro",
+    ];
+    super::run(test(PLAYER).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
+    // The same selection reuses the executables. Name the player's library so
+    // that filters cannot match elsewhere.
+    let library = |filters: &[&str]| {
+        let mut cmd = test(PLAYER);
+        cmd.args(["--lib", "--"]).args(filters);
+        cmd
+    };
+    let mut accurate = library(&["player::progress_tests"]);
+    accurate.env("PINCH64_ENGINE", "accurate");
     passed(accurate, &[])?;
     // A room on the engine that only a developer can choose for it.
-    let mut fast_room = test(PLAYER);
-    fast_room.env("PINCH64_ENGINE", "fast").args([
-        "--",
+    let mut fast_room = library(&[
         "a_room_runs_on_the_exact_engine",
         "each_player_draws_the_game",
     ]);
+    fast_room.env("PINCH64_ENGINE", "fast");
     passed(
         fast_room,
         &[
             "player::room::tests::a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other",
             "player::room_tests::each_player_draws_the_game_with_its_own_settings",
         ],
-    )?;
-    super::run(&mut test(&["-p", "pinch64-slint"]))
-}
-
-#[cfg(test)]
-#[test]
-fn an_ambiguous_artifact_cannot_skip_the_player_suite() {
-    let record = r#"{"reason":"compiler-artifact","executable":"player tests","target":{"name":"pinch64_player","kind":["lib"]},"profile":{"test":true},"fresh":true}"#;
-    assert_eq!(
-        artifact(record.as_bytes()).unwrap().as_deref(),
-        Some("player tests")
-    );
-    assert_eq!(
-        artifact(
-            record
-                .replace("\"fresh\":true", "\"fresh\":false")
-                .as_bytes()
-        )
-        .unwrap(),
-        None
-    );
-    assert!(artifact(record.replace("lib", "bin").as_bytes()).is_err());
-    assert!(artifact(record.replace("\"player tests\"", "null").as_bytes()).is_err());
-    assert!(artifact(format!("{record}\n{record}").as_bytes()).is_err());
-    assert!(artifact(format!("{record}\ntruncated").as_bytes()).is_err());
+    )
 }
