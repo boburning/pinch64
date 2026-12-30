@@ -15,7 +15,9 @@ use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 
 #[cfg(test)]
 mod tests;
@@ -125,13 +127,14 @@ fn write(plan: &str, output: &Path) -> io::Result<Build> {
             continue;
         }
         if words + part.len() > BATCH_WORDS {
-            batches.push(compile(&directory, &version, std::mem::take(&mut batch))?);
+            batches.push(std::mem::take(&mut batch));
             words = 0;
         }
         batch.push(part.clone());
         words += part.len();
     }
-    batches.push(compile(&directory, &version, batch)?);
+    batches.push(batch);
+    let batches = compile_all(&directory, &version, batches)?;
     let mut stems: Vec<_> = batches.iter().map(|batch| batch.name.as_str()).collect();
     stems.sort_unstable();
     built.libraries = stems.len();
@@ -169,7 +172,58 @@ fn version() -> io::Result<String> {
     Ok(sha256_hex(&inputs))
 }
 
-fn compile(directory: &Path, version: &str, batch: Vec<Function>) -> io::Result<Batch> {
+/// One compiler per processor. The order and the content of the results do
+/// not depend on which one finishes first.
+fn compile_all(
+    directory: &Path,
+    version: &str,
+    batches: Vec<Vec<Function>>,
+) -> io::Result<Vec<Batch>> {
+    // An in-process marker distinguishes even two builds of the same
+    // plan. It is host bookkeeping only and never enters guest state.
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let first = SERIAL.fetch_add(batches.len() as u64, Ordering::Relaxed);
+    let workers = thread::available_parallelism().map_or(1, usize::from);
+    let count = batches.len();
+    let queue = Mutex::new(batches.into_iter().enumerate());
+    let work = || {
+        let mut built = Vec::new();
+        loop {
+            // Release the queue before the compiler starts.
+            let next = queue.lock().unwrap().next();
+            let Some((index, batch)) = next else {
+                return Ok(built);
+            };
+            match compile(directory, version, first + index as u64, batch) {
+                Ok(batch) => built.push((index, batch)),
+                Err(error) => {
+                    // The build has failed. Start no further compiler.
+                    queue.lock().unwrap().by_ref().for_each(drop);
+                    return Err(error);
+                }
+            }
+        }
+    };
+    // The scope ends after every worker, so no compiler outlives the build.
+    let built: Vec<io::Result<Vec<_>>> = thread::scope(|scope| {
+        let running: Vec<_> = (0..workers.min(count)).map(|_| scope.spawn(work)).collect();
+        running
+            .into_iter()
+            .map(|worker| worker.join().expect("a compiler thread panicked"))
+            .collect()
+    });
+    let built = built.into_iter().collect::<io::Result<Vec<_>>>()?;
+    let mut built: Vec<_> = built.into_iter().flatten().collect();
+    built.sort_unstable_by_key(|&(index, _)| index);
+    Ok(built.into_iter().map(|(_, batch)| batch).collect())
+}
+
+fn compile(
+    directory: &Path,
+    version: &str,
+    serial: u64,
+    batch: Vec<Function>,
+) -> io::Result<Batch> {
     let mut manifest = format!("{version}\n");
     let mut source = String::from("#include \"native.h\"\n");
     for (index, function) in batch.iter().enumerate() {
@@ -178,30 +232,29 @@ fn compile(directory: &Path, version: &str, batch: Vec<Function>) -> io::Result<
         function.write_c(&format!("F{index}"), &mut source);
     }
 
-    // An in-process marker distinguishes even two builds of the same
-    // plan. It is host bookkeeping only and never enters guest state.
-    static SERIAL: AtomicU64 = AtomicU64::new(0);
-    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     let name = sha256_hex(manifest.as_bytes());
     let binding = format!("pinch64_{name}_{serial}");
     source.push_str(&format!("const unsigned char {binding} = 1;\n"));
 
     // Keep guest words and compiler temporaries private. Pass no user-supplied
     // path or plan text as a compiler argument.
-    fs::write(directory.join("batch.c"), source)?;
+    let (text, object) = (format!("{name}.c"), format!("{name}.tmp"));
+    fs::write(directory.join(&text), source)?;
     let status = Command::new("clang")
         .current_dir(directory)
         .env("TMPDIR", ".")
         .args(FLAGS)
-        .args(["-o", "batch.tmp", "batch.c", "-lm"])
+        .args(["-o", &object, &text, "-lm"])
         .status()?;
     if !status.success() {
-        return Err(io::Error::other(format!("clang failed with {status}")));
+        return Err(io::Error::other(format!(
+            "clang failed on {text} with {status}"
+        )));
     }
-    let object = directory.join("batch.tmp");
+    let object = directory.join(object);
     let bytes = fs::read(&object)?;
     let digest = sha256_hex(&bytes);
-    fs::remove_file(directory.join("batch.c"))?;
+    fs::remove_file(directory.join(text))?;
     fs::rename(object, directory.join(format!("{name}.so")))?;
     manifest.push_str(&digest);
     manifest.push('\n');

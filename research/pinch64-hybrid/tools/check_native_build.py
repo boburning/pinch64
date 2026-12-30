@@ -134,6 +134,23 @@ class NativeBuild(unittest.TestCase):
         self.assertTrue(self.output.is_dir())
         self.assertEqual(list(self.output.rglob("index")), [])
 
+    def test_a_failure_starts_no_further_compiler(self):
+        # Eight batches of 8,000 words for two processors at most.
+        self.plan.write_text("".join(
+            f"{0x80000000 + 0x8000 * i:08x} {','.join(['00000000'] * 1000)}\n"
+            for i in range(64)))
+        starts = self.root / "starts"
+        clang = self.root / "clang"
+        clang.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo mock; exit 0; fi\n'
+                         f'echo x >> "{starts}"\nexit 17\n')
+        clang.chmod(0o700)
+        allowed = os.sched_getaffinity(0)
+        self.addCleanup(os.sched_setaffinity, 0, allowed)
+        os.sched_setaffinity(0, sorted(allowed)[:2])
+        self.assertIn("17", self.build(fails=True, path=self.root))
+        self.assertIn(len(starts.read_text().split()), (1, 2))
+        self.assertEqual(list(self.output.rglob("index")), [])
+
 
 if __name__ == "__main__":
     BINARY = Path(sys.argv.pop(1)).resolve()
