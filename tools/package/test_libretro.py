@@ -252,6 +252,8 @@ class BuildEnv(unittest.TestCase):
             return {**env, "RUSTFLAGS": env["RUSTFLAGS"] + " -Cprofile-use=/w/p"}, record
 
         with patch.object(libretro.training, "train", side_effect=train) as trained, patch.object(
+            libretro.training, "check_trainer_graph"
+        ) as checked, patch.object(
             libretro, "run", return_value=libretro.TARGET
         ), patch.object(libretro.subprocess, "run") as cargo:
             for pgo in (True, False):
@@ -264,7 +266,14 @@ class BuildEnv(unittest.TestCase):
                 self.assertIn("--remap-path-prefix", used["RUSTFLAGS"])
                 self.assertEqual(used["PINCH64_COMMIT"], "c" * 40)
                 self.assertEqual(found, record if pgo else None)
-        trained.assert_called_once()
+            trained.assert_called_once()
+            # An untrained build still refuses features that training would change.
+            checked.assert_called_once()
+            checked.side_effect = libretro.Failure("graph")
+            cargo.reset_mock()
+            with self.assertRaisesRegex(libretro.Failure, "graph"):
+                libretro.build(Path("/s"), Path("/w"), 7, "c" * 40, {"CARGO_HOME": "/c"}, "index")
+            cargo.assert_not_called()
 
 
 class Archive(unittest.TestCase):

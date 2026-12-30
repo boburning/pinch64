@@ -101,13 +101,26 @@ internal class CartridgeExtent(
  * Late or duplicate Android callbacks must not replace a more recent choice.
  */
 internal class DocumentChoice {
+    private enum class Phase { Queued, Picker, Reading }
+
     private var next = 1
     private var pending = 0
-    private var reading = false
+    private var phase: Phase? = null
+    private var inForeground = false
     private var result: Selection? = null
     private var candidate: GameFile? = null
     private var played: GameFile? = null
     private var closed = false
+
+    // Losing focus can cancel a touch that Slint reports as Open. Once
+    // launched, the picker itself normally takes focus and pauses us.
+    @Synchronized
+    fun setForeground(available: Boolean) {
+        inForeground = available
+        if (!available && phase == Phase.Queued) cancelLaunch()
+    }
+
+    private fun cancelLaunch() = finish(pending, Selection(null, "Open canceled."))
 
     @Synchronized
     fun begin(): Int? {
@@ -115,19 +128,35 @@ internal class DocumentChoice {
         candidate = null
         pending = next
         next = next % 65535 + 1
+        phase = Phase.Queued
+        if (!inForeground) cancelLaunch()
         return pending
+    }
+
+    // Claim the launch on the UI thread, without holding this lock across
+    // Android calls. A delayed callback must not act on a later request.
+    @Synchronized
+    fun dispatch(request: Int, ready: Boolean, shortcut: Boolean): Boolean {
+        if (request != pending || phase != Phase.Queued) return false
+        if (!ready) {
+            cancelLaunch()
+            return false
+        }
+        phase = if (shortcut) Phase.Reading else Phase.Picker
+        return true
     }
 
     @Synchronized
     fun accept(request: Int): Boolean {
-        if (request == 0 || request != pending || reading || result != null) return false
-        reading = true
+        if (request != pending || phase != Phase.Picker) return false
+        phase = Phase.Reading
         return true
     }
 
     @Synchronized
     fun finish(request: Int, document: Selection, offered: GameFile? = null) {
         if (request != pending || pending == 0 || result != null) return
+        phase = null
         result = document
         if (document.bytes != null) candidate = offered
     }
@@ -137,7 +166,6 @@ internal class DocumentChoice {
         val document = result ?: return null
         result = null
         pending = 0
-        reading = false
         return document
     }
 
@@ -160,6 +188,7 @@ internal class DocumentChoice {
     @Synchronized
     fun close() {
         closed = true
+        phase = null
         result = null
         candidate = null
         played = null

@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -760,6 +761,20 @@ class ReleaseWorkflow(unittest.TestCase):
                 self.assertIn("appimage.py pack --verify", player)
                 self.assertIn("pinch64-player-*.AppImage.inputs.json", player)
                 self.assertIn("appimage.py published", player)
+            else:
+                # Only a pull request may skip the profile and the rebuild, never a release.
+                self.assertIn("CANDIDATE: ${{ github.event_name != 'pull_request' }}", player)
+                self.assertIn("RELEASE_CHECKS: ${{ env.CANDIDATE == 'true' && '--source --verify --pgo' || '' }}", player)
+                self.assertEqual(re.findall(r"player\.py (--revision .*) --out", player),
+                                 ['--revision "%COMMIT%" --tests %RELEASE_CHECKS%'])
+                notice = player.split("- name: Report a failed candidate\n")[1]
+                self.assertIn("if: (failure() || cancelled()) && env.CANDIDATE == 'true'", notice)
+                self.assertIn("::error title=", notice)
+        linux = workflow.split("\n  linux:\n")[1].split("\n  windows:\n")[0]
+        self.assertIn("--source --verify --pgo", linux)
+        windows = (release.ROOT / ".github/workflows/windows-libretro.yml").read_text(encoding="utf-8")
+        self.assertIn("PROFILE: ${{ github.event_name != 'pull_request' && '--pgo' || '' }}", windows)
+        self.assertEqual(windows.count("--source --verify %PROFILE%"), 2)
         publish = workflow.split("\n  publish:\n")[1]
         self.assertIn("needs: [plan, reserve, linux, windows, player-linux, player-windows]", publish)
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}', publish)

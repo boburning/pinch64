@@ -4588,6 +4588,34 @@ variation and withhold the affected speed claim. Similar task counts cannot
 establish equal output or correct console timing. Keep default player
 journeys separate.
 
+### Choose the number of runs
+
+Use the fewest runs that settle the question. The numbers below come from
+[past records](https://github.com/boburning/pinch64/issues/15#issuecomment-8205135034).
+A plan already posted keeps its own number of runs.
+
+- **Equal results.** Run each side once with the same input. Repeat only when
+  the results differ, or when repeatability is itself the question.
+- **Limits for speed or sound.** Run twice, and check that both runs reached
+  the same scene. If either misses, the limit was not held every time. More
+  runs then only show how often. If both pass, the check passed. Before a
+  release claims that the limit is held, or when a pass was close, run a third
+  time. Say how many runs passed. Even three can miss a rare sound gap.
+- **Speed differences.** Take two alternating rounds. If both favor the same
+  side and the average difference is over 10% and clearly larger than between
+  unchanged copies, that settles which side is faster, but not by how much. If not, stop there unless the answer would
+  change a decision. To claim a smaller difference, a size or a pass mark, use
+  about seven or more rounds and report an interval. Keep the controls with
+  unchanged copies of one binary.
+
+Every change keeps its automatic tests and cloud game comparisons. For a
+change, use the owner's PC or Steam Deck only when it could affect real speed,
+sound or graphics, or when native work needs a measurement there. Make the full
+check of an installed preview once, on the build meant to become the beta. If
+that build changes, rerun the affected parts. Nightly previews need no device
+check. This removes no [beta criterion](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria),
+announcement condition or approved device measurement.
+
 ### Player experience measurement and release budgets
 
 M4-04 establishes the measurement points and yields paced baselines. M5-03
@@ -4614,8 +4642,8 @@ Use two Pinch64 comparisons when changing execution defaults.
   by up to about ±10% in emulation-thread CPU. Repeats with fixed stack and code addresses still
   varied by about ±3%, and a layout that ran fast once did not stay fast
   ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7888321333)).
-  Use about seven or more alternating runs per arm there and report an
-  interval. Keep overlapping waits separate. Fewer host instructions,
+  [Choose the number of runs](#choose-the-number-of-runs) by the size of the
+  difference. Keep overlapping waits separate. Fewer host instructions,
   more native work or a smaller queue alone cannot establish a speedup.
   Controller pressure thresholds cannot certify 1×.
 - **Delivered experience.** Let the real player pick up input naturally.

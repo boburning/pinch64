@@ -44,22 +44,31 @@ class CartridgeActivity : NativeActivity() {
 
     override fun onResume() {
         resumed = true
+        choices.setForeground(hasWindowFocus())
         super.onResume()
     }
 
     override fun onPause() = traceControl("Pinch64.onPause") {
         resumed = false
+        choices.setForeground(false)
         dialog?.dismiss()
         sound.stop()
         super.onPause()
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        choices.setForeground(resumed && hasFocus)
+        super.onWindowFocusChanged(hasFocus)
+    }
+
+    private fun canPrompt() = resumed && !isFinishing && !isDestroyed && hasWindowFocus()
 
     // Slint can report the release of a canceled touch as a click. Only
     // a separate, affirmative Android action may close the mounted game.
     fun confirmEnd(unfinished: Boolean) {
         decision = 0
         runOnUiThread {
-            if (!resumed || isFinishing || isDestroyed || !hasWindowFocus()) {
+            if (!canPrompt()) {
                 decision = -1
                 return@runOnUiThread
             }
@@ -105,17 +114,13 @@ class CartridgeActivity : NativeActivity() {
     // Called from the worker. Never wait for Android's UI thread here.
     fun chooseCartridge(useShortcut: Boolean): Boolean {
         val request = choices.begin() ?: return false
-        if (useShortcut) {
-            if (!choices.accept(request)) return false
-            runOnUiThread { manageShortcut(request) }
-            return true
-        }
         runOnUiThread {
+            if (!choices.dispatch(request, canPrompt(), useShortcut)) return@runOnUiThread
+            if (useShortcut) {
+                manageShortcut(request)
+                return@runOnUiThread
+            }
             try {
-                if (isFinishing || isDestroyed) {
-                    choices.finish(request, Selection(null, "Open canceled."))
-                    return@runOnUiThread
-                }
                 startActivityForResult(
                     Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
@@ -174,7 +179,7 @@ class CartridgeActivity : NativeActivity() {
     private enum class Action { Remember, Open, Forget, Cancel }
 
     private suspend fun confirmShortcut(saved: Boolean): Action = suspendCancellableCoroutine { reply ->
-        if (!resumed || isFinishing || isDestroyed || !hasWindowFocus()) {
+        if (!canPrompt()) {
             reply.resume(Action.Cancel)
             return@suspendCancellableCoroutine
         }

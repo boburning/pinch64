@@ -210,13 +210,15 @@ class Metrics(unittest.TestCase):
         run = dict(RUN, path=".github/workflows/windows-player.yml", event="pull_request")
         candidate = job(1, "Stage", REQUIRED["completed_at"],
                         "Test the controls and rebuild the profile-guided Windows player from offline source")
+        check = job(4, "Stage", REQUIRED["completed_at"],
+                    "Test the controls and build the Windows player")
         dev = job(2, "Stage", NATIVE["completed_at"], "Build and test the Windows development player")
         no_work = job(3, "Stage", SELECT["completed_at"], "No Windows player changes")
         rows = [metrics.observe(run, jobs, CONTRACT)
-                for jobs in ([candidate], [dev], [no_work], [dev, candidate], [NATIVE])]
+                for jobs in ([candidate], [check], [dev], [no_work], [dev, candidate], [NATIVE])]
         data = next(metrics.workflows(rows))[1]
         self.assertEqual({k: v["p50"] for k, v in data["success_seconds"].items()},
-                         {"candidate": 60, "development": 40, "no player work": 10})
+                         {"candidate": 60, "package check": 60, "development": 40, "no player work": 10})
         self.assertEqual(data["limits"]["unclear Windows player mode"], 2)
 
     def test_ancestry_and_first_completion_are_independent_of_queue_order(self):

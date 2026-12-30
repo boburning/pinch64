@@ -258,6 +258,10 @@ def build(source, work, commit, renderer, epoch, offline, pgo=False):
     trained = None
     if pgo:
         env, trained = training.train(source, work, env, offline, BUILD, PACKAGE_ARGS)
+    else:
+        # Pull requests build without a profile. Still refuse a manifest that
+        # would stop the next candidate from training.
+        training.check_trainer_graph(source, env, PACKAGE_ARGS)
     # No --target. On the native host, remaps then reach proc macros too.
     command = BUILD + (["--offline"] if offline else [])
     subprocess.run(command, cwd=source, env=env, check=True)
