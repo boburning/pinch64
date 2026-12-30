@@ -4,7 +4,7 @@ This guide owns setup and delivery. Start at the step you need.
 
 | Task | Start here |
 | --- | --- |
-| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [Python tools](#python-for-contributors), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
+| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [developer commands](#developer-commands), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
 | Deliver a PR | [Titles and messages](#pr-titles-and-commit-messages), [independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
@@ -89,27 +89,49 @@ Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification
 for dependency triage, research, and evidence, and the delivery rules below for
 review, CI, and guarded merge.
 
+### Developer commands
+
+From the repository root, `cargo xtask --help` lists the supported commands.
+Cargo builds just the selected tool and its dependencies using the workspace
+lock. Use the same commands on a cloud host, Linux, WSL and native Windows.
+Individual jobs can have platform requirements.
+
+- `cargo xtask doctor` checks the selected Rust compiler and Cargo against
+  `rust-toolchain.toml`. If they differ, check `rustup show active-toolchain`,
+  `RUSTUP_TOOLCHAIN`, directory overrides, and `RUSTC`. Run `rustup toolchain
+  install --no-self-update` with overrides cleared to provision the project
+  selection. The doctor itself needs a working compiler.
+- `cargo xtask doctor native` adds Clang and GNU readelf for the opt-in
+  Linux x86-64 compiler. `cargo xtask doctor desktop` adds CMake, the
+  renderer submodule and Linux pkg-config. Still run the relevant builds,
+  fixtures and driver checks.
+- For the repository checks on Linux x86-64 (including WSL), install
+  ShellCheck, curl and tar through your OS. Run `cargo xtask setup ci`,
+  then `export PATH="$PWD/.local/bin:$PATH"` in that shell and
+  `cargo xtask doctor ci`. Setup replaces the two verified executables in
+  `.local/bin`. Choose `--bin-dir DIR` to put them elsewhere. Repeat on
+  [pin changes](../tools/ci/aux-tools.toml). Only put tools from a trusted
+  checkout on your path.
+- `cargo xtask setup android` installs the two Rust targets and cargo-ndk.
+  `cargo xtask doctor android` checks those inputs, a JDK and the platform
+  and NDK under `ANDROID_HOME`. The [Android build](../android/README.md#building)
+  uses its own Gradle wrapper. SDK installation and licenses are separate.
+
+No task manager, global shell hook or container is required. See the
+[setup comparison](audits/2026-12-30-rust-first.md#provisioning-decision)
+for tool ownership, timings and limits.
+
 ### Python for contributors
 
-Use a supported Python **3.11 or newer** for broad test discovery. The
-package and map tools import `tomllib`, and CI tests use `contextlib.chdir`.
-Both are in the standard library from 3.11. Run from the checkout root with
-the chosen interpreter (`python` on Windows). For example, the full
-[package tests](../tools/package/README.md#what-the-libretro-command-does) run with
-`python3 -I -B -m unittest discover -s tools/package`.
-
-- The [libretro build](../tools/package/README.md#libretro-core),
-  [local hooks](../tools/hooks/README.md#setup),
-  [skill maintenance](SKILLS.md#authoring-and-maintenance),
-  [CI waiter](#wait-for-ci) and [cleanup verifier](#verify-worktree-cleanup)
-  each support Python 3.9+. Keep the interpreter and native tools required
-  by the specific command.
-- For [Linux player boot checks](../tools/package/README.md#verify-the-installed-player)
-  under X11, use an interpreter that can import Xlib in isolation. Ubuntu CI
-  uses `python3-xlib`. Check with `/usr/bin/python3 -I -B -c "from Xlib import display"`.
-- The [Android build check](../android/README.md#check-a-revision-on-linux)
-  uses Python 3.10+ on Linux. The optional [USB picture check](../android/README.md#optional-usb-smoke-check)
-  also needs Pillow with LittleCMS support.
+While the remaining benchmark, native research, conformance, desktop,
+site and catalog checks use Python, run their discovery commands from
+the checkout root with Python **3.11 or newer** (`python` on Windows).
+The native map tools use standard-library `tomllib`. For example, use
+`python3 -I -B -m unittest discover -s tools/bench` for the benchmark suite.
+Setup, hooks, CI selection, issue tracking, package checks and the
+[Android checker](../android/README.md#checks) use Rust. Some upstream
+builds still need their own interpreter, including Meson in the Alpine
+[AppImage build](DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
 
 Before running `tools/bench` tests, check where Python creates temporary
 directories with `python3 -I -B -c "import tempfile; print(tempfile.gettempdir())"`.
@@ -403,9 +425,15 @@ gh api repos/boburning/pinch64/issues/1988 --jq '{number,html_url,title,body,sta
 Use the [shared next-task query](WORK_SELECTION.md) to rank candidates, then task
 context for the selected slice, claims, handoff or acceptance.
 
-Use [project_work.py](../tools/ci/project_work.py) with the runner's existing
-GitHub CLI access. For example, `python3 -I tools/ci/project_work.py context 1986`
-starts with the owning issue. Check acceptance, current claims, relationships
+Use [`cargo xtask project`](../crates/pinch64-project/src/main.rs) with the
+runner's existing GitHub CLI access from a reviewed checkout. Use `--help` on
+the command or a subcommand for its options. For public REST reads with curl
+and no GitHub credentials, put `--public` before `next`, `context`, `audit` or
+a `finish` preview. Rate limits and access to Actions logs can restrict these
+observations. Contributors never need the workflow's Project token.
+
+`cargo xtask project context 1986` starts with the owning issue.
+Check acceptance, current claims, relationships
 and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
 affected contract, without routinely loading the whole roadmap or every comment.
 The parent and other related issues appear as links with title and state. Open
@@ -442,32 +470,37 @@ empty relationship list differs from an unavailable one. Use the issue/PR and
 [Project snapshot](#project-snapshot) through a connector when the CLI is
 unavailable; the same ownership and verification rules apply.
 
-Use `checkpoint` for the existing claim or handoff, with a distinct session and
-a body file. Repeating creation with the same issue, session and body reuses the
-existing record without a write. A different body needs an explicit guarded edit;
-multiple records for the same session need inspection.
-Editing it requires `--comment-id` and `--expected-comment-sha`
-from a fresh read; `--state paused` also requires `--next-check` in UTC.
-`request-status` requests a Project move through the
-[status-label route](#project-status-labels). For a pending attempt or an
-acknowledgement, `receipt` includes the parsed fields and `comment_id`.
-Read the original comment by ID if you need its full text.
-`finish --example` prints the temporary JSON input shape for an explicit
-disposition. Fill it with current criteria and evidence, then run
-`finish ISSUE --receipt-file PATH` to preview; `--apply` records the disposition
-and closes the issue. Its separate Project closure acknowledgement wait defaults
-to 90 seconds (`--wait` accepts 0–300). An unconfirmed projection needs inspection
-or a retry with the same input, not another completion record. Use the approved
-outcome and evidence under the existing authorization; the switch does not
-replace review or acceptance. `audit` reports discrepancies without changing
+For authorized updates use `cargo xtask project` with these subcommands.
+
+- `checkpoint ISSUE --session SESSION --body-file PATH` records the claim
+  or handoff. Repeating the same input reuses the comment. Editing it requires
+  `--comment-id` and `--expected-comment-sha` from a fresh read. Inspect
+  duplicate sessions before retrying. A paused claim also needs
+  `--state paused --next-check TIMESTAMP` with a UTC timestamp.
+- `request-status ISSUE PHASE` requests a Project move through the
+  [status-label route](#project-status-labels). Use `ready`, `in-progress`,
+  `review` or `verification`. For a pending attempt or acknowledgement,
+  `receipt` includes the parsed fields and `comment_id`. Read the original
+  comment by ID for its full text.
+- `finish --example` prints the temporary JSON input shape for a disposition.
+  Fill it with the approved outcome, current criteria and evidence, then use
+  `finish ISSUE --receipt-file PATH` to preview. Only `--apply` records the
+  disposition and closes the issue. Existing authorization, review and
+  acceptance requirements still apply.
+
+A GitHub client can append a footer to its comments. Work record checks
+allow one exact [Claude Code footer](../crates/pinch64-project/src/model.rs)
+after a blank line at the very end, as observed in [#2470](https://github.com/boburning/pinch64/issues/2470).
+Other changes to the recorded text still fail verification. For a guarded
+edit use the digest of the complete stored body, including any footer.
+
+The status and closure acknowledgement waits default to 90 seconds each
+(`--wait` accepts 0–300). An unconfirmed operation exits nonzero. Inspect its
+source links and any pending receipt before retrying. Reuse the original
+`finish` input to confirm closure after a delayed Project update. Keep body
+files and draft receipts private. Only include public evidence in material
+sent to GitHub. The `audit` command reports discrepancies without changing
 issues or Project fields.
-A provider's GitHub access can append its own footer to a comment it posts. When
-the helper reads a work record, a checkpoint or a disposition, it sets aside one
-such footer that it knows by its exact text, after a blank line at the very end.
-Any other change to a record, blank space included, means that the record was
-tampered with or damaged, and the helper refuses it.
-Inspect the returned result and source links instead of independently posting
-the same checkpoint or completion record again.
 
 GitHub can remove a merged PR's Actions association after its branch is deleted.
 For that case, `finish` corroborates historical CI using the retained checkout
@@ -737,6 +770,17 @@ planning data in the exported fields.
 
 #### Project status workflow maintenance
 
+The [hosted jobs](../.github/workflows/project-status.yml) build
+`pinch64-project` with the checked-in Rust toolchain and Cargo lockfile on
+`main` before supplying credentials. Only the built helper receives each
+step's token. The status controller checks the event and checked-out revision,
+uses issue access for comments and labels, and uses the Project token for
+board requests. Snapshot publication receives only the workflow token and
+fast-forwards a one-file branch after validating the export. A concurrent
+change can stop publication. Inspect the current branch before retrying.
+Use `cargo test --locked -p pinch64-project` for synthetic requests, receipt
+recovery, delivery checks and publication to a disposable local repository.
+
 Before applying a request to a card created in the last five minutes, the
 repository workflow waits up to 60 seconds for its default Status. It then reads
 the requested Status back. On closure, or when a label request finds a closed
@@ -750,9 +794,8 @@ closure and reopening; a status label on an open issue restores it. The Dependen
 archived and takes no status labels, because Renovate resets the dashboard's
 labels. A run fails without changes when a present status label is missing from
 the issue's label history; re-run it, or remove and re-add the label if it fails
-again. A failed or unconfirmed operation fails the run, except a read-back that
-loses to the issue's own closure. Check the run and the Project when a requested
-move does not appear.
+again. A failed or unconfirmed operation fails the run. If a request races
+with closure, inspect both the run and the current card before any repair.
 
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
 deployment branches are limited to `main`, so workflows on other branches cannot
@@ -773,7 +816,7 @@ The [task helper](#task-context-and-updates) can inspect selected work without
 changing it. The `Project status` workflow runs a report-only job on trusted
 `main` weekly, Monday at 10:43 UTC. Run it manually with
 `gh workflow run project-status.yml --ref main -f mode=audit`, or use
-`python3 -I tools/ci/project_work.py audit --limit 200 --summary` at a useful work
+`cargo xtask project audit --limit 200 --summary` at a useful work
 boundary. It searches all open issues plus closed issues updated within the last
 seven days, reads their current records, and inspects each issue's newest twenty
 comments. The combined issue limit, time budget, search indexing and omitted
@@ -1111,7 +1154,7 @@ request from its final live PR read without another API call:
 
 ```sh
 # Choose a new temporary path outside the checkout; the file must not exist.
-python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head" --merge-message "$message"
+cargo xtask ci wait --pr "$number" "$head" --merge-message "$message"
 # Inspect the JSON title and body and finish the ordinary review/merge checks.
 gh api -X PUT "repos/boburning/pinch64/pulls/$number/merge" --input "$message"
 ```
@@ -1263,9 +1306,22 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes and
-manual dispatch, as parallel jobs on standard hosted runners: check selection, repository checks, lint (with the core and libretro
-checks to balance the jobs), tests, rendered checks, Arm64 native checks and
+manual dispatch. Parallel jobs on standard hosted runners cover check
+selection, repository checks, lint (including the core and libretro),
+headless checks, workspace tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
+
+Run `cargo xtask ci verify --help` to list steps that require more than
+a process exit status. For example, `cargo xtask ci verify hybrid` runs
+the seed case and the CPU, RSP and machine suites with their
+[required names](../crates/pinch64-ci/src/verify/) and the wrong-instruction
+negative control. When a test moves, update those lists with the replacement
+evidence. Keep the same step names in the workflows that consume them.
+`rdp-selection` accepts one lavapipe manifest via `VK_DRIVER_FILES` or uses
+the system install. The workflow owns the isolated tmpfs for
+`room-full-disk`. Run that step only with a dedicated, empty 1 MiB test
+filesystem mounted at `PINCH64_SMALL_TMPFS`.
+
 The Linux x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
 core's CPU and generated RSP code comparisons, their long ignored sweeps,
@@ -1282,7 +1338,7 @@ jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
 long job well under its 20-minute timeout: when one grows near it, move steps
 or split it rather than raising the limit. Together the jobs check
 repository and workflow hygiene, the conformance result parser, formatting, lint,
-build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.py)
+build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.rs)
 can omit native package setup and Rust lint/build/test execution only for two
 kinds of complete tested merge diff.
 
@@ -1293,24 +1349,35 @@ kinds of complete tested merge diff.
   inventory. Mixing an inventory edit with any other change runs full CI.
 
 For PRs to `main`, the selection step checks the tested merge and both parents
-against the event, then runs the base commit's selector. If it cannot confirm those
-inputs, or for a different base, it requests all native checks. CI changes need
-independent review against the accepted base contract.
+against the event, extracts the base commit's single Rust source with Git and
+compiles it in `RUNNER_TEMP` using the runner's existing `rustc`. This step runs
+before project toolchain setup, outside the PR checkout with rustup downloads
+disabled. No Cargo command or PR-provided selector decides omissions. An older
+base without the helper, a different base, compilation failure or ambiguous
+output selects the full PR checks. CI changes need independent review against
+the accepted base contract.
 
 Site presentation and tooling changes run full CI. Keep the
 [site checks](../tools/site/README.md#local-verification) for affected edits.
 
 On a `main` push only the Markdown case qualifies. The checked-out commit
 must match the push and have the previous tip as its only parent. The
-selector uses read-only Actions access and the [preview check](../tools/ci/preview_ci.py)
-to require a successful `main` push and matching `Required` job for that
-exact parent. A missing, ambiguous, unfinished, canceled or failed result
-runs the full suite. Consecutive qualifying edits can carry forward verified
+selector checks the event with `jq`. Only an eligible push on trusted `main`
+can invoke `cargo xtask ci required-state <parent>` with read-only Actions
+access. This [shared check](../crates/pinch64-ci/src/lib.rs) requires a
+successful `main` push and matching `Required` job for that
+exact parent. The runner limits this lookup, including Cargo startup, to
+120 seconds within the existing five-minute job. Timeout, missing tools or
+missing, ambiguous, unfinished, canceled or failed evidence run the full suite. Consecutive qualifying edits can carry forward verified
 native coverage. Each commit still needs its own repository checks and
 `Required` result. Record reused coverage accurately in the PR handoff.
 
-Whitespace, Python tool checks (including offline hook tests), workflow lint,
-Rust formatting and the dependency ban, license and source policy always run. Unknown inputs,
+Whitespace, repository tool tests (including offline hooks and selector),
+workflow lint, Rust formatting and the dependency ban, license and source
+policy always run. Reproduce the developer tool tests on Linux with Git,
+Bash, `jq` and `cargo xtask ci verify tools`. This runs one locked Cargo
+selection under the development profile. The [same list](../crates/pinch64-ci/src/verify/workspace.rs)
+excludes those packages from the emulator test step. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
 diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Manual runs
@@ -1330,9 +1397,14 @@ integration: unrelated work can merge while `main` has a known advisory.
 
 The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
-for a passing case specific to each native feature. The network room
-stays in Tests with the other headless and player work.
-The Linux lint and test jobs select the [opt-in whole-function
+for a passing case specific to each native feature.
+
+The `Headless checks` job runs the two-process network room, builds the
+ordinary CLI and checks the interpreters and generated code. To keep both
+jobs within 20 minutes, it runs in parallel with `Tests`. The latter runs
+the workspace, standalone player and full-disk room checks together.
+
+The Linux lint and headless jobs select the [opt-in whole-function
 compiler](../tools/bench/README.md#compile-a-native-function-plan),
 [CPU interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter)
 and [RSP interpreter](../tools/bench/README.md#check-the-headless-rsp-interpreter)
@@ -1345,7 +1417,7 @@ For [compiled RSP regions](../tools/bench/README.md#check-compiled-rsp-regions),
 require the named comparisons across word budgets and the cases for loops,
 jumps, slots, replaced IMEM, polls, partial exits and invalid inputs.
 Require words retired in the region as well as agreement with the interpreter.
-The test job also runs the ordinary CLI by default, compiles a synthetic
+The headless job also runs the ordinary CLI by default, compiles a synthetic
 plan with Clang and checks the output without loading it. A separate
 [instruction comparison](../tools/bench/README.md#compare-cpu-instructions-across-engines)
 executes freshly built functions from authored words. Require the named
@@ -1445,8 +1517,8 @@ On PRs neither builds the profile-guided player that a release ships or
 rebuilds it from the source archive. Before merging a change to the profile
 steps, their inputs, the source archive or the toolchain, dispatch the
 candidate workflows on the branch. See [what each run proves](../tools/package/README.md#candidate-and-release-scope).
-For changes to `check_player.py` or `check_libretro.py`, dispatch the
-Linux candidate workflow to exercise the extracted package. Verify the
+For changes to `cargo xtask package check-player` or `check-libretro`,
+dispatch the Linux candidate workflow to exercise the extracted package. Verify the
 tested SHA and investigate and record failures in the PR. Keep physical
 device, desktop portal and native GPU claims separate.
 CI also reports the effective SDL configuration.
@@ -1586,8 +1658,10 @@ separate paths alone do not establish exclusive ownership.
 ### Start or resume
 
 The [optional local hooks](../tools/hooks/README.md) can supply local orientation,
-private handoffs and advisory check results. Verify current evidence and ownership
-when resuming. All steps work without these hooks.
+private handoffs and advisory check results. Manage them from a reviewed checkout
+with `cargo xtask hooks`. Events run a versioned private binary shared across
+worktrees. Verify current evidence and ownership when resuming. All steps work
+without these hooks.
 
 For desktop product work, start with the [Slint frontend](../crates/pinch64-slint/README.md),
 [Rust player service](../crates/pinch64-player/README.md) and
@@ -1762,14 +1836,14 @@ including for a client that normally yields early. Avoid model-driven sleep and
 status loops, repeated job listings alongside other work, and a second watch
 while the first is active. Client UI refreshes can continue independently.
 
-Run the [wait command](../tools/ci/wait_for_ci.py) from a trusted checkout
-with Python 3.9+ (`python` on Windows where appropriate). Supply full commit
-IDs. Before merge use the candidate that went to review. After confirming the
+Run the [wait command](../crates/pinch64-ci/src/watch/mod.rs) at the root of
+a trusted checkout using the pinned Rust toolchain. The command builds the
+CI helper and its own locked dependencies. Supply full commit IDs. Before merge use the candidate that went to review. After confirming the
 squash, use its actual merge SHA. One main wait can cover several squashes.
 
 ```sh
-python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head"
-python3 -I tools/ci/wait_for_ci.py --main "$merge"
+cargo xtask ci wait --pr "$number" "$head"
+cargo xtask ci wait --main "$merge"
 ```
 
 **Evidence in one watch.** Start from a trusted checkout of the accepted
@@ -1792,7 +1866,7 @@ owns verification inside
 conditional routes. A renamed step or a change in job layout needs explicit
 reconciliation against the accepted check before delivery.
 
-The [trigger reader](../tools/ci/pr_workflows.py) handles our literal positive
+The [trigger reader](../crates/pinch64-ci/src/workflows.rs) handles our literal positive
 paths, single-segment wildcards and final `/**`. Keep it and its tests in
 sync with trigger syntax. An unsupported filter, incomplete comparison or
 more than 3,000 PR files needs explicit inspection. GitHub can filter on
@@ -1847,8 +1921,8 @@ including on quiet streams and on `main`. Each running attempt's job list
 can change while the workflow list stays the same. It rechecks a quiet PR
 about every five minutes. Network delays, API limits and delayed publication
 can extend notification time. Prefer authenticated reads. Without the CLI,
-or with `--public`, the shared public REST allowance can run out during
-a long watch. Reconcile and resume when access is available.
+or with `--public`, the command uses curl for unauthenticated REST reads.
+The shared public allowance can run out during a long watch. Reconcile and resume when access is available.
 
 The default PR budget is the longest selected job timeout plus ten minutes,
 currently 30 minutes for CI alone and 100 minutes with either player
@@ -1946,14 +2020,14 @@ refs; `git worktree prune` removes stale metadata, not live worktrees.
 
 From a trusted, persistent checkout of the same repository, pass every owned
 disposable checkout root for the completed delivery to the
-[offline verifier](../tools/ci/verify_cleanup.py). Keep separate inventories
+[offline verifier](../crates/pinch64-ci/src/cleanup.rs). Keep separate inventories
 for parallel assignments. Leave active work out of the completed delivery.
 Use a fresh private receipt outside those trees. Omit the comparison argument
-when there is only one checkout. The example uses a POSIX shell and Python 3.9+.
+when there is only one checkout. The example uses a POSIX shell. The paths in the JSON receipt must be valid UTF-8.
 
 ```sh
 receipt=$(mktemp) || exit 1
-python3 -I tools/ci/verify_cleanup.py capture "$delivery" "$comparison" > "$receipt" || exit 1
+cargo xtask ci cleanup capture "$delivery" "$comparison" > "$receipt" || exit 1
 ```
 
 Capture records linked paths and Git administration directory names. It grants
@@ -1962,7 +2036,7 @@ and the owning client's removal procedure. Then run the following command
 with the same unmodified receipt.
 
 ```sh
-python3 -I tools/ci/verify_cleanup.py verify < "$receipt"
+cargo xtask ci cleanup verify < "$receipt"
 ```
 
 Exit 0 confirms the requested operation succeeded. Verification requires
@@ -2016,8 +2090,8 @@ as GitHub pre-releases tagged `v<version>-preview.<n>`, with `<version>` the wor
 version in `Cargo.toml`. The owner decided this
 [on December 18](https://github.com/boburning/pinch64/issues/41#issuecomment-7826749569).
 
-**Assets.** `release.py assemble` publishes each package under a plain
-name, such as `Pinch64-0.1.0-preview.4-Windows-x64.zip`, so players can pick
+**Assets.** `cargo xtask package release assemble` stages each package
+under a plain name, such as `Pinch64-0.1.0-preview.4-Windows-x64.zip`, so players can pick
 theirs without knowing build targets. Each release includes these files.
 
 - `Pinch64-<v>-Windows-x64.zip` and `Pinch64-<v>-Linux-x64.tar.gz`, the
@@ -2050,15 +2124,17 @@ It also matches the image, runtime sources and Linux player tarball to the
 receipt from the verified AppImage build. The receipts stay out of the release.
 Only after those checks does it aggregate the six runtime archives, preserving
 their filenames and bytes and reading back the collection. The workflow compares
-the exact assembled filenames with `release.py inventory`, and checks all hashes,
-before publishing. Application/core source layout and receipts remain unchanged.
+the exact assembled filenames with `cargo xtask package release inventory`
+and checks all hashes before publishing. The source archive preserves
+the checkout’s Cargo alias alongside the offline vendor configuration.
 Slint sources are vendored with the other crates. Keep published
 `qt-sources-*` releases and their original files available to everyone
 using an earlier player. Those releases still supply the corresponding
 Qt and ICU sources. The site lists only application versions.
 
-**Request a preview.** From a trusted current main checkout with Git, Python
-3.11+ and authenticated `gh`, use the full **merged** SHA needed for testing
+**Request a preview.** From a trusted current main checkout with the
+repository Rust toolchain, Git and authenticated `gh`, use the full
+**merged** SHA needed for testing
 (the squash on main, not the PR head). These examples use the merge of #1788.
 Keep one owner for the request and wait. Share the run/attempt and final
 release evidence on the owning issue. Other runners can inspect without writing.
@@ -2066,12 +2142,12 @@ release evidence on the owning issue. Other runners can inspect without writing.
 ```sh
 minimum=$(gh pr view 1788 -R boburning/pinch64 --json mergeCommit --jq .mergeCommit.oid)
 # Inspect or reuse only. Omit --json for text.
-python3 -IB tools/package/preview.py "$minimum" --json
+cargo xtask package preview "$minimum" --json
 # Request, adopt or reuse. Repeat with the same private path to resume.
 state="$HOME/pinch64-$minimum.json"
-python3 -IB tools/package/preview.py "$minimum" --state "$state" --timeout 5400 --json
+cargo xtask package preview "$minimum" --state "$state" --timeout 5400 --json
 # Only for a deliberate additional build, with its own fresh state file
-python3 -IB tools/package/preview.py "$minimum" --state "$state.rebuild" --rebuild
+cargo xtask package preview "$minimum" --state "$state.rebuild" --rebuild
 ```
 
 Only `published` and `reused` exit zero. The command verifies that the
@@ -2088,7 +2164,8 @@ outside the checkout (set `repo` to the checkout's absolute path):
 zip="Pinch64-${tag#v}-Windows-x64.zip"
 gh release download "$tag" -R boburning/pinch64 -p "$zip" -p SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-python3 -IB "$repo/tools/package/check_player.py" "$zip"
+archive="$PWD/$zip"
+(cd "$repo" && cargo xtask package check-player "$archive")
 test "$(unzip -p "$zip" MANIFEST.json | jq -r .commit)" = "$source"
 git -C "$repo" merge-base --is-ancestor "$minimum" "$source"
 ```
@@ -2128,6 +2205,10 @@ complete published descendant suffices, even as main advances. The
 serialized planner checks again after other runs finish. If no suitable
 release exists, the selected commit must include the minimum. A scheduled
 run skips incompatible release tools and manual planning reports a failure.
+The planner compares the [release contract](../tools/package/release-contract)
+as plain data. Only the selected build and assembly use the candidate’s
+tools. The workflow revision owns the release gates and publication checks.
+Compile the tools before giving them GitHub credentials.
 The Actions UI on main also accepts optional `minimum` and `rebuild` inputs.
 Rebuild requests a new number for the qualified candidate and cannot roll
 back source or bypass a gate. A pushed preview tag still names its own
@@ -2147,8 +2228,8 @@ exact commit:
   lookup refuses the release even if the alert issue is closed or unlabeled.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
-  `player.py --source --verify --tests --pgo` and the core jobs
-  `libretro.py --source --verify --pgo`, so each of them is
+  `cargo xtask package player --source --verify --tests --pgo` and the core jobs
+  `cargo xtask package libretro --source --verify --pgo`, so each of them is
   profile-guided
   ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7905230562)),
   and assembly rejects a manifest without a training record. Assembly
@@ -2159,13 +2240,13 @@ exact commit:
   digests. This includes the SBOM and notices, and no license text may be
   missing.
 - Each core loads, and each symbols archive matches its core.
-- Each extracted core boots the public guest of `check_libretro.py --boot`, and
-  the guest's saved word reaches the frontend's save memory. Linux also checks
+- `cargo xtask package check-libretro --boot` boots a public guest on each
+  extracted core. The guest's saved word reaches the frontend's save memory. Linux also checks
   the guest's picture. The Windows runner has no Vulkan device, so Windows
   checks the save only.
 - Each player passes the service and semantic UI tests with named control
-  and progress results. `player.py` checks the archive after extraction.
-  `check_player.py` checks its target, engines, inventory, license texts
+  and progress results. `cargo xtask package player` checks the archive after
+  extraction. `cargo xtask package check-player` checks its target, engines, inventory, license texts
   and required runtime files.
 - Build the AppImage runtime twice from pinned sources and pack the Linux
   player twice. Require identical bytes for each pair. Verify the mounted
@@ -2226,10 +2307,10 @@ Include the start and exclude the end. This example includes a superseded push.
 
 ```sh
 git fetch --no-tags origin main
-python3 -I tools/ci/ci_metrics.py 2026-12-25T02:30:00Z 2026-12-25T02:35:00Z
+cargo xtask ci metrics 2026-12-25T02:30:00Z 2026-12-25T02:35:00Z
 ```
 
-The [report](../tools/ci/ci_metrics.py) reads merged PRs and workflow runs
+The [report](../crates/pinch64-ci/src/metrics/mod.rs) reads merged PRs and workflow runs
 created on PRs and main pushes, with one REST job read per run. Use `--main`
 to omit PR runs. Narrow a window reaching 1,000 results per query. Compare
 similar scopes over natural traffic. The JSON gives seconds and sample sizes,

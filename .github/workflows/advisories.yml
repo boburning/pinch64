@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     # Reassess promptly after a repair or another dependency change.
-    # Keep in step with dependency_inputs in tools/ci/select_checks.py.
+    # Keep in step with dependency_input in tools/ci/select_checks.rs.
     branches: [main]
     paths:
       - "**/Cargo.lock"
@@ -19,8 +19,22 @@ on:
       - ".cargo/**"
       - ".github/actions/cargo-deny/**"
       - ".github/workflows/advisories.yml"
-      - "tools/ci/advisories.py"
-      - "tools/ci/local_patches.py"
+      - "tools/ci/select_checks.rs"
+      - "crates/pinch64-ci/src/github.rs"
+      - "crates/pinch64-ci/src/lib.rs"
+      - "crates/pinch64-xtask/src/main.rs"
+      - "crates/pinch64-repo/src/main.rs"
+      - "crates/pinch64-repo/src/setup.rs"
+      - "tools/ci/aux-tools.toml"
+      - "crates/pinch64-package/build.rs"
+      - "crates/pinch64-package/src/fingerprint.rs"
+      - "crates/pinch64-package/src/interrupt.rs"
+      - "crates/pinch64-package/src/main.rs"
+      - "crates/pinch64-package/src/lib.rs"
+      - "crates/pinch64-package/src/advisories.rs"
+      - "crates/pinch64-package/src/advisories/**"
+      - "crates/pinch64-package/src/inputs.rs"
+      - "crates/pinch64-package/src/inputs/**"
 
 permissions:
   contents: read
@@ -50,11 +64,13 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Install the pinned cargo-deny
         uses: ./.github/actions/cargo-deny
+      - name: Build the advisory tool without issue credentials
+        run: cargo build --locked -p pinch64-package
       - name: Look up RustSec advisories
-        run: python3 -I -B tools/ci/advisories.py check --report "$RUNNER_TEMP/advisories.json"
+        run: target/debug/pinch64-package advisories check --report "$RUNNER_TEMP/advisories.json"
       - name: Record the result in the alert issue
         # Also after a failed lookup, which still fails the run.
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         env:
-          ISSUES_TOKEN: ${{ github.token }}
-        run: python3 -I -B tools/ci/advisories.py alert --report "$RUNNER_TEMP/advisories.json"
+          GH_TOKEN: ${{ github.token }}
+        run: target/debug/pinch64-package advisories alert --report "$RUNNER_TEMP/advisories.json"

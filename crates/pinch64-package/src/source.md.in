@@ -1,0 +1,41 @@
+# Pinch64 source
+
+This archive contains the source of the libretro core and standalone player at
+commit `{commit}` of {web}, including the following inputs.
+
+- `{submodule}/` holds commit `{renderer}` of {export}.
+- `vendor/` holds every crates.io package from the root `Cargo.lock`.
+  `.cargo/config.toml` selects these sources and retains the checkout's command alias.
+- {patches} records local patch origins and changes.
+
+For a build without network access, first install the Rust toolchain in
+`rust-toolchain.toml`, Git, a C and C++ toolchain and the dependencies for the
+chosen target in `tools/package/README.md`. Git applies the renderer patches.
+Run from the extracted source root.
+
+```sh
+# Linux x64 core, with line tables for separate symbols
+cargo build --offline --locked --release -p pinch64-libretro --features rdp --config 'profile.release.debug="line-tables-only"' --config 'profile.release.strip="none"'
+
+# Windows x64 core, in an MSVC developer prompt
+cargo build --offline --locked --release -p pinch64-libretro --features rdp
+```
+
+The packaged core carries its symbols separately. Linux uses debug information
+and Windows uses the linker map.
+
+For the standalone Slint player, add CMake. On Windows, use an x64 MSVC
+developer prompt with Ninja and the Windows SDK. On Linux install pkg-config,
+the Fontconfig headers and the SDL development dependencies listed in
+`tools/package/README.md`.
+
+```sh
+cargo build --frozen --release -p pinch64-slint --no-default-features --features player --bin pinch64
+```
+
+The executable is `target/release/pinch64` on Linux or
+`target/release/pinch64.exe` on Windows. It includes the fast and exact
+engines, native RSP and compiled Slint UI. The combined player uses Slint
+under GPL-3.0-only. See `THIRD_PARTY.md` and `SBOM.cdx.json` in its package
+for the included components. The commands above build the programs. See
+`tools/package/README.md` for profile training and release package recipes.

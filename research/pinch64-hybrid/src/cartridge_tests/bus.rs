@@ -194,6 +194,63 @@ fn partial_and_linked_device_accesses_keep_the_original_lanes() {
 }
 
 #[test]
+fn word_merges_record_the_lanes_they_select() {
+    let mut cpu = source(0x1122_3344, 0x5566_77ab).to_vec();
+    cpu.extend([
+        0x3c08_a400, // SP DMEM
+        0xa90b_0000, // SWL, a complete word
+        0xb90b_0007, // SWR, a complete word
+        0xa90b_0009, // SWL drives 0x44556677
+        0x8d10_0008,
+        0x8911_0001, // LWL
+        0x9912_0006, // LWR
+        0x3c08_bfd0,
+        0x8913_1236, // LWL, PI open bus from its own halfword
+        STOP,
+    ]);
+    let mut c = payload(&cpu);
+    let sink = record(&mut c);
+    assert_eq!(c.run(budget(100)).exit, stopped(0).exit);
+    assert_eq!(c.observe_cpu().registers()[16], 0x4455_6677);
+    let (_, _, actual) = finish(&mut c, sink);
+    let store = |n: u64, offset: u32, bytes: &[u8]| {
+        (
+            1,
+            at(n, 0),
+            BusEvent::Store {
+                pc: CODE + 4 * n,
+                physical: 0x0400_0000 + offset,
+                width: bytes.len() as u8,
+                bytes: bytes.to_vec(),
+            },
+        )
+    };
+    let load = |n: u64, physical, bytes: &[u8]| {
+        (
+            1,
+            at(n, 0),
+            BusEvent::Load {
+                pc: CODE + 4 * n,
+                physical,
+                bytes: bytes.to_vec(),
+            },
+        )
+    };
+    assert_eq!(
+        actual,
+        [
+            store(7, 0, &[0x55, 0x66, 0x77, 0xab]),
+            store(8, 4, &[0x55, 0x66, 0x77, 0xab]),
+            store(9, 9, &[0x55, 0x66, 0x77]),
+            load(10, 0x0400_0008, &[0x44, 0x55, 0x66, 0x77]),
+            load(11, 0x0400_0001, &[0x66, 0x77, 0xab]),
+            load(12, 0x0400_0004, &[0x55, 0x66, 0x77]),
+            load(14, 0x1fd0_1236, &[0x12, 0x36]),
+        ]
+    );
+}
+
+#[test]
 fn an_overwritten_dma_is_visible_before_the_first_cpu_access() {
     let words = [
         0x3c08_a400,

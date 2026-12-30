@@ -50,6 +50,7 @@ pub(super) fn instrument(name: &str, mut text: String) -> String {
             ("fn read_uncached_word(", "fn live_uncached_word("),
             ("fn read_data<const WIDTH: usize>(", "fn live_data<const WIDTH: usize>("),
             ("fn read_ram_bytes(", "fn live_ram_bytes("),
+            ("fn read_part(", "fn live_part("),
             (
                 ".read_uncached_word(address, aligned, Access::Load)?",
                 ".live_uncached_word(address, aligned, Access::Load)?",
@@ -57,6 +58,14 @@ pub(super) fn instrument(name: &str, mut text: String) -> String {
             (
                 "self.read_ram_bytes(address, mapped, &mut bytes)?;",
                 "self.live_ram_bytes(address, mapped, &mut bytes)?;",
+            ),
+            (
+                "self.read_part(address, mapped, &mut bytes)?;",
+                "self.live_part(address, mapped, &mut bytes)?;",
+            ),
+            (
+                "self.read_ram_bytes(address, mapped, bytes)\n",
+                "self.live_ram_bytes(address, mapped, bytes)\n",
             ),
             // A remapped chip can answer outside the replay's flat array.
             // Replay still checks the CPU's translation, lanes and watch.
@@ -102,6 +111,12 @@ pub(super) fn instrument(name: &str, mut text: String) -> String {
                 "self.store_unconditional(address, mapped, &bytes[lanes])?;",
                 "if !self.bus_store(mapped.physical, lanes.len(), &bytes[lanes.clone()], false)? {
                 self.store_unconditional(address, mapped, &bytes[lanes])?;
+            }",
+            ),
+            (
+                "self.write_uncached_lanes(address, start, sysad as u32, lanes.len())?;",
+                "if !self.bus_store(mapped.physical, lanes.len(), &bytes[lanes.clone()], false)? {
+                self.write_uncached_lanes(address, start, sysad as u32, lanes.len())?;
             }",
             ),
             (

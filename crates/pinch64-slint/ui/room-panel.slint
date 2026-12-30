@@ -147,10 +147,31 @@ export global RoomMessages {
             : count == 2 ? @tr("On this computer, you are players {} and {}.", first, second)
             : @tr("On this computer, you are players {}, {} and {}.", first, second, third)
     }
+    // Keep the local players and every change to how the game starts
+    // visible above the picture, even with a code to compare.
+    pure public function brief-players(count: int, first: int, second: int, third: int) -> string {
+        count == 1 ? @tr("Local player {}.", first)
+            : count == 2 ? @tr("Local players {}, {}.", first, second)
+            : @tr("Local players {}, {}, {}.", first, second, third)
+    }
+    pure public function brief-start(code: string, local: string, save: bool, cheats: bool, warning: string) -> string {
+        (code == "" ? "" : @tr("{} · End unless codes match.", code) + "\n")
+            + local + (save ? " " + @tr("From the host’s save.") : "")
+            + (cheats ? " " + @tr("Cheats\u{a0}on.") : "")
+            + (warning == "" ? "" : " " + warning)
+    }
+    out property <string> brief-unkept: @tr("Can’t save progress. Esc for help.");
+    out property <string> brief-solo: @tr("Unavailable in rooms.");
+    pure public function brief-wait(room: RoomPanelView) -> string {
+        room.cut-off != "" ? room.cut-off
+            : room.away ? @tr("Connection lost.")
+            : room.behind ? @tr("Another computer is behind.") : @tr("Waiting…")
+    }
     pure public function waiting(room: RoomPanelView) -> string {
         room.cut-off != "" ? self.both(room.cut-off, room.hosts
                 ? @tr("The game goes on when they are back. In the menu, you can go on without them.")
                 : @tr("The game goes on when they are back, or when the host goes on without them."))
+            : room.away ? @tr("Connection lost. Waiting to reconnect…")
             : room.more ? (room.behind ? @tr("Waiting for another player’s computer, which is behind…")
                 : @tr("Waiting for the other players…"))
             : room.behind ? @tr("Waiting for the other player’s computer, which is behind…")

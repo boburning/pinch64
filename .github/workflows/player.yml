@@ -21,18 +21,19 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
-      - "tools/package/player.py"
-      - "tools/package/player_notices.py"
-      - "tools/package/check_player.py"
-      - "tools/package/test_check_player.py"
-      - "tools/package/appimage.py"
-      - "tools/package/test_appimage.py"
+      - "crates/pinch64-package/**"
+      - "crates/pinch64-ci/src/main.rs"
+      - "crates/pinch64-ci/src/lib.rs"
+      - "crates/pinch64-ci/src/libtest.rs"
+      - "crates/pinch64-ci/src/verify/mod.rs"
+      - "crates/pinch64-ci/src/verify/linux.rs"
+      - "crates/pinch64-fixtures/**"
+      - "crates/pinch64-headless/tests/fixtures/libdragon-training/**"
+      - "tools/package/release-contract"
+      - ".github/actions/native-setup/ubuntu.sh"
+      - "crates/pinch64-xtask/**"
       - "tools/package/appimage/**"
-      - "tools/package/check_libretro.py"
       - "tools/package/licenses/**"
-      - "tools/package/package_inputs.py"
-      - "tools/package/libretro.py"
-      - "tools/package/training.py"
       - "tools/package/PLAYER.md"
   pull_request:
     paths:
@@ -52,18 +53,19 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
-      - "tools/package/player.py"
-      - "tools/package/player_notices.py"
-      - "tools/package/check_player.py"
-      - "tools/package/test_check_player.py"
-      - "tools/package/appimage.py"
-      - "tools/package/test_appimage.py"
+      - "crates/pinch64-package/**"
+      - "crates/pinch64-ci/src/main.rs"
+      - "crates/pinch64-ci/src/lib.rs"
+      - "crates/pinch64-ci/src/libtest.rs"
+      - "crates/pinch64-ci/src/verify/mod.rs"
+      - "crates/pinch64-ci/src/verify/linux.rs"
+      - "crates/pinch64-fixtures/**"
+      - "crates/pinch64-headless/tests/fixtures/libdragon-training/**"
+      - "tools/package/release-contract"
+      - ".github/actions/native-setup/ubuntu.sh"
+      - "crates/pinch64-xtask/**"
       - "tools/package/appimage/**"
-      - "tools/package/check_libretro.py"
       - "tools/package/licenses/**"
-      - "tools/package/package_inputs.py"
-      - "tools/package/libretro.py"
-      - "tools/package/training.py"
       - "tools/package/PLAYER.md"
   workflow_dispatch:
   workflow_call:
@@ -102,40 +104,11 @@ jobs:
           submodules: true
           ref: ${{ inputs.commit }}
       - name: Prefer the Ubuntu package archive
-        # Update the existing entry to preserve APT's fallback to other mirrors.
         shell: bash
-        run: |
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
-          fi
+        run: bash .github/actions/native-setup/ubuntu.sh mirror
       - name: Install native build and Vulkan runtime packages
-        # Keep the SDL build and paraLLEl-RDP runtime packages in sync
-        # with .github/actions/native-setup/action.yml.
-        # The last two serve the player's test with a real desktop's tools.
         shell: bash
-        run: |
-          # Use the runner's signed Ubuntu sources and their mirror list.
-          # Other preinstalled feeds can fail even though we use none of them.
-          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-          test -s "$ubuntu"
-          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
-          "${apt[@]}" update -q --error-on=any
-          "${apt[@]}" install --yes -q --no-install-recommends \
-            libvulkan1 mesa-vulkan-drivers \
-            cmake pkg-config libfontconfig-dev fonts-dejavu-core \
-            xvfb xauth python3-xlib libxkbcommon-x11-0 squashfs-tools fuse3 \
-            libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
-            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
-            libwayland-dev wayland-protocols libdecor-0-dev \
-            libdrm-dev libgbm-dev libgl-dev libegl-dev \
-            libdbus-1-dev libibus-1.0-dev libudev-dev \
-            desktop-file-utils libglib2.0-bin
-          dpkg-query -W libvulkan1 mesa-vulkan-drivers
-      - name: Check the Slint archive and AppImage tools
-        run: |
-          python3 -I -B tools/package/test_check_player.py
-          python3 -I -B tools/package/test_appimage.py
+        run: bash .github/actions/native-setup/ubuntu.sh player
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Install the profile tools for the candidate
@@ -146,86 +119,56 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check the Slint archive and AppImage tools
+        run: |
+          cargo test --locked -p pinch64-package
+          xvfb-run -a cargo test --locked -p pinch64-package -- --ignored squashfs_round_trip xvfb_pid_filter
       - name: Lint the generated Slint player and test the real controls
         if: env.CANDIDATE != 'true'
-        shell: bash
         run: |
           cargo clippy --locked -p pinch64-slint --features player --all-targets -- -D warnings
-          cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --format pretty --color never \
-            | tee "$RUNNER_TEMP/slint-tests"
-          grep -Fx 'test surface_tests::desktop_controls_on_the_semantic_backend ... ok' "$RUNNER_TEMP/slint-tests"
-          grep -Fx 'test dbus_tests::desktop_replies_keep_their_serial_across_extension_fields ... ok' "$RUNNER_TEMP/slint-tests"
-          grep -Fx 'test dbus_tests::reserved_and_mistyped_fields_still_fail_validation ... ok' "$RUNNER_TEMP/slint-tests"
+          cargo xtask ci verify linux-player
       - name: Check X11 file drops and screen wake on an abstract socket
         if: env.CANDIDATE != 'true'
-        shell: bash
-        run: |
-          # On Ubuntu 24.04 libxcb can reach an abstract socket with no filesystem entry.
-          drop_test=app::drop_site::x11::tests::replacing_a_submitted_drop_finishes_only_its_source
-          wake_test=awake::linux::tests::wakes_the_x_screen_and_can_hold_it_during_play
-          xvfb-run -a -s '-nolisten unix' env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET PINCH64_TEST_XVFB=1 \
-            cargo test --locked -p pinch64-slint --features player --bin pinch64 -- \
-            --ignored --exact "$drop_test" "$wake_test" --test-threads=1 --format pretty --color never \
-            | tee "$RUNNER_TEMP/x11-tests"
-          grep -Fx "test $drop_test ... ok" "$RUNNER_TEMP/x11-tests"
-          grep -Fx "test $wake_test ... ok" "$RUNNER_TEMP/x11-tests"
+        # Ubuntu 24.04 libxcb connects even without a filesystem socket.
+        run: xvfb-run -a -s '-nolisten unix' cargo xtask ci verify linux-x11
       - name: Boot the development player on X11 and verify guest pixels and SRAM
         if: env.CANDIDATE != 'true'
         run: |
           cargo build --locked -p pinch64-slint --features player --bin pinch64
           for engine in accurate fast; do
-            PINCH64_ENGINE=$engine xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py \
-              --executable target/debug/pinch64
+            PINCH64_ENGINE=$engine xvfb-run -a cargo xtask package check-player --binary target/debug/pinch64
           done
       - name: Build the profile-guided Linux player twice and test the candidate source
         if: env.CANDIDATE == 'true'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "3"
           CARGO_BUILD_JOBS: "3"
-          COMMIT: ${{ inputs.commit }}
         run: |
           cargo fetch --locked
-          python3 -I -B tools/package/player.py --revision "${COMMIT:-HEAD}" \
-            --out "$RUNNER_TEMP/player" --tests --source --verify --pgo
+          cargo build --locked --release -p pinch64-package
+          target/release/pinch64-package player --out "$RUNNER_TEMP/player" --tests --source --verify --pgo
       - name: Verify the extracted player, guest pixels and SRAM
         if: env.CANDIDATE == 'true'
-        run: |
-          shopt -s failglob
-          xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py \
-            --boot "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz
+        run: xvfb-run -a target/release/pinch64-package check-player --boot --built "$RUNNER_TEMP/player"
       - name: Build the AppImage runtime from pinned source twice
         if: env.CANDIDATE == 'true'
         run: |
-          python3 -I -B tools/package/appimage.py fetch "$RUNNER_TEMP/appimage-sources"
-          python3 -I -B tools/package/appimage.py runtime "$RUNNER_TEMP/appimage-sources" "$RUNNER_TEMP/appimage-runtime"
+          target/release/pinch64-package appimage fetch "$RUNNER_TEMP/appimage-sources"
+          target/release/pinch64-package appimage runtime "$RUNNER_TEMP/appimage-sources" "$RUNNER_TEMP/appimage-runtime"
       - name: Pack the Linux player as an AppImage twice and compare
         if: env.CANDIDATE == 'true'
-        run: |
-          shopt -s failglob
-          players=("$RUNNER_TEMP"/player/pinch64-player-*.tar.gz)
-          test "${#players[@]}" = 1
-          python3 -I -B tools/package/appimage.py pack --verify "${players[0]}" "$RUNNER_TEMP/appimage-runtime" \
-            "$RUNNER_TEMP/appimage-sources" "${players[0]%.tar.gz}.AppImage"
+        run: >-
+          target/release/pinch64-package appimage pack --verify "$RUNNER_TEMP/player"
+          "$RUNNER_TEMP/appimage-runtime" "$RUNNER_TEMP/appimage-sources"
       - name: Verify the mounted AppImage, guest pixels and SRAM
         if: env.CANDIDATE == 'true'
-        run: |
-          shopt -s failglob
-          xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py \
-            --boot "$RUNNER_TEMP"/player/pinch64-player-*.AppImage
+        run: xvfb-run -a target/release/pinch64-package check-player --boot --built "$RUNNER_TEMP/player" --appimage
       - name: Collect the Linux player, rebuild receipt and AppImage runtime sources
         if: inputs.artifact != ''
-        run: |
-          shopt -s failglob
-          release="$RUNNER_TEMP/release-player"
-          mkdir "$release"
-          cp "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz "$RUNNER_TEMP"/player/pinch64-player-*.tar.gz.source-sha256 \
-            "$RUNNER_TEMP"/player/pinch64-player-*.AppImage \
-            "$RUNNER_TEMP"/player/pinch64-player-*.AppImage.inputs.json "$release/"
-          python3 -I -B tools/package/appimage.py published > "$RUNNER_TEMP/appimage-published"
-          test -s "$RUNNER_TEMP/appimage-published"
-          while IFS= read -r name; do
-            cp "$RUNNER_TEMP/appimage-sources/$name" "$release/"
-          done < "$RUNNER_TEMP/appimage-published"
+        run: >-
+          target/release/pinch64-package appimage collect "$RUNNER_TEMP/player"
+          "$RUNNER_TEMP/appimage-sources" "$RUNNER_TEMP/release-player"
       - name: Keep the Linux player for the release
         if: inputs.artifact != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

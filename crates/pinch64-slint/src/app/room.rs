@@ -17,6 +17,7 @@ use pinch64_player::{
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::launch::{self, Launch, Selection};
+use super::quick::Notice;
 use super::{Desktop, problem_message};
 use crate::{
     AppWindow, Intent, PlayerMessages, RoomAction, RoomBegin, RoomMessages, RoomPanelView,
@@ -129,7 +130,7 @@ pub(super) struct Rooms {
     pub(super) copying: CopyStep,
     /// The code that this guest joined with, as the game shows it, and until
     /// when.
-    compare: Option<(SharedString, Instant)>,
+    compare: Option<Notice>,
 }
 
 impl Rooms {
@@ -143,11 +144,10 @@ impl Rooms {
     }
 
     /// The code to compare, over the game. The menu has it for longer.
-    pub(super) fn to_compare(&self) -> Option<SharedString> {
+    pub(super) fn to_compare(&self) -> Option<&Notice> {
         self.compare
             .as_ref()
-            .filter(|(_, until)| !self.view.menu && Instant::now() < *until)
-            .map(|(text, _)| text.clone())
+            .filter(|notice| !self.view.menu && Instant::now() < notice.until)
     }
 
     pub(super) fn clear_focus(&mut self) {
@@ -342,6 +342,28 @@ fn players(ui: &AppWindow, room: &RoomView, changed_boot_code: bool) -> SharedSt
         told = text.invoke_both(told, changed);
     }
     told
+}
+
+/// The same facts over a small game. Put any code to compare first.
+fn brief_start(
+    ui: &AppWindow,
+    room: &RoomView,
+    code: SharedString,
+    changed_boot_code: bool,
+) -> SharedString {
+    let text = ui.global::<RoomMessages>();
+    let (count, [first, second, third]) = numbers(room.ports);
+    let local = if count > 0 {
+        text.invoke_brief_players(count, first, second, third)
+    } else {
+        SharedString::default()
+    };
+    let warning = if changed_boot_code {
+        ui.global::<PlayerMessages>().get_brief_boot()
+    } else {
+        SharedString::default()
+    };
+    text.invoke_brief_start(code, local, room.save, room.cheats, warning)
 }
 
 /// [`players`] for a guest who `joined` with a code. The code comes before the
@@ -878,7 +900,12 @@ impl Desktop {
             | Intent::PreviousSlot
             | Intent::PreviousGame
             | Intent::Advance => {
-                self.tell(ui.global::<RoomMessages>().get_not_together());
+                let text = ui.global::<RoomMessages>();
+                self.tell_fitting(
+                    text.get_not_together(),
+                    text.get_brief_solo(),
+                    super::quick::NOTICE,
+                );
             }
             _ => return Some(false),
         }
@@ -1045,29 +1072,29 @@ impl Desktop {
             let told = ui.global::<RoomMessages>().get_no_restart();
             self.tell_for(told, super::quick::OFFER);
         }
-        if let Some(code) = joined_with {
-            let text = ui.global::<RoomMessages>();
-            let joined = text.invoke_joined_with(spoken(code));
-            let both = self
-                .view
-                .room
-                .as_ref()
-                .map_or_else(SharedString::default, |room| {
-                    with_code(ui, room, joined.clone(), changed)
-                });
+        if let (Some(code), Some(room)) = (joined_with, &self.view.room) {
+            let code = spoken(code);
+            let joined = ui.global::<RoomMessages>().invoke_joined_with(code.clone());
+            let both = with_code(ui, room, joined.clone(), changed);
+            let brief = brief_start(ui, room, code, changed);
             self.told = (both.clone(), !self.told.1);
             self.rooms.view.joined = joined;
-            self.rooms.compare = Some((both, Instant::now() + COMPARE));
-        } else if begins && self.view.phase == Phase::Playing && !self.rooms.view.players.is_empty()
+            self.rooms.compare = Some(Notice::new(both, brief, COMPARE));
+        } else if begins
+            && self.view.phase == Phase::Playing
+            && !self.rooms.view.players.is_empty()
+            && let Some(room) = &self.view.room
         {
-            self.tell_for(self.rooms.view.players.clone(), super::quick::OFFER);
+            let brief = brief_start(ui, room, SharedString::default(), changed);
+            self.tell_fitting(self.rooms.view.players.clone(), brief, super::quick::OFFER);
         }
         if unkept {
-            let told = ui.global::<RoomMessages>().get_unkept();
+            let text = ui.global::<RoomMessages>();
+            let told = text.get_unkept();
             let begins = !self.rooms.view.unkept && live;
             if !self.rooms.menu() {
                 if begins {
-                    self.tell_for(told, super::quick::OFFER);
+                    self.tell_fitting(told, text.get_brief_unkept(), super::quick::OFFER);
                 }
             } else {
                 // The menu shows it. Only say it, unless the menu does too,
@@ -1632,6 +1659,12 @@ mod tests {
             room.waiting = true;
             play(&room);
             assert_eq!(rig.ui.get_room().cut_off, lost);
+            assert_eq!(
+                rig.ui
+                    .global::<RoomMessages>()
+                    .invoke_brief_wait(rig.ui.get_room()),
+                lost
+            );
             assert_eq!(rig.ui.get_room().menu, hosts);
             assert_eq!(rig.find("Play on without them").is_some(), hosts);
             if hosts {
@@ -2549,6 +2582,12 @@ mod tests {
         rig.app.borrow_mut().show_room_menu(false);
         play(&room);
         assert!(!rig.ui.get_room().menu);
+        let text = rig.ui.global::<RoomMessages>();
+        assert_eq!(
+            text.invoke_brief_wait(rig.ui.get_room()),
+            "Connection lost."
+        );
+        assert!(rig.find("Connection lost. Waiting to reconnect…").is_some());
         room.away = false;
         play(&room);
         room.away = true;
@@ -2752,18 +2791,30 @@ mod tests {
         {
             let rooms = &mut rig.app.borrow_mut().rooms;
             rooms.view.joined = "You joined with 1".into();
-            rooms.compare = Some(("You joined with 1".into(), Instant::now() + COMPARE));
+            rooms.compare = Some(Notice::new(
+                "You joined with 1".into(),
+                "Compare 1".into(),
+                COMPARE,
+            ));
         }
         play(&room);
         let both = "You joined with 1\nWaiting for the other player…";
         assert!(rig.find(both).is_some());
+        assert_eq!(rig.ui.get_screen().brief_notice, "Compare 1");
         rig.app.borrow_mut().rooms.compare = None;
         play(&room);
+        assert!(rig.ui.get_screen().brief_notice.is_empty());
         assert!(rig.find("Waiting for the other player…").is_some());
         room.behind = true;
         play(&room);
         let behind = "Waiting for the other player’s computer, which is behind…";
         assert!(rig.find(behind).is_some());
+        assert_eq!(
+            rig.ui
+                .global::<RoomMessages>()
+                .invoke_brief_wait(rig.ui.get_room()),
+            "Another computer is behind."
+        );
         (room.waiting, room.behind) = (false, false);
         room.delay = DELAY;
         play(&room);
@@ -3140,6 +3191,10 @@ mod tests {
             rig.ui.get_screen().notice,
             "You are player 1. The game started from the host’s saved progress. Cheats are on for everyone."
         );
+        assert_eq!(
+            rig.ui.get_screen().brief_notice,
+            "Local player 1. From the host’s save. Cheats\u{a0}on."
+        );
         rig.see(Phase::Home, Pending::None, Problem::None, None);
         // So does what may keep the game from working.
         rig.app.borrow_mut().view.changed_boot_code = true;
@@ -3151,6 +3206,10 @@ mod tests {
         assert_eq!(
             rig.ui.get_screen().notice,
             "You are player 1. This game’s start-up code is changed or damaged, so it may not start or play correctly."
+        );
+        assert_eq!(
+            rig.ui.get_screen().brief_notice,
+            "Local player 1. Start-up code changed or damaged."
         );
         rig.app.borrow_mut().view.changed_boot_code = false;
         // A guest sees the code to compare first.
@@ -3256,6 +3315,10 @@ mod tests {
         see(Phase::Playing, false);
         see(Phase::Playing, true);
         assert_eq!(rig.ui.get_screen().notice, told);
+        assert_eq!(
+            rig.ui.get_screen().brief_notice,
+            "Can’t save progress. Esc for help."
+        );
         rig.app.borrow_mut().told.0 = SharedString::default();
         see(Phase::Playing, true);
         assert_eq!(rig.ui.get_screen().told, "");
@@ -3263,6 +3326,7 @@ mod tests {
         settle();
         assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
         assert_eq!(rig.ui.get_screen().notice, "");
+        assert_eq!(rig.ui.get_screen().brief_notice, "");
         // Why the game stands still is said once the menu is there, with
         // this. Resume says it to whoever comes back to it.
         settle();
@@ -3993,7 +4057,9 @@ mod tests {
             for _ in 0..3 {
                 settle();
             }
+            let shown_code = guest.ui.get_room().code;
             host.press(label);
+            shown_code
         };
         knock();
         answer("Turn them away");
@@ -4002,7 +4068,7 @@ mod tests {
         assert_eq!(guest.ui.get_room().code, "");
         assert_eq!(step(&host), RoomStep::Hosting);
         knock();
-        answer("Let them in");
+        let shown_code = answer("Let them in");
         let playing = |rig: &Rig| rig.app.borrow().view.phase == Phase::Playing;
         pair.until(&|| playing(&host) && playing(&guest));
         for rig in [&host, &guest] {
@@ -4025,14 +4091,27 @@ mod tests {
             told.contains("You joined with the code") && told.starts_with(own)
         };
         assert!(told(&guest) && !told(&host));
+        assert_eq!(
+            host.ui.get_screen().brief_notice,
+            "Local player 1. Cheats\u{a0}on."
+        );
         // It comes back after another notice, and the menu has it too.
         let shown = |rig: &Rig| rig.ui.get_screen().notice.contains("You joined with");
         assert!(shown(&guest) && !shown(&host));
         assert!(guest.ui.get_screen().notice.starts_with(own));
+        // Compare what a guest can see over a small game against the
+        // code they already read on the way in.
+        let brief = guest.ui.get_screen().brief_notice;
+        assert_eq!(
+            brief,
+            format!("{shown_code} · End unless codes match.\nLocal players 2, 3. Cheats\u{a0}on.")
+        );
         let quick = Intent::QuickSave;
         guest.app.borrow_mut().room_request(&guest.ui, quick);
         pair.until(&|| !shown(&guest));
+        assert_eq!(guest.ui.get_screen().brief_notice, "Unavailable in rooms.");
         pair.until(&|| shown(&guest));
+        assert_eq!(guest.ui.get_screen().brief_notice, brief);
         let joined = guest.ui.get_room().joined;
         assert!(joined.contains("You joined with"));
         assert_eq!(host.ui.get_room().joined, "");

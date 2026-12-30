@@ -1,0 +1,47 @@
+**Pinch64 {v} — Preview**
+
+Preview build from `main`, qualified by the automated [release checks]({web}/blob/{commit}/docs/DEVELOPMENT.md#preview-releases). Expect bugs and missing features.
+
+**Before upgrading:** Save in the game before updating. Save states from other previews, including the immediately preceding one, may not load. They are separate from ordinary in-game saves. With the emulator stopped, keep your old player or core, back up your entire profile (and RetroArch save and state folders if you use that frontend), and try the update on a copy.
+
+### What changed
+
+{summary}
+
+### Get Pinch64
+
+| To play on | Download |
+| --- | --- |
+| Windows (64-bit) | {windows} |
+| Linux (64-bit) | {image} |
+
+- **Windows:** extract the whole ZIP into a new folder and double-click `pinch64.exe`.
+- **Linux AppImage:** allow it to run as a program in its file properties and double-click it, or run `chmod +x Pinch64-{v}-Linux-x64.AppImage`, then `./Pinch64-{v}-Linux-x64.AppImage`. AppImages normally mount through FUSE; this runtime needs host FUSE support and `fusermount3`.
+- **Linux without FUSE:** download {tar}, extract it and run `./bin/pinch64`. It contains the same player. The runtime source download is for rebuilding the AppImage runtime.
+
+You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS. Earlier Linux instructions and guides started with `--profile "$HOME/Pinch64 test"`: keep that option to go on with the saves in that folder. To try this version separately, use `--profile` with a new folder. The version-matched [player guide]({web}/blob/{commit}/tools/package/PLAYER.md) has a quick start and covers host requirements, controls, saves, display troubleshooting and known limits. Windows may [warn you]({web}/blob/{commit}/tools/package/PLAYER.md#if-windows-warns-you) the first time you start a new preview.
+
+### Using RetroArch or another libretro frontend?
+
+- Windows core: {windows_core}
+- Linux core: {linux_core}
+
+Set the frontend's video driver to Vulkan and follow the [libretro core guide]({web}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
+
+### Source and download verification
+
+- **Application and core source:** {source}. Includes vendored crates and the paraLLEl-RDP export. Follow its `SOURCE.md` for offline builds with the required host toolchain.
+- **AppImage runtime source:** {runtime_source}. Includes the runtime and five linked-library/packaging source archives, original filenames, revision markers and reconstruction instructions. These are additional sources for the AppImage runtime.
+- **Checksums:** {checksums}. On Linux run `sha256sum -c --ignore-missing SHA256SUMS` beside your download, or compare `Get-FileHash FILE` in PowerShell.
+
+<details>
+<summary>Build details, core debug symbols and change list</summary>
+
+- Built from [{c12}]({web}/commit/{commit}). The release checks built each player and core twice with the same host toolchain and compared the archives byte for byte. See the matching [packaging guide]({web}/blob/{commit}/tools/package/README.md) for reconstruction and host requirements.
+- Pinch64 source uses GPL-3.0-or-later. The combined player with Slint {slint} uses GPL-3.0-only. Each binary package includes licenses, notices and an SBOM. The Windows player includes the Microsoft Visual C++ runtime DLLs.
+- {symbols} holds both cores' symbols under `linux-x64/` and `windows-x64/` for crash reports, matched by build ID or link stamp.
+- Runtime source details are also listed in `licenses/AppImage-runtime/` inside the image. Runtime reconstruction obtains Alpine build packages. The offline player/core rebuild claim does not apply to that step.
+
+{expanded}
+
+</details>

@@ -1,0 +1,32 @@
+# Pinch64 player
+
+Original Pinch64 source remains GPL-3.0-or-later (COPYING.md).
+This combined player uses Slint under GPL-3.0-only and is distributed
+under GPL-3.0-only (LICENSE). Third-party components retain their terms.
+Pinch64 desktop artwork rights are reserved. See COPYING.md for scope.
+
+Source {web}/tree/{commit}
+
+Renderer {export}/tree/{renderer}
+
+The table records linked components and selected licenses. Cargo.toml in
+each vendored crate records the full upstream expression. The dpi std
+feature uses Apache-2.0 and excludes the optional libm code.
+
+{table}| SDL | {sdl} | Zlib, yuv2rgb BSD-3-Clause, HIDAPI GPL-3.0-only | licenses/SDL/ |
+| Slint Fluent widgets | {slint} | GPL-3.0-only, icons MIT | LICENSE, licenses/native/Fluent-MIT.txt |
+
+Slint is copyright © SixtyFPS GmbH and contributors, including
+Klarälvdalens Datakonsult AB. Its Fluent SVGs are copyright © Microsoft
+Corporation. Its scroll simulations and velocity trackers incorporate
+Flutter code under BSD-3-Clause (licenses/native/Flutter-BSD-3-Clause.txt).
+The Android spline includes code from OverScroller.java, Copyright (C)
+2010 The Android Open Source Project (licenses/native/apache-2.0.txt).
+
+The renderer patches are in crates/pinch64-rdp/native. The shader bank
+record and patches, including the SPIRV-Tools optimizer patch, are in
+crates/pinch64-rdp/generated. The ares ISC and PifChecksum MIT notices
+are in licenses/pinch64-core/ and licenses/pinch64-host/.
+
+The release's corresponding source archive includes the pinned renderer
+and crates.io sources under vendor/ at the versions in Cargo.lock.

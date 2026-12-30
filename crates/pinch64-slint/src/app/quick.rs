@@ -19,7 +19,7 @@ use super::progress;
 use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 
 /// How long a notice stays over the game.
-const NOTICE: Duration = Duration::from_secs(2);
+pub(super) const NOTICE: Duration = Duration::from_secs(2);
 /// The same for one that offers something to do.
 pub(super) const OFFER: Duration = Duration::from_secs(6);
 /// The same for the first keys, which take a while to find.
@@ -29,14 +29,18 @@ const SOFTWARE: Duration = Duration::from_secs(10);
 
 pub(super) struct Notice {
     pub(super) text: SharedString,
+    // Optional short version for a crowded game picture. Keep it with
+    // the full text so they always appear and expire together.
+    pub(super) brief: SharedString,
     pub(super) until: Instant,
     slot: bool,
 }
 
 impl Notice {
-    fn new(text: SharedString, time: Duration) -> Self {
+    pub(super) fn new(text: SharedString, brief: SharedString, time: Duration) -> Self {
         Self {
             text,
+            brief,
             until: Instant::now() + time,
             slot: false,
         }
@@ -289,22 +293,25 @@ impl super::Desktop {
             Plan::Ignore => return false,
             // A refusal explains itself, so the request counts as handled.
             Plan::Refuse => {
-                self.tell(if save {
-                    text.get_state_not_saved()
+                if save {
+                    self.tell_fitting(text.get_state_not_saved(), text.get_refused_save(), NOTICE);
                 } else {
-                    text.get_state_not_loaded()
-                });
+                    self.tell_fitting(text.get_state_not_loaded(), text.get_refused_load(), NOTICE);
+                }
                 return true;
             }
             Plan::NoState => {
-                self.tell_slot(text.invoke_no_state(self.state_slot()));
+                self.tell_slot(
+                    text.invoke_no_state(self.state_slot()),
+                    SharedString::default(),
+                );
                 return true;
             }
             Plan::Request(run) => (run.first_action(), run),
         };
         if !self.request_shown(action) {
             if save {
-                self.tell(text.get_state_not_saved());
+                self.tell_fitting(text.get_state_not_saved(), text.get_refused_save(), NOTICE);
                 return true;
             }
             return false;
@@ -350,7 +357,10 @@ impl super::Desktop {
                     self.quick = stage(Stage::Acting);
                 }
             }
-            Next::Saved => self.tell_slot(text.invoke_state_saved(self.state_slot())),
+            Next::Saved => self.tell_slot(
+                text.invoke_state_saved(self.state_slot()),
+                SharedString::default(),
+            ),
             Next::Loaded if run.resumes && self.can_resume() => {
                 if self.player.request(Action::Resume) {
                     self.quick = stage(Stage::Resuming);
@@ -360,13 +370,23 @@ impl super::Desktop {
             }
             // Held back until play, where it shows over the game.
             Next::Resumed if run.opened && self.view.double_refused => {
-                self.tell_for(text.get_double_refused(), OFFER);
+                self.tell_fitting(
+                    text.get_double_refused(),
+                    text.get_brief_resolution(),
+                    OFFER,
+                );
             }
             Next::Loaded | Next::LoadedPadLost | Next::Resumed => self.tell(loaded),
             Next::NotSaved if self.view.state_result == StateResult::SlotProtected => {
-                self.tell_slot(text.invoke_state_protected(self.state_slot()));
+                let slot = self.state_slot();
+                self.tell_slot(
+                    text.invoke_state_protected(slot),
+                    text.invoke_brief_protected(slot),
+                );
             }
-            Next::NotSaved => self.tell(text.get_state_not_saved()),
+            Next::NotSaved => {
+                self.tell_fitting(text.get_state_not_saved(), text.get_refused_save(), NOTICE)
+            }
             // Playing from the beginning is up to the player.
             Next::Explain
                 if run.opened
@@ -429,7 +449,8 @@ impl super::Desktop {
         if self.told.1 != told {
             return true;
         }
-        let label = ui.global::<StateSlotText>().invoke_label(
+        let text = ui.global::<StateSlotText>();
+        let label = text.invoke_label(
             self.state_slot(),
             STATE_SLOTS as i32,
             self.view.state_saved.as_ref().into(),
@@ -437,12 +458,18 @@ impl super::Desktop {
             self.view.slot_unkept,
             self.view.protection != Protection::Off,
         );
-        self.tell_slot(label);
+        let brief = text.invoke_brief(
+            self.state_slot(),
+            self.view.state_saved.is_empty(),
+            self.view.slot_unkept,
+            self.view.protection != Protection::Off,
+        );
+        self.tell_slot(label, brief);
         true
     }
 
-    fn tell_slot(&mut self, text: SharedString) {
-        self.tell(text);
+    fn tell_slot(&mut self, text: SharedString, brief: SharedString) {
+        self.tell_fitting(text, brief, NOTICE);
         if let Some(notice) = &mut self.notice {
             notice.slot = true;
         }
@@ -477,11 +504,11 @@ impl super::Desktop {
         if self.view.state_unkept > self.state_unkept {
             self.state_unkept = self.view.state_unkept;
             let text = ui.global::<PlayerMessages>();
-            self.tell(if self.view.phase == Phase::Home {
-                text.get_state_lost()
+            if self.view.phase == Phase::Home {
+                self.tell(text.get_state_lost());
             } else {
-                text.get_state_unkept()
-            });
+                self.tell_fitting(text.get_state_unkept(), text.get_brief_unkept(), NOTICE);
+            }
         }
     }
 
@@ -508,7 +535,12 @@ impl super::Desktop {
     /// although the player chose that.
     pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
         if self.may_warn_of_opened(before) && self.view.double_refused {
-            self.tell_for(ui.global::<PlayerMessages>().get_double_refused(), OFFER);
+            let text = ui.global::<PlayerMessages>();
+            self.tell_fitting(
+                text.get_double_refused(),
+                text.get_brief_resolution(),
+                OFFER,
+            );
         }
     }
 
@@ -519,7 +551,8 @@ impl super::Desktop {
     pub(super) fn warn_changed_boot_code(&mut self, ui: &AppWindow, before: Phase) {
         let warned = self.view.left_off.is_some() || self.view.room.is_some();
         if self.may_warn_of_opened(before) && self.view.changed_boot_code && !warned {
-            self.tell_for(ui.global::<PlayerMessages>().get_changed_boot(), OFFER);
+            let text = ui.global::<PlayerMessages>();
+            self.tell_fitting(text.get_changed_boot(), text.get_brief_boot(), OFFER);
         }
     }
 
@@ -537,13 +570,16 @@ impl super::Desktop {
         } else if self.view.picture == Picture::Shown && self.notice().is_empty() {
             self.first_keys = false;
             let text = ui.global::<PlayerMessages>();
-            let text = if self.player.gamepad_name(0).is_some() {
-                text.get_first_buttons()
+            let (detail, brief) = if self.player.gamepad_name(0).is_some() {
+                (text.get_first_buttons(), text.get_brief_buttons())
             } else {
                 let key = |row: usize| char::from(self.player.keys()[row]).to_string().into();
-                text.invoke_first_keys(key(START), key(A))
+                (
+                    text.invoke_first_keys(key(START), key(A)),
+                    text.invoke_brief_keys(key(START), key(A)),
+                )
             };
-            self.tell_for(text, FIRST_KEYS);
+            self.tell_fitting(detail, brief, FIRST_KEYS);
         }
     }
 
@@ -556,7 +592,8 @@ impl super::Desktop {
             && self.view.vulkan.is_some_and(|device| device.is_software());
         if slow && !self.told_software && !self.first_keys && self.notice().is_empty() {
             self.told_software = true;
-            self.tell_for(ui.global::<PlayerMessages>().get_software(), SOFTWARE);
+            let text = ui.global::<PlayerMessages>();
+            self.tell_fitting(text.get_software(), text.get_brief_software(), SOFTWARE);
         }
     }
 
@@ -573,30 +610,34 @@ impl super::Desktop {
 
     /// Only on the screen, over the game or in a room's menu.
     pub(super) fn show_notice(&mut self, text: SharedString) {
-        self.notice = Some(Notice::new(text, NOTICE));
+        self.notice = Some(Notice::new(text, SharedString::default(), NOTICE));
     }
 
     pub(super) fn tell_for(&mut self, text: SharedString, time: Duration) {
+        self.tell_fitting(text, SharedString::default(), time);
+    }
+
+    pub(super) fn tell_fitting(&mut self, text: SharedString, brief: SharedString, time: Duration) {
         self.say(text.clone());
         let room = self.view.phase == Phase::Paused && self.view.room.is_some();
         if self.view.phase == Phase::Playing || room {
-            self.notice = Some(Notice::new(text, time));
+            self.notice = Some(Notice::new(text, brief, time));
         } else {
             self.notice = None;
             self.message = text;
         }
     }
 
-    /// The current notice, dropping it once it has expired. A guest's code to
-    /// compare comes back after any other.
+    /// Drop expired notices. A guest’s code to compare comes back after any other.
+    pub(super) fn current_notice(&mut self) -> Option<&Notice> {
+        self.notice.take_if(|notice| Instant::now() >= notice.until);
+        self.notice.as_ref().or_else(|| self.rooms.to_compare())
+    }
+
     pub(super) fn notice(&mut self) -> SharedString {
-        match &self.notice {
-            Some(notice) if Instant::now() < notice.until => notice.text.clone(),
-            _ => {
-                self.notice = None;
-                self.rooms.to_compare().unwrap_or_default()
-            }
-        }
+        self.current_notice()
+            .map(|notice| notice.text.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -870,7 +911,17 @@ mod tests {
                         where Controls… lists the rest.";
             assert_eq!(desktop.notice(), told);
             assert_eq!(desktop.told.0, told);
-            desktop.notice = None;
+            desktop.project(&ui);
+            assert_eq!(ui.get_screen().notice, told);
+            assert_eq!(
+                ui.get_screen().brief_notice,
+                "Start = Enter\nA = X · Menu = Esc"
+            );
+            // The expiry applies to both forms, including on the next game.
+            desktop.notice.as_mut().unwrap().until = Instant::now();
+            desktop.project(&ui);
+            assert!(ui.get_screen().notice.is_empty());
+            assert!(ui.get_screen().brief_notice.is_empty());
             play(desktop, Picture::Shown);
             desktop.show_first_keys(&ui);
             assert_eq!(desktop.notice(), "", "for a second game");

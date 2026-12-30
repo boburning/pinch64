@@ -431,7 +431,7 @@ review when the native build is unchanged.
 | When | Evidence and response |
 | --- | --- |
 | Every PR and combined main CI run | The scope log explains selection. Repository checks cover tooling, generated inputs, hooks, workflows, package helpers, site generation, formatting and dependency policy. The Renovate check follows its own input rule. The delivery owner checks the specific attempt and `Required`. |
-| Full native CI | The lint job checks supported feature combinations, the core with and without native RSP, headless native RSP and libretro with the renderer. Tests exercise the workspace, network rooms, standalone saves and real disk exhaustion. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
+| Full native CI | The lint job checks supported feature combinations, the core with and without native RSP, headless native RSP and libretro with the renderer. The `Headless checks` job exercises the two-process room, interpreters and generated code. The `Tests` job covers the workspace, standalone saves and real disk exhaustion. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
 | Generated-code checks | Keep the Arm64 CPU and RSP long sweeps blocking, including both exact matches and reach counts. Compare generated execution with stepping and independent instruction, exception, timing, invalidation and restoration expectations. Two paths sharing a faulty helper can agree. |
 | Windows Slint checks in CI | Every full run tests the interface suite with the Windows fonts and adapters, then opens and closes the development player. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. |
 | Full rendered CI | Use the rendered job's public fixtures, import and mirror observations, dispatch lifetime, refusal, synchronization, host, desktop and headless sessions and real write failures. Check the actual RDRAM mode. Software Vulkan does not qualify a vendor driver. |
@@ -4869,6 +4869,42 @@ For search, run
 Compare `search-contrast.png` and `search-clear.png` with a custom Windows
 contrast theme where Window and Button Face have opposite colors. Hover
 the clear mark, click it, type again and try Escape.
+
+For the running game, substitute these tests in the capture command.
+
+- `surface_tests::visibility_tests::fullscreen_fits_beside_pause_and_keeps_its_name`
+- `surface_tests::visibility_tests::a_missing_controller_leaves_the_center_of_the_game_visible`
+- `surface_tests::visibility_tests::feedback_and_held_status_stay_clear_of_stacked_warnings`
+- `surface_tests::visibility_tests::a_guest_can_see_the_code_and_the_disconnected_player`
+- `surface_tests::visibility_tests::a_long_portable_path_leaves_the_picture_visible_and_the_warning_readable`
+- `surface_tests::visibility_tests::a_long_field_count_and_a_blank_step_keep_the_picture_still`
+
+Compare both `game-header-*` views. On the desktop, hold Fullscreen,
+resize across the change from symbol to label and release outside.
+Try again and leave fullscreen with a remapped key. The
+`game-recovery*` views should leave the center visible on bright and
+dark fields. In `game-recovery-menu.png`, look for “Esc for menu”
+on the same line as the controller warning where the font allows it.
+Disconnect a controller, choose Resume with the keyboard,
+then pause to read the whole instruction. Reconnect and check that
+Resume still takes a separate press. Compare `game-step-feedback.png`
+with a step, a volume change and a persistent warning during play.
+At double text, step through zero, one and several fields. Include
+800 × 480 with 28 px desktop text and long labels. Check that
+the picture stays still as the count changes, including a
+step without a field.
+
+In `game-guest.png`, check both groups of digits, the instruction to
+end the game unless the codes match, the local player number and the
+player who lost the connection. Check that the host’s save, cheats
+and possible damage to the start-up code are still visible with no
+sound and a missing controller. After reconnecting, check that at
+least 28 rows of the test picture are visible from its center down
+with 28 px desktop text at 200%, including in fullscreen.
+
+In `game-portable.png`, check the save warning and recovery step.
+The full explanation and profile path should reach the reader even
+when the warning above the game is short.
 
 For appearance, capture
 `contrast_tests::true_black_preserves_system_contrast_and_returns_to_the_live_desktop`.

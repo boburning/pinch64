@@ -849,11 +849,24 @@ lanes of canonical RAM and the register. LWL and complete LWR sign-extend
 the new word. Partial LWR preserves the upper 32 register bits, consistent
 with the 32-bit addressing entries in the NEC VR4300 tables and the
 [ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp).
-These operations translate the original unaligned byte address and keep
-the existing unsupported boundary outside RAM. Cached merge loads see
-the selected bytes from the data cache. Cached stores merge into the
-selected line and mark it dirty. Uncached RDRAM sees the prior bytes
-until writeback. The
+These operations translate the original unaligned byte address. Uncached
+LWL, LWR, SWL and SWR also reach the targets that uncached byte and
+halfword accesses reach, with the same bus addresses and SysAD lanes. A
+store drives the low word of the shifted 64-bit register, and those targets
+take the whole word. LWL starts at its own address, so from the cartridge
+at word offset 2 it takes bytes 4 and 5. LWR, SWR and complete merges start
+at the aligned word. nemu64-test notes that a console's LWL from the
+cartridge is
+[like LH and LB](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/cart_memory/mod.rs)
+and measures SWL and SWR as
+[one word on the bus](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs).
+Partial stores to these targets and the start of LWR are inferred from those
+and the narrow accesses. Pinned ares reads the aligned word for LWL, so it
+differs at offsets 2 and 3. With MI Repeat armed, uncached SWL and SWR
+outside RDRAM still stop. LDL, LDR, SDL and SDR keep the existing
+unsupported boundary outside RAM. Cached merge loads see the selected
+bytes from the data cache. Cached stores merge into the selected line and
+mark it dirty. Uncached RDRAM sees the prior bytes until writeback. The
 [pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)
 uses SW to dirty a line and a conflicting SWL to trigger writeback.
 
@@ -1799,8 +1812,8 @@ ares itself labels a compatibility workaround, and stops a count at the
 window end where ares wraps. Neither choice has hardware evidence. Without the board the
 window is unpopulated Domain 1 space, as on a retail cartridge. Loads and
 PI_WR_LEN use the open-bus rules above, and stores only drive the PI
-write latch. PI_RD_LEN into the window stops, as for other unpopulated
-ROM space.
+write latch. PI_RD_LEN into the window has no recipient, as for other
+unpopulated ROM space.
 Retail games probe the window for a development board and must see the
 open bus rather than a stop.
 
@@ -2054,7 +2067,8 @@ as ROM-to-RDRAM DMA. See the
 [PI open-bus rule](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#Open_bus_behavior)
 and [pinned ares DMA comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
 PI_RD_LEN can likewise transfer from aligned RDRAM to an unpopulated 64DD,
-save or upper PI window. The transfer advances its nominal PI cursors and
+save or upper PI window, or, without a SummerCart64, to Domain 1 space past
+the mounted image. The transfer advances its nominal PI cursors and
 raises the completion IRQ. The external writes have no recipient.
 Physical PI timing remains outside this profile.
 
@@ -2306,7 +2320,7 @@ at the top of IMEM and stores to it while its RSP stage runs, as in the
 [N-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
 The pinned [ares bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
 also serves CPU local memory without checking HALT. Cached accesses,
-doubleword reads, CPU merge accesses, any RSP fetch buffering of IMEM
+doubleword reads, doubleword merges, any RSP fetch buffering of IMEM
 and same-cycle bank arbitration remain outside the covered behavior.
 
 The CPU accesses implemented SP DMA, status and semaphore registers
@@ -5689,6 +5703,12 @@ well-formed handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
 represented in the cartridge SI state.
 
+Command `1d` with 11 bytes sent and one requested is the PixelFX N64 Game ID,
+which [libdragon](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h)
+sends to port 1 for a video mod that only listens. A controller gives it no
+response either. This rests on the command being fire and forget, not on a
+controller capture. Other unknown controller commands stop.
+
 The one-byte PIF line-reset escape `fd` occupies the selected channel and
 advances to the next one. It has no reply header or data. The prepared
 layout records it through SI transfer and restore. TX bit 6 requests the
@@ -6354,8 +6374,9 @@ buffer to an empty FIFO, gated or not. The guest may write either register first
 [public-domain PeterLemon PCM examples](https://github.com/PeterLemon/N64/blob/7085543e4a19d8c539fc9e0a4d2869e788b4ed4b/Sound/PCM/SingleShot/MONO/8BIT/SingleShotMONO8BIT.asm#L22-L26)
 write `AI_BITRATE` = 7 before `AI_DACRATE`. A write that would leave a
 queued or playing buffer underclocked stops precisely. Before the first
-`AI_BITRATE` write, the reset setting is unknown and not checked. Writing
-zero to stop the bit clock remains unsupported.
+`AI_BITRATE` write, the reset setting is unknown and not checked. Zero stops
+the bit clock. It is accepted with no buffer queued or playing, and no buffer
+fits it.
 
 A new `AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
 old rate put it, and the new period applies from that deadline on, as with

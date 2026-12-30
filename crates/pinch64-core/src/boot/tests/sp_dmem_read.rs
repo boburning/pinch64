@@ -526,18 +526,36 @@ fn narrow_and_cop1_loads_use_the_same_dmem_word_grant() {
         (0x8509_0002, 0xffff_ffff_ffff_cdef), // LH
         (0x9509_0000, 0x89ab),                // LHU
         (0x9d09_0000, 0x89ab_cdef),           // LWU
-        (0xc50a_0000, 0x89ab_cdef),           // LWC1 f10
+        (0x8909_0000, 0xffff_ffff_89ab_cdef), // LWL
+        (0x8909_0001, 0xffff_ffff_abcd_ef11),
+        (0x9909_0002, 0x0089_abcd), // LWR
+        (0x9909_0003, 0xffff_ffff_89ab_cdef),
+        (0xc50a_0000, 0x89ab_cdef), // LWC1 f10
     ] {
         let mut m = queued(word);
         m.cpu.gpr[8] += 0x3_e000; // mirrored DMEM
         m.cop0.as_mut().unwrap().status |= 1 << 29;
         let start = m.cpu.time.ticks();
+        let at = GuestTime::from_ticks(start + 30);
+        let held = m.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: Some(at),
+        });
+        assert_eq!(
+            (held.exit, held.retired),
+            (ExecutionExit::EventDue { at }, 0)
+        );
+        let saved = crate::Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap();
+        m.restore(&saved);
         assert_eq!(run_probe(&mut m, 1).retired, 1);
         assert_eq!(m.cpu.time.ticks(), start + 39, "{word:08x}");
         if word >> 26 == 0x31 {
             assert_eq!(u64::from(m.cop1.read_word(10, true)), expected);
         } else {
             assert_eq!(m.cpu.gpr[9], expected);
+            // The next instruction uses the result, as after the LW above.
+            assert_eq!(pending_stall(&m), 27 + 30 + 1, "{word:08x}");
         }
     }
 }

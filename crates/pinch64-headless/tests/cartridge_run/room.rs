@@ -138,6 +138,8 @@ fn both_players_run_the_plain_runs_machine() {
             assert_eq!(report["role"], role);
             let timing = ["exact", "fast"][engine.len()];
             assert_eq!(report["timing"]["requested"]["name"], timing);
+            let running = ["reference", "fast"][engine.len()];
+            assert_eq!(report["engine"], running);
             assert_eq!(report["ports"], serde_json::json!(ports));
             assert_eq!(report["other_player"]["rests_from"], Value::Null);
             assert_eq!(traces(report), expected, "{name} {role}");

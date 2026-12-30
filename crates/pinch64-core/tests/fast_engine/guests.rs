@@ -658,9 +658,24 @@ pub fn list_guest() -> Vec<u32> {
 
 /// The CPU stores to two uncached lines in turn, which soon are more changes
 /// than the fast engine notes for the RSP. The RSP submits fills over these
-/// lines. S1 counts the passes.
-pub fn noting_guest() -> Vec<u32> {
+/// lines. S1 counts the passes. The mixed guest also finds the list full at a
+/// CACHE that writes a line back and at a store in a delay slot, and takes
+/// timer interrupts, which S4 counts. S2 sums where they arrive.
+pub fn noting_guest(mixed: bool) -> Vec<u32> {
+    const CACHE: u32 = 47;
+    const HIT_WRITEBACK_INVALIDATE_D: u32 = 0x15;
     let mut words = vec![mtc0(ZERO, STATUS)];
+    let next_interrupt = [
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 7919),
+        mtc0(K0, COMPARE),
+    ];
+    if mixed {
+        let mut handler = vec![mfc0(K0, EPC), addu(S2, S2, K0)];
+        handler.extend(next_interrupt);
+        handler.extend([immediate(ADDIU, S4, S4, 1), 0, 0, 0, ERET, 0]);
+        put(&mut words, 0x8000, 0x180, &handler);
+    }
     put(&mut words, 0x8010, 0, FILL.as_flattened());
     let rsp = [
         immediate(LUI, 0, 1, 0x10),
@@ -678,13 +693,25 @@ pub fn noting_guest() -> Vec<u32> {
     put(&mut words, 0xa408, 0, &[0]);
     words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
     put(&mut words, 0xa404, 0x10, &[1]);
-    words.push(immediate(LUI, 0, T0, 0xa020));
+    if mixed {
+        words.extend(next_interrupt);
+        words.extend([immediate(ORI, 0, T0, 0x8001), mtc0(T0, STATUS), 0, 0]);
+    }
+    words.extend([immediate(LUI, 0, T0, 0xa020), immediate(LUI, 0, T1, 0x8020)]);
     let pass = words.len();
     words.extend([
         immediate(ADDIU, S1, S1, 1),
         immediate(SW, T0, S1, 0),
         immediate(SW, T0, S1, 0x10),
     ]);
+    if mixed {
+        words.extend([
+            immediate(SW, T1, S1, 0x20),
+            immediate(CACHE, T1, HIT_WRITEBACK_INVALIDATE_D, 0x20),
+            immediate(BEQ, 0, 0, 1),
+            immediate(SW, T0, S1, 0x30),
+        ]);
+    }
     again(&mut words, pass);
     words
 }

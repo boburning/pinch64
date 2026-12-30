@@ -15,7 +15,7 @@ const RELEASES: &str = "https://api.github.com/repos/boburning/pinch64/releases?
 const TAGS: &str = "https://api.github.com/repos/boburning/pinch64/tags?per_page=100";
 /// A release's own page is this and its tag.
 const PAGE: &str = "https://github.com/boburning/pinch64/releases/tag/";
-/// What tools/package/player.py calls its manifests.
+/// What `cargo xtask package player` calls its manifests.
 const FORMAT: &str = "pinch64-player-candidate/";
 /// For the whole check.
 const PATIENCE: Duration = Duration::from_secs(15);

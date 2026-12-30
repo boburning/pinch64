@@ -68,16 +68,17 @@ Requirements:
 - JDK 17 or later;
 - the Rust toolchain from `rust-toolchain.toml` with the `aarch64-linux-android`
   and `x86_64-linux-android` targets;
-- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4.1.2;
-- an Android SDK with platform 37 and NDK `30.0.16248370`.
+- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) at the [pinned version](../tools/ci/aux-tools.toml);
+- an Android SDK with the platform, build tools and NDK listed in
+  [Gradle's version catalog](gradle/libs.versions.toml).
 
 Installing the SDK components requires accepting the Android SDK License
 Agreement. [DEPENDENCIES.md](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo)
 lists the exact inputs and download hosts.
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-cargo install --locked cargo-ndk@4.1.2
+cargo xtask setup android
+cargo xtask doctor android
 cd android
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew assembleDebug
@@ -98,22 +99,14 @@ update. Stop on a mismatch. Never uninstall or clear storage to make an
 update work.
 
 In addition to the requirements above, initialize the renderer submodule
-in the checkout. Fetch the two [rust-skia 0.157.0 release
-assets](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0)
-listed in [skia.sha256](skia.sha256). From the repository root on Linux, run
+in the checkout. The optional setup downloads the two [rust-skia release
+assets](https://github.com/rust-skia/skia-binaries/releases) for the
+`skia-bindings` version in Cargo.lock. It checks both new and cached inputs
+against [skia.sha256](skia.sha256) before Gradle uses them.
 
 ```sh
 git submodule update --init --depth 1 third_party/parallel-rdp-standalone
-mkdir -p .local/skia
-(
-    set -eu
-    cd .local/skia
-    while read -r digest name; do
-        curl --fail --location --output "$name" \
-            "https://github.com/rust-skia/skia-binaries/releases/download/0.157.0/$name"
-    done < ../../android/skia.sha256
-    sha256sum -c ../../android/skia.sha256
-)
+cargo xtask setup android --game
 cd android
 ./gradlew --dependency-verification=strict -Ppinch64.game=true \
     :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
@@ -432,8 +425,8 @@ dependency locks and verification metadata that can reach Android. When
 unsure, run both configurations with the same command. The check needs
 neither a phone nor an emulator. PC CI remains independent.
 
-Use a clean, trusted Linux x86-64 checkout with Python 3.10+ and
-`ANDROID_HOME`. Prepare the [build tools](#building) including SDK build
+Use a clean, trusted Linux x86-64 checkout with the pinned Rust toolchain
+and `ANDROID_HOME`. Prepare the [build tools](#building) including SDK build
 tools 36.0.0, the [renderer and both Skia archives](#optional-cartridge-player)
 and the pinned Gradle distribution first. Use an isolated development
 profile with verified Gradle and Cargo inputs already cached. The wrapper
@@ -441,8 +434,8 @@ can fetch its distribution before Gradle processes offline options.
 From the repository root run
 
 ```sh
-python3 -B android/test_check_build.py
-python3 -I android/check_build.py "$(git rev-parse HEAD)"
+cargo test --locked --profile dev -p pinch64-android-tools
+cargo xtask android check "$(git rev-parse HEAD)"
 ```
 
 The second command checks the revision before and after the run. It builds
@@ -451,8 +444,10 @@ caching disabled in fresh temporary directories under `android/app/build`.
 It leaves the normal APK outputs alone. For each debug configuration,
 it runs lint and the JVM suite including the host JNI tests below.
 It checks the recorded test names so filtered reports cannot silently
-lose coverage. Review changes to `REQUIRED_TESTS` in [the checker](check_build.py)
-when adding, renaming or retiring cases.
+lose coverage. Review changes to the
+[case list](../crates/pinch64-android-tools/src/check/cases.txt) and
+[JNI exports](../crates/pinch64-android-tools/src/check/jni.txt) when
+adding, renaming or retiring cases and methods.
 It checks the diagnostic debug and unsigned release APKs and the game
 debug APK for the expected launchers, ARM64 and x86-64 libraries and
 exports, and [16 KiB ZIP and ELF alignment](https://developer.android.com/guide/practices/page-sizes).
@@ -517,13 +512,13 @@ all agents and worktrees. Use a dedicated, unlocked ARM64 test phone with
 English Android DocumentsUI. Keep it awake, leave the controls neutral and
 avoid interacting with it during the check. Authorize the local Linux SDK
 ADB server and put the exact USB serial alone in the private file
-`~/.config/pinch64/android-serial` (mode 600). Use Python 3.10+ with Pillow
-and LittleCMS support. From a trusted clean checkout with the SDK configured
+`~/.config/pinch64/android-serial` (mode 600). From a trusted clean
+checkout with the SDK configured
 and the build dependencies cached, run
 
 ```sh
-python3 android/test_device_smoke.py
-python3 android/device_smoke.py "$(git rev-parse HEAD)"
+cargo test --locked --profile dev -p pinch64-android-tools smoke::
+cargo xtask android smoke "$(git rev-parse HEAD)"
 ```
 
 For a separate local ADB server add `--port` with its port number. For a
@@ -553,8 +548,9 @@ green and blue in reading order within four sRGB levels per channel
 (allowing display profile rounding). Exit 1 indicates a different ABI or
 picture, guest halt or rejected scanout. Exit 2 means unavailable, including a
 busy lease, timeout, missing loader evidence or incompatible picker.
-The helper checks Pillow and LittleCMS before calling ADB or starting a build.
-Missing imaging support also returns 2. Check the device after an interrupted
+The helper decodes screenshots and converts embedded ICC profiles to sRGB
+with the locked `png` and `moxcms` crates. Unsupported images also return 2.
+Check the device after an interrupted
 transfer or cleanup error before running again. A pending cleanup record lists
 the temporary filename. A confirmed failure survives a cleanup error.
 

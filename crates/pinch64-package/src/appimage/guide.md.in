@@ -1,0 +1,59 @@
+# AppImage runtime sources for Pinch64 {version}
+
+This collection lets developers rebuild the AppImage runtime.
+The six component archives retain their original filenames and bytes.
+SOURCES.json records their SHA-256 digests and the release/build revisions.
+Check this collection against the release's SHA256SUMS before extracting it.
+
+## Rebuild the runtime
+
+Also obtain Pinch64-{version}-source.tar.gz from the same release.
+Its Pinch64 source is commit {commit}. Extract it separately and run the
+following from its pinch64-{short} directory. Replace RUNTIME_SOURCES
+with the absolute path to this extracted {folder} directory, and choose a
+new output directory.
+
+    cargo xtask package appimage prepare-sources RUNTIME_SOURCES
+    cargo xtask package appimage runtime RUNTIME_SOURCES NEW_RUNTIME
+
+The first command checks this collection, then downloads only the pinned
+Alpine minirootfs if it is absent. An existing minirootfs must match its pin.
+It does not replace or fetch the six component archives. Do not run the
+fetch command on this directory. That command creates a new full input set.
+The two .commit files are the revision markers used by the runtime builder.
+
+Use a Linux x86-64 host with the Pinch64 Rust toolchain, curl and Docker. Runtime building
+downloads Alpine build packages, so this procedure is not entirely offline.
+The runtime command builds twice and checks that its outputs are identical.
+Alpine's musl-dev pin and packaging revision must remain available. The
+matching packaging guide explains how to update them together if necessary.
+
+## Repack the player or modify a library
+
+Obtain the matching Pinch64-{version}-Linux-x64.tar.gz player archive.
+With squashfs-tools installed, use the matching command to pack it:
+
+    cargo xtask package appimage pack PLAYER.tar.gz NEW_RUNTIME RUNTIME_SOURCES NEW.AppImage --verify
+
+Alternatively, rebuild the player using SOURCE.md in the separate application
+source archive. This runtime collection alone does not contain the player.
+
+To use a modified libfuse or another component, first prepare the original
+inputs as above. Then edit the component archive and the matching source
+pins/build script to describe the change, and run runtime and pack again.
+Keep the original source collection unchanged as a reference. Review the
+library's license and preserve its notices. The application can also run
+from its tar archive or extracted AppImage without this runtime.
+
+## Provenance and notices
+
+Runtime: {RUNTIME_REPOSITORY}/tree/{RUNTIME_COMMIT}
+Alpine musl packaging: {APORTS_REPOSITORY}/tree/{APORTS_COMMIT}/main/musl
+Linked musl package: {MUSL_DEV}
+
+The runtime archive includes its MIT license and the libfuse mount patch.
+libfuse uses LGPL-2.1-only. Squashfuse and zstd use their BSD licenses.
+Musl and the Alpine musl packaging retain their upstream license notices.
+The component archives contain their source and license texts. The matching
+AppImage retains licenses/AppImage-runtime/ with notices, its SBOM, runtime
+digest, package list and link-input record.
