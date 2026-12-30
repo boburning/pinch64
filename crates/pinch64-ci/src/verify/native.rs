@@ -130,6 +130,7 @@ pub fn hybrid() -> Result<()> {
             "fallback::store_replacement_and_idle_budget_are_distinct",
             "learn::one_command_equals_the_separate_steps",
             "learn::a_different_report_fails",
+            "learn::a_run_of_a_replaced_file_is_not_kept",
             "learn::a_run_that_outlives_the_command_keeps_the_directory",
             "rebuild::observed_function_rebuilt_and_executed",
             "rebuild::unpacked_function_rebuilt_from_the_memory_of_the_run",

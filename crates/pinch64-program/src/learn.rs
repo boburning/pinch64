@@ -67,6 +67,13 @@ struct Step {
     child: Option<Child>,
 }
 
+/// What a run needs for as long as it lasts: the directory's lock, and the
+/// digests that its files must still have at its end.
+struct Held {
+    lock: File,
+    inputs: Value,
+}
+
 fn remove(path: &Path) -> Result<()> {
     if path.try_exists()? {
         fs::remove_file(path)?;
@@ -81,7 +88,7 @@ impl Options {
 
     fn start(
         &self,
-        lock: &File,
+        held: &Held,
         name: &'static str,
         round: u32,
         binary: &Path,
@@ -114,7 +121,7 @@ impl Options {
             .arg(&self.rom)
             // A run doesn't read its standard input. It keeps the lock while
             // a run outlives a killed command.
-            .stdin(Stdio::from(lock.try_clone()?))
+            .stdin(Stdio::from(held.lock.try_clone()?))
             .stdout(File::create(part)?)
             .stderr(errors)
             .spawn()
@@ -126,12 +133,18 @@ impl Options {
         })
     }
 
-    fn finish(&self, step: Step) -> Result<Value> {
+    fn finish(&self, held: &Held, step: Step) -> Result<Value> {
         let report = self.path(step.name, step.round);
         if let Some(mut child) = step.child {
             ensure!(
                 child.wait()?.success(),
                 "the {} run failed, its messages are in the work directory",
+                step.name
+            );
+            // A run of other files must not get its final name.
+            ensure!(
+                self.inputs().is_ok_and(|inputs| inputs == held.inputs),
+                "an input or a binary changed during the {} run",
                 step.name
             );
             fs::rename(report.with_added_extension("part"), &report)?;
@@ -147,16 +160,14 @@ impl Options {
         Ok(path)
     }
 
-    fn recipe(&self, seed: u32) -> Result<Value> {
+    /// The files that the runs open.
+    fn inputs(&self) -> Result<Value> {
         let file = |path: &Option<PathBuf>| path.as_deref().map(file_digest).transpose();
         Ok(json!({
-            "format":"pinch64-learn","version":1,"cartridge_sha256":file_digest(&self.rom)?,
+            "cartridge_sha256":file_digest(&self.rom)?,
             "input_sha256":file(&self.input)?,"save_sha256":file(&self.save)?,
-            "expansion_pak":self.expansion_pak,"render":!self.no_render,
-            "fields":self.fields,"seed_fields":seed,"rounds":self.rounds,
             "interpreter_sha256":file_digest(&self.interpreter)?,
             "binary_sha256":file_digest(&self.binary)?,
-            "program_sha256":file_digest(&std::env::current_exe()?.canonicalize()?)?,
         }))
     }
 
@@ -177,19 +188,32 @@ impl Options {
             "the first map needs no more requests than the session"
         );
         let image = cartridge::read(&self.rom)?.bytes;
-        let memory = if self.expansion_pak { 8 } else { 4 } << 20;
+        // A memory file adds up to 4 MiB of earlier pages.
+        let memory = (if self.expansion_pak { 8 } else { 4 } + 4) << 20;
         ensure!(
             image.len() + self.rounds as usize * memory <= LIMIT,
             "the cartridge and the memory of its rounds exceed 64 MiB"
         );
-        let recipe = serde_json::to_vec_pretty(&self.recipe(seed_fields)?)?;
+        let inputs = self.inputs()?;
+        let recipe = serde_json::to_vec_pretty(&json!({
+            "format":"pinch64-learn","version":1,"inputs":inputs,
+            "expansion_pak":self.expansion_pak,"render":!self.no_render,
+            "fields":self.fields,"seed_fields":seed_fields,"rounds":self.rounds,
+            "program_sha256":file_digest(&std::env::current_exe()?.canonicalize()?)?,
+        }))?;
         if !self.resume {
             create_private_dir(&self.work)
                 .map_err(|_| anyhow!("could not create the work directory, it must be new"))?;
             write_new(&self.work.join("recipe.json"), &recipe, "recipe")?;
         }
-        self.work = self.work.canonicalize()?;
-        let lock = self.lock()?;
+        self.work = self
+            .work
+            .canonicalize()
+            .map_err(|_| anyhow!("the work directory is missing"))?;
+        let held = Held {
+            lock: self.lock()?,
+            inputs,
+        };
         ensure!(
             read("recipe", &self.work.join("recipe.json"))? == recipe,
             "the work directory belongs to other inputs or options"
@@ -197,7 +221,7 @@ impl Options {
 
         // Both interpreted runs are independent of the map.
         let mut control = self.start(
-            &lock,
+            &held,
             "interpreted",
             0,
             &self.binary,
@@ -205,13 +229,13 @@ impl Options {
             &["--discard-draws".as_ref()],
         )?;
         let record = self.path("record", 0);
-        if let Err(error) = self.seed(&lock, &record, seed_fields) {
+        if let Err(error) = self.seed(&held, &record, seed_fields) {
             if let Some(child) = &mut control.child {
-                process::terminate(child, Duration::from_secs(10))?;
+                let _ = process::terminate(child, Duration::from_secs(10));
             }
             return Err(error);
         }
-        let control = self.finish(control)?;
+        let control = self.finish(&held, control)?;
         check_live(&control, self.fields)?;
         let seed = || RetireRecord::parse(&read("record", &record)?);
         let options = BuildOptions {
@@ -232,7 +256,7 @@ impl Options {
                 .map(|bytes| self.replace("image", round, bytes))
                 .transpose()?;
             let last = round == self.rounds;
-            let run = self.play(&lock, round, &plan, &map_file, image_file.as_deref(), last)?;
+            let run = self.play(&held, round, &plan, &map_file, image_file.as_deref(), last)?;
             let equal = run["report"] == control["report"];
             runs.push(json!({"report_equal":equal,"share":run["share"],
                 "map":{"sections":summary["sections"]["mapped"],"functions":summary["functions"]["mapped"]}}));
@@ -246,10 +270,6 @@ impl Options {
                 );
                 let native = run["share"]["compiled"].as_u64().unwrap_or(0);
                 let percent = 100.0 * native as f64 / retired as f64;
-                ensure!(
-                    serde_json::to_vec_pretty(&self.recipe(seed_fields)?)? == recipe,
-                    "an input or a binary changed during the runs"
-                );
                 let result = json!({"format":"pinch64-learn","version":1,"passed":equal,
                     "fields":self.fields,"runs":runs,"compiled_percent":percent,
                     "map_sha256":digest(map.as_bytes()),
@@ -294,7 +314,7 @@ impl Options {
         Ok(())
     }
 
-    fn seed(&self, lock: &File, record: &Path, fields: u32) -> Result<()> {
+    fn seed(&self, held: &Held, record: &Path, fields: u32) -> Result<()> {
         self.clear(("seed", 0), &[record])?;
         let mut extra: Vec<&OsStr> = ["--format", "json", "--retire-record"]
             .map(OsStr::new)
@@ -303,13 +323,13 @@ impl Options {
         if !self.no_render {
             extra.push("--render".as_ref());
         }
-        let step = self.start(lock, "seed", 0, &self.interpreter, fields, &extra)?;
-        self.finish(step).map(drop)
+        let step = self.start(held, "seed", 0, &self.interpreter, fields, &extra)?;
+        self.finish(held, step).map(drop)
     }
 
     fn play(
         &self,
-        lock: &File,
+        held: &Held,
         round: u32,
         plan: &Path,
         map: &Path,
@@ -331,8 +351,8 @@ impl Options {
         for (key, value) in &options {
             extra.extend([OsStr::new(key), value.as_os_str()]);
         }
-        let step = self.start(lock, "native", round, &self.binary, self.fields, &extra)?;
-        let run = self.finish(step)?;
+        let step = self.start(held, "native", round, &self.binary, self.fields, &extra)?;
+        let run = self.finish(held, step)?;
         check_live(&run, self.fields)?;
         Ok(run)
     }

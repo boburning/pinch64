@@ -133,11 +133,12 @@ fn a_different_report_fails() {
 fn a_run_that_outlives_the_command_keeps_the_directory() {
     let w = work();
     let interpreter = sibling("pinch64");
-    // Hold the first native run until the test lets it go.
+    // Hold the first native run until the test lets it go, or two minutes.
     w.put(
         "runner",
         format!(
-            "#!/bin/sh\ncase \"$*\" in *--fallback-map*) while [ ! -e go ]; do sleep 0.05; done;; esac\n\
+            "#!/bin/sh\ncase \"$*\" in *--fallback-map*) touch held; i=0; \
+             while [ ! -e go ] && [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done;; esac\n\
              exec \"{}\" \"$@\"\n",
             sibling("pinch64-hybrid").display()
         ),
@@ -150,7 +151,7 @@ fn a_run_that_outlives_the_command_keeps_the_directory() {
         assert!(start.elapsed() < Duration::from_secs(120));
         std::thread::sleep(Duration::from_millis(50));
     };
-    while !w.path("work/native.0.part").exists() {
+    while !w.path("held").exists() {
         wait();
     }
     command.kill().unwrap();
@@ -164,7 +165,34 @@ fn a_run_that_outlives_the_command_keeps_the_directory() {
         wait();
     }
     drop(lock);
-    let mut cmd = w.cmd(Path::new(PROGRAM), &resumed);
-    let result: Value = serde_json::from_slice(&w.output(&mut cmd, 0, 120).0).unwrap();
+    let result = invoke(&w, Path::new(PROGRAM), &resumed);
     assert_eq!(result["passed"], true);
+}
+
+#[test]
+#[ignore = "requires ordinary and Linux research binaries and clang"]
+fn a_run_of_a_replaced_file_is_not_kept() {
+    let w = work();
+    let interpreter = sibling("pinch64");
+    let runner = |extra: &str| {
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--fallback-map*) {extra};; esac\nexec \"{}\" \"$@\"\n",
+            sibling("pinch64-hybrid").display()
+        )
+    };
+    // The first native run puts another file in its own place.
+    w.put("other", runner(":"));
+    let original = runner("[ -e done ] || { touch done; mv other runner; }");
+    w.put("runner", &original);
+    for name in ["runner", "other"] {
+        fs::set_permissions(w.path(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let args = arguments("runner", interpreter.to_str().unwrap());
+    let (_, errors) = w.output(&mut w.cmd(Path::new(PROGRAM), &args), 2, 120);
+    assert!(errors.contains("an input or a binary changed during the native run"));
+    assert!(w.path("work/interpreted.0").exists());
+    assert!(!w.path("work/native.0").exists());
+    w.put("runner", &original);
+    let resumed = [&args[..], &["--resume"]].concat();
+    assert_eq!(invoke(&w, Path::new(PROGRAM), &resumed)["passed"], true);
 }
