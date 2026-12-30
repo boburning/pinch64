@@ -93,7 +93,11 @@ internal class FileShortcut(
         check(granted(file))
     }
 
-    fun forget(file: GameFile, checkActive: () -> Unit = {}) = synchronized(lock) {
+    fun forget(
+        file: GameFile,
+        onForgotten: (GameFile) -> Unit = {},
+        checkActive: () -> Unit = {},
+    ) = synchronized(lock) {
         check(current() == file)
         val access = grants.persisted(file.uri)
         checkActive()
@@ -105,6 +109,9 @@ internal class FileShortcut(
             }
             FileGrants.Access.None -> Unit
         }
+        // A replacement checking current() must never see an empty slot
+        // with the forgotten file still eligible for Remember.
+        onForgotten(file)
         if (!write(null)) throw IOException()
     }
 }
