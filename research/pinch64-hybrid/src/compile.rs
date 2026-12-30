@@ -40,7 +40,9 @@ const HEADERS: [(&str, &str); 2] = [
     ("native.h", include_str!("../csrc/native.h")),
 ];
 const FLAGS: [&str; 8] = [
-    "-O1",
+    // Clang 18 took 287 s at -O1 for one function of 1,024 words, nearly all
+    // in its register coalescer, and 21 s at -O2.
+    "-O2",
     "-march=x86-64-v2",
     "-ffp-contract=off",
     "-fno-math-errno",

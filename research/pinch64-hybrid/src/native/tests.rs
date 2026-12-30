@@ -140,7 +140,7 @@ fn whole_functions_match_the_interpreter_at_retirement() {
             .current_dir(&dir)
             .env("TMPDIR", ".")
             .args([
-                "-O1",
+                "-O2",
                 "-ffp-contract=off",
                 "-fno-math-errno",
                 "-fno-strict-aliasing",
