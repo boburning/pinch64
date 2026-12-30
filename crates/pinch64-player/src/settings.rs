@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
-    Unusable, display, game_ports::GamePorts, keyboard, launch, layouts::Layouts, pad_bindings,
-    pad_order::Order, setup::Setup, speed, stick_settings, text_size::TextSize, toggles,
-    volume::Volume,
+    Unusable, appearance::Appearance, display, game_ports::GamePorts, keyboard, launch,
+    layouts::Layouts, pad_bindings, pad_order::Order, setup::Setup, speed, stick_settings,
+    text_size::TextSize, toggles, volume::Volume,
 };
 
 use crate::{Action, Player};
@@ -117,6 +117,10 @@ pub(crate) enum Change {
         old: Layouts,
         next: Layouts,
     },
+    Appearance {
+        old: Appearance,
+        next: Appearance,
+    },
     TextSize {
         old: TextSize,
         next: TextSize,
@@ -150,6 +154,7 @@ impl SettingsWrite {
                 | Change::DeleteDisplay { .. }
                 | Change::RepairDisplay { .. }
                 | Change::TextSize { .. }
+                | Change::Appearance { .. }
         )
     }
 
@@ -176,6 +181,7 @@ impl SettingsWrite {
             Change::Toggles { old, next } => next.save(&self.profile, *old),
             Change::Layouts { old, next } => next.save(&self.profile, old),
             Change::TextSize { old, next } => next.save(&self.profile, *old),
+            Change::Appearance { old, next } => next.save(&self.profile, *old),
             Change::PadOrder { old, next } => next.save(&self.profile, old),
             Change::Launch { old, next } => next.save(&self.profile, *old),
             Change::GameStart { old, next, digest } => next.save(&self.profile, *digest, *old),
@@ -216,6 +222,7 @@ pub struct SettingsStatus {
     pub display: bool,
     pub volume: bool,
     pub text_size: bool,
+    pub appearance: bool,
     pub launch: bool,
     /// Layouts of controllers that the player set up.
     pub layouts: bool,
@@ -234,6 +241,7 @@ impl Player {
         let display = display::Settings::load(profile);
         let volume = Volume::load(profile);
         let text_size = TextSize::load(profile);
+        let appearance = Appearance::load(profile);
         let launch = launch::Settings::load(profile);
         let layouts = Layouts::load(profile);
         let pad_order = Order::load(profile);
@@ -246,6 +254,7 @@ impl Player {
             display: display.is_ok(),
             volume: volume.is_ok(),
             text_size: text_size.is_ok(),
+            appearance: appearance.is_ok(),
             launch: launch.is_ok(),
             layouts: layouts.is_ok(),
             pad_order: pad_order.is_ok(),
@@ -259,6 +268,7 @@ impl Player {
         self.display = display.unwrap_or_default();
         self.set_volume(volume.unwrap_or_default());
         self.text_size = text_size.unwrap_or_default();
+        self.appearance = appearance.unwrap_or_default();
         self.launch_settings = launch.unwrap_or_default();
         self.set_layouts(layouts.unwrap_or_default());
         self.set_pad_order(pad_order.unwrap_or_default());
@@ -478,6 +488,18 @@ impl Player {
     pub fn change_text_size(&mut self, profile: &Path, next: TextSize) -> bool {
         let old = self.text_size;
         self.can_edit_settings() && self.queue_settings(profile, Change::TextSize { old, next })
+    }
+
+    /// The saved window preference, independent of game picture settings.
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// Commit the new appearance only after the settings worker reports
+    /// replacement, just like text size.
+    pub fn change_appearance(&mut self, profile: &Path, next: Appearance) -> bool {
+        let old = self.appearance;
+        self.can_edit_settings() && self.queue_settings(profile, Change::Appearance { old, next })
     }
 
     /// What the player chose for every game that opens. The frontend asks for

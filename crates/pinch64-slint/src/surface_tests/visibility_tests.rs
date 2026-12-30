@@ -5615,6 +5615,7 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
         volume: 100,
         text_size: 100,
         text_size_editable: true,
+        appearance_readable: true,
         ..Default::default()
     };
     ui.set_screen(screen.clone());
@@ -5633,8 +5634,13 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
     for rtl in [false, true] {
         ui.global::<Theme>().set_rtl(rtl);
         let image = ui.window().take_snapshot().unwrap();
-        let rows = ["Volume · 100%", "Text size · 100%", "Picture size · Fit"]
-            .map(|label| (label, button(&ui, label)));
+        let rows = [
+            "Volume · 100%",
+            "Text size · 100%",
+            "Appearance · System",
+            "Picture size · Fit",
+        ]
+        .map(|label| (label, button(&ui, label)));
         ui.set_screen(Screen {
             muted: true,
             text_size: 125,
@@ -5643,24 +5649,25 @@ fn settings_align_the_name_and_value_but_keep_one_target() {
         });
         let changed = ui.window().take_snapshot().unwrap();
         for (label, row) in rows {
-            let pos = row.absolute_position();
-            let x = pos.x.round() as usize + 7;
-            let y = pos.y.round() as usize + 7;
-            let width = row.size().width as usize - 14;
-            let height = row.size().height as usize - 14;
-            let span = width / 6;
-            for (left, start) in [(true, x), (false, x + width - span)] {
+            for (left, [start, y, span, height]) in
+                [true, false].into_iter().zip(setting_edges(&row))
+            {
                 assert!(
                     has_ink(&image, start, y, span, height),
                     "{label}, rtl={rtl}"
                 );
-                // Only the trailing value changes. Ink on both edges
+                // Only the trailing values change. Appearance stays on
+                // System to avoid changing the palette. Ink on both edges
                 // alone would also accept a pair in the wrong order.
                 let different = (y..y + height).any(|line| {
                     let at = line * image.width() as usize + start;
                     image.as_slice()[at..at + span] != changed.as_slice()[at..at + span]
                 });
-                assert_eq!(different, left == rtl, "{label}, rtl={rtl}, left={left}");
+                assert_eq!(
+                    different,
+                    label != "Appearance · System" && left == rtl,
+                    "{label}, rtl={rtl}, left={left}"
+                );
             }
         }
         ui.set_screen(screen.clone());
@@ -5814,6 +5821,156 @@ fn read_a_setting_taller_than_the_list_without_changing_it() {
 }
 
 #[test]
+fn a_controller_can_read_an_appearance_error_before_retrying() {
+    use MenuCommand::{Activate, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let home = Screen {
+        home: true,
+        text_size_editable: true,
+        text_size: 200,
+        appearance_readable: true,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    route(ScrollDown);
+    route(ScrollDown);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::Appearance]);
+    let issue = ui
+        .global::<crate::PlayerMessages>()
+        .get_appearance_not_saved();
+    ui.set_screen(Screen {
+        status: issue.clone(),
+        ..home.clone()
+    });
+    draw(&ui);
+    draw(&ui);
+    let message = ElementHandle::find_by_accessible_label(&ui, &issue)
+        .find(|item| item.size().height > 0.)
+        .unwrap();
+    let list = ElementHandle::find_by_element_id(&ui, "SettingsPanel::scroll")
+        .next()
+        .unwrap();
+    let top = || message.absolute_position().y - list.absolute_position().y;
+    let page = list.size().height;
+    let height = message.size().height;
+    assert!(top() >= -1. && height > page);
+    for command in [ScrollDown, ScrollUp] {
+        for _ in 0..12 {
+            let before = top();
+            if command == ScrollDown && before + height <= page + 1.
+                || command == ScrollUp && before >= -1.
+            {
+                break;
+            }
+            route(command);
+            let step = (top() - before).abs();
+            assert!(step > 0. && step <= page / 2. + 1.);
+        }
+        if command == ScrollDown {
+            assert!(top() + height <= page + 1.);
+        } else {
+            assert!(top() >= -1.);
+        }
+    }
+    // Reading leaves the same action focused. A press must reveal it first.
+    route(Activate);
+    assert!(requests.borrow().is_empty());
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::Appearance]);
+    // A short notice must leave ordinary vertical navigation alone.
+    ui.set_screen(Screen {
+        status: "Try again.".into(),
+        ..home
+    });
+    draw(&ui);
+    route(ScrollUp);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::TextSize]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn read_a_warning_clipped_above_volume_with_the_controller() {
+    use MenuCommand::{Activate, ScrollDown, ScrollUp};
+
+    let ui = compact();
+    ui.set_text_size(28.);
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.set_screen(Screen {
+        home: true,
+        volume: 100,
+        text_size_editable: true,
+        ..Default::default()
+    });
+    let warning = "Check the\nprofile\nfolder.";
+    ui.set_settings_warning(warning.into());
+    ui.show().unwrap();
+    ui.set_settings(crate::SettingsView {
+        showing: true,
+        ..Default::default()
+    });
+    draw(&ui);
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SettingsPanel::scroll")
+        .next()
+        .unwrap();
+    let message = ElementHandle::find_by_accessible_label(&ui, warning)
+        .find(|item| item.size().height > 0.)
+        .unwrap();
+    let top = || message.absolute_position().y - list.absolute_position().y;
+    let volume = button(&ui, "Volume · 100%");
+    let end = || volume.absolute_position().y + volume.size().height - list.absolute_position().y;
+    // The warning fits by itself, but not with the scope and the first row.
+    assert!(message.size().height < list.size().height && top() < -1.);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    for _ in 0..4 {
+        if top() >= -1. {
+            break;
+        }
+        route(ScrollUp);
+    }
+    assert!(top() >= -1. && top() + message.size().height <= list.size().height + 1.);
+    for _ in 0..4 {
+        if end() <= list.size().height + 1. {
+            break;
+        }
+        route(ScrollDown);
+    }
+    within_scroll(&ui, "SettingsPanel", "Volume · 100%");
+    assert!(requests.borrow().is_empty());
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::Volume]);
+    route(ScrollDown);
+    route(Activate);
+    assert_eq!(requests.take(), [Intent::TextSize]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_keyboard_reaches_every_setting_on_home() {
     use crate::SettingsView;
     testing_backend();
@@ -5836,6 +5993,7 @@ fn the_keyboard_reaches_every_setting_on_home() {
         volume: 100,
         text_size: 100,
         text_size_editable: true,
+        appearance_readable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -5862,6 +6020,7 @@ fn the_keyboard_reaches_every_setting_on_home() {
         for intent in [
             Intent::Volume,
             Intent::TextSize,
+            Intent::Appearance,
             Intent::Background,
             Intent::ResumeGames,
             Intent::ReopenLast,
@@ -5921,6 +6080,7 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
         volume: 100,
         text_size: 100,
         text_size_editable: true,
+        appearance_readable: true,
         slow_speed: 50,
         ..Default::default()
     };
@@ -5936,7 +6096,7 @@ fn a_problem_on_the_settings_page_leaves_its_row_and_back_in_view() {
     ] {
         ui.set_text_size(text);
         ui.window().set_size(LogicalSize::new(width, height));
-        for steps in [0, 6, 7, 8, 14] {
+        for steps in [0, 2, 7, 8, 9, 15] {
             ui.set_screen(home.clone());
             ui.set_settings(SettingsView::default());
             draw(&ui);

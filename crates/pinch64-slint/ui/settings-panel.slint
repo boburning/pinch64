@@ -49,9 +49,19 @@ export component SettingsPanel inherits FocusScope {
     focus-on-click: false;
     key-pressed(event) => {
         if (!root.enabled || event.modifiers.control || event.modifiers.alt
-                || event.modifiers.shift || event.modifiers.meta
-                || (event.text != Key.PageUp && event.text != Key.PageDown)) { return reject; }
-        scroll.read-page(event.text == Key.PageDown);
+                || event.modifiers.shift || event.modifiers.meta) { return reject; }
+        // A controller has no Page keys. Read a long error before moving
+        // away. Up from the first row can bring it back after a reveal.
+        let end = scroll.notice-bottom + scroll.content-y;
+        let up = event.text == Key.UpArrow && scroll.content-y < -1px && (end > 0px || volume.has-focus);
+        let down = event.text == Key.DownArrow && end > scroll.visible-height + 1px;
+        if (event.text != Key.PageUp && event.text != Key.PageDown
+                && !(scroll.notice-overflow && (up || down))) { return reject; }
+        if (down && volume.has-focus && end <= scroll.visible-height * 1.5) {
+            scroll.reveal-row(volume.y, volume.height);
+        } else {
+            scroll.read-page(event.text == Key.PageDown || down);
+        }
         return accept;
     }
     PanelSurface { }
@@ -78,6 +88,11 @@ export component SettingsPanel inherits FocusScope {
         scroll := ActionList {
             retain-focus: true;
             read-tall-rows: true;
+            // Even a short warning can be clipped above Volume. Let Up
+            // read back to the top and Down bring the same row back.
+            has-notice: volume.has-focus || (!root.roomy && root.problem != "") || root.warning != "";
+            notice-bottom: volume.has-focus ? volume.y + min(volume.height, self.visible-height)
+                : scope-line.y - rows.spacing;
             edge-padding: rows.padding;
             vertical-stretch: 1;
             // A message in the list comes first.
@@ -96,10 +111,10 @@ export component SettingsPanel inherits FocusScope {
                 if root.warning != "" : Problem {
                     text: root.warning;
                 }
-                Line {
-                    text: @tr("For every game. Also in the pause menu.");
+                scope-line := Line {
+                    text: @tr("For every game in this profile.");
                 }
-                MenuButton {
+                volume := MenuButton {
                     caption: VolumeText.name;
                     value: VolumeText.value(root.screen.volume, root.screen.muted);
                     enabled: root.enabled;
@@ -118,6 +133,23 @@ export component SettingsPanel inherits FocusScope {
                         // The list follows the focus, which a mouse leaves where it was.
                         self.focus();
                         root.request(Intent.text-size);
+                    }
+                }
+                MenuButton {
+                    caption: @tr("Appearance");
+                    private property <string> choice: Theme.true-black ? @tr("True black") : @tr("System");
+                    value: !root.screen.appearance-readable ? @tr("System (setting unreadable)")
+                        : Theme.high-contrast ? @tr("{} when high contrast is off", self.choice)
+                        : self.choice;
+                    description: root.screen.appearance-readable
+                        ? @tr("Switch between the system appearance and black backgrounds for Pinch64. The game picture stays the same.")
+                        : root.warning;
+                    enabled: root.enabled && root.screen.appearance-readable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => {
+                        self.focus();
+                        root.request(Intent.appearance);
                     }
                 }
                 PlayRows {

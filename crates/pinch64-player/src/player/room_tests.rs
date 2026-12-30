@@ -467,6 +467,8 @@ fn each_player_draws_the_game_with_its_own_settings() {
     // So is the size of this player's text.
     let larger = guest.text_size().next();
     assert!(!guest.change_text_size(&folder, larger));
+    let appearance = guest.appearance().next();
+    assert!(!guest.change_appearance(&folder, appearance));
     assert!(host.request(Action::Pause));
     until(&mut host, paused);
     until(&mut guest, paused);
@@ -475,6 +477,13 @@ fn each_player_draws_the_game_with_its_own_settings() {
     assert_eq!(view.edit_result, Some(EditResult::Saved));
     assert_eq!(guest.text_size(), larger);
     assert_ne!(host.text_size(), larger);
+    assert!(guest.change_appearance(&folder, appearance));
+    assert_eq!(
+        until(&mut guest, saved).edit_result,
+        Some(EditResult::Saved)
+    );
+    assert_eq!(guest.appearance(), appearance);
+    assert_ne!(host.appearance(), appearance);
     assert!(host.request(Action::Resume));
     for player in [&mut host, &mut guest] {
         until(player, playing);

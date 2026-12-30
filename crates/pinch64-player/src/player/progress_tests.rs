@@ -5053,6 +5053,10 @@ fn a_game_opened_from_home_waits_where_it_ended() {
         let view = wait_for(&mut player, &|view| view.phase != Phase::Home);
         assert_eq!((view.phase, view.state_result), (Phase::Paused, result));
         assert_eq!(
+            view.engine.unwrap().last_restore.is_some(),
+            result == StateResult::Loaded
+        );
+        assert_eq!(
             view.undo_load == UndoLoad::Undo,
             result == StateResult::Loaded
         );
@@ -5335,6 +5339,24 @@ fn copied_game(profile: &Path) -> Active {
     boot(profile, "count.z64", guest::rom(code))
 }
 
+fn counting_player(profile: &Path, chosen: Engine, start: Start) -> Player {
+    let profile = profile.to_owned();
+    Player::spawn(move |exchange, requests| {
+        let mut game = opened(copied_game(&profile));
+        game.engine = EngineChoice::Forced(chosen);
+        game.active.session.set_engine(chosen);
+        let went_on = game.go_on(&start);
+        let active = {
+            let mut output = exchange.output.lock().unwrap();
+            let mut active = game.publish(&mut output);
+            active.begin(&start, went_on, &mut output);
+            active
+        };
+        run(exchange, requests, &|| {}, Some(active))
+    })
+    .unwrap()
+}
+
 #[test]
 fn the_reported_engine_is_the_one_that_runs() {
     let forced = EngineChoice::Forced;
@@ -5347,20 +5369,7 @@ fn the_reported_engine_is_the_one_that_runs() {
             Engine::Exact => "engine-exact",
             Engine::Fast => "engine-fast",
         });
-        let profile = scratch.0.clone();
-        let mut player = Player::spawn(move |exchange, requests| {
-            let mut game = opened(copied_game(&profile));
-            game.engine = forced(chosen);
-            game.active.session.set_engine(chosen);
-            let active = {
-                let mut output = exchange.output.lock().unwrap();
-                let active = game.publish(&mut output);
-                output.phase = Phase::Playing;
-                active
-            };
-            run(exchange, requests, &|| {}, Some(active))
-        })
-        .unwrap();
+        let mut player = counting_player(&scratch.0, chosen, Start::Play);
         let runs = |view: &Observation| view.engine.map(|engine| engine.running);
         let view = wait_for(&mut player, &|view| view.revision.field > 3);
         assert_eq!(view.engine.unwrap().chosen, forced(chosen));
@@ -5386,6 +5395,71 @@ fn the_reported_engine_is_the_one_that_runs() {
 /// Both ways between the engines: the one that a game ran on, and the one that
 /// it opens on next.
 const MOVES: [[Engine; 2]; 2] = [[Engine::Fast, Engine::Exact], [Engine::Exact, Engine::Fast]];
+
+#[test]
+fn the_reported_restore_survives_the_handover_until_the_next_load_or_restart() {
+    let act = |player: &mut Player, action| {
+        assert!(player.request(action));
+        wait_for(player, &|view| view.pending == Pending::None)
+    };
+    for [saved, chosen] in MOVES {
+        let scratch = Scratch::new(&format!("reported-restore-{saved:?}"));
+        let mut game = copied_game(&scratch.0);
+        game.session.set_engine(saved);
+        for _ in 0..3 {
+            step(&mut game);
+        }
+        assert_eq!(game.session.engine(), saved);
+        assert_eq!(game.capture_state(0), StateResult::Captured);
+        assert!(game.keep_end());
+        drop(game);
+
+        let mut player = counting_player(&scratch.0, chosen, Start::Resume(None));
+        let check = |view: &Observation, running, last_restore| {
+            let engine = view.engine.unwrap();
+            assert_eq!(engine.chosen, EngineChoice::Forced(chosen));
+            assert_eq!(
+                (engine.running, engine.last_restore),
+                (running, last_restore)
+            );
+        };
+        // Continue happens before the first publication. The slot is loaded
+        // into the running session after it has switched engines.
+        let mut loaded = wait_for(&mut player, &|view| view.phase == Phase::Paused);
+        for from_slot in [false, true] {
+            if from_slot {
+                loaded = act(&mut player, Action::LoadState);
+                assert_eq!(loaded.state_result, StateResult::Loaded);
+                check(&loaded, saved, Some(saved));
+                let undone = act(&mut player, Action::UndoLoad);
+                assert_eq!(undone.state_result, StateResult::Undone);
+                check(&undone, chosen, Some(chosen));
+                loaded = act(&mut player, Action::UndoLoad); // Redo.
+            }
+            assert_eq!(loaded.state_result, StateResult::Loaded);
+            check(&loaded, saved, Some(saved));
+            assert!(player.request(Action::Resume));
+            let later = wait_for(&mut player, &|view| {
+                view.phase == Phase::Playing && view.revision.field > loaded.revision.field
+            });
+            assert_eq!(later.state_result, StateResult::Idle);
+            check(&later, chosen, Some(saved));
+            check(&act(&mut player, Action::Pause), chosen, Some(saved));
+        }
+
+        check(&act(&mut player, Action::Restart), Engine::Exact, None);
+        // Even when Fast is requested, a save before execution is Exact.
+        let captured = act(&mut player, Action::CaptureState);
+        assert_eq!(captured.state_result, StateResult::Captured);
+        check(&captured, Engine::Exact, None);
+        check(
+            &act(&mut player, Action::LoadState),
+            Engine::Exact,
+            Some(Engine::Exact),
+        );
+        player.finish().unwrap();
+    }
+}
 
 #[test]
 fn a_state_and_continue_go_on_with_the_other_engine() {

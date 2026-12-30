@@ -171,8 +171,8 @@ lost gamepad pauses as in any game.
 Gamepads move and reconnect while a room is paused as in any
 paused game. Each player's window draws with its own profile's settings, a
 game's own included, but always at the original resolution. The changes of
-these settings (`change_display` and the `*_own_display` calls) and of the text
-size work while the room is paused, for this player alone. Like in any game they
+these settings (`change_display` and the `*_own_display` calls) and of text
+size and window appearance work while the room is paused for this player alone. Like in any game they
 leave `SavingSettings` pending until `edit_result` is observed, and they are
 still saved if the game goes on, waits or stops meanwhile. Every other change of
 the settings is refused.
@@ -239,6 +239,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `launch-<digest>.bin` | Where one game starts when it opens: like every other, where it ended last or from its beginning. `change_game_start` goes to the next choice, or returns the game to the shared one if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `reopen.lock` | Held by the window that may open the last game by itself. It has a byte in it until that has worked (`ReopenMark`). |
 | `text.bin` | How large the player's own text is, in percent of its normal size. |
+| `appearance.bin` | The player's choice of System or True black. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `delete_own_display` deletes it. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
@@ -298,6 +299,9 @@ saved accessory, and a game's port choices cannot select it.
   for the buttons that toggle and then for those that repeat. No button is in
   both. Version 1 had only the toggles and still loads. An older build can't
   read version 2, uses no toggles and leaves the file.
+- [Appearance](../pinch64-sdl/src/appearance.rs) uses `P64THM` version 1
+  and one byte for System (0, also the default) or True black (1). System
+  contrast takes precedence without changing the file.
 - [Window settings](../pinch64-sdl/src/window.rs) use `P64WIN` version 1,
   nonzero little-endian 16-bit client width and height in logical pixels
   and one maximized byte (0 or 1). The desktop fits the size to the
@@ -552,10 +556,22 @@ chooser. The report stays local. Review it before sharing.
   runs the game. `timing_reason` says why: `default` is the player's own
   choice, `developer` a forced one (see below), `room` a game with other
   players, and `not_switched` a game that has yet to reach the chosen
-  engine, at its start or after loading a state from the other one. `cpu_engine` is always
-  `reference`: the CPU is interpreted on both engines.
+  engine, at its start or after loading a state from the other one.
+  Both engines interpret the CPU, so `cpu_engine` is always `reference`.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.
+- `session.timing.requested` and `running` give the name, version and
+  fixed costs of the chosen and current [timing profiles](../../docs/ARCHITECTURE.md#fast-engine).
+  Rooms use Exact for both. `last_restore` is null until a successful
+  slot load, Continue, undo or redo of a load. Then its `profile` gives
+  the timing in that state and `matches_request` says whether it agrees
+  with this session's choice. For example, if the player loads an Exact
+  state and later runs Fast, the last restore still says Exact and false.
+  A failed load, a save or a pause leaves that record in place. A restart
+  or a new game clears it.
+  A state taken before Fast takes over is Exact. The state cannot tell
+  which engine the earlier player requested or when it switched.
+  Matching profiles alone cannot establish identical play.
 - Read `outcome` and `failure_category` before comparing sessions.
   `observed` means no reported failure category. A failing recovery can
   also identify a `recovery_target`. The JSON omits game names, local

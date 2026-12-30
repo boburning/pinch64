@@ -146,8 +146,14 @@ export global PlayerMessages {
         @tr("Pinch64 can’t write to its portable profile, so nothing would be saved. Move the application to a folder that you can write to. The profile is {}", folder)
     }
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
+    pure public function appearance-unreadable(other-settings: bool) -> string {
+        return other-settings
+            ? @tr("Couldn’t read {} and some other settings. Appearance uses System. In Game setup, choose Open profile folder.", "appearance.bin")
+            : @tr("Couldn’t read {}. Appearance uses System. In Game setup, choose Open profile folder.", "appearance.bin");
+    }
     out property <string> speed-unsynced: @tr("Setting updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the setting. Check the profile folder. The previous setting is unchanged.");
+    out property <string> appearance-not-saved: @tr("Couldn’t save the appearance. This window kept its choice. Reopen Pinch64 to see what’s saved. If saving fails again, check the profile folder.");
     out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> display-not-repaired: @tr("Couldn’t repair the picture settings, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.");
     out property <string> display-not-deleted: @tr("Couldn’t delete the picture settings, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.");
@@ -542,7 +548,7 @@ export component AppWindow inherits Window {
     callback request(Intent);
     callback choose(string, int);
     callback observe(bool);
-    private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
+    private property <image> brand: Theme.dark-appearance ? root.dark-wordmark : root.light-wordmark;
     private property <bool> busy: root.screen.waiting || root.screen.modal;
     // Go to the next or previous control, as Tab does.
     callback move-focus(bool);
