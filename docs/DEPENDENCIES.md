@@ -672,7 +672,7 @@ On Linux x86-64 it installs into `.local/bin`, as in
 
 ```sh
 cargo deny --locked check
-python3 -I -B tools/ci/local_patches.py
+cargo xtask package local-patches
 cargo tree --locked -d --target all
 RUSTFLAGS="-W unused-crate-dependencies" cargo check --locked --workspace --all-targets
 ```
@@ -691,7 +691,7 @@ for the native Wayland export lifetime defect (#2261) and registry reuse
 Wayland. The Windows backend is unchanged. Remove the patch on a compatible
 upstream #2261 fix and recheck #2275 separately. Cargo Deny does not apply
 registry advisories to a local path.
-[CI](../tools/ci/local_patches.py) verifies the single resolved source and tree
+[CI](../crates/pinch64-package/src/advisories.rs) verifies the single resolved source and tree
 hash on every run. The advisory lookup below compares the upstream entries in
 the same RustSec database, including the absence of any rfd notice in the
 reviewed revision. Reassess any changed or new notice
@@ -733,7 +733,7 @@ No vulnerability, unsoundness or yanked release is exempted.
 The advisory check, which includes yanked crates, downloads the database, so
 its result depends on the date. It runs apart from the ban, license and source
 checks, which `Required` runs on every PR and `main` push.
-[`advisories.py`](../tools/ci/advisories.py) looks up both Cargo graphs in
+[`cargo xtask package advisories check --report FILE`](../crates/pinch64-package/src/advisories.rs) looks up both Cargo graphs in
 three places.
 
 - **Dependency changes.** `Required` runs it on a PR that changes a

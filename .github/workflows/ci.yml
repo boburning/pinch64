@@ -173,14 +173,14 @@ jobs:
         # The tested merge alone decides these results.
         run: |
           cargo-deny --locked check bans licenses sources
-          python3 -I -B tools/ci/local_patches.py
+          cargo xtask package local-patches
           # Include both members of the separate research workspace.
           cargo-deny --locked --config "$GITHUB_WORKSPACE/deny.toml" \
             --manifest-path research/pinch64-hybrid/Cargo.toml --workspace check bans licenses sources
       - name: Look up RustSec advisories for changed dependency inputs
         # A missing or unreadable selection runs the lookup.
         if: needs.scope.outputs.advisories != 'false'
-        run: python3 -I -B tools/ci/advisories.py check --report "$RUNNER_TEMP/advisories.json"
+        run: cargo xtask package advisories check --report "$RUNNER_TEMP/advisories.json"
 
   lint:
     name: Lint and libretro checks

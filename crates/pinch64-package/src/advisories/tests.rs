@@ -166,3 +166,18 @@ fn no_report_on_incomplete_lookup_or_overwrite() -> Result<()> {
     assert!(file.exists());
     Ok(())
 }
+
+#[test]
+fn failed_lookups_reach_the_main_alert_without_exposing_a_token_during_build() {
+    let text = include_str!("../../../../.github/workflows/advisories.yml");
+    let (lookup, alert) = text
+        .split_once("      - name: Record the result in the alert issue\n")
+        .unwrap();
+    assert!(lookup.contains("          ref: ${{ github.ref }}\n"));
+    assert!(lookup.contains("cargo build --locked -p pinch64-package"));
+    assert!(lookup.contains("target/debug/pinch64-package advisories check"));
+    assert!(!lookup.contains("github.token"));
+    assert!(alert.contains("        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}\n"));
+    assert!(alert.contains("GH_TOKEN: ${{ github.token }}"));
+    assert!(alert.contains("target/debug/pinch64-package advisories alert"));
+}

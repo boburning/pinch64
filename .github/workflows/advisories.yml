@@ -61,11 +61,13 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Install the pinned cargo-deny
         uses: ./.github/actions/cargo-deny
+      - name: Build the advisory tool without issue credentials
+        run: cargo build --locked -p pinch64-package
       - name: Look up RustSec advisories
-        run: python3 -I -B tools/ci/advisories.py check --report "$RUNNER_TEMP/advisories.json"
+        run: target/debug/pinch64-package advisories check --report "$RUNNER_TEMP/advisories.json"
       - name: Record the result in the alert issue
         # Also after a failed lookup, which still fails the run.
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         env:
-          ISSUES_TOKEN: ${{ github.token }}
-        run: python3 -I -B tools/ci/advisories.py alert --report "$RUNNER_TEMP/advisories.json"
+          GH_TOKEN: ${{ github.token }}
+        run: target/debug/pinch64-package advisories alert --report "$RUNNER_TEMP/advisories.json"

@@ -180,7 +180,7 @@ class Workflows(unittest.TestCase):
         text = (WORKFLOWS / "advisories.yml").read_text(encoding="utf-8")
         alert = text.split("      - name: Record the result in the alert issue\n")[1]
         self.assertIn("        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}\n", alert)
-        self.assertIn("advisories.py alert", alert)
+        self.assertIn("pinch64-package advisories alert", alert)
         self.assertIn("          ref: ${{ github.ref }}\n", text)
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires bash")
