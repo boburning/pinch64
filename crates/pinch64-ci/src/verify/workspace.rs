@@ -7,31 +7,42 @@ use std::process::Stdio;
 
 // The renderer and Slint have their own steps. The tooling runs in the
 // unconditional repository job, also on PRs that skip the native suite.
-const WORKSPACE: &[&str] = &[
-    "--workspace",
-    "--exclude",
-    "pinch64-rdp",
-    "--exclude",
-    "pinch64-slint",
-    "--exclude",
+const TOOLS: &[&str] = &[
     "pinch64-xtask",
-    "--exclude",
     "pinch64-repo",
-    "--exclude",
     "pinch64-fixtures",
-    "--exclude",
     "pinch64-ci",
-    "--exclude",
     "pinch64-hooks",
-    "--exclude",
     "pinch64-project",
-    "--exclude",
     "pinch64-package",
-    "--exclude",
     "pinch64-windows",
-    "--exclude",
     "pinch64-android-tools",
 ];
+
+pub fn tools() -> Result<()> {
+    // Compile shared dependencies once. Keep expensive native packages and
+    // optional platform tests out of this always-on job.
+    let mut command = test(&["--profile", "dev"]);
+    for name in TOOLS {
+        command.args(["-p", name]);
+    }
+    super::run(&mut command)
+}
+
+fn workspace() -> Vec<&'static str> {
+    let mut selection = vec![
+        "--workspace",
+        "--exclude",
+        "pinch64-rdp",
+        "--exclude",
+        "pinch64-slint",
+    ];
+    for name in TOOLS {
+        selection.extend(["--exclude", name]);
+    }
+    selection
+}
+
 const PLAYER: &[&str] = &["-p", "pinch64-player", "--lib"];
 
 fn artifact(stdout: &[u8]) -> Result<Option<String>> {
@@ -67,10 +78,11 @@ fn executable(selection: &[&str]) -> Result<Option<String>> {
 }
 
 pub fn run() -> Result<()> {
-    super::run(test(WORKSPACE).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
+    let selection = workspace();
+    super::run(test(&selection).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
     // Only Cargo can tell whether the combined and standalone feature sets
     // produced the same executable without either probe rebuilding it.
-    let combined = executable(WORKSPACE)?;
+    let combined = executable(&selection)?;
     let standalone = executable(PLAYER)?;
     match (combined, standalone) {
         (Some(a), Some(b)) if a == b => {

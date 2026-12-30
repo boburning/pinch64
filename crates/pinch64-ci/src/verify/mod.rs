@@ -21,6 +21,7 @@ pub enum Suite {
     Interpreter,
     Room,
     Hybrid,
+    Tools,
     Workspace,
     RoomFullDisk,
     RdpImport,
@@ -57,6 +58,7 @@ impl Suite {
                 &[],
             ),
             Self::Hybrid => native::hybrid(),
+            Self::Tools => workspace::tools(),
             Self::Workspace => workspace::run(),
             Self::RoomFullDisk => {
                 let case =

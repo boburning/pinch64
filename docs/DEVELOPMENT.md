@@ -1373,8 +1373,10 @@ native coverage. Each commit still needs its own repository checks and
 
 Whitespace, repository tool tests (including offline hooks and selector),
 workflow lint, Rust formatting and the dependency ban, license and source
-policy always run. Reproduce the hook and CI checks on Linux with Git,
-Bash, `jq` and `cargo test --locked -p pinch64-hooks -p pinch64-ci`. Unknown inputs,
+policy always run. Reproduce the developer tool tests on Linux with Git,
+Bash, `jq` and `cargo xtask ci verify tools`. This runs one locked Cargo
+selection under the development profile. The [same list](../crates/pinch64-ci/src/verify/workspace.rs)
+excludes those packages from the emulator test step. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
 diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Manual runs
