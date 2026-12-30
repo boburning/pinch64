@@ -31,6 +31,7 @@ fn slint(mut value: Value) -> Value {
     session["rsp_engine"] = json!("native");
     session["picture_quality"] =
         json!({"mode":"fixed","scale":1,"reason":"only_qualified_setting"});
+    session["wider_view"] = json!(false);
     if session["audio_callback"]["trimmed_frames"].is_null() {
         session["audio_callback"]["trimmed_frames"] = json!(0);
     }
@@ -185,6 +186,7 @@ fn frontend_build_backend_controller_and_memory_identity_are_separate_evidence()
         ("/session/phase", json!("Playing")),
         ("/session/active_paks/2", json!("Pak")),
         ("/session/picture_quality/scale", json!(2)),
+        ("/session/wider_view", json!(true)),
         ("/session/worker_pacing/guest_ticks", json!(1)),
         ("/session/eeprom_activity/writes_busy", json!(0)),
         ("/session/input_sha256", json!("a".repeat(64))),
@@ -205,6 +207,7 @@ fn frontend_build_backend_controller_and_memory_identity_are_separate_evidence()
         ("/session/cpu_engine", json!("other")),
         ("/session/expansion_conflict", json!(0)),
         ("/session/picture_quality/scale", json!(1.0)),
+        ("/session/wider_view", json!("on")),
         ("/session/worker_pacing/late_requests", json!(241)),
         ("/session/worker_pacing/rebases", json!(true)),
         ("/session/audio_producer/recovery_silence_frames", json!(-1)),

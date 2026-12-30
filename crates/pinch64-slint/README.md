@@ -703,10 +703,12 @@ trigger that changes speed stays out of the game until you release it.
 
 **Picture…** in the pause menu holds the choices for how the player draws the
 picture. Leave the page in the same way.
-You can see the effect of all but **Game resolution** behind the menu.
+You can see the effect of all but **Game resolution** and **Wider 3D view**
+behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
-  fits. **Whole multiple** is the largest 4:3 picture whose height is a
+  fits, or 16:9 with [Wider 3D view](#wider-3d-view). **Whole multiple** is the
+  largest such picture whose height is a
   whole multiple of the game's lines, such as 960 for a 240-line game on a
   1080-line screen, with a wider border. A window too small for one
   multiple uses Fit. **Stretch** fills the window and changes the
@@ -778,8 +780,10 @@ again.
 **Picture…** in a paused game that you play alone also has **Wider 3D view**, for
 that game only, whatever **Picture settings** says. It is **Off** by default. When
 it is on, the game draws a third more at the sides of its 3D scenes, and the
-player shows the picture at 16:9 instead of 4:3. It takes effect with the next
-picture the game draws, and stays on when you open the game again.
+player shows the picture at 16:9 instead of 4:3. It takes effect when play goes on,
+and stays on when you open the game again. The first few pictures after a change
+can have the wrong shape, because the game drew them before. So can those that you
+see while you go back with rewind to before the change.
 
 It works without knowing the game, so check it in yours:
 
@@ -788,22 +792,25 @@ It works without knowing the game, so check it in yours:
 - Some games leave out objects or scenery at the sides, because they don't expect
   them to be in view. With painted backgrounds, characters can stand in the wrong
   place.
-- In some games nothing more is shown, and the whole picture is stretched. Turn it
-  off for those.
+- In some games nothing more is shown, and the whole picture is stretched. In a few,
+  menus or a sky get narrower and leave black bars. Turn it off for those.
 
 In a [trial with 40 games](https://github.com/boburning/pinch64/issues/499), 33
 reached a 3D scene that could be judged: 25 showed more, two more did so with
-gaps at the sides, five didn't change, and one changed only in part.
+gaps at the sides, five didn't change, and one changed only in part. Three of the
+other seven, without a 3D scene to judge, looked worse, with narrower menus or skies
+between bars.
 
 Unlike the other picture settings, it changes what the game draws and can change
 its timing a little. Saves and states work with it on or off, but a state keeps
-the picture it was saved with until the game draws the next one. A game with
-another player never uses it. If its setting is damaged or from a newer version,
+the picture it was saved with until the game draws the next one. **Play with
+another player** never uses it, but games with several players on this computer
+alone do. Deleting this game's own picture settings leaves it as it is. If its setting is damaged or from a newer version,
 the row resets it and the old file is kept.
 
-The other picture settings don't change what the game does or its own filtering. Screenshots have
-the resolution that the game is drawn at and the shape of a wider view, and
-nothing else from this page.
+The other picture settings don't change what the game does or its own
+filtering. Screenshots have the resolution that the game is drawn at and the
+shape of a wider view, and nothing else from this page.
 
 Open **Keyboard…** while paused, or **Controls…** and then **Change keys…** on
 Home, to see and change all current bindings. Game controls,

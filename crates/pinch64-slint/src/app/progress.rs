@@ -211,6 +211,15 @@ impl Progress {
             Intent::Picture if display_readable && view.display_problem.is_none() => {
                 (Page::Picture, Intent::PictureSize)
             }
+            Intent::Picture
+                if view.wider_view.is_some()
+                    || matches!(
+                        view.wider_view_problem,
+                        Some(Unusable::Damaged | Unusable::Newer)
+                    ) =>
+            {
+                (Page::Picture, Intent::PictureWider)
+            }
             Intent::Picture => (Page::Picture, Intent::Back),
             Intent::Speed if speed_readable => (Page::Speed, Intent::FastLimit),
             Intent::Speed => (Page::Speed, Intent::Back),

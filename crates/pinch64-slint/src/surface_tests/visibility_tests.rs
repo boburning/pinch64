@@ -5038,7 +5038,58 @@ fn repeated_setting_changes_stay_on_their_row() {
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         assert_eq!(row.unwrap().accessible_enabled(), Some(usable), "{label}");
     }
+    // The wider view is a choice for the open game, whatever the others are.
+    use crate::WiderView;
+    for (wider_view, editable, value, cause) in [
+        (WiderView::Off, true, "Off", "look stretched"),
+        (WiderView::On, true, "On", "look stretched"),
+        (
+            WiderView::Damaged,
+            true,
+            "Reset its damaged setting",
+            "is damaged",
+        ),
+        (
+            WiderView::Newer,
+            true,
+            "Reset the setting of a newer version",
+            "A newer version",
+        ),
+        (
+            WiderView::Unreadable,
+            false,
+            "Couldn’t use its setting",
+            "couldn’t open",
+        ),
+    ] {
+        ui.set_screen(paused.clone());
+        show(Page::None, Intent::Picture);
+        show(Page::Picture, Intent::PictureWider);
+        // The first press only scrolls to a row that is out of view.
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), []);
+        ui.set_screen(Screen {
+            wider_view,
+            wider_view_editable: editable,
+            display_editable: false,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("Wider 3D view · {value}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap_or_else(|| panic!("{label}"));
+        assert_eq!(row.accessible_enabled(), Some(editable));
+        let told = row.accessible_description().unwrap();
+        assert!(told.contains(cause), "{told}");
+        row.invoke_accessible_default_action();
+        assert_eq!(
+            requests.take(),
+            [Intent::PictureWider][..usize::from(editable)]
+        );
+    }
     ui.set_screen(paused.clone());
+    show(Page::None, Intent::Picture);
+    show(Page::Picture, Intent::PictureScope);
     draw(&ui);
     // A failed save returns to the first page and explains itself at the top
     // of the list, in view, even from a page that was scrolled to its end.

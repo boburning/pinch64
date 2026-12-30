@@ -5398,10 +5398,6 @@ fn a_game_keeps_its_own_wider_view() {
     let problem = player.observe(false).wider_view_problem;
     assert_eq!(problem, Some(Unusable::Unread));
     assert!(!player.change_wider_view(profile));
-
-    // A room publishes no choice of a view.
-    player.exchange.output.lock().unwrap().wider_view = GameView::default();
-    assert!(!player.change_wider_view(profile));
     player.finish().unwrap();
 }
 

@@ -1145,8 +1145,8 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<[u8; 4]>,
-    /// The game drew it with a wider view, for a picture of 16:9 instead of
-    /// 4:3.
+    /// The game had a wider view in that field, for a picture of 16:9 instead
+    /// of 4:3. It can have drawn this one a few fields before.
     pub wider: bool,
 }
 

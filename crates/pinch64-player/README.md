@@ -821,6 +821,10 @@ reason `unavailable`. While the worker reports sustained pressure, `limit` is
 above it. It is null otherwise. The flag changes
 neither the scale nor the guest clock.
 
+`wider_view` says whether the open game shows more of its 3D scenes at both sides.
+It is null in a game with another player, and if the game's choice can't be used,
+which leaves it off.
+
 `input_sampling` counts changes to the mapped keyboard and gamepad states
 before combining them and applying port and stick settings. A connect
 or disconnect can change a gamepad state. Repeating identical state

@@ -6,7 +6,7 @@ import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { PanelSurface, Theme } from "theme.slint";
 import { SearchField } from "search-field.slint";
-import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText, WiderView } from "screen.slint";
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -277,7 +277,8 @@ export component SessionPanel inherits FocusScope {
                 && root.screen.game-start == GameStart.unreadable)
             || (root.speed-page && !root.screen.speed-editable)
             || (root.picture-page && !root.screen.display-editable
-                && root.screen.picture-scope == PictureScope.unreadable);
+                && (root.screen.picture-scope == PictureScope.unreadable
+                    || root.screen.wider-view == WiderView.unreadable));
         if (root.idle && (scroll.has-notice || root.reading-rows)) {
             return scroll.read-key(event, scroll.notice-overflow, skipped);
         }
