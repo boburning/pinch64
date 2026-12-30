@@ -152,9 +152,15 @@ pub(super) struct Rounds {
     /// Time left at the start of the burst, and when to keep the next state.
     start: i64,
     due: i64,
-    /// A store has changed RDRAM since, or CACHE the records of lines, or
-    /// no state is kept. Later stores then need no comparison.
+    /// CACHE has changed the records of lines since, or stores more words than
+    /// `stored` holds, or no state is kept. Later stores then need no
+    /// comparison.
     changed: bool,
+    /// The words of RDRAM that stores have changed since, and what was there.
+    /// Functions called from two places in a round save another return address
+    /// in the same place each time. The round then ends as it began.
+    stored: [(u32, u32); Self::STORED],
+    stores: usize,
     /// Comparisons left. Then the state is dropped, to save host time.
     tries: u32,
     kept: Option<State>,
@@ -179,6 +185,9 @@ impl Rounds {
     /// The time after which the first state is kept.
     const FIRST: i64 = 128;
     const TRIES: u32 = 8;
+    /// A saved return address is one word, or two as a doubleword. Longer lists
+    /// cost every burst some host time and no wait seen needs them.
+    const STORED: usize = 2;
 
     pub fn new(left: i64) -> Self {
         Self {
@@ -186,6 +195,8 @@ impl Rounds {
             start: left,
             due: left.saturating_sub(Self::FIRST),
             changed: true,
+            stored: [(0, 0); Self::STORED],
+            stores: 0,
             tries: 0,
             kept: None,
         }
@@ -195,6 +206,23 @@ impl Rounds {
         self.pc = Self::NOWHERE;
         self.changed = true;
         self.kept = None;
+    }
+
+    /// Before a store changes the word at `at`, which holds `old`.
+    #[cold]
+    fn store(&mut self, at: u32, old: u32) {
+        if self.stored[..self.stores]
+            .iter()
+            .any(|&(kept, _)| kept == at)
+        {
+            return;
+        }
+        if let Some(place) = self.stored.get_mut(self.stores) {
+            *place = (at, old);
+            self.stores += 1;
+        } else {
+            self.changed = true;
+        }
     }
 }
 
@@ -581,7 +609,10 @@ impl Burst<'_> {
                 && kept.fpr == *self.fpr
                 && kept.hi_lo == (*self.hi, *self.lo)
                 && (kept.fcsr, kept.converts) == (*self.fcsr, self.converts)
-                && kept.status == self.status;
+                && kept.status == self.status
+                && self.rounds.stored[..self.rounds.stores]
+                    .iter()
+                    .all(|&(at, old)| self.word(at).0 == old);
             if same {
                 let round = kept.left - left;
                 let rounds = left.max(0) / round;
@@ -601,6 +632,8 @@ impl Burst<'_> {
                 start: self.rounds.start,
                 due: left.saturating_sub(self.rounds.start - left),
                 changed: false,
+                stored: self.rounds.stored,
+                stores: 0,
                 tries: Rounds::TRIES,
                 kept: Some(State {
                     gpr: *self.gpr,
@@ -835,8 +868,10 @@ impl Burst<'_> {
 
     #[inline(always)]
     fn write<const N: usize>(&mut self, at: u32, bytes: [u8; N]) {
-        if !self.rounds.changed {
-            self.rounds.changed = self.read(at) != bytes;
+        if !self.rounds.changed && self.read(at) != bytes {
+            for place in (at & !3..at + N as u32).step_by(4) {
+                self.rounds.store(place, self.word(place).0);
+            }
         }
         let at = at as usize;
         self.ram[at..at + N].copy_from_slice(&bytes);
@@ -844,8 +879,8 @@ impl Burst<'_> {
 
     #[inline(always)]
     fn store_byte(&mut self, at: u32, value: u8) {
-        if !self.rounds.changed {
-            self.rounds.changed = self.ram[at as usize] != value;
+        if !self.rounds.changed && self.ram[at as usize] != value {
+            self.rounds.store(at & !3, self.word(at & !3).0);
         }
         self.ram[at as usize] = value;
         // Of the two hidden bits, an odd byte sets the lower one, and an even

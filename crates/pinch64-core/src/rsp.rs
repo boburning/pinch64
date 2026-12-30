@@ -96,6 +96,11 @@ fn current_read(word: u32) -> bool {
     word & 0xffe0_ffff == 0x4000_5000
 }
 
+/// The same for DPC_STATUS.
+pub(crate) fn status_read(word: u32) -> bool {
+    word & 0xffe0_ffff == 0x4000_5800
+}
+
 /// A loop that polls DPC_CURRENT until it differs from another register:
 /// the read into `r`, an optional LW of the other register `s`, then BEQ
 /// back to the read with a NOP slot. Nothing in it writes memory, and no
@@ -623,45 +628,42 @@ impl Rsp {
         done
     }
 
-    /// The DPC_CURRENT read at the PC, as its address and word.
-    pub(crate) fn next_current_read(&self) -> Option<(u16, u32)> {
+    /// The DPC_CURRENT or DPC_STATUS read at the PC, as its address and word.
+    pub(crate) fn next_poll(&self) -> Option<(u16, u32)> {
         let word = self.memory.instruction(self.pc);
-        current_read(word).then_some((self.pc, word))
+        (current_read(word) || status_read(word)).then_some((self.pc, word))
     }
 
-    /// The half ticks to pass after the DPC_CURRENT `read` ran at half tick
-    /// `read_at` with words costing `cost`: the whole idle laps that end by
-    /// `target` and whose reads return the same value. `view` gives what
-    /// DPC_CURRENT reports and is asked only when the lap is idle.
-    pub(crate) fn idle_poll_laps<'a>(
+    /// The half ticks to pass after `read`, from [`Self::next_poll`], ran at
+    /// half tick `read_at` with words costing `cost`: the whole idle laps that
+    /// end by `target` and whose reads return the same value. `steady` gives
+    /// the last tick through which the register holds what it held at the tick
+    /// it gets, if that is known. It is asked only when the lap is idle.
+    pub(crate) fn idle_poll_laps(
         &mut self,
         read: (u16, u32),
         read_at: u64,
         target: u64,
         cost: u64,
-        view: impl FnOnce() -> &'a crate::dp::CurrentView,
+        steady: impl FnOnce(u64) -> Option<u64>,
     ) -> u64 {
         let Some(words) = self.idle_lap(read) else {
             return 0;
         };
-        let view = view();
-        if !view.known() {
+        let Some(steady) = steady(read_at / 2) else {
             return 0;
-        }
+        };
         let lap = words * cost;
         let room = target.saturating_sub(read_at + cost);
         // The read `k` laps later runs at half tick `read_at + k * lap`.
-        let last = view
-            .steady_through(read_at / 2)
-            .saturating_mul(2)
-            .saturating_add(1);
+        let last = steady.saturating_mul(2).saturating_add(1);
         (last.saturating_sub(read_at) / lap).min(room / lap) * lap
     }
 
     /// More words than any wait seen takes, and few enough to try often.
     pub(crate) const LONGEST_IDLE_LAP: u64 = 16;
 
-    /// The words in one lap after the DPC_CURRENT `read` that has just run,
+    /// The words in one lap after the `read` that has just run,
     /// when the words after it lead back to the read and leave everything
     /// as it is now once the read returns the same value again. They may
     /// change the register that the read sets, which the read sets again.

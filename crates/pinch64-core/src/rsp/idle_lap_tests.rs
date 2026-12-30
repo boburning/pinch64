@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! RSP words that wait for DPC_CURRENT, with steady idle laps passed, against
-//! the same words run one at a time.
+//! RSP words that wait for DPC_CURRENT or DPC_STATUS, with steady idle laps
+//! passed, against the same words run one at a time.
 
-use super::{CurrentDpc, Rsp};
+use super::{DpcPort, Rsp, SpLocalMemory, status_read};
+use crate::GuestTime;
 use crate::PhysicalAddress;
-use crate::dp::{CurrentView, Dpc};
+use crate::dp::{CurrentView, DmaSpan, Dpc};
 use sha2::{Digest, Sha256};
 
 const READ: u32 = 0x4008_5000; // mfc0 t0, DPC_CURRENT
@@ -56,33 +57,55 @@ fn digest(rsp: &Rsp) -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn view(shown: u32, transfers: &[(u64, u32, u32)]) -> CurrentView {
-    let mut view = CurrentView::default();
-    Dpc::with_intakes(shown, transfers).current_view(&mut view, u64::MAX);
-    view
+/// A DPC that nothing writes, as the RSP reads it at `tick`.
+struct Reads<'a> {
+    dpc: &'a Dpc,
+    tick: u64,
+}
+
+impl DpcPort for Reads<'_> {
+    fn read(&mut self, register: u32) -> Option<u32> {
+        self.dpc.read(register, GuestTime::from_ticks(self.tick))
+    }
+
+    fn write(&mut self, _: u32, _: u32, _: &SpLocalMemory, _: [Option<DmaSpan>; 2]) -> bool {
+        unreachable!("no program here writes the DPC")
+    }
+
+    fn refuse_dma(&mut self, _: DmaSpan) -> bool {
+        unreachable!("no program here starts a DMA")
+    }
+
+    fn dma_started(&mut self, _: u32) {
+        unreachable!("no program here starts a DMA")
+    }
+
+    fn output_pending(&self) -> bool {
+        false
+    }
 }
 
 /// Run words that each take `cost` half ticks from `time` to `target`, as the
-/// fast engine does, but look for a lap after every DPC_CURRENT read. Returns
+/// fast engine does, but look for a lap after every such read. Returns
 /// the time reached and the part of it that `pass` let go by.
-fn run(
-    rsp: &mut Rsp,
-    view: &CurrentView,
-    mut time: u64,
-    target: u64,
-    cost: u64,
-    pass: bool,
-) -> (u64, u64) {
+fn run(rsp: &mut Rsp, dpc: &Dpc, mut time: u64, target: u64, cost: u64, pass: bool) -> (u64, u64) {
     let mut passed = 0;
     while !rsp.halted && target.saturating_sub(time) >= cost {
-        let read = rsp.next_current_read();
+        let read = rsp.next_poll();
         let tick = time / 2;
-        rsp.step_untimed(&mut CurrentDpc { view, tick })
+        rsp.step_untimed(&mut Reads { dpc, tick })
             .expect("a word that this step runs");
         let read_at = time;
         time += cost;
         if pass && let Some(read) = read {
-            let span = rsp.idle_poll_laps(read, read_at, target, cost, || view);
+            let span = rsp.idle_poll_laps(read, read_at, target, cost, |now| {
+                if status_read(read.1) {
+                    return dpc.status_steady_through(now);
+                }
+                let mut view = CurrentView::default();
+                dpc.current_view(&mut view, u64::MAX);
+                view.known().then(|| view.steady_through(now))
+            });
             time += span;
             passed += span;
         }
@@ -93,8 +116,8 @@ fn run(
 /// CURRENT holds 0x100, steps through ten doublewords from tick 200, jumps
 /// to a new transfer at 1000, steps again from 1500, begins a transfer at
 /// the address it already shows at 2000 and steps again from 4000.
-fn current() -> CurrentView {
-    view(
+fn current() -> Dpc {
+    Dpc::with_intakes(
         0x100,
         &[
             (200, 0x100, 10),
@@ -377,12 +400,40 @@ fn passed_laps_leave_what_running_them_leaves() {
 }
 
 #[test]
+fn a_wait_for_a_status_bit_passes_its_laps() {
+    // Shipped microcode waits like this for room for its next output: MFC0,
+    // ANDI, BNE back and the slot. DMA_BUSY falls when the last of ten
+    // doublewords arrives.
+    for bit in [0x100, 0x80] {
+        for back in [0x1500_fffd, 0x1100_fffd] {
+            let words = [
+                0x4008_5800, // mfc0 t0, DPC_STATUS
+                0x3108_0000 | bit,
+                back, // bne or beq t0, zero, to the read
+                NOP,
+                0x4009_5800, // mfc0 t1, DPC_STATUS
+                0xac09_0040, // sw t1, 0x40(zero)
+                COUNT,
+                RECORD,
+                AGAIN,
+                NOP,
+            ];
+            let name = format!("{bit:x} {back:x}");
+            let passed: Vec<u64> = [7, 100, 10_000]
+                .map(|window| compare(&name, &words, 3, window))
+                .into();
+            assert!(passed[2] > 500, "{name} {passed:?}");
+        }
+    }
+}
+
+#[test]
 fn laps_pass_while_the_value_holds_and_the_slice_has_room() {
     // A wait of three words at 1.5 ticks each: a lap is nine half ticks.
     // CURRENT first changes at tick 200, so the last read that sees the
     // value it started with is the one at or before half tick 399.
     let words = [READ, BACK_2, NOP, 0x0800_0003, NOP];
-    let transfer = view(0x100, &[(200, 0x100, 10)]);
+    let transfer = Dpc::with_intakes(0x100, &[(200, 0x100, 10)]);
 
     // The first read is at 0 and reads at 9, 18 up to 396 see the same.
     let mut whole = start(&words, 0x100);
@@ -439,12 +490,13 @@ fn plain(sequence: &mut Sequence) -> u32 {
     let (a, b, c) = (register(sequence), register(sequence), register(sequence));
     let address = 0x40 + [0, 4, 5, 6][sequence.below(4) as usize];
     let small = [0xffff, 0, 1, 8][sequence.below(4) as usize];
-    match sequence.below(20) {
-        0..=3 => 0x4000_5000 | a << 16, // mfc0 a, DPC_CURRENT
-        4 => 0x4000_5000,               // mfc0 zero, DPC_CURRENT
+    match sequence.below(22) {
+        0..=3 => 0x4000_5000 | a << 16,   // mfc0 a, DPC_CURRENT
+        4 => 0x4000_5000,                 // mfc0 zero, DPC_CURRENT
+        17 | 18 => 0x4000_5800 | a << 16, // mfc0 a, DPC_STATUS
         5 | 6 => 0x2400_0000 | a << 21 | a << 16 | small, // addiu a, a, small
         7 => a << 21 | b << 16 | c << 11 | 0x23, // subu c, a, b
-        8 => a << 21 | c << 11 | 0x25,  // or c, a, zero
+        8 => a << 21 | c << 11 | 0x25,    // or c, a, zero
         9 => a << 21 | b << 16 | c << 11 | 0x2b, // sltu c, a, b
         10 | 11 => 0x8c00_0000 | a << 16 | address, // lw a, address(zero)
         12 => 0xac00_0000 | a << 16 | address, // sw a, address(zero)

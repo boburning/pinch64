@@ -25,6 +25,12 @@ use std::{
 
 const WORKFLOW: &str = "actions/workflows/release.yml";
 const REFRESH: Duration = Duration::from_secs(40);
+/// The longest chain of job limits in `release.yml`, in seconds: plan 50
+/// minutes, reserve 5, a player 90 and publish 20. A shorter default gives up
+/// on a run that is still inside its own limits. Queue time and a Release
+/// already running come on top, so `--timeout` can raise it. A test in
+/// `workflow.rs` compares this value with the workflows.
+pub(super) const TIMEOUT: u64 = 165 * 60;
 
 #[derive(clap::Args)]
 pub struct Preview {
@@ -37,7 +43,7 @@ pub struct Preview {
     #[arg(long, requires = "state")]
     rebuild: bool,
     /// Total wait budget in seconds, including GitHub reads.
-    #[arg(long, default_value_t=5400, value_parser=clap::value_parser!(u64).range(1..))]
+    #[arg(long, default_value_t=TIMEOUT, value_parser=clap::value_parser!(u64).range(1..))]
     timeout: u64,
     #[arg(long)]
     json: bool,

@@ -87,8 +87,19 @@ fn fresh_libraries_keep_their_own_symbols_and_code() {
     let second = Prepared::compile(b).unwrap();
     check(&first.modules[0], 0, 7);
     check(&second.modules[0], 0, 0xfffd);
+    // Later code goes in front, and both stay loaded on their own.
+    let both = second.before(&first);
+    assert_eq!((both.modules.len(), both.parts()), (3, 12));
+    check(&both.modules[0], 0, 0xfffd);
+    check(&both.modules[1], 0, 7);
+    drop(both);
+    check(&second.modules[0], 0, 0xfffd);
     // Keep both handles resident after releasing their descriptor numbers.
-    let resident: Vec<_> = first.modules.into_iter().map(|m| m._library).collect();
+    let resident: Vec<_> = first
+        .modules
+        .into_iter()
+        .map(|m| Arc::into_inner(m).unwrap()._library)
+        .collect();
     let third = Prepared::compile(c).unwrap();
     check(&third.modules[0], 0, 42);
     check(&second.modules[0], 0, 0xfffd);

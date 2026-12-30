@@ -31,6 +31,10 @@ const JOB_REFRESH: Duration = Duration::from_secs(40);
 
 trait Api {
     fn fetch(&mut self, path: &str, conditional: bool) -> Result<Option<Value>>;
+    /// One attempt, for a read that must not hold up its caller.
+    fn once(&mut self, path: &str) -> Result<Value> {
+        self.read(path)
+    }
     fn read(&mut self, path: &str) -> Result<Value> {
         self.fetch(path, false)?
             .context("Expected a fresh response")
@@ -41,6 +45,9 @@ trait Api {
 impl Api for GitHub {
     fn fetch(&mut self, path: &str, conditional: bool) -> Result<Option<Value>> {
         self.watch_read(path, conditional)
+    }
+    fn once(&mut self, path: &str) -> Result<Value> {
+        self.get(path)
     }
     fn reset(&mut self) {
         self.clear_cache();
@@ -69,9 +76,9 @@ fn check_pr(api: &mut impl Api, number: u64, sha: &str) -> Result<Value> {
 }
 
 /// Report `main` once for the merge decision. An unfinished or unreadable
-/// result never holds up the PR.
+/// result never holds up the PR, so this read is not repeated on failure.
 fn main_note(api: &mut impl Api) -> String {
-    match main_result(|path| api.read(path)) {
+    match main_result(|path| api.once(path)) {
         Ok(Some(main)) if main.passed => {
             format!(
                 "Newest finished main CI passed on {} {}",
@@ -242,6 +249,12 @@ impl Wait {
         }
         let (mut watch, budget) =
             state::Watch::start(api, self.pr, &self.commits, Path::new(".github/workflows"))?;
+        // Cloud sessions open PRs as drafts. Say so now and not after the whole
+        // run. The export checks again, because a PR can return to draft.
+        ensure!(
+            self.merge_message.is_none() || !watch.draft,
+            "The PR is a draft, and a draft cannot give a merge message. Mark it ready for review, or wait without --merge-message."
+        );
         let end = match api.deadline {
             Some(end) => end,
             None => start

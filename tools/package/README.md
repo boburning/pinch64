@@ -280,7 +280,9 @@ have taken 17 to 28 minutes.
 [Measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8204781987)
 Those jobs also built the whole desktop player with instrumentation. See the
 [later measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8208307509)
-for the trainer-only build.
+for the trainer-only build. With it, the eight profile-guided Windows jobs of
+December 30, 2026 took 40 to 53 minutes and the seven Linux ones 34 to 47.
+The 90-minute limit therefore stays. Raise it only with a new measurement.
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the
@@ -523,7 +525,10 @@ For a short player-facing summary, include a plain-text line such as
 `Release-note: Find the player and Linux fallback more easily.` in the normal
 reviewed PR description and retain it in the squash message. The publisher uses
 only lines from commits in this release's interval, and all of them. A line can
-wrap; it ends at the next blank line, so keep one after it. Without such lines
+wrap; it ends at the next blank line, so keep one after it. A change with
+nothing for players leaves the line out. The publisher ignores a line that
+says only `none` or `n/a`, in any letter case and with or without a full stop,
+because merged commits carry it. Without a highlight
 it lists the last merged commit subjects, with a full comparison link. This optional
 handoff requires no new owner approval during an authorized nightly run. Describe
 observed effects; do not turn package checks into gameplay or performance claims.

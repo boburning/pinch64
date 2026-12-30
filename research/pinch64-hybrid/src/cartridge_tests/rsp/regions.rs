@@ -7,6 +7,7 @@ use super::{
     BREAK, CODE, CartridgeCpu, ExecutionExit, STOP, boot, budget, pair, setup, start, stopped,
     until, wait_for_halt, write,
 };
+use crate::trial::RspTasks;
 use pinch64_hybrid::rsp::Prepared;
 
 pub(super) fn prepare(c: &CartridgeCpu, entries: &[u16]) -> Prepared {
@@ -285,4 +286,62 @@ fn a_rejected_reset_or_restore_keeps_code_but_a_new_boot_drops_it() {
     assert_eq!(rust.run(budget(10_000)), tail);
     assert_eq!((rust.rsp_retired(), rust.rsp_region_words()), (None, None));
     assert_eq!(rust.state_digest(), end);
+}
+
+#[test]
+fn programs_that_take_turns_are_compiled_once_each() {
+    // Two programs that differ in one immediate, started in turns.
+    let program = |step: u32| {
+        [
+            0x2401_0000,        // r1 = 0
+            0x2402_0040,        // r2 = 64
+            0x2421_0000 | step, // loop: r1 += step
+            0x2442_ffff,        // r2 -= 1
+            0x1440_fffd,        // BNE r2, zero, loop
+            0,
+            0xac01_0080, // SW r1, 0x80(zero)
+            BREAK,
+        ]
+    };
+    let mut cpu = setup(&program(1));
+    for turn in 0..4 {
+        write(&mut cpu, 8, 0x1000, &program(1 + turn % 2));
+        cpu.push(0xad40_0000); // PC = 0
+        start(&mut cpu, false);
+        wait_for_halt(&mut cpu);
+    }
+    cpu.extend([0x8d11_0080, STOP]);
+    let (mut rust, mut fresh) = pair(&cpu);
+    assert_eq!(rust.run(budget(100_000)).exit, stopped(0).exit);
+    assert_eq!(rust.observe_cpu().register(17), Some(128));
+
+    // Compile again at each change of the program.
+    let (_, mut kept) = pair(&cpu);
+    let mut last = None;
+    let mut compiled = 0;
+    let mut tasks = RspTasks::default();
+    loop {
+        if let Some((pc, image)) = fresh.running_rsp()
+            && last.as_ref() != Some(image)
+        {
+            last = Some(*image);
+            compiled += 1;
+            let code = prepare(&fresh, &[0, pc]);
+            assert!(fresh.set_rsp_region(Some(code)));
+        }
+        tasks.prepare(&mut kept).unwrap();
+        let run = fresh.run(budget(4));
+        assert_eq!(kept.run(budget(4)), run);
+        if run.exit != ExecutionExit::BudgetExhausted {
+            assert_eq!(run.exit, stopped(0).exit);
+            break;
+        }
+    }
+    assert!(fresh.rsp_region_words() > Some(0));
+    assert_eq!(kept.rsp_region_words(), fresh.rsp_region_words());
+    assert_eq!(kept.rsp_retired(), fresh.rsp_retired());
+    assert_eq!(kept.state_digest(), rust.state_digest());
+    assert_eq!(fresh.state_digest(), rust.state_digest());
+    // One is installed and the other waits.
+    assert_eq!((compiled, tasks.others.len()), (4, 1));
 }

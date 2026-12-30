@@ -116,6 +116,7 @@ fn checks_every_context_field_against_c() {
 
 struct Callbacks<'a> {
     bytes: u32,
+    filled: &'a mut Vec<u32>,
     fill: &'a mut dyn FnMut(u32) -> Option<Page>,
     clear: &'a dyn Fn(u32, bool) -> bool,
 }
@@ -124,6 +125,8 @@ unsafe extern "C" fn fill(with: *mut c_void, address: u32) -> u32 {
     // SAFETY: run lends this stack object to C. Calls are synchronous,
     // exclusive, and finish before the next callback.
     let callbacks = unsafe { &mut *with.cast::<Callbacks<'_>>() };
+    // The caller stores the answer in the map under this page.
+    callbacks.filled.push(address >> 12);
     (callbacks.fill)(address).map_or(REFUSE, |page| page.entry(callbacks.bytes))
 }
 
@@ -177,6 +180,7 @@ fn with_context(
     assert_eq!(b.gpr[0], 0);
     let mut callbacks = Callbacks {
         bytes: cpu.bytes,
+        filled: &mut cpu.filled,
         fill: &mut *b.fill,
         clear: b.clear,
     };

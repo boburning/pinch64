@@ -11,8 +11,9 @@ use std::{
 };
 
 const CASES: &str = include_str!("cases.txt");
-const GAME_ONLY: [&str; 4] = [
+const GAME_ONLY: [&str; 5] = [
     "AudioFocusTest",
+    "AudioStreamTest",
     "DocumentChoiceTest",
     "FileShortcutTest",
     "ShortcutStorageTest",
@@ -155,7 +156,7 @@ mod tests {
             let dir = tempfile::tempdir()?;
             fixture(dir.path(), game)?;
             let report = inspect(dir.path(), game)?;
-            assert_eq!(report["jvm_passed"], if game { 62 } else { 37 });
+            assert_eq!(report["jvm_passed"], if game { 69 } else { 37 });
             assert_eq!(
                 report["jni_passed"].as_array().unwrap().len(),
                 if game { 7 } else { 4 }

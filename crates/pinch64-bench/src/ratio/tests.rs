@@ -92,3 +92,25 @@ fn resolution_uses_the_t_value_for_each_candidate_count() {
     assert!(fits(n) && !fits(n - 1));
     assert!(series.resolve(1.000000001).unwrap()["rounds_at_this_spread"].is_null());
 }
+
+#[test]
+fn the_interval_leaves_out_one_only_past_the_stated_smallest_difference() {
+    let ratios = [0.97, 1.03, 1.00, 0.98, 1.02];
+    let series = summary(&ratios);
+    // Scaling every round moves the estimate and keeps the spread.
+    let apart = |estimate: f64| {
+        let moved = summary(&ratios.map(|r| r * estimate / series.ratio));
+        assert!((moved.half_width - series.half_width).abs() < 1e-12);
+        moved.low > 1.0 || moved.high < 1.0
+    };
+    let (above, below) = (series.half_width, series.half_width.recip());
+    assert!(apart(above * 1.000001) && !apart(above / 1.000001));
+    assert!(apart(below / 1.000001) && !apart(below * 1.000001));
+    assert_eq!(
+        series.smallest_difference(),
+        json!({"above":rounded(above),"below":rounded(below)})
+    );
+    // Three rounds a tenth apart: exp(4.302653 * ln(1.1) / sqrt(3)).
+    let wide = summary(&[1.0 / 1.1, 1.0, 1.1]).smallest_difference();
+    assert_eq!(wide, json!({"above":1.2671,"below":0.7892}));
+}

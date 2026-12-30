@@ -7,7 +7,7 @@ To reproduce the two earlier rounds use the [Phase A method](#reproducing-phase-
 
 ## 1. Choose and check a route
 
-Work on one game at a time. Keep ROMs, maps, keys, scripts, routes, pictures,
+Within one session, work on one game at a time. Keep ROMs, maps, keys, scripts, routes, pictures,
 signatures, reports, saves, states, plans and logs [private](../../tools/bench/README.md#private-test-inputs).
 Publish only authorized unnamed aggregates. Check the current scope on
 [#3](https://github.com/boburning/pinch64/issues/3) and

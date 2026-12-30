@@ -132,6 +132,31 @@ fn rechecks_metadata_after_reading_required_and_exports_the_last_body() -> Resul
 }
 
 #[test]
+fn a_draft_is_seen_at_the_first_read_and_a_later_draft_still_stops_the_export() -> Result<()> {
+    let dir = directory()?;
+    let heads = [HEAD.into()];
+    let mut draft = pr();
+    draft["draft"] = json!(true);
+    let mut api = Mock::default();
+    api.supply([
+        draft.clone(),
+        json!([{"filename":"README.md","status":"modified"}]),
+    ]);
+    let (watch, _) = Watch::start(&mut api, Some(17), &heads, dir.path())?;
+    assert!(watch.draft);
+
+    let mut api = Mock::pr("README.md");
+    let (mut watch, _) = Watch::start(&mut api, Some(17), &heads, dir.path())?;
+    assert!(!watch.draft);
+    api.supply([runs([run(CI)]), jobs([job(&run(CI))]), draft]);
+    let success = watch.inspect(&mut api, NOW, false)?.unwrap();
+    let path = dir.path().join("message.json");
+    assert!(export(&path, &success.pr.unwrap()).is_err());
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
 fn validate_the_subject_as_data_and_preserve_body() -> Result<()> {
     let mut data = pr();
     assert_eq!(squash_message(&data)?["commit_message"], data["body"]);

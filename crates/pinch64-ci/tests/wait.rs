@@ -70,7 +70,7 @@ case "$MODE" in
 esac
 case "$*" in
   *'/pulls/7/files?'*) body='[{"status":"added","filename":"x"}]' ;;
-  *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":false,"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
+  *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":'"${DRAFT:-false}"',"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
   *'/ci.yml/runs?event=push&branch=main&per_page=20')
     test "$MODE" != stop || kill -TERM "$PPID"
     test "$MAIN" || exit 1
@@ -132,6 +132,42 @@ fn events_reconcile_against_the_api_and_retire_only_new_subscriptions() {
             serde_json::from_slice(&fs::read(dir.path().join("merge.json")).unwrap()).unwrap();
         assert_eq!(body["commit_title"], "Work (#7)");
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_draft_stops_a_merge_message_at_the_start_and_is_waited_for_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = fixture(dir.path())
+        .env("DRAFT", "true")
+        .args(["--merge-message", "message"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(result.status.code(), Some(1), "{log}");
+    assert!(
+        log.contains("is a draft") && log.contains("Mark it ready for review, or wait without"),
+        "{log}"
+    );
+    assert!(!dir.path().join("message").exists());
+    // The PR and its files were read. No run was read or waited for.
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(
+        calls.contains("/pulls/7") && !calls.contains("actions/"),
+        "{calls}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let result = fixture(dir.path())
+        .env("DRAFT", "true")
+        .env("CODE", "200")
+        .output()
+        .unwrap();
+    let out = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        result.status.success() && out.contains("Required passed on"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -215,7 +251,14 @@ fn transient_unavailability_keeps_the_validator_and_rechecks_the_result() {
 #[test]
 #[cfg(unix)]
 fn an_unavailable_or_limited_read_cannot_confirm_a_merge_message() {
-    for (mode, reads) in [("busy", 2), ("later", 1), ("limited", 1), ("denied", 1)] {
+    // In the 10-second budget an unavailable read is tried at about 0, 1, 3
+    // and 7 seconds. A refusal or a stated limit is read once.
+    for (mode, repeated) in [
+        ("busy", true),
+        ("later", false),
+        ("limited", false),
+        ("denied", false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let result = fixture(dir.path())
             .env("MODE", mode)
@@ -229,7 +272,10 @@ fn an_unavailable_or_limited_read_cannot_confirm_a_merge_message() {
             "{log}"
         );
         let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
-        assert_eq!(calls.lines().count(), reads, "{mode} {log} {calls}");
+        let reads = calls.lines().count();
+        assert_eq!(reads >= 3, repeated, "{mode} {log} {calls}");
+        assert!(reads <= 4, "{mode} {log} {calls}");
+        assert!(repeated || reads == 1, "{mode} {log} {calls}");
         assert!(log.contains(&format!("{reads} API reads")), "{log}");
     }
 }

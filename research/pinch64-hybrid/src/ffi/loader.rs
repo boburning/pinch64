@@ -12,6 +12,7 @@ use rustix::io::fcntl_dupfd_cloexec;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
+use std::sync::Arc;
 
 mod dispatch;
 pub(crate) use dispatch::Index;
@@ -32,7 +33,7 @@ struct Module {
 /// CPU functions compiled for this process. No entry point can outlive
 /// its module. Preparing a plan does not install anything in a machine.
 pub struct Prepared {
-    modules: Vec<Module>,
+    modules: Vec<Arc<Module>>,
 }
 
 impl Prepared {
@@ -45,9 +46,19 @@ impl Prepared {
     pub(crate) fn load(batches: Vec<Verified>) -> io::Result<Self> {
         let modules = batches
             .into_iter()
-            .map(Module::load)
+            .map(|batch| Module::load(batch).map(Arc::new))
             .collect::<io::Result<_>>()?;
         Ok(Self { modules })
+    }
+
+    /// This code with `earlier` behind it. Where both have a matching part at
+    /// an address, this one runs. Neither changes, so `earlier` can be in use.
+    #[must_use]
+    pub fn before(&self, earlier: &Self) -> Self {
+        let modules = self.modules.iter().chain(&earlier.modules);
+        Self {
+            modules: modules.cloned().collect(),
+        }
     }
 
     /// Number of distinct function parts resolved across all libraries.
