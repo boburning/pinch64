@@ -155,10 +155,12 @@ APK. Record which one you actually ran.
    require “Game closed.” A storage error retains the session for retry.
    Once the destination is repaired, retry End and choose Cancel to
    continue a runnable game. Both actions recheck storage.
-   A busy save normally needs more foreground play. If the machine has
-   halted during programming or a Controller Pak update is incomplete,
-   only explicit confirmation abandons the unfinished operation. Use
-   Cancel to continue a runnable game. Earlier committed data stays in place.
+   A busy save normally needs more foreground play. A rejected boot,
+   guest halt or failed picture reader can prevent a pending write
+   from finishing. In those cases, or with an incomplete Controller Pak
+   update, End requires explicit confirmation to discard the unfinished
+   write. Cancel can resume a runnable game. Earlier committed data stays
+   in place.
 5. After a clean End, stop the app, verify process exit, start a fresh
    process and select the document again. Check the saved change through
    ordinary in-game loading. Keep saves, captures and private inputs out

@@ -22,13 +22,13 @@ use pinch64_host::{
     Renderer, Resampler, gameplay_input,
 };
 use progress::{GameCard, Progress};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
     Ready,
     Writing,
-    HaltedWhileWriting,
+    StoppedWhileWriting,
     IncompleteCard,
 }
 
@@ -37,6 +37,7 @@ struct Game {
     // Revoke queued images and join the reader before dropping the renderer.
     pictures: Pictures,
     session: CartridgeSession,
+    progress_root: PathBuf,
     progress: Option<Progress>,
     card: Option<GameCard>,
     resampler: Resampler,
@@ -103,6 +104,7 @@ impl Game {
             saw_field: false,
             pictures,
             session,
+            progress_root: root.to_owned(),
             progress,
             card,
             resampler: Resampler::new(OUTPUT_RATE),
@@ -185,6 +187,19 @@ impl Game {
         !self.saw_field && self.session.boot_refused()
     }
 
+    // Both Cancel and waiting for programming to finish require a runnable
+    // guest. A rejected boot can still execute its refusal loop.
+    fn check_resume(&self) -> Result<(), String> {
+        if let Some(reason) = self.session.halted() {
+            return Err(format!("Game stopped: {reason:?}"));
+        }
+        self.pictures.check()?;
+        if self.boot_refused() {
+            return Err("Boot code rejected the game.".into());
+        }
+        Ok(())
+    }
+
     // The field can end during an accepted EEPROM or FlashRAM operation.
     // Only normal foreground play may advance it to completion.
     fn prepare_end(&mut self) -> Result<End, String> {
@@ -195,13 +210,11 @@ impl Game {
         self.pictures.drain();
         let card_pending = self.save(true)?;
         if self.session.machine().cartridge_save_busy() {
-            return Ok(
-                if self.session.halted().is_some() || self.pictures.failed() {
-                    End::HaltedWhileWriting
-                } else {
-                    End::Writing
-                },
-            );
+            return Ok(if self.check_resume().is_ok() {
+                End::Writing
+            } else {
+                End::StoppedWhileWriting
+            });
         }
         Ok(if card_pending {
             End::IncompleteCard
@@ -217,15 +230,32 @@ impl Game {
             return Err("Save status changed. Retry End game.".into());
         }
         if !close {
-            if let Some(reason) = self.session.halted() {
-                return Err(format!("Game stopped: {reason:?}"));
-            }
-            self.pictures.check()?;
-            if self.boot_refused() {
-                return Err("Boot code rejected the game.".into());
-            }
+            self.check_resume()?;
         }
         Ok(())
+    }
+
+    fn save_cartridge(&mut self, closing: bool) -> Result<(), &'static str> {
+        let Some(file) = &mut self.progress else {
+            // A restored save or history would now prevent this same image
+            // from opening. Recheck at End and on either dialog answer.
+            if closing {
+                Progress::require_no_cartridge_progress(
+                    &self.progress_root,
+                    self.session.cartridge_sha256(),
+                )
+                .map_err(|_| "Check the cartridge save and its history, then retry End game.")?;
+            }
+            return Ok(());
+        };
+        let bytes = self.session.save().ok_or("Missing cartridge save board.")?;
+        file.commit(bytes, closing).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "Save files changed elsewhere. Check the save and its history, then retry End game."
+            } else {
+                "Could not save. Check storage, then retry End game."
+            }
+        })
     }
 
     // A storage failure on either medium must not suppress the other
@@ -233,16 +263,7 @@ impl Game {
     fn save(&mut self, closing: bool) -> Result<bool, String> {
         #[cfg(target_os = "android")]
         let _save = android::trace("Pinch64.save");
-        let cartridge = self.progress.as_mut().map_or(Ok(()), |file| {
-            let bytes = self.session.save().ok_or("Missing cartridge save board.")?;
-            file.commit(bytes, closing).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    "Save files changed elsewhere. Check the save and its history, then retry End game."
-                } else {
-                    "Could not save. Check storage, then retry End game."
-                }
-            })
-        });
+        let cartridge = self.save_cartridge(closing);
         let card = self.card.as_mut().map_or(Ok(false), |file| {
             let bytes = self.session.controller_pak().ok_or("Missing Controller Pak.")?;
             file.commit(bytes, closing).map_err(|_| {
@@ -304,20 +325,54 @@ mod tests {
         panic!("guest did not reach the loop");
     }
 
-    fn erasing(root: &Path, tail: [u32; 4]) -> Game {
-        let mut code = guest::vi_ntsc(0x2000);
+    fn erase_rom(mut code: Vec<u32>, tail: impl IntoIterator<Item = u32>) -> Vec<u8> {
         code.push(0x3c08_a801); // FlashRAM command register
         code.extend(guest::store(0, 0x4b00_0000)); // sector zero
         code.extend(guest::store(0, 0x7800_0000)); // start erase
         code.extend(tail);
         let mut rom = guest::rom(code);
         rom[0x3f] = 0x50;
+        rom
+    }
+
+    fn erasing(root: &Path, tail: [u32; 4]) -> Game {
+        let rom = erase_rom(guest::vi_ntsc(0x2000), tail);
         let mut game = Game::open(root, rom).unwrap();
         game.session
             .reset_with_save(vec![0x31; 128 * 1024].into_boxed_slice())
             .unwrap();
         game.save(true).unwrap();
         game
+    }
+
+    #[test]
+    fn end_cannot_restart_a_rejected_boot_with_an_erase_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = erase_rom(Vec::new(), guest::refusal());
+        let path = dir
+            .path()
+            .join(pinch64_host::sha256_hex(&rom))
+            .with_extension("sav");
+        let original = vec![0x31; 128 * 1024];
+        std::fs::write(&path, &original).unwrap();
+        let mut game = Game::open(dir.path(), rom.clone()).unwrap();
+        assert_eq!(game.run().unwrap_err(), "Boot code rejected the game.");
+        assert!(game.session.halted().is_none());
+        assert!(game.session.machine().cartridge_save_busy());
+        let before = game.session.machine().state_digest();
+        let end = game.prepare_end().unwrap();
+        assert_eq!(end, End::StoppedWhileWriting);
+        assert_eq!(
+            game.recheck_end(end, false).unwrap_err(),
+            "Boot code rejected the game."
+        );
+        assert!(game.recheck_end(End::Ready, true).is_err());
+        game.recheck_end(end, true).unwrap();
+        assert_eq!(game.session.machine().state_digest(), before);
+        drop(game);
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        let reopened = Game::open(dir.path(), rom).unwrap();
+        assert_eq!(reopened.session.save(), Some(original.as_slice()));
     }
 
     #[test]
@@ -332,10 +387,10 @@ mod tests {
         assert!(game.session.halted().is_some());
         assert!(game.session.machine().cartridge_save_busy());
         let before = game.session.machine().state_digest();
-        assert_eq!(game.prepare_end().unwrap(), End::HaltedWhileWriting);
-        assert!(game.recheck_end(End::HaltedWhileWriting, false).is_err());
+        assert_eq!(game.prepare_end().unwrap(), End::StoppedWhileWriting);
+        assert!(game.recheck_end(End::StoppedWhileWriting, false).is_err());
         assert!(game.recheck_end(End::Ready, true).is_err());
-        game.recheck_end(End::HaltedWhileWriting, true).unwrap();
+        game.recheck_end(End::StoppedWhileWriting, true).unwrap();
         assert_eq!(game.session.machine().state_digest(), before);
         assert_eq!(
             game.progress.as_ref().unwrap().mounted().unwrap().as_ref(),
@@ -407,7 +462,7 @@ mod tests {
         assert!(game.run().unwrap());
         let before = game.ticks();
         let end = game.prepare_end().unwrap();
-        assert_eq!(end, End::HaltedWhileWriting);
+        assert_eq!(end, End::StoppedWhileWriting);
         assert!(game.recheck_end(end, false).is_err());
         assert!(game.run().is_err());
         game.recheck_end(end, true).unwrap();

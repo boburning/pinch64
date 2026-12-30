@@ -125,11 +125,20 @@ Never guess the owner of a used card or replace a missing card.
 Each medium has its own lock and `SaveHistory`. A missing primary with
 surviving history blocks a blank start. If this build finds no cartridge
 save board, existing cartridge progress or history for the same digest
-blocks opening the game before card creation. Before replacement and on both
-End decisions, the worker rechecks the mount against disk, including
-that first cartridge write and the card's owner record. A failure on
-one medium leaves the other eligible to save. Storage errors retain the
-session for retry. This path never opens the diagnostic `m1.state`.
+blocks opening the game before card creation. The worker checks for this
+conflict again on End and both dialog answers. A newly restored file or
+history must remain intact, and the card can still save independently.
+Before replacement and on both End decisions, the worker rechecks the
+mount against disk, including the first cartridge write and the card's
+owner record. A failure on one medium leaves the other eligible to save.
+Storage errors retain the session for retry. This path never opens the
+diagnostic `m1.state`.
+
+Only a runnable game can continue a pending EEPROM or FlashRAM operation.
+If boot was rejected before the first field, End must leave the guest
+stopped even if the CPU can still execute its refusal loop. Cancel keeps
+the pending operation. Only explicit discard can close the game with
+that operation unfinished.
 
 Android has no card repair UI. Keep the last mountable card on disk
 while a guest update fails the ownership, format or note check. Such
