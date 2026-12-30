@@ -11,6 +11,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 // in ten retired addresses between the anchors. A clean short run (three
 // exact, one rare) is useful but too weak to justify sweeping nearby code.
 const RARE: usize = 8;
+// A joined memory file repeats resident code beside each earlier scene. An
+// aligned block that occurred before adds places for its words, but doesn't
+// make them common. The second limit bounds the search.
+const BLOCK: usize = 256;
+const PLACES: usize = 64;
 const MISSES: usize = 8;
 const RUN_GAP: Address = 0x10000;
 const NEAR: Address = 0x20;
@@ -18,7 +23,20 @@ const PAIR: usize = 8;
 
 pub(super) struct Image {
     pub words: Vec<u32>,
-    offsets: HashMap<u32, Vec<Address>>,
+    offsets: HashMap<u32, Places>,
+}
+
+#[derive(Default)]
+struct Places {
+    offsets: Vec<Address>,
+    /// How many of them lie in blocks that didn't occur before.
+    distinct: usize,
+}
+
+impl Places {
+    fn rare(&self) -> bool {
+        self.distinct <= RARE && self.offsets.len() <= PLACES
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,14 +49,22 @@ impl Image {
     pub fn new(data: &[u8], counts: &Counts) -> Self {
         let mut words = Vec::with_capacity(data.len() / 4);
         // Keep up to one beyond the cutoff, so absent and common are distinct.
-        let mut offsets: HashMap<_, _> = counts.keys().map(|&(_, w)| (w, Vec::new())).collect();
-        for (i, bytes) in data.as_chunks::<4>().0.iter().enumerate() {
-            let word = u32::from_be_bytes(*bytes);
-            words.push(word);
-            if let Some(found) = offsets.get_mut(&word)
-                && found.len() <= RARE
-            {
-                found.push((4 * i) as Address);
+        let mut offsets: HashMap<_, _> = counts
+            .keys()
+            .map(|&(_, w)| (w, Places::default()))
+            .collect();
+        let mut blocks = HashSet::new();
+        for block in data.chunks(BLOCK) {
+            let first = blocks.insert(block);
+            for bytes in block.as_chunks::<4>().0 {
+                let word = u32::from_be_bytes(*bytes);
+                if let Some(found) = offsets.get_mut(&word)
+                    && found.rare()
+                {
+                    found.offsets.push((4 * words.len()) as Address);
+                    found.distinct += usize::from(first);
+                }
+                words.push(word);
             }
         }
         Self { words, offsets }
@@ -53,11 +79,11 @@ impl Image {
     }
 
     pub fn absent(&self, word: u32) -> bool {
-        self.offsets[&word].is_empty()
+        self.offsets[&word].offsets.is_empty()
     }
 
     fn rare(&self, word: u32) -> bool {
-        self.offsets[&word].len() <= RARE
+        self.offsets[&word].rare()
     }
 
     pub fn holds(&self, offset: Address, word: u32) -> Option<Hit> {
@@ -217,6 +243,7 @@ impl Search<'_> {
                     }
                     // Prefer the earliest image offset when runs tie.
                     let best = self.image.offsets[&word]
+                        .offsets
                         .iter()
                         .filter_map(|offset| self.run(seed, offset - Address::from(pc)))
                         .max_by_key(|r| (r.rank, r.exact, -r.delta));

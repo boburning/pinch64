@@ -5,14 +5,11 @@
 //! gives its memory to the next scene. A page is copied when a word on it is
 //! first seen, with both neighbors, because a function can cross into one.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE: usize = 4096;
 /// Copies to keep. Four MiB, the size of RDRAM without the Expansion Pak.
 const MAX_PAGES: usize = 1024;
-/// Repeated content is left out by blocks of this size, because code that stays
-/// often shares a page with data that changes or with code that is replaced.
-const BLOCK: usize = 256;
 
 #[derive(Default)]
 pub(super) struct EarlierCode {
@@ -80,37 +77,19 @@ impl EarlierCode {
     }
 
     /// RDRAM, then each unbroken row of copied pages with a word that it lost.
-    /// A block without such a word is added once and is zero after that:
-    /// `map-build` can't place code by words that occur more than eight times
-    /// in the cartridge and all memory files together.
     pub(super) fn finish(&self, rdram: &[u8]) -> Vec<u8> {
         let lost: BTreeSet<_> = self
             .seen
             .iter()
             .filter(|&&(_, at, code)| word(rdram, at) != Some(code))
-            .map(|&(layer, at, _)| (layer, at / BLOCK))
+            .map(|&(layer, at, _)| (layer, at / PAGE))
             .collect();
         let mut file = rdram.to_vec();
-        let mut added = HashSet::new();
         for (index, layer) in self.layers.iter().enumerate() {
             let pages: Vec<_> = layer.iter().collect();
             for row in pages.chunk_by(|a, b| a.0 + 1 == *b.0) {
-                let gone = |blocks: std::ops::Range<usize>| {
-                    let mut found = lost.range((index, blocks.start)..(index, blocks.end));
-                    found.next().is_some()
-                };
-                let blocks = |n: usize| n * PAGE / BLOCK..(n + 1) * PAGE / BLOCK;
-                if !row.iter().any(|&(&n, _)| gone(blocks(n))) {
-                    continue;
-                }
-                for &(&n, copy) in row {
-                    for (at, block) in blocks(n).zip(copy.chunks(BLOCK)) {
-                        if added.insert(block) || gone(at..at + 1) {
-                            file.extend(block);
-                        } else {
-                            file.resize(file.len() + BLOCK, 0);
-                        }
-                    }
+                if row.iter().any(|&(n, _)| lost.contains(&(index, *n))) {
+                    row.iter().for_each(|(_, copy)| file.extend(*copy));
                 }
             }
         }
@@ -169,34 +148,6 @@ mod tests {
         let row = rdram[4 * PAGE..8 * PAGE].to_vec();
         rdram.fill(0);
         assert_eq!(earlier.finish(&rdram), [&rdram[..], &row].concat());
-    }
-
-    #[test]
-    fn code_that_stays_beside_many_scenes_is_added_once() {
-        let mut rdram = vec![0; 16 * PAGE];
-        let mut earlier = EarlierCode::default();
-        // Before the scenes, on the first page of theirs, and beside a counter.
-        let stay = [4 * PAGE, 5 * PAGE, 6 * PAGE];
-        for (at, code) in stay.into_iter().zip(100..) {
-            put(&mut rdram, at, code);
-        }
-        let scene_at = 5 * PAGE + BLOCK;
-        for scene in 1..=10 {
-            put(&mut rdram, scene_at, scene);
-            put(&mut rdram, 6 * PAGE + BLOCK, 1000 + scene);
-            earlier.observe(&rdram, &[(0x8000_0000 + scene_at as u32, scene)]);
-        }
-        put(&mut rdram, scene_at, 0);
-        let file = earlier.finish(&rdram);
-        let count = |code| {
-            let words = file.as_chunks::<4>().0;
-            words
-                .iter()
-                .filter(|w| **w == u32::to_be_bytes(code))
-                .count()
-        };
-        assert_eq!([100, 101, 102].map(count), [2; 3]);
-        assert!((1..=10).all(|scene| count(scene) == 1));
     }
 
     #[test]
