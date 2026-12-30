@@ -3,6 +3,7 @@
 //! The workflow owns platform selection, environment, deadlines and steps.
 //! These are the steps where successful processes alone cannot prove a pass.
 
+mod linux;
 mod native;
 mod renderer;
 mod windows;
@@ -30,6 +31,8 @@ pub enum Suite {
     Scenes,
     ArmFunctions,
     ArmSweeps,
+    LinuxPlayer,
+    LinuxX11,
     WindowsSlint,
     WindowsStorage,
     WindowsWriters,
@@ -79,6 +82,8 @@ impl Suite {
             Self::Scenes => renderer::scenes(),
             Self::ArmFunctions => native::functions(),
             Self::ArmSweeps => native::sweeps(),
+            Self::LinuxPlayer => linux::player(),
+            Self::LinuxX11 => linux::x11(),
             Self::WindowsSlint => windows::slint(),
             Self::WindowsStorage => windows::storage(),
             Self::WindowsWriters => windows::writers(),
