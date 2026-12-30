@@ -36,7 +36,21 @@ class PatchedDependency(unittest.TestCase):
         self.addCleanup(reviewed.stop)
 
     def check(self, graph=None):
-        local_patches.check(self.packages if graph is None else graph, self.root, self.root)
+        local_patches.check_sources(self.packages if graph is None else graph, self.root)
+        if changed := local_patches.changed_advisories(self.root):
+            raise local_patches.Failure(f"reassess {changed}")
+
+    def test_the_source_check_needs_no_advisory_database(self):
+        self.db.rename(self.root / "elsewhere")
+        local_patches.check_sources(self.packages, self.root)
+        with self.assertRaises(local_patches.Failure):
+            local_patches.changed_advisories(self.root)
+        self.files["rfd"].write_bytes(b"different")
+        (self.root / "elsewhere").rename(self.db)
+        self.assertEqual(local_patches.changed_advisories(self.root), {})
+        (self.db / "rfd/new.md").write_bytes(b"new")
+        self.assertEqual(local_patches.changed_advisories(self.root),
+                         {local_patches.RFD: ["new.md", "notice.md"]})
 
     def test_only_one_reviewed_source_can_supply_each_patch(self):
         self.check()

@@ -56,6 +56,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install the pinned cargo-deny
+        uses: ./.github/actions/cargo-deny
       - name: Choose the tag and check the gates
         id: plan
         env:
@@ -169,6 +171,14 @@ jobs:
             --jq '[.[] | select(.pull_request == null) | "#\(.number) \(.title)"] | join("; ")')
           if [[ -n $blockers ]]; then
             fail "Open release blockers: $blockers"
+          fi
+          # Gate: no RustSec advisory applies to this exact commit today. The
+          # alert issue covers main; this holds without its label too.
+          git worktree add --quiet --detach "$RUNNER_TEMP/candidate" "$commit"
+          (cd "$RUNNER_TEMP/candidate" && rustup toolchain install --no-self-update)
+          if ! python3 -I -B tools/ci/advisories.py check --root "$RUNNER_TEMP/candidate" \
+            --report "$RUNNER_TEMP/advisories.json"; then
+            fail "The advisory lookup rejects $commit or did not complete. See the log."
           fi
           if [[ $failed != 0 ]]; then
             echo "blocked=true" >> "$GITHUB_OUTPUT"
@@ -318,6 +328,22 @@ jobs:
             "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-player-windows" \
             > "$RUNNER_TEMP/assets.txt"
           (cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)
+      # Gate again: an advisory published during the build. The release commit
+      # can predate this tool, so use the workflow's own revision.
+      - name: Check out the advisory lookup
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: advisory-gate
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install the pinned cargo-deny
+        uses: ./advisory-gate/.github/actions/cargo-deny
+      - name: Refuse to publish while an advisory applies
+        run: >-
+          python3 -I -B advisory-gate/tools/ci/advisories.py check
+          --root "$GITHUB_WORKSPACE" --report "$RUNNER_TEMP/advisories.json"
       - name: Create the release for the tag
         env:
           GH_TOKEN: ${{ github.token }}
