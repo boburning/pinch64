@@ -1316,7 +1316,7 @@ impl Run {
         ours: [bool; gamepad::PORTS],
     ) -> Step {
         self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
-        let (input, _) = exchange.input.lock().unwrap().pickup();
+        let (input, pickup) = exchange.input.lock().unwrap().pickup();
         room.submit(seated(
             input.gameplay([Presence::Connected; gamepad::PORTS]),
             ours,
@@ -1414,6 +1414,7 @@ impl Run {
             exchange
                 .audio
                 .finish_paced_request(output.pacing_health.requests);
+            output.observe_input(&input, pickup);
             if let Some(digest) = &mut output.input_digest {
                 digest.record(&ports);
             }

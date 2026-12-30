@@ -832,6 +832,14 @@ publication to pickup using a monotonic clock. Leaving gameplay discards
 pending changes. The session totals exclude physical device latency,
 time before publication, guest polling and display.
 
+In a room, `Observation` counts only local changes, before assigning
+controllers to seats. `last_request` identifies the paced request that
+picked up the change, even when the room applies it several requests
+later. Waiting for a peer after pickup adds no time to that sample.
+A change published during that wait counts from publication to the
+next pickup. A request abandoned before it runs adds no sample.
+The Slint room menu has no Diagnostics button.
+
 For a deliberate comparison, set `PINCH64_INPUT_DIGEST=1` before opening.
 `input_sha256` fingerprints the effective four-port inputs at worker
 requests. It spans the paced `worker_pacing.requests`, the
