@@ -293,7 +293,7 @@ impl Api for Client {
         };
         ensure!(
             self.deadline.is_none_or(|end| Instant::now() < end),
-            "GitHub request deadline exceeded, results are incomplete"
+            "GitHub request deadline exceeded, results are incomplete. Rerun with a longer --timeout."
         );
         if request.write() {
             self.writes += 1;

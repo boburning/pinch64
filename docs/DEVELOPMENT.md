@@ -826,7 +826,9 @@ boundary. It searches all open issues plus closed issues updated within the last
 seven days, reads their current records, and inspects each issue's newest twenty
 comments. The combined issue limit, time budget, search indexing and omitted
 history bound its coverage; access failures and incomplete reads remain unknown.
-A partial read cannot establish consistency.
+A partial read cannot establish consistency. The time budget defaults to 180
+seconds, which fits the hosted job's five minutes. A local run can raise it
+with `--timeout SECONDS`. The report lists the issues it did not read.
 
 The scheduled report identifies mechanical contradictions and missing evidence
 for inspection: an open issue at Done, a closed issue at an active Status,
