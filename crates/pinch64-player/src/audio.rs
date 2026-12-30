@@ -215,7 +215,7 @@ pub struct AudioHealth {
     pub recovery_silence_frames: u64,
     pub dropped_frames: u64,
     pub peak_frames: u64,
-    /// Sound played twice because the queue ran low.
+    /// Extra frames queued to repeat sound when the queue ran low.
     pub repeated_frames: u64,
     pub unavailable_batches: u64,
     pub low_at_step_start: u64,
@@ -234,6 +234,8 @@ pub(crate) struct Mixer {
     stretched: Vec<[i16; 2]>,
     fast: Option<FastClock>,
     pub(crate) health: AudioHealth,
+    #[cfg(test)]
+    before_enqueue: Option<fn(&AudioBuffer)>,
 }
 
 /// The guest audio rate during fast-forward, in multiples of real time.
@@ -280,6 +282,8 @@ impl Default for Mixer {
             stretched: Vec::new(),
             fast: None,
             health: AudioHealth::default(),
+            #[cfg(test)]
+            before_enqueue: None,
         }
     }
 }
@@ -444,6 +448,7 @@ impl Mixer {
             }
             let startup_silence = self.output.len();
             self.resampler.process(batch, plan.ratio, &mut self.output);
+            let mut repeated = 0;
             if let Some(tempo) = tempo {
                 // Startup silence passes as it is.
                 self.stretched.clear();
@@ -454,10 +459,13 @@ impl Mixer {
                 std::mem::swap(&mut self.output, &mut self.stretched);
             } else {
                 if self.started && !short && self.behind(queued as usize, request) {
-                    let repeated = self.splicer.lengthen(&mut self.output);
-                    self.health.repeated_frames += repeated as u64;
+                    repeated = self.splicer.lengthen(&mut self.output);
                 }
                 self.splicer.played(&self.output);
+            }
+            #[cfg(test)]
+            if let Some(interrupt) = self.before_enqueue.take() {
+                interrupt(buffer);
             }
             let mut queue = buffer.queue.lock().unwrap();
             if queue.reset || !buffer.available() {
@@ -486,6 +494,7 @@ impl Mixer {
             let dropped = skipped + evicted;
             queue.dropped_since_pull = queue.dropped_since_pull.saturating_add(dropped);
             self.health.batches += 1;
+            self.health.repeated_frames += repeated as u64;
             self.health.dry_restarts += u64::from(plan.underrun);
             self.health.startup_silence_frames += startup_silence.saturating_sub(skipped) as u64;
             self.health.dropped_frames += dropped as u64;
