@@ -272,6 +272,62 @@ fn unmatched_cartridge_progress_blocks_only_that_image_before_card_creation() {
 }
 
 #[test]
+fn end_rechecks_unmatched_progress_without_losing_the_independent_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rom = counters();
+    rom[0x3c..0x40].copy_from_slice(b"EDE\0");
+    let base = dir.path().join(sha256_hex(&rom));
+    let save = base.with_extension("sav");
+    let history = save.with_added_extension("previous");
+    let mut game = Game::open(dir.path(), rom.clone()).unwrap();
+    assert!(game.session.save().is_none());
+    // Leave a card update waiting for the owner record to be restored.
+    let owner = base.with_extension("owner");
+    let binding = fs::read(&owner).unwrap();
+    fs::remove_file(&owner).unwrap();
+    assert!(game.run().is_err());
+    let card = base.with_extension("mpk");
+    assert_eq!(fs::read(&card).unwrap()[0x7fe0], 0);
+    let before = game.session.machine().state_digest();
+    fs::write(&owner, binding).unwrap();
+    fs::write(&save, b"keep").unwrap();
+    assert!(game.prepare_end().is_err());
+    let committed = fs::read(&card).unwrap();
+    assert_eq!(committed[0x7fe0], 1);
+    assert_eq!(fs::read(&save).unwrap(), b"keep");
+
+    // Either conflict can also appear after the dialog opens.
+    let preserved = dir.path().join("preserved");
+    fs::rename(&save, &preserved).unwrap();
+    let request = game.prepare_end().unwrap();
+    assert_eq!(request, End::Ready);
+    let mut check_conflict = |path: &std::path::Path| {
+        for close in [false, true] {
+            assert!(game.recheck_end(request, close).is_err());
+            assert_eq!(game.session.machine().state_digest(), before);
+            assert_eq!(fs::read(path).unwrap(), b"keep");
+        }
+    };
+    fs::rename(&preserved, &save).unwrap();
+    check_conflict(&save);
+    fs::create_dir(&history).unwrap();
+    let copy = history.join("keep");
+    fs::rename(&save, &copy).unwrap();
+    check_conflict(&copy);
+
+    fs::rename(&history, &preserved).unwrap();
+    game.recheck_end(request, false).unwrap();
+    game.recheck_end(request, true).unwrap();
+    drop(game);
+    let reopened = Game::open(dir.path(), rom).unwrap();
+    assert_eq!(
+        reopened.session.controller_pak().unwrap().as_slice(),
+        committed
+    );
+    assert!(!save.exists());
+}
+
+#[test]
 fn an_incomplete_directory_keeps_the_last_mountable_card_until_repaired() {
     let dir = tempfile::tempdir().unwrap();
     let mut rom = counters();
