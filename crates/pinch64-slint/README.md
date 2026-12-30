@@ -778,7 +778,7 @@ again.
 ### Wider 3D view
 
 **Picture…** in a paused game that you play alone also has **Wider 3D view for
-this game only**. It is **Off** by default. Changing **Picture settings** or
+this game**. It is **Off** by default. Changing **Picture settings** or
 repairing or deleting this game's picture settings leaves it as you chose it.
 When it is on, the game draws a third more at the sides of its 3D scenes, and the
 player shows the picture at 16:9 instead of 4:3. It takes effect when play goes on,

@@ -181,7 +181,7 @@ export component PictureRows inherits VerticalLayout {
         private property <length> tall: self.height;
         init => { root.wider-height = self.tall; }
         changed tall => { root.wider-height = self.tall; }
-        caption: @tr("Wider 3D view for this game only");
+        caption: @tr("Wider 3D view for this game");
         value: root.screen.wider-view == WiderView.on ? @tr("On")
             : root.screen.wider-view == WiderView.off ? @tr("Off")
             : root.screen.wider-view == WiderView.unreadable ? @tr("Couldn’t use its setting")

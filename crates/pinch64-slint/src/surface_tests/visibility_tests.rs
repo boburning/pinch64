@@ -4722,7 +4722,7 @@ fn the_wider_view_names_its_scope_before_the_explanation_is_visible() {
             draw(&ui);
         }
         draw(&ui);
-        let label = "Wider 3D view for this game only · Off";
+        let label = "Wider 3D view for this game · Off";
         within_scroll(&ui, "SessionPanel", label);
         if width == 420. {
             capture(&ui, "picture-wider-scope");
@@ -5206,7 +5206,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
-        let label = format!("Wider 3D view for this game only · {value}");
+        let label = format!("Wider 3D view for this game · {value}");
         let row = button(&ui, &label);
         assert_eq!(row.accessible_enabled(), Some(editable));
         let told = row.accessible_description().unwrap();
