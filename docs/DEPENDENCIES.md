@@ -281,11 +281,14 @@ all-target audit include additional platform code, including the Apple
 Skia path. The small `tiny-skia` Rust rasterizer is a separate dependency.
 The service, core, headless and libretro graphs exclude Slint.
 
-On the Apple Skia path, `bindgen` 0.73.2 passes a `syn::File` to
-`prettyplease` 0.3.0. Both need `syn` 3. Even a targeted update of an
-unrelated crate can [move only bindgen to syn 2](https://github.com/rust-lang/rust-bindgen/issues/3448)
-and break compilation. Check those two edges when the lock changes.
-Other crates can still use `syn` 2.
+The Apple and Android game builds compile Skia's host dependency
+`bindgen` 0.73.2, even with the cached Android Skia binaries. It passes a
+`syn::File` to `prettyplease` 0.3.0. Both need the same `syn` 3. Even a
+targeted Cargo update can [move only bindgen to syn 2](https://github.com/rust-lang/rust-bindgen/issues/3448)
+and break compilation. The [repository test](../crates/pinch64-repo/src/setup.rs)
+compares their direct dependencies in the root lock. If they split, restore
+the shared `syn` version for these two crates, leave unrelated `syn` 2 users
+alone and run the [locked Android check](../android/README.md#check-a-revision-on-linux).
 
 Choose [Slint's GPLv3 option](https://github.com/slint-ui/slint/blob/v1.19.1/LICENSE.md).
 Preserve the GPL-3.0-only notices when distributing the combined GPLv3
