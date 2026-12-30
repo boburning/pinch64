@@ -280,7 +280,9 @@ have taken 17 to 28 minutes.
 [Measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8204781987)
 Those jobs also built the whole desktop player with instrumentation. See the
 [later measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8208307509)
-for the trainer-only build.
+for the trainer-only build. With it, the eight profile-guided Windows jobs of
+December 30, 2026 took 40 to 53 minutes and the seven Linux ones 34 to 47.
+The 90-minute limit therefore stays. Raise it only with a new measurement.
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the
