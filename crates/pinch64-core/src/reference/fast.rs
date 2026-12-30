@@ -65,7 +65,7 @@
 //! whole laps of an RSP loop that waits for it to change pass without running
 //! ([`Machine::run_fast_rsp`]). So do whole laps of a short CPU loop that waits
 //! for a word in RDRAM to change, to the end of its burst. All three change
-//! host time only, but for #2564.
+//! host time only.
 //!
 //! All guest state stays in [`Machine`]. [`FastState`] holds what the fast
 //! engine adds, and is there exactly while it runs the guest. Either engine
@@ -778,7 +778,7 @@ impl Machine {
         let mut arrived = false;
         // The addresses of the last DPC_CURRENT and the last DPC_STATUS read,
         // and the half ticks up to which they and their passed repeats ran.
-        // Apart, so that no STATUS read decides which CURRENT laps pass (#2564).
+        // Track the two registers independently.
         let mut last_reads = [(u16::MAX, 0); 2];
         let mut current = crate::dp::CurrentView::default();
         loop {
@@ -836,9 +836,9 @@ impl Machine {
             // makes none, so the view taken now is what each read would see.
             // A change after the window cannot matter to it. For STATUS the
             // same holds up to its next edge.
-            // Each read would also have advanced the RDP to its tick. A later
-            // advance does the same up to the next SyncFull, where STATUS
-            // laps end. CURRENT laps can go on past it (#2564).
+            // STATUS laps stop before SyncFull. CURRENT laps may cross it:
+            // Dpc::advance settles each SyncFull along the way, just as
+            // advancing at every read would.
             let (Some(rsp), Some(dp)) = (self.rsp.as_mut(), self.dp.as_ref()) else {
                 continue;
             };

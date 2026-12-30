@@ -348,16 +348,15 @@ impl Dpc {
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
         let work = self.work_now(time.ticks());
-        self.retire_intakes(time.ticks());
-        self.retire_tmem(work);
-        self.retire_cmd(work);
-        if self.load_through == 0 {
-            return;
-        }
-        while let Some(&due) = self.syncs.front() {
-            if due > work {
-                return;
-            }
+        while let Some(&due) = self.syncs.front()
+            && due <= work
+        {
+            // A single advance can span several SyncFulls. Retire only
+            // through this one: the debt can move a later CMD or TMEM
+            // fall past the requested time, even if it was due by then.
+            self.retire_intakes(due);
+            self.retire_tmem(due);
+            self.retire_cmd(due);
             // What other traffic took from the work before this edge.
             let delay = self.delay(due);
             self.delay_work(delay);
@@ -373,7 +372,10 @@ impl Dpc {
                 self.pipe_origin = 0;
             }
         }
-        if self.work_through(work).is_none() {
+        self.retire_intakes(time.ticks());
+        self.retire_tmem(work);
+        self.retire_cmd(work);
+        if self.load_through != 0 && self.work_through(work).is_none() {
             self.load_through = 0;
             self.clear_debt();
         }
@@ -678,6 +680,34 @@ mod tests {
 
     const fn block(texels: u64) -> u64 {
         0x3300_0000_0700_0000 | (texels - 1) << 12
+    }
+
+    #[test]
+    fn advancing_past_syncfull_counts_the_delayed_tmem_window() {
+        const SYNC: u64 = 0x2900_0000_0000_0000;
+        let mut dp = submitted(&[SYNC, SYNC, RGBA16, block(64), SYNC]);
+        assert_eq!(dp.contend(50, 16), 16);
+        // Each SyncFull takes 120 ticks. The first settles 16 ticks of
+        // traffic, so the upload starts at 256 + 8 and takes 112 ticks.
+        // TMEM_BUSY spans [414, 465), or RCP clocks [276, 310).
+        let mut split = dp.clone();
+        for edge in [120, 136, 256] {
+            assert_eq!(split.next_due(), Some(edge));
+            split.advance(GuestTime::from_ticks(edge));
+            assert_eq!(split.interrupt_pending(), edge != 120);
+            split.clear_interrupt();
+        }
+        for state in [&mut split, &mut dp] {
+            let now = GuestTime::from_ticks(456);
+            state.advance(now);
+            assert_ne!(state.read(0x0c, now).unwrap() & 0x10, 0);
+            assert_eq!(state.read(0x1c, now), Some(28));
+            assert_eq!(state.next_due(), Some(496));
+            let end = GuestTime::from_ticks(465);
+            state.advance(end);
+            assert_eq!(state.read(0x0c, end).unwrap() & 0x10, 0);
+            assert_eq!(state.read(0x1c, end), Some(34));
+        }
     }
 
     const fn palette(first: u64, last: u64) -> u64 {
