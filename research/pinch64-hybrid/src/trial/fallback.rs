@@ -3,6 +3,7 @@
 //! Private input for map development. Report what retired, leaving the
 //! map reader to check the recipe and decide what can extend a map.
 
+use super::memory::EarlierCode;
 use super::{Error, Fallback, compile, hex};
 use pinch64_host::{check_output_paths, create_owned_state, sha256_hex};
 use pinch64_hybrid_machine::{
@@ -47,7 +48,7 @@ fn map_digest(path: &Path) -> Result<String, Error> {
 
 pub(super) struct Capture<'a> {
     path: &'a Path,
-    memory: Option<&'a Path>,
+    memory: Option<(&'a Path, EarlierCode)>,
     inputs: Value,
     limit: usize,
 }
@@ -136,10 +137,20 @@ impl<'a> Capture<'a> {
         }
         Ok(Self {
             path,
-            memory,
+            memory: memory.map(|path| (path, EarlierCode::default())),
             inputs,
             limit,
         })
+    }
+
+    /// Call after each slice of a request, before new code can hide old code.
+    pub(super) fn observe(&mut self, cpu: &mut CartridgeCpu) {
+        if let Some((_, code)) = &mut self.memory {
+            let new = cpu.take_new_fallback_pairs();
+            if let (false, Some(rdram)) = (new.is_empty(), cpu.observe_rdram()) {
+                code.observe(rdram, &new);
+            }
+        }
     }
 
     pub(super) fn write(
@@ -193,7 +204,10 @@ impl<'a> Capture<'a> {
         }
         // Refuse before the first file appears.
         let memory = match self.memory {
-            Some(path) => Some((path, rdram.ok_or("cannot read all of RDRAM")?)),
+            Some((path, code)) => {
+                let rdram = rdram.ok_or("cannot read all of RDRAM")?;
+                Some((path, code.finish(rdram)))
+            }
             None => None,
         };
         create_owned_state(self.path, &bytes).map_err(|_| "cannot publish fallback file")?;
@@ -205,9 +219,9 @@ impl<'a> Capture<'a> {
             "pairs": file.words.len(),
             "observations_complete": complete,
         });
-        if let Some((path, rdram)) = memory {
-            create_owned_state(path, rdram).map_err(|_| "cannot publish fallback memory")?;
-            receipt["memory_sha256"] = json!(sha256_hex(rdram));
+        if let Some((path, memory)) = memory {
+            create_owned_state(path, &memory).map_err(|_| "cannot publish fallback memory")?;
+            receipt["memory_sha256"] = json!(sha256_hex(&memory));
         }
         Ok(receipt)
     }
