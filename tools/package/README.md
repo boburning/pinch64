@@ -117,9 +117,11 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
 - <a id="profile-training"></a>`--pgo` optimizes the player with a host
   profile from [`training.py`](training.py). Install the toolchain's
   profile tools first with `rustup component add llvm-tools-preview`. The
-  script builds an instrumented player and headless diagnostic in **one**
-  Cargo command and fails unless every player crate keeps the same features
-  there. A profile only applies to identically built crates. It then runs the
+  script builds an instrumented headless diagnostic, `pinch64-trainer`, in the
+  player's feature graph and fails unless every player crate keeps the same
+  features there. A profile only applies to identically built crates. Cargo is
+  given both packages but only the trainer's binary, so it skips the desktop
+  interface, which training never runs. The script then runs the
   headless diagnostic on the benchmark images that `tools/bench/roms.py`
   generates, 45 fields each, and on the [training
   scene](../../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
@@ -148,7 +150,7 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   script digests the profile's text form. No private game, recording or stored
   profile is an input. The package `MANIFEST.json` records the images, the
   engines, that digest and the `llvm-profdata` version under `profile_guided`. The
-  instrumented build adds a second full release build and training time. The
+  instrumented build adds a release build of the emulation crates and training time. The
   script deletes its build tree and raw profiles after merging. The candidate
   and release workflows build both players this way, and `libretro.py --pgo`
   trains the libretro core with the same images. Pull requests

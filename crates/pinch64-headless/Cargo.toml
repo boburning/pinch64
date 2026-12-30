@@ -10,6 +10,12 @@ default-run = "pinch64"
 name = "pinch64"
 path = "src/main.rs"
 
+# Selected by name for profile training; the player's binary is also `pinch64`.
+[[bin]]
+name = "pinch64-trainer"
+path = "src/trainer.rs"
+required-features = ["trainer"]
+
 [[bin]]
 name = "pinch64-hybrid"
 path = "../../research/pinch64-hybrid/src/main.rs"
@@ -45,3 +51,5 @@ native-rsp = ["pinch64-host/native-rsp"]
 rdp = ["pinch64-host/rdp"]
 # `cartridge room`: play a script with another process over the network.
 room = ["dep:pinch64-room"]
+# Build `pinch64-trainer` for `tools/package/training.py`.
+trainer = []

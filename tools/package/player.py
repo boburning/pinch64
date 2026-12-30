@@ -31,7 +31,8 @@ TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 PLAYER = "pinch64.exe" if WINDOWS else "bin/pinch64"
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE_ARGS = ["-p", "pinch64-slint", "--no-default-features", "--features", "player"]
-BUILD = ["cargo", "build", "--locked", "--release", *PACKAGE_ARGS, "--bin", "pinch64"]
+GRAPH = ["cargo", "build", "--locked", "--release", *PACKAGE_ARGS]
+BUILD = [*GRAPH, "--bin", "pinch64"]
 MSVC_RUNTIME = re.compile(
     r"(msvcp140(_1|_2|_atomic_wait|_codecvt_ids)?|vcruntime140(_1)?|concrt140)\.dll", re.I
 )
@@ -257,7 +258,7 @@ def build(source, work, commit, renderer, epoch, offline, pgo=False):
 
     trained = None
     if pgo:
-        env, trained = training.train(source, work, env, offline, BUILD, PACKAGE_ARGS)
+        env, trained = training.train(source, work, env, offline, GRAPH, PACKAGE_ARGS)
     else:
         # Pull requests build without a profile. Still refuse a manifest that
         # would stop the next candidate from training.
