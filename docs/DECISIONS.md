@@ -736,8 +736,9 @@ one. Ordinary review can tighten them. Loosening them returns to the owner.
   [#3](https://github.com/boburning/pinch64/issues/3) gives the cost, the kind of cause and whether
   going on is worthwhile, and the working agent decides on that. Until December 30, 2026 a game that
   passed 12 agent session hours was stopped. That number was phase A's limit on the median of five
-  games, and no reason was recorded for using it on each game. The owner said that day that they
-  [want no arbitrary limits](https://github.com/boburning/pinch64/issues/2394#issuecomment-8224083839),
+  games, and no reason was recorded for using it on each game. The owner said that day: "I don't
+  want any arbitrary limits set". The project
+  [reads this as covering the 12 hours](https://github.com/boburning/pinch64/issues/4#issuecomment-8224913605),
   so the number no longer stops work. Phase A's own gate and its results are unchanged.
 - **Repeated cause.** If the cost log shows the same main cause in two or more games, the guide or
   the tools are improved before another game is started.

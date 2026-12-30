@@ -110,7 +110,8 @@ of these:
   December 30, 2026). Put each game's cost and its causes in the private cost
   log. When a game costs clearly more than the ones before it, post an unnamed
   note on [#3](https://github.com/boburning/pinch64/issues/3) with the cost, the
-  kind of cause and whether going on is worthwhile. Keep a game that is given up
+  kind of cause and whether going on is worthwhile. The working agent decides
+  on that. Keep a game that is given up
   in the cost report. If the log shows the same main cause in two or more games,
   improve this guide or the tools before starting another.
 - Shared tool work is logged apart, as the gate says. A change to this guide
