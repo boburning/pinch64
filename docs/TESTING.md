@@ -4873,6 +4873,7 @@ For the running game, substitute these tests in the capture command.
 - `surface_tests::visibility_tests::fullscreen_fits_beside_pause_and_keeps_its_name`
 - `surface_tests::visibility_tests::a_missing_controller_leaves_the_center_of_the_game_visible`
 - `surface_tests::visibility_tests::feedback_and_held_status_stay_clear_of_stacked_warnings`
+- `surface_tests::visibility_tests::a_guest_can_see_the_code_and_the_disconnected_player`
 - `surface_tests::visibility_tests::a_long_portable_path_leaves_the_picture_visible_and_the_warning_readable`
 - `surface_tests::visibility_tests::a_long_field_count_and_a_blank_step_keep_the_picture_still`
 
@@ -4888,6 +4889,15 @@ At double text, step through zero, one and several fields. Include
 800 × 480 with 28 px desktop text and long labels. Check that
 the picture stays still as the count changes, including a
 step without a field.
+
+In `game-guest.png`, check both groups of digits, the instruction to
+end the game unless the codes match, the local player number and the
+player who lost the connection. Check that the host’s save, cheats
+and possible damage to the start-up code are still visible with no
+sound and a missing controller. After reconnecting, check that at
+least 28 rows of the test picture are visible from its center down
+with 28 px desktop text at 200%, including in fullscreen.
+
 In `game-portable.png`, check the save warning and recovery step.
 The full explanation and profile path should reach the reader even
 when the warning above the game is short.

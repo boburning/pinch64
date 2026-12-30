@@ -204,14 +204,11 @@ export global PlayerMessages {
     // The complete notice still supplies the accessible name and announcement.
     out property <string> brief-software: @tr("Check GPU driver.");
     out property <string> brief-resolution: @tr("Using original resolution.");
-    out property <string> brief-boot: @tr("Start-up code changed.");
+    out property <string> brief-boot: @tr("Start-up code changed or damaged.");
     out property <string> brief-portable: @tr("Saving may fail. Check the profile folder.");
     out property <string> brief-buttons: @tr("Menu · Back / Esc");
     pure public function brief-keys(start: string, a: string) -> string {
         return @tr("Start = {}\nA = {} · Menu = Esc", Bindings.key-name(start), Bindings.key-name(a));
-    }
-    pure public function brief-compare(code: string) -> string {
-        return @tr("{} · End unless codes match.\nEsc for details", code);
     }
     pure public function brief-protected(slot: int) -> string {
         // Keep the refusal together when the last line wraps.
@@ -1015,20 +1012,20 @@ export component AppWindow inherits Window {
                     // Keep temporary text out of a recovery message, even when
                     // a large desktop font leaves very little room.
                     property <length> available: max(0px, banner.y - self.y);
-                    // Hints can last ten seconds. Prefer the short version
-                    // to leave a line for "No picture yet", or to keep the
-                    // center of a running game visible.
-                    property <length> hint-space: root.screen.no-picture
-                        ? self.available - stage.line-height-em * stage.note-size
-                        : min(self.available, stage.height / 2 - self.y - 2px);
+                    // A guest can see the code for twenty seconds. Leave
+                    // the center clear while the game runs. A stopped game
+                    // can use the space for the reason everyone is waiting.
+                    property <length> center-limit: clamp(stage.height / 2 - self.y - 2px, 0px, self.available);
+                    property <length> message-space: root.screen.no-picture
+                        ? max(0px, self.available - stage.line-height-em * stage.note-size)
+                        : root.room.waiting ? max(0px, self.available - 8px)
+                        : root.room.playing ? self.center-limit : self.available;
+                    property <length> hint-space: root.screen.no-picture || root.room.waiting
+                        ? self.message-space : self.center-limit;
                     property <length> inset: clamp((self.hint-space - fast.preferred-height) / 2, 0px, 4px);
                     height: min(fast.preferred-height + 2 * self.inset, self.available);
                     clip: true;
                     background: Theme.play-notice;
-                    // Measure both options at the requested size. Losing a
-                    // connection must never read as an ordinary wait.
-                    property <string> short-wait: root.room.cut-off != "" ? @tr("Link lost · Esc")
-                        : root.room.behind ? @tr("Catching up…") : @tr("Waiting…");
                     property <string> brief: root.screen.brief-notice != ""
                         ? root.screen.brief-notice : root.screen.notice;
                     detail := Text {
@@ -1053,25 +1050,32 @@ export component AppWindow inherits Window {
                         text: fast.text;
                         wrap: word-wrap;
                     }
+                    // A guest can need a comparison code, local player numbers,
+                    // start-up warnings and the reason for a wait at once.
+                    // Estimate the size from the area left, then check the
+                    // actual line breaks before using it.
+                    wrapped := Text {
+                        visible: false;
+                        text: fast.text;
+                        width: fitted.width;
+                        wrap: word-wrap;
+                        property <length> minimum: min(1rem, 16px);
+                        font-size: max(self.minimum, reduced.font-size
+                            * Math.sqrt(parent.message-space / max(1px, reduced.preferred-height)));
+                    }
                     fast := Text {
-                        // A longer translation may need a fourth line, for
-                        // example when a room is waiting during a save error.
-                        // Test the shorter text at the intermediate size first.
-                        // Frame advance reserves its own space for feedback.
-                        property <length> four-lines: max(root.desktop-text(),
-                            parent.available / 4 / stage.line-height-em);
                         font-size: fitted.preferred-height <= parent.hint-space ? 1rem
-                            : reduced.preferred-height <= (root.screen.no-picture ? parent.hint-space : parent.available)
-                                ? reduced.font-size
+                            : reduced.preferred-height <= parent.message-space ? reduced.font-size
                             : root.screen.holding ? stage.note-size
-                            : min(stage.note-size, self.four-lines);
+                            : wrapped.preferred-height <= parent.message-space ? wrapped.font-size
+                            : max(wrapped.minimum, wrapped.font-size * parent.message-space / wrapped.preferred-height);
                         x: 8px;
                         width: parent.width - 16px;
                         y: parent.inset;
                         height: max(0px, parent.height - 2 * parent.inset);
                         overflow: elide;
                         text: detail.preferred-height <= parent.hint-space ? self.accessible-label
-                            : root.room.waiting ? (parent.brief != "" ? parent.brief + "\n" : "") + parent.short-wait
+                            : root.room.waiting ? (parent.brief != "" ? parent.brief + "\n" : "") + RoomMessages.brief-wait(root.room)
                             : parent.brief != "" ? parent.brief : self.accessible-label;
                         // Beside a notice, which can be a code to compare.
                         accessible-label: !parent.visible ? ""
@@ -1121,8 +1125,11 @@ export component AppWindow inherits Window {
                 banner := Rectangle {
                     visible: root.screen.playing && (root.screen.save-blocked || root.screen.no-audio
                         || root.screen.pad-missing || root.hardware-hint != "");
-                    // Trim the padding before letting the banner reach the center.
-                    property <length> room: stage.height / 2 - 2px;
+                    // Leave a line of play below the center in a room. Its
+                    // comparison code can occupy the upper half for twenty
+                    // seconds. Keep this space even as that code comes and goes.
+                    property <length> room: stage.height / 2
+                        - (root.room.playing ? stage.line-height-em * stage.note-size : 2px);
                     property <length> inset: clamp((self.room - notices.preferred-height) / 2, 0px, 8px);
                     height: self.visible ? notices.preferred-height + 2 * self.inset : 0px;
                     y: stage.height - self.height;

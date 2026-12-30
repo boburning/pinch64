@@ -6471,12 +6471,105 @@ fn feedback_and_held_status_stay_clear_of_stacked_warnings() {
             assert!(status.0 >= stage.0 && status.1 <= feedback.0);
         }
         assert!(
-            feedback.0 >= stage.0 && feedback.1 <= warnings.0,
+            feedback.0 >= stage.0 && feedback.1 > feedback.0 && feedback.1 <= warnings.0,
             "fullscreen {full}, feedback {feedback:?}, warnings {warnings:?}"
         );
         assert!(warnings.1 <= stage.1);
         if full {
             capture(&ui, "game-step-feedback");
+        }
+        let before = ui.window().take_snapshot().unwrap();
+        ui.set_screen(Screen {
+            notice: "Volume 95%".into(),
+            ..ui.get_screen()
+        });
+        draw(&ui);
+        let after = ui.window().take_snapshot().unwrap();
+        assert!(before.as_slice() != after.as_slice(), "Volume is missing");
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_guest_can_see_the_code_and_the_disconnected_player() {
+    let ui = compact();
+    ui.on_desktop_text(|| 28.);
+    ui.set_text_size(56.);
+    ui.show().unwrap();
+    let text = ui.global::<crate::RoomMessages>();
+    let game = ui.global::<crate::PlayerMessages>();
+    let render = |code: &str, lost| {
+        ui.set_room(crate::RoomPanelView {
+            playing: true,
+            waiting: true,
+            more: true,
+            cut_off: text.invoke_cut_off(1, lost, 0, 0),
+            ..Default::default()
+        });
+        let local = text.invoke_players(1, 2, 0, 0);
+        let start = text.invoke_both(local, text.get_from_save());
+        let changed = text.invoke_both(start, text.get_cheats_on());
+        let joined = text.invoke_both(changed, text.invoke_joined_with(code.into()));
+        ui.set_screen(Screen {
+            playing: true,
+            pad_missing: true,
+            primary_missing: true,
+            no_audio: true,
+            notice: text.invoke_both(joined, game.get_changed_boot()),
+            brief_notice: text.invoke_brief_start(
+                code.into(),
+                text.invoke_brief_players(1, 2, 0, 0),
+                true,
+                true,
+                game.get_brief_boot(),
+            ),
+            ..Default::default()
+        });
+        draw(&ui);
+        ui.window().take_snapshot().unwrap()
+    };
+    let before = render("123\u{a0}456", 3);
+    capture(&ui, "game-guest");
+    // Only one digit changes at either end. A complete accessible label
+    // and non-overlapping rectangles would also pass with an elided line.
+    assert!(
+        before.as_slice() != render("123\u{a0}457", 3).as_slice(),
+        "The comparison code is missing"
+    );
+    assert!(
+        before.as_slice() != render("123\u{a0}456", 4).as_slice(),
+        "The affected player is missing"
+    );
+    // When everyone is back, the code can stay for twenty seconds.
+    // A single exposed pixel between two notices is not a useful view.
+    let color = slint::Rgba8Pixel::new(0, 0, 248, 255);
+    let mut picture = slint::SharedPixelBuffer::new(320, 240);
+    picture.make_mut_slice().fill(color);
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+    ui.set_room(crate::RoomPanelView {
+        playing: true,
+        more: true,
+        ..Default::default()
+    });
+    for full in [false, true] {
+        ui.set_screen(Screen {
+            full,
+            ..ui.get_screen()
+        });
+        draw(&ui);
+        let frame = ElementHandle::find_by_element_id(&ui, "AppWindow::picture")
+            .next()
+            .unwrap();
+        let p = frame.absolute_position();
+        let x = (p.x + frame.size().width / 2.) as usize;
+        let y = (p.y + frame.size().height / 2.) as usize;
+        let image = ui.window().take_snapshot().unwrap();
+        for row in y..y + 28 {
+            assert_eq!(
+                image.as_slice()[row * image.width() as usize + x],
+                color,
+                "fullscreen {full}, row {row}"
+            );
         }
     }
     ui.hide().unwrap();
