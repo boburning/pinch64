@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 const TABLE: usize = 3;
-/// How far a table's first case can lie behind the code reached so far. The
-/// cases of a switch follow its jump. Addresses farther on are those of other
-/// code or of data.
+/// How far a table's lowest case can lie past the end of the code reached so
+/// far. The cases of a switch follow its jump, and tables farther on are those
+/// of other code or are data. The room is deliberate: 64 bytes also lost real
+/// functions that only the table of a neighbor reveals.
 const CASES: Address = 0x2000;
 
 fn next(ordered: &[Address], start: Address) -> Option<Address> {
