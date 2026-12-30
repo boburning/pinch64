@@ -303,7 +303,8 @@ pub fn reach(seed: u32, live: impl Fn(u32) -> Option<u32>) -> Option<Range<u32>>
     let mapped = seed >> 30 != 2;
     let live = |pc: u32| {
         let near = if mapped {
-            pc / PAGE == seed / PAGE
+            // Addresses in the last page have no end.
+            pc / PAGE == seed / PAGE && pc < 0_u32.wrapping_sub(PAGE)
         } else {
             pc >> 29 == seed >> 29 && pc.abs_diff(seed) < REACH
         };

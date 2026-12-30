@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use worker::{Job, Worker};
 
+#[cfg(test)]
+mod tests;
 mod worker;
 
 const PAGE: usize = 4096;
@@ -121,6 +123,8 @@ fn way(pc: u32) -> usize {
 /// Compiled functions of one machine, whose machine code is in a [`Code`].
 pub(crate) struct Compiled {
     mode: CpuCompilation,
+    /// Always [`MOST_CODE`] but in tests.
+    most_code: usize,
     /// By their numbers there.
     parts: Vec<Part>,
     /// Where control can enter a function in KSEG0, by the physical word, or
@@ -161,6 +165,7 @@ impl Compiled {
         }
         let compiled = Self {
             mode,
+            most_code: MOST_CODE,
             parts: Vec::new(),
             entries: vec![0; ram_bytes / 4].into(),
             mapped: HashMap::new(),
@@ -247,7 +252,7 @@ impl Compiled {
         let made = self.worker.take(wait);
         let any = !made.is_empty();
         for batch in made {
-            if code.bytes() + batch.bytes > MOST_CODE {
+            if code.bytes() + batch.bytes > self.most_code {
                 self.clear();
                 code.clear();
             }

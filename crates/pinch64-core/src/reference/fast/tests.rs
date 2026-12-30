@@ -2596,3 +2596,94 @@ fn a_wait_for_a_dpc_status_bit_ends_when_the_bit_changes() {
         }
     }
 }
+
+/// Each integer word that is compiled, with operands at the edges of what it
+/// treats alike. Random operands seldom meet these.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compiled_words_match_the_exact_step_at_edge_operands() {
+    let values = [
+        0,
+        1,
+        2,
+        31,
+        32,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_ffff,
+        0xffff_ffff_8000_0000,
+        0xffff_ffff_ffff_8000,
+        u64::MAX,
+        i64::MAX as u64,
+        i64::MIN as u64,
+        0x0123_4567_89ab_cdef,
+    ];
+    let mut words = Vec::new();
+    for function in [
+        0x04, 0x06, 0x07, 0x14, 0x16, 0x17, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2a,
+        0x2b, 0x2d, 0x2f,
+    ] {
+        words.push(r(function, 5, 6, 7, 0));
+        words.push(r(function, 5, 6, 0, 0));
+    }
+    words.extend((0x18..0x20).map(|function| r(function, 5, 6, 0, 0)));
+    words.extend([
+        r(0x34, 5, 6, 0, 0),
+        r(0x11, 5, 0, 0, 0),
+        r(0x13, 5, 0, 0, 0),
+    ]);
+    words.extend([r(0x10, 0, 0, 7, 0), r(0x12, 0, 0, 7, 0)]);
+    for function in [0, 2, 3, 0x38, 0x3a, 0x3b, 0x3c, 0x3e, 0x3f] {
+        words.extend([0, 1, 31].map(|shift| r(function, 0, 6, 7, shift)));
+    }
+    for op in [8, 9, 10, 11, 12, 13, 14, 25] {
+        words.extend([0, 1, 0x7fff, 0x8000, 0xffff].map(|value| i(op, 5, 7, value)));
+    }
+    words.extend([0, 1, 0x7fff, 0x8000].map(|value| i(15, 0, 7, value)));
+    // Each branch to its second word, to add 1 or not in the slot.
+    let mut branches: Vec<_> = [4, 5, 0x14, 0x15].map(|op| i(op, 5, 6, 3)).to_vec();
+    branches.extend([6, 7, 0x16, 0x17].map(|op| i(op, 5, 0, 3)));
+    branches.extend([0, 1, 2, 3, 0x10, 0x11, 0x12, 0x13].map(|rt| i(1, 5, rt, 3)));
+
+    let mut code = Vec::new();
+    let idle = |at: u32| 2 << 26 | at >> 2 & 0x03ff_ffff;
+    for (index, &word) in words.iter().chain(&branches).enumerate() {
+        let at = CODE + 0x20 * index as u32;
+        let program = if index < words.len() {
+            vec![word, idle(at + 4), 0]
+        } else {
+            let add = i(ADDIU, 7, 7, 1);
+            vec![word, add, idle(at + 8), 0, idle(at + 16), 0]
+        };
+        code.push((at, program));
+    }
+    let mut first = blank(CODE);
+    for (at, words) in &code {
+        write(&mut first.ram, *at, words);
+    }
+    let mut bench = Bench::new();
+    let functions: Vec<_> = code.iter().map(|(at, words)| (*at, &words[..])).collect();
+    bench.compile(&functions);
+    let before = bench.load(&first.ram);
+    let mut retired = 0;
+    for (at, words) in functions {
+        first.pc = at as i32 as u64;
+        for a in values {
+            for b in values {
+                (first.gpr[5], first.gpr[6]) = (a, b);
+                (first.hi, first.lo) = (a, b);
+                let mut fast = first.clone();
+                let (end, count, _) = bench.burst(&mut fast, 1000);
+                retired += count as u64;
+                let mut exact = first.clone();
+                let report = exact.run_exact(count as u64);
+                assert_eq!(report.retired, count as u64);
+                assert!(fast == exact, "{:08x} of {a:x} and {b:x}", words[0]);
+                // An overflow or trap is for the exact step.
+                assert!(end == End::Idle || end == End::Step && count == 0);
+            }
+        }
+    }
+    let compiled = bench.load(&first.ram) - before;
+    assert!(compiled >= retired - 1000, "{compiled} of {retired}");
+}
