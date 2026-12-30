@@ -21,7 +21,7 @@ ownership, dependencies, and acceptance.
    Use `Refs #…` while any owning issue's acceptance remains open.
 4. Follow [independent review](docs/DEVELOPMENT.md#independent-review) and
    [CI and merge](docs/DEVELOPMENT.md#ci-and-merge-contract) under the accepted
-   target-branch policy, including post-merge verification and cleanup.
+   target-branch policy, including post-merge checks and cleanup.
 
 Humans and AI-assisted contributors share responsibility for provenance,
 verification, and review.
