@@ -1723,6 +1723,61 @@ coordination and verification capacity. Reuse current evidence, recording tested
 inputs and reassessing affected interactions after integration. Avoid repeating
 expensive checks when the result cannot change a decision.
 
+### Run Codex from another agent's session
+
+A Claude session can hand a whole task to the
+[Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode). Codex Cloud
+runs it at OpenAI and needs only a signed-in CLI, on a PC or in a Claude cloud
+container. A local job uses the machine that starts it, for its hardware or
+files. The usual [claims](#claim-and-hand-off-a-slice), review and delivery
+rules apply to Codex as to any runner.
+
+```sh
+# Hosted by OpenAI. The first event holds the thread UUID.
+codex exec --cloud --json --env ENV_ID - <BRIEF >LOG
+codex exec resume --cloud --json UUID - <FOLLOW_UP >>LOG
+# Local, in an owned worktree.
+codex exec --json --ignore-user-config --approve-for-me -C WORKTREE -o RESULT - <BRIEF >LOG
+codex exec resume --json --ignore-user-config UUID - <FOLLOW_UP >>LOG
+```
+
+- **Brief it fully.** Codex does not inherit the caller's memory. Name the
+  issue, base commit, limits and where the task ends, and tell it to read
+  `AGENTS.md`. A Cloud checkout can be behind `main`. Leave the model at
+  OpenAI's default. Local runs need `--ignore-user-config` for that, since the
+  machine's own settings may name another. Leave out private inputs and
+  secrets, and keep the brief, log and result outside the checkout.
+- **Let it finish.** A Cloud task can run from the claim to the merge. Tell it
+  to give the [independent review](#independent-review) to its own subagent,
+  started without its history (`fork_turns` set to `none`) and with the effort
+  the risk calls for set explicitly. That reviewer needs the exact commit, base
+  and acceptance criteria. The task then repairs, has material changes
+  reassessed, waits for CI and [merges](#ci-and-merge-contract). Without a
+  qualifying review it leaves the merge pending and reports.
+- **Say what it may ask for.** An automatic reviewer decides requests for
+  access beyond the sandbox. A refusal stands and is reported. Cloud threads
+  start read-only, so allow requests for the checkout, its build folders and
+  its own issue, branch and pull request. Told not to ask, Codex can't edit or
+  build there.
+- **Keep the UUID** with the issue and branch in the existing handoff. Resume
+  by UUID, since `--last` can pick another runner's thread. After a timeout
+  read the log before starting again. Losing the client leaves a Cloud turn
+  running. An interrupt (Ctrl-C or `SIGINT`) stops it.
+- **Select the environment by ID.** `--env` refuses a name. Take the ID from
+  the private project notes and keep it out of the repository. Without `--env`
+  Cloud picks a default environment for `origin`, which may lack the toolchain.
+  `--cloud` refuses local permission and worktree flags, and a resumed thread
+  keeps its environment.
+- **Signing in** takes a person: `codex login --device-auth`. The sign-in stays
+  on that machine's disk, so a fresh cloud container starts signed out and
+  without the CLI. Start Cloud tasks from one signed-in session. Never copy
+  the sign-in file into a repository, shared folder or memory.
+- **Local jobs** suit work that needs a machine's own files or hardware. On the
+  owner's PC the desktop app manages the program in WSL, at
+  `~/.local/share/codex/desktop-cli/public/current/codex`. Leave its updates
+  and shared server to the app. The Steam Deck has no Codex yet. Set it up
+  when a task needs that hardware and its measurement queue has room.
+
 ### Wait for CI
 
 The implementation owner acts on CI results. Use one interruptible wait per
