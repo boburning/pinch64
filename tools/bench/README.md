@@ -1127,6 +1127,10 @@ of the complete plan and then the library names without extensions. Each
 intermediate files. Only a complete build publishes the index. Use a new
 directory for each attempt, even after a failure.
 
+One Clang runs per available processor, each on up to 8,000 words and
+with about 300 MB. The output doesn't depend on their number. Limit it
+with `taskset`.
+
 The command never loads the output. These are local research files and
 the hashes establish no trust in outside code. Ordinary
 `cargo run -p pinch64-headless` still selects `pinch64`. The Linux x86-64
