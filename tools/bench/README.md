@@ -2026,10 +2026,11 @@ Copies of earlier 4 KiB pages can follow, for code at KSEG0 and KSEG1
 addresses that RDRAM no longer holds, such as a title screen's. When the
 run first retires a word outside the compiled code, it copies the word's
 page and both neighbors within 16,384 instructions. Unbroken rows of
-copies that hold a lost word go to the file. A page that lost nothing is
-added at most three times, because `map-build` can't place code by words
-that occur more than eight times. The run keeps the first 1,024 copies,
-those of code that stays in RDRAM included, and none after that.
+copies that hold a lost word go to the file. In them, a block of 256 bytes
+without a lost word is added once and is zero in later copies, because
+`map-build` can't place code by words that occur more than eight times in
+the whole image. The run keeps at most 1,024 copies, those of code that
+stays in RDRAM included, and skips a group that no longer fits.
 
 **Format.** `pinch64-native-fallback` version 1 is a bounded JSON
 observation from [CPU takeover](#count-cpu-fallback-words). The source of
@@ -2105,7 +2106,7 @@ ones. Keep giving the original image. The new map belongs to the longer
 image, so make that with `derived-image --out WHOLE ORIGINAL MEMORY...`
 before `native-plan`, and pass it to the next run as `--derived-image`.
 The whole must fit in 64 MiB, and code that stays in memory is in every
-file, which slowly makes its words less distinct. Two or three files are
+file once or twice, which slowly makes its words less distinct. Two or three files are
 the intended use.
 
 - `fallback.steps` gives one result per pair. `paths` splits actual C
