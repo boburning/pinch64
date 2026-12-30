@@ -84,13 +84,21 @@ a game goes wrong, try **accurate**, which needed about twice the CPU in three
 measured games. Close and reload the game to apply a change. Missing or unknown values select the fast
 engine. Only x86-64 builds offer the choice; others run the accurate engine.
 
-The fast engine takes over once the game's own code runs, so every game starts
-on the accurate one. The log names the chosen engine at load. Ordinary saves
-work with both. A state loads whichever engine made it, and the chosen engine
-goes on from there, except across [versions](#states-from-another-version)
-with other timing. Use the accurate engine for input recordings and forced
-netplay. Other timing can still lead a game a slightly different way, so
-compare both engines from the same state before reporting a fault.
+Every game starts on the accurate engine. The fast engine takes over once
+the game's own code runs. Ordinary saves work with both. Loading a state
+restores the timing it saved, then the chosen engine takes over when it can.
+States with incompatible timing [won't load](#states-from-another-version).
+
+If the frontend offers a log, look for the timing profile and version when
+opening a game or loading a state. For example, `fast v2 requested, exact v1
+active` means fast is selected but the machine is still on accurate timing.
+You can see this at startup or after loading an accurate state. A single
+profile means the two agree. Rewind reports the first load and changes of
+timing. Run-ahead and netplay report background restores separately.
+
+Use the accurate engine for input recordings and forced netplay. Other timing
+can still lead a game a slightly different way, so compare both engines from
+the same state before reporting a fault.
 
 ### Keep ZIP games and their saves together
 
