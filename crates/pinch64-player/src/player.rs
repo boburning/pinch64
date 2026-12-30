@@ -2713,6 +2713,8 @@ impl Player {
         }
         self.request += 1;
         if starts_session {
+            #[cfg(test)]
+            output.room_trace.clear();
             self.session += 1;
         }
         output.pending = pending;
