@@ -1278,53 +1278,104 @@ export component RoomMenu inherits PanelSurface {
 }
 
 // The picture of a paused game together, in place of its menu.
-export component RoomPicture inherits PanelSurface {
+export component RoomPicture inherits FocusScope {
     in property <Screen> screen;
     in property <Intent> preferred;
-    in property <bool> enabled;
     callback request(Intent);
-    out property <length> content-height: rows.preferred-height;
+    out property <length> content-height: page.preferred-height;
 
-    scroll := ActionList {
-        read-tall-rows: true;
-        edge-padding: rows.padding;
-        content-height: rows.preferred-height;
-        rows := VerticalLayout {
-            width: scroll.visible-width;
-            alignment: start;
-            padding: 16px;
-            spacing: 10px;
-            Line {
-                text: @tr("Picture");
-                font-size: clamp(1.2rem, 20px, 30px);
-                font-weight: 700;
+    private property <bool> only-back: picture.unavailable != "";
+    private property <string> back-label: @tr("Back to pause menu");
+
+    // A room can't repair a game's picture settings. When only Back
+    // works, let the D-pad read why and how to repair them in solo play.
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (!root.enabled) { return reject; }
+        // An unreadable shared file can leave the scope and Back enabled.
+        return scroll.read-key(event, root.only-back, !root.screen.display-editable);
+    }
+    PanelSurface { }
+    page := VerticalLayout {
+        padding-top: root.only-back ? 12px : 0px;
+        padding-bottom: root.only-back ? 16px : 0px;
+        spacing: 10px;
+        scroll := ActionList {
+            min-height: 0px;
+            preferred-height: rows.preferred-height;
+            follow: rows.preferred-height;
+            read-tall-rows: true;
+            edge-padding: rows.padding;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: scroll.visible-width;
+                alignment: start;
+                padding: root.only-back ? 4px : 16px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                title := Line {
+                    text: @tr("Picture");
+                    font-size: clamp(1.2rem, 20px, 30px);
+                    font-weight: 700;
+
+                    // Back stays selected while the arrows read the list.
+                    // Give the hint no space that the title or values need.
+                    Line {
+                        visible: root.only-back && scroll.more-below
+                            && title.preferred-width + 16px + self.preferred-width <= title.width;
+                        x: Theme.rtl ? 0px : title.width - self.width;
+                        width: self.preferred-width;
+                        height: title.height;
+                        vertical-alignment: center;
+                        text: @tr("↓ Scroll");
+                        font-size: min(1rem, title.font-size);
+                        font-weight: 400;
+                        color: Theme.secondary;
+                    }
+                }
+                Line {
+                    text: root.only-back ? picture.unavailable : @tr("Only on this computer.");
+                    color: root.only-back ? Theme.error : Theme.secondary;
+                }
+                if root.screen.status != "" : Line {
+                    text: root.screen.status;
+                    color: Theme.error;
+                }
+                picture := PictureRows {
+                    screen: root.screen;
+                    preferred: root.preferred;
+                    enabled: root.enabled;
+                    // A game together always runs at the original one.
+                    resolution: false;
+                    // Its menu asks no questions.
+                    repairs: false;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
+                // Keep the full list height for editable values, especially
+                // when a single setting fills the window.
+                if !root.only-back : MenuButton {
+                    caption: root.back-label;
+                    enabled: root.enabled;
+                    preferred: root.preferred == Intent.back;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.back); }
+                }
             }
-            Line {
-                text: @tr("Only on this computer.");
-                color: Theme.secondary;
-            }
-            if root.screen.status != "" : Line {
-                text: root.screen.status;
-                color: Theme.error;
-            }
-            PictureRows {
-                screen: root.screen;
-                preferred: root.preferred;
-                enabled: root.enabled;
-                // A game together always runs at the original one.
-                resolution: false;
-                // Its menu asks no questions.
-                repairs: false;
-                viewport: scroll.bounds;
-                reveal(position, size) => { scroll.reveal(position, size); }
-                request(intent) => { root.request(intent); }
-            }
+        }
+        if root.only-back : HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
             MenuButton {
-                caption: @tr("Back to pause menu");
+                caption: root.back-label;
+                short-label: root.width - parent.padding-left - parent.padding-right < 14rem ? @tr("Back") : "";
                 enabled: root.enabled;
-                preferred: root.preferred == Intent.back;
-                viewport: scroll.bounds;
-                reveal(position, size) => { scroll.reveal(position, size); }
+                preferred: true;
+                description: picture.unavailable;
                 clicked => { root.request(Intent.back); }
             }
         }

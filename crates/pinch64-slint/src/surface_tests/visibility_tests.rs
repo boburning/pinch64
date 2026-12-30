@@ -4828,7 +4828,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             if label.starts_with("Soften flashing") {
                 assert_eq!(
                     why,
-                    "The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you."
+                    "The first flashes, small flashes and alternating patterns can remain. If flashing can harm you, relying on this option is unsafe."
                 );
                 assert!(
                     ElementHandle::find_by_accessible_label(&ui, &why)
@@ -6869,4 +6869,451 @@ fn a_long_field_count_and_a_blank_step_keep_the_picture_still() {
     assert_eq!(step(2, false), zero);
     ui.hide().unwrap();
     slint::select_bundled_translation("").unwrap();
+}
+
+fn show_paused_menu(ui: &AppWindow) -> Rc<RefCell<Vec<Intent>>> {
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.show().unwrap();
+    draw(ui);
+    requests
+}
+
+fn pause_command(ui: &AppWindow, command: MenuCommand) {
+    app::menu::navigate(ui, Phase::Paused, Pending::None, vec![command]);
+    draw(ui);
+}
+
+fn room_menu(scope: crate::PictureScope, editable: bool) -> AppWindow {
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(35.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        picture_scope: scope,
+        display_editable: editable,
+        ..Default::default()
+    });
+    ui.set_room(crate::RoomPanelView {
+        playing: true,
+        menu: true,
+        paused: true,
+        hosts: true,
+        ..Default::default()
+    });
+    ui
+}
+
+fn room_picture(
+    scope: crate::PictureScope,
+    editable: bool,
+) -> (AppWindow, Rc<RefCell<Vec<Intent>>>) {
+    use crate::{PictureScope, SettingsPage};
+    let ui = room_menu(scope, editable);
+    ui.set_progress(ProgressView {
+        settings: SettingsPage::Picture,
+        focus: if matches!(scope, PictureScope::EveryGame | PictureScope::OwnKept) {
+            Intent::PictureScope
+        } else {
+            Intent::Back
+        },
+        ready: true,
+        ..Default::default()
+    });
+    let requests = show_paused_menu(&ui);
+    (ui, requests)
+}
+
+#[test]
+fn room_picture_can_read_why_only_back_is_enabled() {
+    use crate::PictureScope;
+    testing_backend();
+    for (scope, why) in [
+        (PictureScope::Newer, "A newer version"),
+        (PictureScope::Damaged, "are damaged"),
+        (PictureScope::Unreadable, "Check the profile folder"),
+    ] {
+        let (ui, requests) = room_picture(scope, false);
+        let back = "Back to pause menu";
+        let list = ElementHandle::find_by_element_id(&ui, "RoomPicture::scroll")
+            .next()
+            .unwrap();
+        let row = button(&ui, back);
+        inside(&ui, back);
+        assert!(row.absolute_position().y >= list.absolute_position().y + list.size().height);
+        let explanation = row.accessible_description().unwrap();
+        assert!(explanation.starts_with("This computer is using the settings for every game."));
+        assert!(explanation.contains(why));
+        let note = ElementHandle::find_by_accessible_label(&ui, &explanation)
+            .next()
+            .unwrap();
+        let offset = || note.absolute_position().y - list.absolute_position().y;
+        let start = offset();
+        assert!(start >= 0. && start < list.size().height);
+        if scope == PictureScope::Newer {
+            let hint = ElementHandle::find_by_accessible_label(&ui, "↓ Scroll")
+                .next()
+                .unwrap();
+            assert!(hint.absolute_position().y + hint.size().height <= note.absolute_position().y);
+            capture(&ui, "room-picture-recovery");
+        }
+
+        // Overlap every step from the explanation to the last disabled row.
+        let mut found = false;
+        let last = "Soften flashing · Off";
+        for _ in 0..48 {
+            if let Some(first) =
+                ElementHandle::find_by_accessible_label(&ui, "Picture settings · Every game").next()
+            {
+                assert_eq!(first.accessible_enabled(), Some(false));
+                assert_eq!(first.accessible_description(), Some(explanation.clone()));
+                found = true;
+            }
+            if ElementHandle::find_by_accessible_label(&ui, last).any(|item| {
+                item.absolute_position().y + item.size().height
+                    <= list.absolute_position().y + list.size().height + 1.
+            }) {
+                break;
+            }
+            let previous = offset();
+            pause_command(&ui, MenuCommand::ScrollDown);
+            let moved = previous - offset();
+            assert!(moved > 0. && moved < list.size().height);
+        }
+        assert!(found);
+        within_list(&ui, "RoomPicture::scroll", last);
+        assert_eq!(button(&ui, last).accessible_enabled(), Some(false));
+        inside(&ui, back);
+
+        // Paging after pressing Back cancels the press even though Back stays visible.
+        let end = offset();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        keystroke(&ui, Key::PageUp);
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert!(offset() > end);
+        for _ in 0..48 {
+            if offset() >= start - 1. {
+                break;
+            }
+            pause_command(&ui, MenuCommand::ScrollUp);
+        }
+        assert!((offset() - start).abs() <= 1.);
+        assert!(requests.borrow().is_empty());
+        pause_command(&ui, MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::Back]);
+        if scope == PictureScope::Newer {
+            ui.set_text_size(14.);
+            ui.window().set_size(LogicalSize::new(1060., 690.));
+            draw(&ui);
+            assert!(
+                ElementHandle::find_by_accessible_label(&ui, "↓ Scroll")
+                    .next()
+                    .is_none()
+            );
+            within_list(&ui, "RoomPicture::scroll", last);
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn opening_room_picture_reveals_the_start_of_a_tall_action() {
+    use crate::{PictureScope, SettingsPage};
+
+    testing_backend();
+    for (expanded, label) in [
+        (false, "Picture settings · Every game"),
+        (true, "⟦⟦Pîçtüré··· šéttîñgš···⟧ · ⟦Évérý·· gåmé··⟧⟧"),
+    ] {
+        let ui = room_menu(PictureScope::EveryGame, true);
+        if expanded {
+            pseudolocale(&ui, "long").unwrap();
+        }
+        ui.set_text_size(56.);
+        ui.set_progress(ProgressView {
+            focus: Intent::Picture,
+            ready: true,
+            ..Default::default()
+        });
+        let requests = show_paused_menu(&ui);
+
+        // Switch pages after the pause menu is on screen.
+        ui.set_progress(ProgressView {
+            settings: SettingsPage::Picture,
+            focus: Intent::PictureScope,
+            ready: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "RoomPicture::scroll")
+            .next()
+            .unwrap();
+        let row = button(&ui, label);
+        let y = row.absolute_position().y - list.absolute_position().y;
+        let height = list.size().height;
+        // Leave up to the list's 4 px reveal margin for a row too
+        // tall to fit. If it fits, include the value at the bottom.
+        let visible = if row.size().height > height {
+            height - 4.
+        } else {
+            row.size().height
+        };
+        assert!(y >= -1. && y + visible <= height + 1., "{label} at {y}");
+        assert!(requests.borrow().is_empty());
+        pause_command(&ui, MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::PictureScope]);
+        ui.hide().unwrap();
+    }
+    slint::select_bundled_translation("").unwrap();
+}
+
+#[test]
+fn a_paged_away_room_setting_needs_a_new_press() {
+    testing_backend();
+    let (ui, requests) = room_picture(crate::PictureScope::EveryGame, true);
+    let first = "Picture settings · Every game";
+    let list = "RoomPicture::scroll";
+    within_list(&ui, list, first);
+    let setting = button(&ui, first);
+    let viewport = ElementHandle::find_by_element_id(&ui, list).next().unwrap();
+    for _ in 0..4 {
+        keystroke(&ui, Key::PageDown);
+    }
+    assert!(setting.absolute_position().y + setting.size().height < viewport.absolute_position().y);
+    pause_command(&ui, MenuCommand::Activate);
+    assert!(requests.borrow().is_empty());
+    within_list(&ui, list, first);
+    pause_command(&ui, MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::PictureScope]);
+    pause_command(&ui, MenuCommand::ScrollDown);
+    pause_command(&ui, MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::PictureSize]);
+    pause_command(&ui, MenuCommand::TogglePause);
+    assert_eq!(requests.take(), [Intent::Back]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn reach_disabled_room_values_when_the_scope_can_change() {
+    testing_backend();
+    for scope in [crate::PictureScope::EveryGame, crate::PictureScope::OwnKept] {
+        let (ui, requests) = room_picture(scope, false);
+        let first = "Picture settings · Every game";
+        let last = "Soften flashing · Off";
+        let list = "RoomPicture::scroll";
+        let viewport = ElementHandle::find_by_element_id(&ui, list).next().unwrap();
+        let setting = button(&ui, first);
+        assert_eq!(setting.accessible_enabled(), Some(true));
+        let offset = || setting.absolute_position().y - viewport.absolute_position().y;
+        let start = offset();
+        for _ in 0..48 {
+            let y = offset();
+            pause_command(&ui, MenuCommand::ScrollDown);
+            if (y - offset()).abs() < 1. {
+                break;
+            }
+            assert!(y > offset() && y - offset() < viewport.size().height);
+        }
+        within_list(&ui, list, last);
+        assert_eq!(button(&ui, last).accessible_enabled(), Some(false));
+        pause_command(&ui, MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::Back]);
+        for _ in 0..48 {
+            if offset() >= start - 1. {
+                break;
+            }
+            let y = offset();
+            pause_command(&ui, MenuCommand::ScrollUp);
+            assert!(offset() > y && offset() - y < viewport.size().height);
+        }
+        // Reading can put the title above the setting back in view.
+        // Selecting the setting from Back reveals the whole command.
+        assert!(offset() >= start - 1.);
+        pause_command(&ui, MenuCommand::Previous);
+        within_list(&ui, list, first);
+        pause_command(&ui, MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::PictureScope]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn short_protection_advice_does_not_add_a_focus_stop() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(14.);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        showing: true,
+        ready: true,
+        has_state: true,
+        slot: 2,
+        slots: 5,
+        protected: true,
+        saved: "2026-12-21 13:04".into(),
+        undo: true,
+        undo_save: true,
+        copies: true,
+        focus: Intent::StateSlot,
+        ..Default::default()
+    });
+    let requests = show_paused_menu(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let slot = "State slot 2 of 5 · Saved 2026-12-21 13:04 · Protected";
+    let row = button(&ui, slot);
+    let load = button(&ui, "Load state");
+    assert!(
+        load.absolute_position().y + load.size().height - row.absolute_position().y
+            <= list.size().height
+    );
+    pause_command(&ui, MenuCommand::ScrollDown);
+    pause_command(&ui, MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::Load]);
+    pause_command(&ui, MenuCommand::Next);
+    wheel(&ui, &list, false, -1000.);
+    draw(&ui);
+    pause_command(&ui, MenuCommand::Previous);
+    within_list(&ui, "SessionPanel::scroll", "Load state");
+    pause_command(&ui, MenuCommand::ScrollUp);
+    pause_command(&ui, MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::StateSlot]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn read_both_sides_of_a_protected_slot_before_choosing() {
+    let ui = compact();
+    app::menu::connect_typing(&ui);
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let name = "Bridge ".to_owned() + &"A".repeat(33);
+    ui.set_progress(ProgressView {
+        showing: true,
+        ready: true,
+        has_state: true,
+        slot: 2,
+        slots: 5,
+        name: name.clone().into(),
+        protected: true,
+        protection_unknown: true,
+        saved: "2026-12-21 13:04".into(),
+        focus: Intent::StateSlot,
+        ..Default::default()
+    });
+    let requests = show_paused_menu(&ui);
+    capture(&ui, "protected-slot");
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let reason = "Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it.";
+    let slot = format!("State slot 2 of 5 · {name} · Saved 2026-12-21 13:04 · Protected");
+    let row = button(&ui, &slot);
+    assert_eq!(row.accessible_description().as_deref(), Some(reason));
+    let page = list.size().height;
+    assert!(
+        row.size().height > page,
+        "exercise a slot taller than the list"
+    );
+    // The label, advice and disabled action must each enter the viewport
+    // from top to bottom. Track the same row even when it scrolls away.
+    for down in [true, false] {
+        let target = button(&ui, if down { &slot } else { "Load state" });
+        assert_eq!(target.accessible_enabled(), Some(true));
+        let labels = [slot.as_str(), reason, "Replace state…"];
+        let mut seen = [(false, false); 3];
+        let mut ranges = Vec::new();
+        for _ in 0..32 {
+            let top = list.absolute_position().y;
+            ranges.push(row.absolute_position().y - top);
+            for (label, (first, last)) in labels.into_iter().zip(&mut seen) {
+                // Slint excludes fully clipped elements from this search.
+                if let Some(item) = ElementHandle::find_by_accessible_label(&ui, label).next() {
+                    assert!(item.size().height > 0.);
+                    if label == "Replace state…" {
+                        assert_eq!(item.accessible_enabled(), Some(false));
+                    }
+                    let y = item.absolute_position().y - top;
+                    let end = y + item.size().height;
+                    *first |= (-1.0..page).contains(&y);
+                    *last |= end > 0. && end <= page + 1.;
+                }
+            }
+            if seen == [(true, true); 3] {
+                break;
+            }
+            if down {
+                pause_command(&ui, MenuCommand::ScrollDown)
+            } else {
+                keystroke(&ui, Key::UpArrow)
+            }
+        }
+        assert_eq!(seen, [(true, true); 3], "down={down}, {ranges:?}");
+        if down {
+            capture(&ui, "protected-slot-reading");
+        }
+        assert!(
+            ranges
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0]).abs() < page)
+        );
+        assert!(requests.borrow().is_empty());
+        // The hidden command must still have focus, and a first
+        // activation only reveals it. A new press can now act.
+        let y = target.absolute_position().y - list.absolute_position().y;
+        assert!(
+            y + target.size().height < 1. || y >= page - 1.,
+            "expected distant command {down}, {y}, {ranges:?}"
+        );
+        pause_command(&ui, MenuCommand::Activate);
+        assert!(
+            requests.borrow().is_empty(),
+            "unexpected command {:?} direction {down}",
+            requests.borrow()
+        );
+        pause_command(&ui, MenuCommand::Activate);
+        assert_eq!(
+            requests.take(),
+            [if down {
+                Intent::StateSlot
+            } else {
+                Intent::Load
+            }]
+        );
+        if down {
+            pause_command(&ui, MenuCommand::Next);
+            within_list(&ui, "SessionPanel::scroll", "Load state");
+        }
+    }
+    pause_command(&ui, MenuCommand::Previous);
+    assert!(button(&ui, &slot).absolute_position().y >= list.absolute_position().y - 1.);
+    // Leaving the editor open need not prevent reading the slot above it.
+    pause_command(&ui, MenuCommand::Next);
+    pause_command(&ui, MenuCommand::Next);
+    pause_command(&ui, MenuCommand::Activate);
+    assert!(!ui.get_typing());
+    within_list(&ui, "SessionPanel::scroll", "Name of this state");
+    pause_command(&ui, MenuCommand::ScrollUp);
+    within_list(&ui, "SessionPanel::scroll", "Load state");
+    let load = button(&ui, "Load state");
+    let y = load.absolute_position().y;
+    keystroke(&ui, Key::PageUp);
+    assert!(load.absolute_position().y > y);
+    assert!(requests.borrow().is_empty());
+    ui.hide().unwrap();
 }

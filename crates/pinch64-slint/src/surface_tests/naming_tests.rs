@@ -114,8 +114,16 @@ fn a_state_gets_its_name_from_a_field() {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
         }
     };
+    // A gamepad can leave the field without opening its keyboard or
+    // committing the name. Returning with Down lets it type again.
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| menu::move_focus(&weak.unwrap(), forward));
     start("Name this state…");
-    pad(&[Activate]);
+    requests.borrow_mut().clear();
+    pad(&[ScrollUp, Activate]);
+    assert_eq!(requests.take(), [Intent::Load]);
+    assert!(!ui.get_typing() && named().is_empty());
+    pad(&[ScrollDown, Activate]);
     assert!(ui.get_typing());
     pad(&[ScrollDown, Activate]);
     assert_eq!(ui.global::<crate::Typing>().get_text(), "a");

@@ -4839,9 +4839,38 @@ launch setting and the explanation above a per-game reset. Up and Down
 on the keyboard and D-pad should reveal the rest before moving on.
 Try an unreadable setting too. Its explanation should stay reachable
 from either side, and the disabled action should still be skipped.
-In Picture and Speed and rewind, when Back is the only active control,
+In the solo Picture and Speed and rewind pages, when only Back is active,
 the vertical D-pad should reach both ends without leaving Back.
 Tab and the horizontal D-pad still change rows directly.
+
+Check the separate Picture page in a paused room with
+`surface_tests::visibility_tests::room_picture_can_read_why_only_back_is_enabled`.
+In `room-picture-recovery.png`, look for the active settings and Back
+before pressing a key. The scroll hint beside Picture should leave
+the explanation in place and disappear when the whole list fits.
+Read down to the end of the flashing warning and back up to the
+cause and the remedy. Back should stay in view.
+
+With usable settings, open Picture from the pause menu at a text
+size where the first setting is taller than the list. Its label should
+start in view, and the first press should work. See
+`surface_tests::visibility_tests::opening_room_picture_reveals_the_start_of_a_tall_action`.
+Page Down should leave the focused setting alone. When only the scope
+still works, read all the way to Soften flashing with the D-pad.
+Check the first press after scrolling with
+`surface_tests::visibility_tests::a_paged_away_room_setting_needs_a_new_press`.
+
+For Game progress, try
+`surface_tests::visibility_tests::read_both_sides_of_a_protected_slot_before_choosing`.
+Compare `protected-slot.png` and `protected-slot-reading.png`.
+Use a long name at double text. Read the instructions in both directions
+past the disabled Replace action. Check the same explanation on State
+slot in the accessibility tree, including while the text is off screen.
+A writable slot should have no protection warning. On both pages the
+first press on a focused action outside the view should reveal it.
+At ordinary size, check that Up from Load goes straight to the slot
+after visiting lower commands. Leave a name unfinished and verify
+that a D-pad can leave and return to the field without saving it.
 
 In Home Settings and in Picture, check the warning above Soften flashing.
 If it and the setting are taller than the list, read from Television lines
