@@ -2692,6 +2692,11 @@ impl CartridgeSession {
         self.renderer.as_ref()?.undelivered_image()
     }
 
+    #[cfg(test)]
+    pub(crate) fn renderer(&self) -> Option<&Renderer> {
+        self.renderer.as_ref()
+    }
+
     /// Hand the latest field start's image to the frontend. It stays valid,
     /// for the frontend to draw again, until the next delivery or a detach,
     /// or until a failed restore: an adapter that may draw it after one
@@ -2849,8 +2854,8 @@ impl CartridgeSession {
     ///
     /// The guest then also runs on while the renderer draws the field's last
     /// commands. Between requests RDRAM can lack them until
-    /// [`Self::finish_drawing`]. On a frontend's device all this is always
-    /// so, except that [`Self::deliver_image`] hands over the picture.
+    /// [`Self::finish_drawing`]. A frontend's device always runs on like
+    /// this, and [`Self::deliver_image`] hands over its picture.
     pub fn set_pending_pictures(&mut self, on: bool) {
         self.pending_pictures = on;
         if let Some(renderer) = self.renderer.as_mut() {

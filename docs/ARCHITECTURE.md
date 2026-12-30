@@ -6650,9 +6650,11 @@ error on the renderer's thread halts the session at the publication.
 
 On a frontend's device the session does the same for every field with a
 picture. Only the thread that runs requests may use the frontend's queue, so
-the commands and the scanout are submitted there, and only the wait for the
-GPU moves to the publication. Skipped pictures, rooms and sessions without a
-picture reader publish at the field start.
+it submits the commands and the scanout itself, and only the wait for the GPU
+moves to the publication. Without imported RDRAM, the renderer's mirror is
+read back after each submission, so there the field start still waits.
+Skipped pictures publish at the field start, and on a private device so do
+rooms and sessions without a picture reader.
 
 The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That

@@ -941,7 +941,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// Draw `capture` and scan the field out, without waiting for either. The
+    /// Draw `capture` and scan the field out, without waiting for either (on
+    /// a frontend's device only if the renderer imports RDRAM). The
     /// drawing stays unpublished until the guest needs it or the next field
     /// starts.
     fn send_field(
@@ -3031,7 +3032,16 @@ mod tests {
                     // A field without a picture must not disturb the next.
                     session.set_pictures(index != 4);
                     let field = session.run_field(ControllerState::default());
-                    drawing += u32::from(session.machine().rdp_output_sent());
+                    if frontend.is_some() && session.machine().rdp_output_sent() {
+                        // The request didn't wait for its last drawing. A
+                        // mirror of RDRAM is read back at once.
+                        let rdp = session.renderer().unwrap().rdp();
+                        assert_eq!(
+                            TestFrontend::drawing_unwaited(rdp),
+                            rdp.device().rdram_imported
+                        );
+                        drawing += 1;
+                    }
                     let picture = if frontend.is_some() {
                         session.deliver_image().map(|image| {
                             let mut held = session.retain_delivered_image().unwrap();
@@ -3059,8 +3069,12 @@ mod tests {
                         assert_eq!(session.reattach_renderer(frontend.device()), Ok(true));
                     }
                 }
-                assert!(frontend.is_some() || drawing == 0);
-                assert!(frontend.is_none() || read || drawing >= 4);
+                let least = match (frontend.is_some(), read) {
+                    (false, _) => 0,
+                    (true, true) => 1,
+                    (true, false) => 4,
+                };
+                assert!(drawing >= least, "read: {read}, {drawing} fields sent");
                 session.finish_drawing();
                 (fields, kept.unwrap(), session.machine().state_digest())
             };
