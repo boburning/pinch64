@@ -69,4 +69,6 @@ below describe the revisions, proposals and evidence at the time.
   It found speed research limited by evidence, and led to the workspace test
   profile and the link check for the guides. The owner then adopted the
   [`Caused-by:` line](../DEVELOPMENT.md#specify-the-change) for repairs as a
-  standing practice.
+  standing practice and removed
+  [D35](../DECISIONS.md#d35-delivery-boundaries)'s limit on the number of open
+  explorations.
