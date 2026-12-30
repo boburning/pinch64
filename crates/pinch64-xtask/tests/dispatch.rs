@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#[cfg(unix)]
+#[path = "../../pinch64-ci/tests/program/mod.rs"]
+mod program;
+
 use std::process::Command;
 
 fn launcher() -> Command {
@@ -27,22 +31,11 @@ fn help_and_unknown_tasks_do_not_require_cargo() {
 #[cfg(unix)]
 #[test]
 fn preserve_os_arguments_and_status_for_standalone_and_shared_commands() -> std::io::Result<()> {
-    use std::{
-        ffi::OsStr,
-        fs,
-        io::Write,
-        os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-        path::Path,
-    };
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, path::Path};
     // A Cargo stand-in records argument boundaries without invoking another build.
     let cargo =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cargo stub {}", std::process::id()));
-    fs::File::options()
-        .create_new(true)
-        .write(true)
-        .mode(0o700)
-        .open(&cargo)?
-        .write_all(b"#!/bin/sh\nprintf '%s\\0' \"$@\"\nexit 37\n")?;
+    program::write_program(&cargo, "#!/bin/sh\nprintf '%s\\0' \"$@\"\nexit 37\n");
     let path = OsStr::from_bytes(b"game $(name) '\xff'\nfile");
     for (task, package, forward) in [
         ("conformance", "pinch64-conformance", false),

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg(target_os = "linux")]
 
+#[path = "../../pinch64-ci/tests/program/mod.rs"]
+mod program;
+
 use anyhow::Result;
 use serde_json::Value;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
@@ -29,8 +32,7 @@ fn adb_failure_is_unavailable_without_disclosing_the_device() -> Result<()> {
     fs::write(&serial, "private-device-001\n")?;
     fs::set_permissions(&serial, fs::Permissions::from_mode(0o600))?;
     let adb = temp.path().join("adb");
-    fs::write(&adb, "#!/bin/sh\necho \"$*\" >&2\nexit 1\n")?;
-    fs::set_permissions(&adb, fs::Permissions::from_mode(0o700))?;
+    program::write_program(&adb, "#!/bin/sh\necho \"$*\" >&2\nexit 1\n");
     let git_path = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|dir| dir.join("git"))
         .find(|path| path.is_file())

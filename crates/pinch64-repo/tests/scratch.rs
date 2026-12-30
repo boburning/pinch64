@@ -3,9 +3,12 @@
 //! The POSIX bootstrap must isolate Cargo before its first build.
 #![cfg(unix)]
 
+#[path = "../../pinch64-ci/tests/program/mod.rs"]
+mod program;
+
 use std::{
     env, fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     path::Path,
     process::{Command, Output},
 };
@@ -18,7 +21,7 @@ fn checkout() -> TempDir {
     fs::create_dir(root.join("target")).unwrap();
     fs::write(root.join("target/keep"), b"receipt").unwrap();
     let cargo = root.join("cargo");
-    fs::write(
+    program::write_program(
         &cargo,
         r#"#!/bin/sh
 set -eu
@@ -43,9 +46,7 @@ case "$1" in
         exit "$RESULT" ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     dir
 }
 
