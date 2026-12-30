@@ -335,7 +335,7 @@ fn worker(session: &mut Value, view: &Observation) {
         })),
     });
     session["timing_reason"] = json!(match chosen {
-        None => "room",
+        None => "unavailable",
         Some(chosen) if chosen.engine() != running => "not_switched",
         Some(EngineChoice::Forced(_)) => "developer",
         Some(EngineChoice::Default(_)) => "default",

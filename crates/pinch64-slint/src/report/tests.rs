@@ -256,7 +256,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
     // The report says what runs the game, and why.
     use pinch64_player::{Engine, EngineChoice::*, EngineUse};
     for (engine, contract, reason) in [
-        (None, "exact", "room"),
+        (None, "exact", "unavailable"),
         (
             Some((Default(Engine::Exact), Engine::Exact)),
             "exact",

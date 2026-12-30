@@ -370,7 +370,7 @@ impl Machine {
             report_error!("open game: {error}");
             Problem::Boot
         })?;
-        let engine = EngineChoice::at_launch().in_room();
+        let engine = EngineChoice::at_launch();
         session.set_engine(engine.engine());
         session.set_cheats(cheats);
         let mut together = [kept_save, kept_pak];
@@ -843,7 +843,7 @@ fn play_in(
                 }
             }),
             input_digest: wanted_input_digest(),
-            engine: matches!(machine.engine, EngineChoice::Forced(_)).then(|| EngineUse {
+            engine: Some(EngineUse {
                 chosen: machine.engine,
                 running: session.engine(),
                 last_restore: None,
@@ -1579,18 +1579,12 @@ mod tests {
         assert!(machine.session.has_changed_boot_code());
     }
 
-    /// Both players must get the same results, whatever computer they use.
+    /// Both players must get the same results, so the contract names it.
     #[test]
-    fn a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other() {
+    fn a_room_runs_on_the_engine_of_a_game_alone() {
         let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
         let mut machine = Machine::boot((image, None), None, None, false).unwrap();
-        for engine in [Engine::Exact, Engine::Fast] {
-            let default = EngineChoice::Default(engine).in_room();
-            assert_eq!(default, EngineChoice::Default(Engine::Exact));
-            let forced = EngineChoice::Forced(engine);
-            assert_eq!(forced.in_room(), forced);
-        }
-        assert_eq!(machine.engine, EngineChoice::at_launch().in_room());
+        assert_eq!(machine.engine, EngineChoice::at_launch());
         let chosen = machine.engine.engine();
         for _ in 0..3 {
             machine.run(Default::default(), 0);

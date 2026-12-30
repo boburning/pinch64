@@ -900,7 +900,11 @@ and of speed it loses, go on.
   the exact machine. Loading one on the other engine,
   or under another timing profile, works once that case is qualified. Otherwise it is refused with a reason before
   anything changes.
-- The exact machine for two-player rooms, any other network play and input recordings.
+- The same engine in rooms as in a game alone. The owner
+  [decided this on December 30, 2026](https://github.com/boburning/pinch64/issues/411#issuecomment-8221091091),
+  on condition of a check at real time with the installed Windows and Linux players. The session contract
+  names the timing profile, so a room never mixes engines or profiles.
+- The exact machine for any other network play and input recordings.
 
 **Libretro.** The libretro core uses the runtime by default on x86-64 too, and offers the exact
 machine as a core option. The owner
@@ -927,7 +931,7 @@ slice changed only the default, with the evidence for the previews' conditions i
 2. **Progress is safe.** Checks in `main` cover save states, Continue, Switch games, rewind, cartridge
    saves and reset on the runtime. The rules above are tested: states between the engines in both
    directions, states under another timing profile, states from earlier previews, cartridge saves
-   carried between the engines, and the exact machine for rooms, other network play and input
+   carried between the engines, and the exact machine for other network play and input
    recordings. If a running game can move between the engines, it does so without losing input, sound,
    pending work or save data, and the reported engine follows. Capture and restore include pending
    work, as D30's [continuation proof](TESTING.md#native-continuation-before-adoption) asks.

@@ -580,8 +580,7 @@ pub struct Observation {
     pub game_start: Option<GameStart>,
     /// Why the game's own choice for that can't be used.
     pub game_start_problem: Option<Unusable>,
-    /// What runs the open game. None without one, or in a room on the exact
-    /// engine that every room uses unless a developer forces one.
+    /// What runs the open game. None without one.
     pub engine: Option<EngineUse>,
     /// The open game asked for double resolution, but its renderer could
     /// only start at the original one.
@@ -939,19 +938,11 @@ impl EngineChoice {
         Engine::Exact
     });
 
+    /// For a game alone and for a room. A room's contract names the engine's
+    /// timing, so players with different ones don't start.
     fn at_launch() -> Self {
         let forced = std::env::var_os("PINCH64_ENGINE");
         forced.map_or(Self::DEFAULT, |name| Self::named(&name.to_string_lossy()))
-    }
-
-    /// The same for a room, which runs the exact engine unless a developer
-    /// forces the fast one. The contract names it, so players with different
-    /// ones don't start.
-    fn in_room(self) -> Self {
-        match self {
-            Self::Forced(_) => self,
-            Self::Default(_) => Self::Default(Engine::Exact),
-        }
     }
 
     fn named(name: &str) -> Self {
