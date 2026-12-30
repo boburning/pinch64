@@ -9,8 +9,9 @@ use std::{
 
 type Headings = BTreeSet<String>;
 
-/// Plain ATX headings in the local Markdown profile. Fence lengths and
-/// duplicate headings matter for fragment identifiers.
+/// Plain ATX headings and explicit `<a id="…">` anchors in the local Markdown
+/// profile. Fence lengths and duplicate headings matter for fragment
+/// identifiers.
 fn ids(source: &str) -> Headings {
     let mut seen = Headings::new();
     let mut fence = None;
@@ -35,6 +36,12 @@ fn ids(source: &str) -> Headings {
             continue;
         }
         if first != b'#' || length > 6 || !line[length..].starts_with([' ', '\t']) {
+            // An explicit anchor outside a fence is a target too.
+            for rest in line.split("<a id=\"").skip(1) {
+                if let Some((id, _)) = rest.split_once('"') {
+                    seen.insert(id.to_owned());
+                }
+            }
             continue;
         }
         let title = line[length..].trim();
@@ -60,13 +67,48 @@ fn ids(source: &str) -> Headings {
     seen
 }
 
+/// The text outside fenced code, where a link is a reference and not an
+/// example. The fence rule is the one `ids` applies to headings. A fence
+/// left open would hide every link below it, so that is an error.
+fn outside_fences(source: &str) -> Result<String> {
+    let mut kept = String::with_capacity(source.len());
+    let mut fence = None;
+    for line in source.lines() {
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        let text = &line[indent..];
+        let first = text.as_bytes().first().copied().unwrap_or(0);
+        let length = text.bytes().take_while(|&b| b == first).count();
+        if let Some((marker, width)) = fence {
+            if indent <= 3 && first == marker && length >= width && text[length..].trim().is_empty()
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if indent <= 3 && matches!(first, b'`' | b'~') && length >= 3 {
+            fence = Some((first, length));
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    ensure!(
+        fence.is_none(),
+        "Code fence left open at the end of the file"
+    );
+    Ok(kept)
+}
+
+/// Skills may link only to files. Guides may also name a folder.
 pub(super) fn check(
     root: &Path,
     source: &Path,
     body: &str,
     headings: &mut BTreeMap<PathBuf, Headings>,
+    folders: bool,
 ) -> Result<()> {
-    for rest in body.split("](").skip(1) {
+    let prose = outside_fences(body)?;
+    for rest in prose.split("](").skip(1) {
         let Some((link, _)) = rest.split_once(')') else {
             continue;
         };
@@ -74,6 +116,7 @@ pub(super) fn check(
             || link.contains(char::is_whitespace)
             || link.starts_with("https://")
             || link.starts_with("http://")
+            || link.starts_with("mailto:")
         {
             continue;
         }
@@ -87,7 +130,8 @@ pub(super) fn check(
             .canonicalize()
             .with_context(|| format!("Missing local reference {link}"))?;
         ensure!(
-            target.starts_with(root) && target.is_file(),
+            target.starts_with(root)
+                && (target.is_file() || folders && anchor.is_empty() && target.is_dir()),
             "Missing or external local reference {link}"
         );
         if !anchor.is_empty()

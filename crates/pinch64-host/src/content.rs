@@ -30,6 +30,11 @@ const ARCHIVE_LIMIT: u64 = 2 * ROM_LIMIT + 8 * 1024 * 1024;
 const EXPANSION_LIMIT: u64 = 2 * ROM_LIMIT;
 const ENTRY_LIMIT: usize = 4096;
 const CHUNK: usize = 64 * 1024;
+// A time budget for preparing one archive, checked between chunks like
+// cancellation. #593 added it beside the size limits above and recorded no
+// reason for 15 seconds itself (#2552). That PR measured 0.9 s to open a
+// zero-padded 252 MiB ZIP. The player guide says a large 7z takes a few
+// seconds and that several large games in one archive can reach the limit.
 const PREPARE_TIME: Duration = Duration::from_secs(15);
 
 pub enum Content {

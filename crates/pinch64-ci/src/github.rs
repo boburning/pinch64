@@ -5,12 +5,25 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
+
+/// Pauses before each repeat of a failed watch GET. Together they cover an
+/// interruption of about 15 seconds. A longer outage still ends the wait, so
+/// its owner hears of it within about two minutes and not when the watch
+/// budget runs out.
+const WATCH_PAUSES: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+const READ_LIMIT: Duration = Duration::from_secs(20);
+const TIMED_OUT: &str = "Command timed out";
 
 /// Use the runner's own GitHub CLI credentials. HTTP validators belong to a
 /// particular endpoint, so jobs can change while their workflow is unchanged.
@@ -54,25 +67,26 @@ impl GitHub {
     }
 
     pub fn get(&mut self, path: &str) -> Result<Value> {
-        self.read(path, false, None)?
+        self.read(path, false, &[])?
             .context("Unexpected empty response")
     }
 
     pub fn get_conditional(&mut self, path: &str) -> Result<Option<Value>> {
-        self.read(path, true, None)
+        self.read(path, true, &[])
     }
 
-    /// A long-running CI watch may repeat a temporarily unavailable GET once.
-    /// Keep this opt-in so release decisions and mutations stay single-shot.
+    /// A long-running CI watch may repeat a GET that failed for a temporary
+    /// reason. Keep this opt-in so release decisions and mutations stay
+    /// single-shot.
     pub fn watch_read(&mut self, path: &str, conditional: bool) -> Result<Option<Value>> {
-        self.read(path, conditional, Some(Duration::from_secs(1)))
+        self.read(path, conditional, &WATCH_PAUSES)
     }
 
     fn read(
         &mut self,
         path: &str,
         conditional: bool,
-        pause: Option<Duration>,
+        pauses: &[Duration],
     ) -> Result<Option<Value>> {
         let endpoint = format!("repos/{REPO}/{path}");
         let mut command = if self.public {
@@ -97,19 +111,24 @@ impl GitHub {
         if let Some(tag) = tag {
             command.arg("-H").arg(format!("If-None-Match: {tag}"));
         }
-        let limit = Duration::from_secs(20);
-        let end = read_deadline(self.deadline, limit);
         let interrupted = self.interrupted.as_deref();
-        let mut fetch = || {
+        let mut pauses = pauses.iter();
+        let (status, output) = loop {
+            // Count every attempt. Each one has the read limit to itself and
+            // all of them end at the watch deadline.
             self.reads += 1;
-            capture_until(&mut command, Some(end), limit, interrupted)
-        };
-        let (mut success, mut output) = fetch()?;
-        if let Some(resume) = pause.map(|d| Instant::now() + d)
-            && resume < end
-            && temporarily_unavailable(&output)
-        {
-            eprintln!("GitHub returned HTTP 503. Repeating this read once.");
+            let attempt = run_until(&mut command, self.deadline, READ_LIMIT, interrupted);
+            let (Some(reason), Some(&pause)) = (transient(&attempt), pauses.next()) else {
+                break attempt?;
+            };
+            let resume = Instant::now() + pause;
+            if self.deadline.is_some_and(|end| resume >= end) {
+                break attempt?;
+            }
+            eprintln!(
+                "GitHub read failed ({reason}). Repeating it in {}s.",
+                pause.as_secs()
+            );
             while let Some(left) = resume.checked_duration_since(Instant::now()) {
                 ensure!(
                     !interrupted.is_some_and(|f| f.load(Ordering::Relaxed)),
@@ -117,9 +136,8 @@ impl GitHub {
                 );
                 std::thread::sleep(left.min(Duration::from_millis(50)));
             }
-            (success, output) = fetch()?;
-        }
-        let (value, etag) = response(success, &output, tag.is_some())
+        };
+        let (value, etag) = response(status.success(), &output, tag.is_some())
             .with_context(|| format!("GitHub read failed for {path}"))?;
         if value.is_none() {
             self.unchanged += 1;
@@ -147,12 +165,20 @@ fn headers(output: &str) -> Result<(&str, &str, &str)> {
     Ok((code, head, body))
 }
 
-fn temporarily_unavailable(output: &str) -> bool {
-    let Ok(("503", head, _)) = headers(output) else {
-        return false;
+/// Name the temporary reason a GET failed for, or `None` when the failure must
+/// stand: an interruption, a missing program, or any reply that waiting a few
+/// seconds cannot change, such as a refusal or a client error.
+fn transient(attempt: &Result<(ExitStatus, String)>) -> Option<&'static str> {
+    let (status, output) = match attempt {
+        Ok(reply) => reply,
+        Err(error) => return (error.to_string() == TIMED_OUT).then_some("no reply in time"),
+    };
+    let Ok((code, head, _)) = headers(output) else {
+        // The CLI reports missing authentication with exit status 4 and no reply.
+        return (!status.success() && status.code() != Some(4)).then_some("no HTTP response");
     };
     // Leave explicit backoff and exhausted API budgets to the operator.
-    head.lines().skip(1).all(|line| {
+    let free = head.lines().skip(1).all(|line| {
         let Some((name, value)) = line.split_once(':') else {
             return false;
         };
@@ -160,7 +186,8 @@ fn temporarily_unavailable(output: &str) -> bool {
         !name.eq_ignore_ascii_case("retry-after")
             && (!name.eq_ignore_ascii_case("x-ratelimit-remaining")
                 || value.trim().parse::<u64>().is_ok_and(|n| n > 0))
-    })
+    });
+    (code.len() == 3 && code.starts_with('5') && free).then_some("server error")
 }
 
 fn response(
@@ -204,6 +231,16 @@ pub fn capture_until(
     limit: Duration,
     interrupted: Option<&AtomicBool>,
 ) -> Result<(bool, String)> {
+    let (status, output) = run_until(command, deadline, limit, interrupted)?;
+    Ok((status.success(), output))
+}
+
+fn run_until(
+    command: &mut Command,
+    deadline: Option<Instant>,
+    limit: Duration,
+    interrupted: Option<&AtomicBool>,
+) -> Result<(ExitStatus, String)> {
     let stopped = || interrupted.is_some_and(|flag| flag.load(Ordering::Relaxed));
     ensure!(!stopped(), "Interrupted");
     let end = read_deadline(deadline, limit);
@@ -225,12 +262,12 @@ pub fn capture_until(
             Ok(Some(status)) => {
                 let remaining = end
                     .checked_duration_since(Instant::now())
-                    .context("Command timed out")?;
+                    .context(TIMED_OUT)?;
                 let output = receive
                     .recv_timeout(remaining)
                     .context("Command output timed out")??;
                 ensure!(!stopped(), "Interrupted");
-                return Ok((status.success(), output));
+                return Ok((status, output));
             }
             Ok(None) if Instant::now() < end && !stopped() => {
                 std::thread::sleep(Duration::from_millis(10))
@@ -240,7 +277,7 @@ pub fn capture_until(
                 let _ = child.wait();
                 result?;
                 ensure!(!stopped(), "Interrupted");
-                bail!("Command timed out");
+                bail!(TIMED_OUT);
             }
         }
     }
@@ -277,6 +314,74 @@ exit 1
             .count(),
         4
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watch_read_repeats_temporary_failures_and_counts_every_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("gh");
+    // No reply, then two server errors, then the answer.
+    program::write_program(
+        &cli,
+        r#"#!/bin/sh
+echo "$*" >> "$0.calls"
+case "$(wc -l < "$0.calls" | tr -d ' ')" in
+  1) exit 1 ;;
+  2) printf 'HTTP/2 502\r\n\r\n'; exit 1 ;;
+  3) printf 'HTTP/2 503\r\nX-RateLimit-Remaining: 9\r\n\r\n'; exit 1 ;;
+  *) printf 'HTTP/2 200\r\n\r\ntrue' ;;
+esac
+"#,
+    );
+    let calls = || {
+        let text = std::fs::read_to_string(dir.path().join("gh.calls")).unwrap();
+        text.lines().count()
+    };
+    let short = [Duration::from_millis(1); 4];
+    let mut client = GitHub::with_cli(cli);
+    assert_eq!(
+        client.read("jobs", false, &short).unwrap(),
+        Some(Value::Bool(true))
+    );
+    assert_eq!((client.reads, calls()), (4, 4));
+    // Fewer pauses than failures leave the last failure standing.
+    std::fs::remove_file(dir.path().join("gh.calls")).unwrap();
+    assert!(client.read("jobs", false, &short[..2]).is_err());
+    assert_eq!((client.reads, calls()), (7, 3));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_temporary_failure_of_a_read_is_named_for_repeating() {
+    use std::os::unix::process::ExitStatusExt;
+    let reply = |code: i32, text: &str| Ok((ExitStatus::from_raw(code << 8), text.to_owned()));
+    for (attempt, expected) in [
+        (reply(1, ""), Some("no HTTP response")),
+        (reply(1, "HTTP/2 500\r\n\r\n"), Some("server error")),
+        (reply(1, "HTTP/2 502\n\n"), Some("server error")),
+        (reply(0, "HTTP/2 504\r\n\r\n"), Some("server error")),
+        (Err(anyhow::anyhow!(TIMED_OUT)), Some("no reply in time")),
+        // A refusal, a limit, a client error or a stop must stand.
+        (reply(4, ""), None),
+        (reply(0, ""), None),
+        (reply(1, "HTTP/2 401\r\n\r\n"), None),
+        (reply(1, "HTTP/2 403\r\n\r\n"), None),
+        (reply(1, "HTTP/2 404\r\n\r\n"), None),
+        (reply(1, "HTTP/2 429\r\nRetry-After: 60\r\n\r\n"), None),
+        (reply(1, "HTTP/2 503\r\nrEtRy-AfTeR: 120\r\n\r\n"), None),
+        (
+            reply(1, "HTTP/2 503\r\nX-RateLimit-Remaining: 0\r\n\r\n"),
+            None,
+        ),
+        (reply(0, "HTTP/2 200\r\n\r\ntrue"), None),
+        (reply(1, "HTTP/2 304\r\n\r\n"), None),
+        (Err(anyhow::anyhow!("Interrupted")), None),
+        (Err(anyhow::anyhow!("CI watch deadline reached")), None),
+        (Err(anyhow::anyhow!("Could not start \"gh\"")), None),
+    ] {
+        assert_eq!(transient(&attempt), expected, "{attempt:?}");
+    }
 }
 
 #[test]

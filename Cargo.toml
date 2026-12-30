@@ -97,3 +97,11 @@ tempfile = { version = "3.27.0", default-features = false }
 # Keep those checks practical for normal cargo xtask and test builds.
 [profile.dev.package.sha2]
 opt-level = 1
+
+# Tests step the guest for many fields. Without optimization the core's unit
+# tests take about 16 minutes on four cores and about one minute with it.
+# This is the level `Required` has always set through the environment. Debug
+# assertions and overflow checks stay on. For a debugger, pass
+# `--config profile.test.opt-level=0`.
+[profile.test]
+opt-level = 1

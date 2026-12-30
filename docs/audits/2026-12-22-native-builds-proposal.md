@@ -1,17 +1,15 @@
 # Native builds proposal — December 22, 2026
 
-**Proposal for the owner, accepted in part.** [D33](../DECISIONS.md#d33-delivery-boundaries)
-accepts phase A and work on the base runtime's gate as headless research, and
-records the owner's other answers. On December 26 the owner made native builds
-the [committed direction](../DECISIONS.md#december-26-committed-direction) and
-started two pieces of work in `main`. Everything else here is still a proposal:
-this record itself changes no
-[decision](../DECISIONS.md), contract or issue scope. The
-[implementation plan](../IMPLEMENTATION_PLAN.md), the linked subsystem guides,
-[#3](https://github.com/boburning/pinch64/issues/3),
-[#4](https://github.com/boburning/pinch64/issues/4) and
-[Project #3](https://github.com/users/boburning/projects/3) keep ownership of
-accepted work. It was written against
+**Accepted in part.** The gates below define the historical tests.
+[Phase A missed its cost gate](../DECISIONS.md#december-27-catalogue-scope).
+[D33](../DECISIONS.md#d33-delivery-boundaries) sets current catalogue and
+research scope. [D34](../DECISIONS.md#d34-delivery-boundaries) separately
+adopts the base runtime. Later phases remain proposals except where
+explicitly authorized. Use [the plan](../IMPLEMENTATION_PLAN.md#december-23-status),
+[#3](https://github.com/boburning/pinch64/issues/3) and
+[#4](https://github.com/boburning/pinch64/issues/4) for delivery.
+
+This proposal was written against
 [`668570e0`](https://github.com/boburning/pinch64/tree/668570e0) after the owner
 stated the end goal: something like
 [Peanuts Native](https://github.com/igawa6/peanuts-native), for N64 games and
@@ -269,7 +267,7 @@ Native builds are still tested, because they are the goal and because some hosts
 
 Starts when phase A passes, and then continues for as long as the catalogue grows. The owner's [December 26 decision](../DECISIONS.md#december-26-committed-direction) starts none of it early. The second round ended on December 27: the catalogue [starts small and hand-picked and may grow](../DECISIONS.md#december-27-catalogue-scope), and that decision authorizes bringing up further games one at a time. A corpus-wide run waits for the evidence that decision names. The rest of phase B still needs its own decision.
 
-- Write the agent bring-up guide and the symptom index from the five games. Each new failure adds one line to the index. A [first guide](2026-12-26-bring-up-guide.md) was written after the first round.
+- The [bring-up guide and symptom index](2026-12-26-bring-up-guide.md) began after round one. The proposal called for one line per new failure. Catalogue work follows the [repeated-cause rule](../DECISIONS.md#december-28-speed-direction-for-native-builds).
 - Define the kit format and its signing. Development builds accept a test key that agents hold; the release key is an owner item.
 - Do not store a tier in a kit. Record each result as an observation in the existing [compatibility inventory](../TESTING.md#compatibility-evidence-levels) and derive labels from it. The evidence determines the level under [validation operators](../TESTING.md#validation-operators), whether a person or an agent runs the route. Route completion alone does not establish Playable. Two route lengths are used below: a smoke route, and a long route of at least 10 minutes in play with an independent agent picture review.
 - Use machine play for discovery and for extra routes, so that agent hours go to faults and not to route writing.

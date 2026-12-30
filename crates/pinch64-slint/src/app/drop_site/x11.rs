@@ -39,7 +39,9 @@ impl Drop for Listener {
 pub(super) fn listen(window: Window, target: Target) -> Listener {
     Listener(
         slint::spawn_local(async move {
-            if receive(window, target).await.is_err() {
+            let result = receive(window, target.clone()).await;
+            target.set_available(false);
+            if result.is_err() {
                 eprintln!("Game drop unavailable. Use Open game.");
             }
         })
@@ -94,6 +96,8 @@ async fn receive(window: Window, target: Target) -> Result<()> {
         )?
         .check()?;
     }
+    // Both checked XdndProxy properties are now in place.
+    target.set_available(true);
     let site = Rc::new(Proxy {
         conn,
         atoms,

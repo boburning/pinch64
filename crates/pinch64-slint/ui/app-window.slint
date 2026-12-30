@@ -272,6 +272,7 @@ component HomePair inherits Rectangle {
     callback choose-first();
     callback choose-second();
     in property <bool> notice-anchor;
+    in property <length> intro-padding;
     callback notice-action-height(length);
     private property <length> first-height: a.height;
     init => { if (self.notice-anchor) { self.notice-action-height(self.first-height); } }
@@ -281,7 +282,7 @@ component HomePair inherits Rectangle {
     in property <length> spacing;
     private property <length> column: (self.width - self.spacing) / 2;
     private property <bool> stacked: self.width < 420px
-        || (!root.primary && max(a.unwrapped-width, b.unwrapped-width) > self.column);
+        || max(a.unwrapped-width, b.unwrapped-width) > self.column;
     private property <length> row-height: max(a.wrapped-height, b.wrapped-height, root.primary ? 40px : 0px);
     height: self.stacked ? a.height + self.spacing + b.height : self.row-height;
 
@@ -291,9 +292,22 @@ component HomePair inherits Rectangle {
         width: root.stacked ? parent.width : root.column;
         height: root.stacked ? self.wrapped-height : root.row-height;
         viewport: root.viewport;
-        reveal(position, size) => { root.reveal(position, size); }
+        reveal-context: root.notice-anchor && root.viewport.read-tall-rows;
+        reveal(position, size) => {
+            // Keep the file instructions with Open game. When they are
+            // taller, show as much as fits above the action. A reading
+            // step already uses the full viewport.
+            let above = self.reveal-context
+                ? min(root.intro-padding + root.viewport.follow + root.spacing, max(0px, root.viewport.height - size))
+                : 0px;
+            root.reveal(position - above, size + above);
+        }
         caption: root.first;
         description: root.description;
+        key-pressed(event) => {
+            if (!root.notice-anchor) { return reject; }
+            return self.read-range(event, root.viewport.follow + root.spacing, 0px);
+        }
         primary: root.primary;
         enabled: root.enabled;
         init => { if (self.enabled && root.prefer-first) { self.focus(); } }
@@ -439,6 +453,8 @@ export component AppWindow inherits Window {
     in property <RecoveryView> recovery;
     callback review-recovery(string, bool);
     in property <string> settings-warning;
+    in property <bool> accepts-drops;
+    private property <bool> show-file-hint: root.screen.home && !root.busy && !root.screen.failed;
     in property <UpdateView> updates;
     callback check-updates();
     // In the browser. False if that failed.
@@ -572,6 +588,10 @@ export component AppWindow inherits Window {
     callback choose(string, int);
     callback observe(bool);
     private property <image> brand: Theme.dark-appearance ? root.dark-wordmark : root.light-wordmark;
+    // Leave room for the first pair and the file types before adding
+    // margins. Restore the usual Home layout by 560 × 600.
+    private property <float> horizontal-room: clamp((root.width - 460px) / 100px, 0, 1);
+    private property <float> vertical-room: clamp((root.height - 460px) / 140px, 0, 1);
     private property <bool> busy: root.screen.waiting || root.screen.modal;
     // Go to the next or previous control, as Tab does.
     callback move-focus(bool);
@@ -589,9 +609,9 @@ export component AppWindow inherits Window {
     private property <bool> pause-has-notices: root.screen.status != "" || root.progress.warning.port > 0
         || root.progress.programming || root.hardware-hint != "" || root.screen.pad-missing
         || root.screen.no-audio || root.screen.rejected-write || root.screen.buffered;
-    out property <bool> menu-has-notices: root.in-menu && !root.settings.showing && !root.room.menu
+    out property <bool> menu-reads-arrows: root.in-menu && !root.settings.showing && !root.room.menu
         && !root.folders.showing && !root.typing
-        && (root.screen.home ? !root.screen.failed && !root.screen.opening && root.home-result != ""
+        && (root.screen.home ? root.show-file-hint && !root.screen.opening
             : root.session-menu && !root.progress.showing && root.progress.settings == SettingsPage.none
                 && root.pause-has-notices);
     pure function no-field-text(count: int) -> string {
@@ -849,10 +869,11 @@ export component AppWindow inherits Window {
                     flex-wrap: no-wrap;
                     alignment: stretch;
                     padding: 12px;
+                    padding-top: root.screen.home ? 8px + 4px * root.vertical-room : self.padding;
+                    padding-bottom: self.padding-top;
                     spacing: 8px;
                     // Leave room for both actions before showing the wordmark.
-                    property <length> mark-width: !root.screen.home ? 110px
-                        : self.width < 510px ? 96px : 136px;
+                    property <length> mark-width: root.screen.home ? 96px + 40px * root.horizontal-room : 110px;
                     property <bool> use-image: !Theme.high-contrast && root.brand.width > 0;
                     property <bool> branded: !root.screen.playing
                         || actions.preferred-width + self.mark-width + 2 * self.spacing + 2 * self.padding <= self.width;
@@ -1454,25 +1475,26 @@ export component AppWindow inherits Window {
                         focus-on-click: false;
                         private property <length> first-action-height;
                         key-pressed(event) => {
-                            if (self.show-actions && !root.busy && !root.folders.showing && !root.typing
-                                    && home.has-notice && !event.modifiers.control
-                                    && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
-                                    && (event.text == Key.PageUp || event.text == Key.PageDown
-                                        || (home.notice-overflow && (event.text == Key.UpArrow || event.text == Key.DownArrow)))) {
-                                home.read-page(event.text == Key.PageDown || event.text == Key.DownArrow);
-                                return accept;
-                            }
-                            return reject;
+                            if (!root.menu-reads-arrows) { return reject; }
+                            return home.read-key(event, home.notice-overflow, false);
                         }
+                        private property <string> pick: @tr("Choose a game, ZIP, 7z, BPS or cheat\u{a0}file.");
+                        private property <string> drop: @tr("Choose or drop a game, ZIP, 7z, BPS or cheat\u{a0}file.");
                         private property <bool> show-actions: root.screen.home && !root.screen.waiting && !root.screen.failed;
+                        private property <float> frame-scale: min(root.horizontal-room, root.vertical-room);
                         x: (parent.width - self.width + (parent.welcome ? parent.art-width + 32px : 0px)) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: min(520px, stage.width - 40px);
-                        height: min(content.min-height, stage.height - 24px);
-                        PanelSurface { }
+                        // Start at the top. Centering as soon as a second
+                        // column fits can move Open game by several rows.
+                        y: (parent.height - self.height) * root.horizontal-room / 2;
+                        width: min(520px, stage.width - 40px * root.horizontal-room);
+                        height: min(content.min-height, stage.height - 24px * self.frame-scale);
+                        PanelSurface { frame-scale: panel.frame-scale; }
                         home := ActionList {
                             edge-padding: content.padding;
                             has-notice: root.home-result != "";
+                            // Keep the usual result paging. With just the file hint,
+                            // read the lines above Open game from that button alone.
+                            read-tall-rows: !self.has-notice;
                             // Feedback height is a live layout binding, not a
                             // cached copy of the first action's moved position.
                             notice-bottom: content.padding-top + feedback.preferred-height + content.spacing + panel.first-action-height;
@@ -1481,26 +1503,37 @@ export component AppWindow inherits Window {
                             content := VerticalLayout {
                                 width: home.visible-width;
                                 alignment: start;
-                                padding: root.height < 500px ? 14px : 24px;
-                                spacing: root.height < 500px ? 8px : 14px;
+                                padding: 14px + 10px * root.vertical-room;
+                                padding-left: 14px + 10px * root.horizontal-room;
+                                padding-right: self.padding-left;
+                                spacing: 8px + 6px * root.vertical-room;
                                 feedback := VerticalLayout {
-                                    spacing: content.spacing;
+                                    spacing: home.has-notice ? content.spacing : 4px + 10px * root.vertical-room;
                                     Text {
                                         horizontal-alignment: Theme.reading;
                                         text: root.screen.failed ? @tr("Session stopped")
                                             : root.recovery.status == RecoveryStatus.working ? @tr("Checking and saving progress…")
                                             : root.screen.opening ? @tr("Opening game…")
-                                            : @tr("Open a game");
+                                            : @tr("N64 games");
                                         color: Theme.text;
                                         font-size: clamp(1.2rem, 25px, 30px);
                                         font-weight: 700;
                                         wrap: word-wrap;
                                     }
-                                    if root.screen.home && !root.busy && !root.screen.failed : Text {
+                                    if root.show-file-hint : Text {
                                         horizontal-alignment: Theme.reading;
-                                        text: @tr("Choose or drop a game, ZIP or 7z file, BPS patch or cheat file.");
+                                        text: root.accepts-drops ? panel.drop : panel.pick;
                                         color: Theme.secondary;
                                         wrap: word-wrap;
+                                        // The native drop handler may arrive after the first
+                                        // frame or go away. Keep Open game under the pointer.
+                                        height: max(self.preferred-height, other.preferred-height);
+                                        other := Text {
+                                            visible: false;
+                                            width: parent.width;
+                                            text: root.accepts-drops ? panel.pick : panel.drop;
+                                            wrap: word-wrap;
+                                        }
                                     }
                                     if root.settings-warning != "" && root.screen.home : Text {
                                         horizontal-alignment: Theme.reading;
@@ -1538,12 +1571,17 @@ export component AppWindow inherits Window {
                                     spacing: content.spacing;
                                     viewport: home.bounds;
                                     notice-anchor: true;
+                                    intro-padding: content.padding-top;
                                     notice-action-height(height) => { panel.first-action-height = height; }
                                     reveal(position, size) => { home.reveal(position, size); }
                                     first: @tr("Open game");
                                     primary: true;
-                                    // Focus returns here with the result of a failed open or ended session.
-                                    description: root.home-result;
+                                    // A result takes priority. Keep the picker description
+                                    // stable when the drop handler arrives or goes away.
+                                    // At large text sizes the heading can be offscreen.
+                                    description: root.home-result != "" || !root.show-file-hint
+                                        ? root.home-result
+                                        : @tr("Choose an N64 game, a ZIP or 7z archive, a BPS patch or a cheat file.");
                                     second: @tr("Game setup…");
                                     enabled: root.screen.home && !root.screen.failed && !root.busy;
                                     prefer-first: !root.report.return-focus && !root.gamepads.return-focus
@@ -1583,7 +1621,7 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                                 for game[index] in panel.show-actions ? root.recent-games : [] : HorizontalLayout {
-                                    spacing: root.height < 500px ? 8px : 14px;
+                                    spacing: content.spacing;
                                     // Forget leaves when its game is found. Keep its focus here.
                                     private property <bool> forgetting;
                                     private property <bool> found: game.found;
@@ -1786,8 +1824,11 @@ export component AppWindow inherits Window {
 
     Announcement { text: root.update-news; }
     Announcement { text: root.open-with-news; }
-    // The focus stays on the row that was used.
-    Announcement { text: root.settings.showing ? root.screen.status : ""; }
+    // Focus stays on the row. Alternate between two permanent announcers so
+    // a retry changes the label even if the reader never saw the error clear.
+    // A new node could reuse the visible error’s ID with the same label.
+    Announcement { text: root.settings.showing && root.screen.status-odd ? root.screen.status : ""; }
+    Announcement { text: root.settings.showing && !root.screen.status-odd ? root.screen.status : ""; }
     Announcement { text: root.screen.playing && root.screen.refused ? root.refused-text : ""; }
 
     // A hotkey result such as "State saved" is shown over the game or on

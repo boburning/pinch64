@@ -2,7 +2,8 @@
 
 //! Learn the code of one private cartridge: seed a map from an interpreted
 //! start, play a session natively, rebuild from what fell back and play it
-//! again. Every native report must equal the interpreted run of the session.
+//! again. Optionally test that plan on another script. Every native report
+//! must equal the interpreted run of its own session.
 
 use super::{private_outputs, read};
 use anyhow::{Result, anyhow, ensure};
@@ -10,7 +11,7 @@ use pinch64_artifacts::{cartridge, create_private_dir};
 use pinch64_program::{
     BuildOptions, FALLBACK_LIMIT, Fallback, LIMIT, RetireRecord, Sweep, build, derive_image,
     digest, file_digest,
-    native::{check_live, partition},
+    native::{check_live, partition, share_from_request},
     parse_json, process, read_input, rebuild, write_new,
 };
 use serde_json::{Value, json};
@@ -39,6 +40,9 @@ pub struct Options {
     /// VI field requests in the session.
     #[arg(long, value_parser = clap::value_parser!(u32).range(2..))]
     fields: u32,
+    /// Also count CPU paths from this input request (zero at power-on) to the end of each native run.
+    #[arg(long, value_name = "N")]
+    share_from_request: Option<u64>,
     /// Interpret this many requests for the first map. A third by default.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     seed_fields: Option<u32>,
@@ -48,6 +52,9 @@ pub struct Options {
     /// Controller script of the session.
     #[arg(long)]
     input: Option<PathBuf>,
+    /// Check the final plan on a different controller script, without learning from it.
+    #[arg(long, value_name = "FILE")]
+    holdout_input: Option<PathBuf>,
     /// Save data at the start. The file is only read.
     #[arg(long)]
     save: Option<PathBuf>,
@@ -74,6 +81,12 @@ struct Held {
     inputs: Value,
 }
 
+struct Comparison {
+    equal: bool,
+    compiled_percent: f64,
+    result: Value,
+}
+
 fn remove(path: &Path) -> Result<()> {
     if path.try_exists()? {
         fs::remove_file(path)?;
@@ -89,10 +102,10 @@ impl Options {
     fn start(
         &self,
         held: &Held,
-        name: &'static str,
-        round: u32,
+        (name, round): (&'static str, u32),
         binary: &Path,
         fields: u32,
+        input: Option<&Path>,
         extra: &[&OsStr],
     ) -> Result<Step> {
         let report = self.path(name, round);
@@ -106,7 +119,7 @@ impl Options {
         let mut command: Command = process::command(binary)?;
         command.args(["cartridge", "run", "--fields"]);
         command.arg(fields.to_string());
-        for (key, value) in [("--input", &self.input), ("--save", &self.save)] {
+        for (key, value) in [("--input", input), ("--save", self.save.as_deref())] {
             if let Some(path) = value {
                 command.arg(key).arg(path);
             }
@@ -163,12 +176,20 @@ impl Options {
     /// The files that the runs open.
     fn inputs(&self) -> Result<Value> {
         let file = |path: &Option<PathBuf>| path.as_deref().map(file_digest).transpose();
-        Ok(json!({
+        let mut inputs = json!({
             "cartridge_sha256":file_digest(&self.rom)?,
             "input_sha256":file(&self.input)?,"save_sha256":file(&self.save)?,
             "interpreter_sha256":file_digest(&self.interpreter)?,
             "binary_sha256":file_digest(&self.binary)?,
-        }))
+        });
+        if let Some(other) = file(&self.holdout_input)? {
+            ensure!(
+                inputs["input_sha256"] != other,
+                "the holdout script is identical to the learning script"
+            );
+            inputs["holdout_input_sha256"] = json!(other);
+        }
+        Ok(inputs)
     }
 
     pub fn run(mut self) -> Result<(u8, Value)> {
@@ -176,6 +197,7 @@ impl Options {
         for path in [&mut self.interpreter, &mut self.binary, &mut self.rom]
             .into_iter()
             .chain(&mut self.input)
+            .chain(&mut self.holdout_input)
             .chain(&mut self.save)
         {
             *path = path.canonicalize().map_err(|_| {
@@ -187,7 +209,8 @@ impl Options {
             seed_fields <= self.fields,
             "the first map needs no more requests than the session"
         );
-        let image = cartridge::read(&self.rom)?.bytes;
+        let cartridge = cartridge::read(&self.rom)?;
+        let image = cartridge.bytes;
         // A memory file adds up to 4 MiB of earlier pages.
         let memory = (if self.expansion_pak { 8 } else { 4 } + 4) << 20;
         ensure!(
@@ -195,12 +218,16 @@ impl Options {
             "the cartridge and the memory of its rounds exceed 64 MiB"
         );
         let inputs = self.inputs()?;
-        let recipe = serde_json::to_vec_pretty(&json!({
+        let mut recipe = json!({
             "format":"pinch64-learn","version":1,"inputs":inputs,
             "expansion_pak":self.expansion_pak,"render":!self.no_render,
             "fields":self.fields,"seed_fields":seed_fields,"rounds":self.rounds,
             "program_sha256":file_digest(&std::env::current_exe()?.canonicalize()?)?,
-        }))?;
+        });
+        if let Some(from) = self.share_from_request {
+            recipe["share_from_request"] = json!(from);
+        }
+        let recipe = serde_json::to_vec_pretty(&recipe)?;
         if !self.resume {
             create_private_dir(&self.work)
                 .map_err(|_| anyhow!("could not create the work directory, it must be new"))?;
@@ -222,11 +249,11 @@ impl Options {
         // Both interpreted runs are independent of the map.
         let mut control = self.start(
             &held,
-            "interpreted",
-            0,
+            ("interpreted", 0),
             &self.binary,
             self.fields,
-            &["--discard-draws".as_ref()],
+            self.input.as_deref(),
+            &self.hybrid_options(),
         )?;
         let record = self.path("record", 0);
         if let Err(error) = self.seed(&held, &record, seed_fields) {
@@ -236,7 +263,7 @@ impl Options {
             return Err(error);
         }
         let control = self.finish(&held, control)?;
-        check_live(&control, self.fields)?;
+        self.check_control(&control)?;
         let seed = || RetireRecord::parse(&read("record", &record)?);
         let options = BuildOptions {
             derived_image: false,
@@ -257,24 +284,26 @@ impl Options {
                 .transpose()?;
             let last = round == self.rounds;
             let run = self.play(&held, round, &plan, &map_file, image_file.as_deref(), last)?;
-            let equal = run["report"] == control["report"];
-            runs.push(json!({"report_equal":equal,"share":run["share"],
-                "map":{"sections":summary["sections"]["mapped"],"functions":summary["functions"]["mapped"]}}));
-            if !equal || last {
-                let retired = check_live(&run, self.fields)?.last().unwrap()["at"]["retired"]
-                    .as_u64()
-                    .unwrap_or(0);
-                ensure!(
-                    retired > 0 && partition(&run["share"], retired)?,
-                    "inconsistent CPU share"
-                );
-                let native = run["share"]["compiled"].as_u64().unwrap_or(0);
-                let percent = 100.0 * native as f64 / retired as f64;
-                let result = json!({"format":"pinch64-learn","version":1,"passed":equal,
-                    "fields":self.fields,"runs":runs,"compiled_percent":percent,
+            let mut check = self.compare(&control, &run)?;
+            check.result["map"] = json!({
+                "sections":summary["sections"]["mapped"],"functions":summary["functions"]["mapped"]});
+            runs.push(check.result);
+            if !check.equal || last {
+                let mut result = json!({"format":"pinch64-learn","version":1,
+                    "fields":self.fields,"runs":runs,"compiled_percent":check.compiled_percent,
                     "map_sha256":digest(map.as_bytes()),
                     "image_sha256":digest(whole.as_ref().unwrap_or(&image))});
-                return Ok((u8::from(!equal), result));
+                let mut passed = check.equal;
+                if passed && let Some(input) = &self.holdout_input {
+                    // Don't keep the two full training reports for another session.
+                    drop((control, run));
+                    let mut other = self.holdout(&held, input, &plan, &cartridge.digest)?;
+                    other.result["compiled_percent"] = json!(other.compiled_percent);
+                    result["holdout"] = other.result;
+                    passed = other.equal;
+                }
+                result["passed"] = json!(passed);
+                return Ok((u8::from(!passed), result));
             }
             let mut dumps = Vec::new();
             for n in 0..=round {
@@ -323,8 +352,23 @@ impl Options {
         if !self.no_render {
             extra.push("--render".as_ref());
         }
-        let step = self.start(held, "seed", 0, &self.interpreter, fields, &extra)?;
+        let step = self.start(
+            held,
+            ("seed", 0),
+            &self.interpreter,
+            fields,
+            self.input.as_deref(),
+            &extra,
+        )?;
         self.finish(held, step).map(drop)
+    }
+
+    fn hybrid_options(&self) -> Vec<&OsStr> {
+        let mut extra: Vec<&OsStr> = vec!["--discard-draws".as_ref()];
+        if self.share_from_request.is_some() {
+            extra.push("--share-by-request".as_ref());
+        }
+        extra
     }
 
     fn play(
@@ -347,13 +391,79 @@ impl Options {
             ]);
             options.extend(image.map(|path| ("--derived-image", path)));
         }
-        let mut extra: Vec<&OsStr> = vec!["--discard-draws".as_ref()];
+        let mut extra = self.hybrid_options();
         for (key, value) in &options {
             extra.extend([OsStr::new(key), value.as_os_str()]);
         }
-        let step = self.start(held, "native", round, &self.binary, self.fields, &extra)?;
-        let run = self.finish(held, step)?;
-        check_live(&run, self.fields)?;
-        Ok(run)
+        let step = self.start(
+            held,
+            ("native", round),
+            &self.binary,
+            self.fields,
+            self.input.as_deref(),
+            &extra,
+        )?;
+        self.finish(held, step)
+    }
+
+    fn check_control(&self, control: &Value) -> Result<u64> {
+        let stops = check_live(control, self.fields)?;
+        if let Some(from) = self.share_from_request {
+            share_from_request(control, stops, from)?;
+        }
+        Ok(stops.last().unwrap()["at"]["retired"].as_u64().unwrap())
+    }
+
+    fn compare(&self, control: &Value, run: &Value) -> Result<Comparison> {
+        let stops = check_live(run, self.fields)?;
+        let equal = run["report"] == control["report"];
+        let mut result = json!({"report_equal":equal,"share":run["share"]});
+        if let Some(from) = self.share_from_request {
+            result["interval"] = share_from_request(run, stops, from)?;
+            ensure!(
+                run["share_by_request"][0]["request"] == control["share_by_request"][0]["request"],
+                "different CPU request numbering"
+            );
+        }
+        let retired = stops.last().unwrap()["at"]["retired"].as_u64().unwrap_or(0);
+        ensure!(
+            retired > 0 && partition(&run["share"], retired)?,
+            "inconsistent CPU share"
+        );
+        let native = run["share"]["compiled"].as_u64().unwrap_or(0);
+        let compiled_percent = 100.0 * native as f64 / retired as f64;
+        Ok(Comparison {
+            equal,
+            compiled_percent,
+            result,
+        })
+    }
+
+    /// A separate session from power-on. Neither run records fallback.
+    fn holdout(&self, held: &Held, input: &Path, plan: &Path, rom: &str) -> Result<Comparison> {
+        let play = |name, options: &[&OsStr]| {
+            let step = self.start(held, name, &self.binary, self.fields, Some(input), options)?;
+            self.finish(held, step)
+        };
+        let mut options = self.hybrid_options();
+        let control = play(("holdout-control", 0), &options)?;
+        let retired = self.check_control(&control)?;
+        // Two copies of the learning reports could agree on resume.
+        // Establish which script the control actually used.
+        let launch = json!({
+            "input_sha256":held.inputs["holdout_input_sha256"],
+            "save_sha256":held.inputs["save_sha256"], "expansion_pak":self.expansion_pak,
+        });
+        ensure!(
+            control["report"]["rom_sha256"] == rom
+                && control["report"]["launch"] == launch
+                && control["report"]["draws_discarded"] == true
+                && control["share"]["compiled"] == 0
+                && partition(&control["share"], retired)?,
+            "unexpected holdout control"
+        );
+        options.extend([OsStr::new("--plan"), plan.as_os_str()]);
+        let run = play(("holdout-native", self.rounds), &options)?;
+        self.compare(&control, &run)
     }
 }

@@ -184,3 +184,49 @@ fn historical_evaluation_evidence_keeps_prompts_criteria_and_license() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn guides_need_every_local_file_folder_heading_and_anchor() -> Result<()> {
+    let dir = fixture()?;
+    let root = dir.path();
+    fs::create_dir_all(root.join("docs/audits"))?;
+    fs::create_dir_all(root.join("crates/example/src"))?;
+    fs::write(root.join("crates/example/README.md"), "# Example\n")?;
+    fs::write(
+        root.join("docs/GUIDE.md"),
+        "# Guide\n\n<a id=\"kept-name\"></a>\n## Renamed later\n\n~~~md\n<a id=\"example-only\"></a>\n~~~\n",
+    )?;
+    // A dated record may point at a heading that no longer exists.
+    fs::write(
+        root.join("docs/audits/old.md"),
+        "[gone](../GUIDE.md#gone)\n",
+    )?;
+    let entry = "[guide](docs/GUIDE.md#renamed-later) [anchor](docs/GUIDE.md#kept-name) \
+                 [folder](crates/example/src) [readme](crates/example/README.md#example) \
+                 [external](https://example.org/#other) [mail](mailto:someone@example.org)\n\
+                 ```md\n[example only](docs/NOWHERE.md#nothing)\n```\n";
+    fs::write(root.join("AGENTS.md"), entry)?;
+    assert_eq!(guides(root)?, 3);
+    for (good, bad) in [
+        ("#renamed-later", "#original-name"),
+        ("#kept-name", "#example-only"),
+        ("crates/example/src)", "crates/example/missing)"),
+        ("crates/example/src)", "crates/example/src#example)"),
+        ("docs/GUIDE.md#kept", "docs/MOVED.md#kept"),
+        // Outside the fence the example is a reference like any other.
+        ("```md\n", "\n"),
+        // An open fence would hide whatever follows it.
+        ("\n```\n", "\n"),
+    ] {
+        fs::write(root.join("AGENTS.md"), entry.replace(good, bad))?;
+        assert!(guides(root).is_err(), "{bad}");
+    }
+    // A skill still names files only.
+    fs::write(root.join("AGENTS.md"), entry)?;
+    fs::write(
+        root.join(SOURCE),
+        format!("{BODY}\n[folder](../../../crates/example/src)\n"),
+    )?;
+    assert!(maintain(root, true).is_err());
+    Ok(())
+}

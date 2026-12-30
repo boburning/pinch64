@@ -76,10 +76,12 @@ export global Theme {
 // Shared by panels that own the surface and focus scopes that paint it
 // behind their contents. Each panel still measures its own layout.
 export component PanelSurface inherits Rectangle {
+    // Zero when the panel fills the available space edge to edge.
+    in property <float> frame-scale: 1;
     background: Theme.surface;
     border-color: Theme.divider;
-    border-width: 1px;
-    border-radius: 12px;
+    border-width: min(1px, self.border-radius);
+    border-radius: 12px * self.frame-scale;
 }
 
 // Fluent's editor has a translucent background and fixed foreground.

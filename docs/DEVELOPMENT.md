@@ -39,17 +39,20 @@ focused compile or test feedback, use `cargo test --locked -p PACKAGE` with the
 affected package and test target. The [case guide](../cases/README.md#command)
 includes the negative control and defines its nonzero exit.
 
-For a CPU-heavy test that steps the guest for many fields, use the same
-`opt-level=1` test profile setting as `Required`. This retains debug
-assertions and overflow checks. Use a checkout-owned target directory to
-keep the optimized artifacts available for subsequent focused runs.
+The workspace [test profile](../Cargo.toml) uses `opt-level = 1`, the level
+`Required` runs, because tests step the guest for many fields. Debug
+assertions and overflow checks stay on. A plain `cargo test` therefore runs
+at the level of `Required`:
 
 ```sh
-CARGO_BUILD_BUILD_DIR="$PWD/target/host-opt1" \
-    cargo --config profile.test.opt-level=1 test --locked --target-dir target/host-opt1 \
-    -p pinch64-host --test cartridge \
+cargo test --locked -p pinch64-host --test cartridge \
     skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary -- --exact
 ```
+
+To inspect variables in a debugger, add `--config profile.test.opt-level=0`
+after `cargo`. On the December 30 cloud host the core's unit tests took 989
+seconds that way and 52 with the default. `cargo build` and `cargo test` no
+longer share the builds of their dependencies.
 
 - Desktop builds compile SDL from source and need CMake and a native build
   toolchain. See the [desktop guide](../crates/pinch64-desktop/README.md) and the
@@ -74,20 +77,10 @@ RUSTFLAGS='-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes
 readelf -h target/aarch64-unknown-linux-musl/debug/pinch64
 ```
 
-Keep the reference/headless diagnostic slice independent of compiler, GPU,
-and UI packages. Add host prerequisites at the milestone that needs them.
-Pin build inputs and action commits, verify with lockfiles, and update related
-compatibility inputs together. Reuse Cargo and supported dependency tooling.
-See [DEPENDENCIES.md](DEPENDENCIES.md).
-
-For dependency and infrastructure work, follow the [agent workflow](DEPENDENCIES.md#agent-workflow)
-before introducing a mechanism. Keep ordinary selection rationale in its PR;
-record consequential architecture/format choices in the owning issue and decision
-record. Use the actual selected version's supported facilities and complete the
-replacement, including removal of obsolete paths, when compatibility permits.
-Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification)
-for dependency triage, research, and evidence, and the delivery rules below for
-review, CI, and guarded merge.
+Keep the reference diagnostic independent of native code generation, GPU
+and UI. Add prerequisites where needed. [Dependency selection](DEPENDENCIES.md#agent-workflow)
+covers adoption and replacement. [Update triage](DEPENDENCIES.md#updates-and-verification)
+covers existing inputs.
 
 ### Developer commands
 
@@ -145,7 +138,8 @@ for tool ownership, timings and limits.
   to check the developer packages. Use `cargo xtask ci verify hybrid` on
   Linux x86-64 with the native prerequisites
   to exercise the production planners, loaded functions and negative controls.
-  Use `cargo xtask skills` after editing agent instructions.
+  Use `cargo xtask skills` after editing agent instructions, or a heading
+  or local link in a guide.
 
 Some synthetic replay tests exercise the same privacy checks as private
 inputs. A directory under any Git checkout, even an ignored directory in
@@ -163,62 +157,43 @@ from an accepted checkout before removing its interpreter.
 
 ## Portable local and cloud development
 
-The December 7, 2026 owner clarification makes independent cloud development an
-explicit project requirement. Routine work must not depend on access to the
-owner's PC, its private files, or a particular AI provider. Use the same repository
-contracts and ordinary build/test commands on capable authorized local or cloud
-runners. [Host verification scope](TESTING.md#current-host-verification-scope)
-defines which execution results can support a claim and what remains pending.
+Independent cloud development is a project requirement. Use the same
+repository inputs and commands on capable local and cloud runners.
+Routine work needs no specific AI provider, private files or owner PC.
+See [host verification scope](TESTING.md#current-host-verification-scope)
+for the claims each environment can support.
 
 ### Reproducible setup and commands
 
-- M0-01 records the selected stable Rust toolchain, applicable Cargo.lock, actual
-  native prerequisites, and exercised build/format/lint/test commands. Scope the
-  headless target so reference work does not require Cranelift, graphics, UI,
-  audio devices, or Android tooling. Do not make every command build every adapter.
-- Keep authoritative setup steps and commands in the repository. Provider setup
-  fields may invoke them; personal skills, local shell configuration, environment
-  snapshots, and chat memory must not contain the only copy of a prerequisite.
-  Verify the needed versions and capabilities instead of relying on an image's
-  preinstalled defaults. Setup must be documented and noninteractive once the
-  environment's ordinary repository and dependency access is configured.
-- Distinguish dependency acquisition from test execution. Document the required
-  download sources; do not promise an offline first build without available
-  inputs. Ordinary reference diagnostics must run without an online service.
-  Keep caches disposable and derive required state from recorded inputs. Reusing
-  a prepared environment does not prove that a fresh checkout can reproduce it.
-- Share dependency download caches across checkouts. Give each checkout its
-  own Cargo output and native CMake build directories. Keep both Cargo's final
-  output directory (`CARGO_TARGET_DIR`, normally `target/`) and its intermediate
-  build directory (`CARGO_BUILD_BUILD_DIR`, normally the same directory) inside
-  this boundary when overriding the defaults. Sharing either directory can
-  leave another checkout's executable in place after a successful Cargo build.
-  Run qualification against the executable from the checkout being verified.
-  See [Cargo build configuration](https://doc.rust-lang.org/cargo/reference/config.html#buildbuild-dir).
-- Use repository-relative paths and isolated temporary development data. Required
-  baseline fixtures must be authored or redistributable with recorded provenance,
-  available from committed inputs or documented pinned sources. Private games,
-  personal saves, and owner-specific paths are not baseline prerequisites.
-- Prefer Cargo and supported dependency tooling. A container/devcontainer is an
-  optional convenience if a concrete native-setup problem justifies it; it is not
-  a second build system or a prerequisite for the first Rust diagnostic. This
-  policy adds no paid capacity, permanent service, or exhaustive platform matrix.
+- Keep setup noninteractive once repository and dependency access works.
+  Record the toolchain, lockfiles, actual native prerequisites, build, format,
+  lint and test commands in the repository. Provider setup can invoke them.
+  Verify the environment. Keep adapters optional and builds scoped.
+- Pin inputs and action commits. Use Cargo and supported dependency tools.
+  Document [download sources](DEPENDENCIES.md#network-setup-versus-diagnostics).
+  An offline first build needs those inputs already present. Ordinary
+  reference diagnostics need no online service. A container can solve a
+  specific setup problem but stays optional.
+- Share download caches. Give each checkout **both** Cargo directories
+  (`CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`, normally `target/`)
+  and its own native CMake outputs. Sharing either Cargo directory can
+  leave a different checkout's executable in place even after a successful
+  build. Verify the binary under test. See [Cargo configuration](https://doc.rust-lang.org/cargo/reference/config.html#buildbuild-dir).
+- Keep caches disposable. Use repository-relative paths, isolated temporary
+  data and [authored or redistributable fixtures](DEPENDENCIES.md#fixtures-and-diagnostic-inputs)
+  from committed or pinned sources. Record provenance.
 
 ### M0 proof from a fresh cloud checkout
 
-M0-01 demonstrates the documented headless build from a fresh cloud checkout.
-As M0-03 and M0-04 implement execution and comparison, complete the same workflow
-with the tiny public diagnostic: explicit completion, independently specified
-observations, repeatable reset/continuation, snapshot restoration, and a precise
-failure for a deliberately mismatched expectation. No owner-PC connection,
-display, GPU, audio device, Android emulator, private game, or hidden local setup
-may be needed. M0-05 records the corresponding tool and fixture inputs.
-
-This is staged acceptance of the existing M0 work packages. It creates no forward
-dependency from M0-01 to the later diagnostic packages, no required demonstration
-on every AI provider, and no repeated cold setup on every PR. Recheck the affected
-setup when its inputs change. Record the actual host, commit, commands, results,
-and remaining limits in the existing PR/issue.
+For a fresh-checkout claim, run the [headless build](#bootstrap-and-build-inputs)
+and [public diagnostic](../cases/README.md) from a new checkout. Verify
+explicit completion, independent observations, reset and continuation,
+snapshot restore and the deliberate `gpr.r10` mismatch. This needs no display,
+GPU, audio device, Android emulator or hidden setup. See
+[M0](IMPLEMENTATION_PLAN.md#m0--contracts-workspace-and-measurement) for
+the staged requirements. Recheck affected setup when its inputs change.
+Record host, revision, commands, result and limits in the PR or issue.
+No repeat on every PR or every provider.
 
 ### Reference stepping and restoration
 
@@ -397,8 +372,8 @@ contract, dependencies, or verification and can be reviewed, verified, and
 rolled back as one slice.
 Split work when interaction risks, distinct evidence, ownership, or rollback
 justify separate delivery. Keep each work-package ID and its acceptance visible
-even in a shared PR. A material architecture change belongs in its issue and the
-relevant decision record. Ordinary reversible work within scope can proceed
+even in a shared PR. For a material architecture change, link the relevant
+decision from the issue and amend that decision if it changes. Ordinary reversible work within scope can proceed
 under existing authorization.
 
 For the current phase, use the [host verification scope](TESTING.md#current-host-verification-scope)
@@ -412,11 +387,12 @@ Link any owning issue. Use `Refs #…` while acceptance remains open, including
 required device, gameplay, or restore evidence. Keep candidate, review,
 verification, and merge details in the PR record. Update acceptance in the owning
 issue and link the record if a PR cross-reference does not already point to it.
-Use the [documentation index](README.md) to find the owner of changed behavior.
-Update that document when a public command, architectural contract, support
-claim or required check changes. When a change invalidates a repository
+[Update affected guidance](README.md#keeping-guidance-current) in place.
+When a change invalidates a repository
 [skill](SKILLS.md#authoring-and-maintenance), correct the affected workflow
-alongside its source. Check affected links and examples during
+alongside its source. `Required` checks local links and heading references
+in the [guides that `cargo xtask skills` covers](SKILLS.md#authoring-and-maintenance).
+Check other affected links and all affected examples during
 review, and record runtime evidence in the owning PR or issue with its host,
 workload and limits. Keep historical evidence tied to its original inputs.
 
@@ -434,47 +410,56 @@ upgrade/compatibility contracts before durable external releases.
 
 ### Task context and updates
 
-For an issue body or state alone, select the needed fields in the connector
-or use one read for a known issue. For example,
+Use [live selection](WORK_SELECTION.md#select-the-next-bounded-action)
+when choosing work. For a known issue use `cargo xtask project context 1986`
+(substitute your issue) for claims, handoff or acceptance. For triage,
+append `--defer-closed-ci` to skip closed PR checks. Inspect deferred
+evidence before relying on it. For just the body, state or priority, read
+the relevant GitHub fields, including ancestors for inherited labels.
 
-```sh
-gh api repos/boburning/pinch64/issues/1988 --jq '{number,html_url,title,body,state,state_reason,updated_at}'
-```
+Check the affected contract, issue, parent scope, claims, relationships
+and PRs. Reuse observations while current. Follow relevant links, expand
+on uncertainty and [refresh at boundaries](WORK_SELECTION.md#reprioritize-at-safe-boundaries).
 
-Use the [shared next-task query](WORK_SELECTION.md) to rank candidates, then task
-context for the selected slice, claims, handoff or acceptance.
+Run the [helper](../crates/pinch64-project/src/main.rs) from a reviewed
+checkout with existing GitHub CLI access. For public REST reads via curl,
+place `--public` before `next`, `context`, `audit` or a `finish` preview.
+Rate limits and unavailable logs can leave gaps. No contributor needs
+the workflow's Project token.
 
-Use [`cargo xtask project`](../crates/pinch64-project/src/main.rs) with the
-runner's existing GitHub CLI access from a reviewed checkout. Use `--help` on
-the command or a subcommand for its options. For public REST reads with curl
-and no GitHub credentials, put `--public` before `next`, `context`, `audit` or
-a `finish` preview. Rate limits and access to Actions logs can restrict these
-observations. Contributors never need the workflow's Project token.
+Check [omissions](#incomplete-task-context) and live status before
+[claiming](#claim-and-hand-off-a-slice). See [updates](#project-commands)
+for checkpoints, status requests and closure.
 
-`cargo xtask project context 1986` starts with the owning issue.
-Check acceptance, current claims, relationships
-and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
-affected contract, without routinely loading the whole roadmap or every comment.
-The parent and other related issues appear as links with title and state. Open
-the parent when its scope or acceptance matters.
+#### Incomplete task context
 
 - If history is unavailable or contradicts live status labels or closure,
   context keeps the issue and claims but omits the reopening ID and snapshot.
   Check the live Project independently. Never substitute a null reopening ID,
   infer a receipt or replay a label. Status and finish check history again
   before acting. Agreement cannot rule out missing pairs of events.
-- By default, more than 20 distinct same-issue comment pointers stop the read
-  before history. For a first look, `context 11 --recent-comments` keeps the
-  issue body and latest ten comments without following comment pointers.
-  `unread_comment_pointers` counts distinct body pointers outside that window.
-  Earlier claims, decisions and PR links can be missing. Follow relevant sources
-  before acting. Repeat `--comment ID` instead to add selected evidence to the
-  recent window, replacing automatic comment discovery.
+- By default the read follows the newest 20 same-issue comment pointers outside
+  the latest ten comments. With more pointers it still returns the context and
+  marks it incomplete. `comment_discovery` then starts with `Incomplete.`,
+  `unread_comment_pointers` counts the pointers it did not read,
+  `unread_comment_pointer_ids` lists them and `unknown` names `comment_pointers`.
+  Earlier claims, decisions and PR links can be missing. An incomplete context
+  never shows that an issue is unclaimed. Read the listed comments before acting.
+  Repeat `--comment ID` to add selected evidence to the recent window. It
+  replaces automatic comment discovery and reads every selection.
+- For a first look, `context 11 --recent-comments` keeps the issue body and
+  latest ten comments without following comment pointers. It reports the same
+  count and list for the distinct body pointers outside that window.
 - Automatic PR discovery checks links in the issue and included comments, and
   looks for `#NUMBER` or a canonical Pinch64 issue URL in open PR bodies.
-  A citation alone establishes no ownership. The 20-PR limit still applies.
-  Repeat `--pr NUMBER` to replace PR discovery. Check claims and open PRs
-  separately when narrowing the selection.
+  A citation alone establishes no ownership. Discovery reads 20 PRs at most,
+  open PRs that cite the issue first and then the newest links. It lists the
+  others in `pull_requests_not_read`, starts `pr_discovery` with `Incomplete.`
+  and names `pull_requests` in `unknown`. Repeat `--pr NUMBER` to replace PR
+  discovery and read every selection. Check claims and open PRs separately
+  when narrowing the selection.
+- The two bounds limit what one automatic read spends: one request for each
+  pointer and two for each PR. No measurement set the value 20.
 - `older_comments_before_expansion` counts comments outside the recent window.
   `older_comments_omitted` counts those still absent after pointer reads against
   the observed total. A zero does not prove stable history or ownership.
@@ -488,6 +473,8 @@ times, omitted information and access failures when handing it off. A successful
 empty relationship list differs from an unavailable one. Use the issue/PR and
 [Project snapshot](#project-snapshot) through a connector when the CLI is
 unavailable; the same ownership and verification rules apply.
+
+#### Project commands
 
 For authorized updates use `cargo xtask project` with these subcommands.
 
@@ -585,15 +572,21 @@ those requirements or stand in for acceptance evidence.
 
 ### Claim and hand off a slice
 
-Check the issue's current scope, relevant claims and open PRs before starting.
-Put your claim in the existing issue or PR with the slice, public branch or
-distinct session name, remaining blockers and a next check or handoff time in UTC.
-Choose that time from the expected work or wait; update it at meaningful work
-boundaries rather than posting heartbeat comments. One GitHub assignee may
-represent several sessions. Recheck for overlap after posting, coordinate with
-the existing owner of shared files or interfaces, and request In progress for the owning card
-with a [status label](#project-status-labels) when it is Ready. Keep an
-in-progress parent available for independent slices.
+Before **and** after posting, check [live priority and pauses](WORK_SELECTION.md#owner-controls)
+including ancestors, scope, claims and open PRs. Check [relationships](#check-relationships-before-claiming-work)
+and coordinate shared files or interfaces with their owner. One assignee
+may represent several sessions. Resolve [simultaneous claims](WORK_SELECTION.md#claim-coordinate-and-recover)
+before implementation.
+
+Claim in the existing issue or PR. Name the slice, observable result and
+proof, public branch or distinct session, blockers and next check or
+handoff time in UTC. Link existing criteria. The same claim can
+[specify the change](#specify-the-change) or serve as the [D35 intent](DECISIONS.md#d35-delivery-boundaries)
+when it meets those requirements. Update at meaningful boundaries
+based on the work or wait. Skip heartbeats.
+
+Request [In progress](#project-status-labels) for a Ready card.
+Keep an in-progress parent available for independent slices.
 Use the existing PR for PR-only work such as routine Renovate updates.
 
 Use a [sub-issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)
@@ -642,7 +635,6 @@ especially duplicates and work closed as not planned.
 
 #### Finish the claimed outcome
 
-Name the observable result and the check that will prove it in the claim.
 Use `Refs #…` while acceptance remains open. If verification must happen after
 merge, avoid automatic closure and request [Verification](#project-status-labels).
 After confirming the reviewed candidate's actual merge, record the PR's CI
@@ -844,7 +836,9 @@ boundary. It searches all open issues plus closed issues updated within the last
 seven days, reads their current records, and inspects each issue's newest twenty
 comments. The combined issue limit, time budget, search indexing and omitted
 history bound its coverage; access failures and incomplete reads remain unknown.
-A partial read cannot establish consistency.
+A partial read cannot establish consistency. The time budget defaults to 180
+seconds, which fits the hosted job's five minutes. A local run can raise it
+with `--timeout SECONDS`. The report lists the issues that its combined limit or its time budget left unread.
 
 The scheduled report identifies mechanical contradictions and missing evidence
 for inspection: an open issue at Done, a closed issue at an active Status,
@@ -943,15 +937,18 @@ has labels.
 ### Specify the change
 
 Before a behavioral change, start with the affected [contract](README.md#find-the-affected-subsystem)
-and its checks. In the existing issue or PR identify the owner, scope,
-exclusions, observable outcome and a check that would catch a plausible
-wrong result. Link existing answers. A sentence can suffice for a small
-change. Routine edits need no separate specification.
+and its checks. Use the [claim](#claim-and-hand-off-a-slice) and linked
+criteria, including ownership, exclusions and a check that would catch a
+plausible wrong result. A sentence can suffice. Routine edits need no
+separate specification.
 
 - **Feature.** Describe the starting conditions, action and expected
   response, including failure or recovery where relevant.
 - **Repair.** Contrast the observed defect with the independently expected
   result. Name adjacent behavior that must survive and exercise it too.
+  If you know which earlier PR introduced the defect, name it in the PR body
+  as `Caused-by: #NUMBER`, on a line of its own after a blank line, with one
+  line for each cause. Do not search for a cause only to fill the line.
 - **Shared interface.** Settle the [observable obligations](ARCHITECTURE.md#shared-interfaces)
   before either side relies on a new assumption. Independent work can proceed
   against the same agreed version.
@@ -960,21 +957,13 @@ change. Routine edits need no separate specification.
   stop can finish the investigation. Performance or release claims still
   need their own evidence under [tradeoffs](#resolving-tradeoffs).
 
-Keep accepted behavior in its versioned subsystem guide and
-[executable checks](TESTING.md#check-the-changed-and-preserved-behavior).
-Keep proposals, temporary plans and delivery evidence in the issue or PR.
-If a discovery changes only the approach, revise the plan. If it challenges
-intent, explain the evidence and proposed change against the original
-requirement, apply [decision authority](#resolving-tradeoffs) and reconcile
-the accepted change with its guide, affected checks and issue criteria.
-Preserve lasting rationale in the owning guide or decision record.
-
-When an accepted decision changes, search its ID and the superseded direction
-across active guides and the owning issue. Reconcile affected entry points in
-the same delivery; prefer a link to the current sequence over another copy.
-Keep historical results tied to their original inputs and mark supersession
-without rewriting them as current instructions. A newer proposal, passing
-implementation or generated summary does not itself change accepted intent.
+Keep changes that affect scope or interpretation in the task record. If a discovery challenges
+intent, explain the evidence against the original requirement and apply
+[decision authority](#who-decides). Reconcile the accepted change with
+[the owning guide](README.md#keeping-guidance-current), [checks](TESTING.md#check-the-changed-and-preserved-behavior)
+and issue criteria. Search the decision ID and superseded direction to
+repair affected entry points in the same delivery. A proposal, passing
+implementation or generated summary alone cannot change accepted intent.
 
 ### Establish the expectation
 
@@ -1017,11 +1006,8 @@ production path. Improve the existing
 diagnostic, type boundary, or standard check when a concrete failure warrants it;
 generated code volume, test counts, and PR throughput are not acceptance evidence.
 
-Keep each durable rule in its owning guide, with short entry-point links. Update
-changed contracts and remove superseded guidance in the same change. Retain useful
-decisions and evidence, not raw conversation transcripts, duplicate agent handbooks,
-or mandatory new reports for routine edits. A new workflow rule should address an
-identified failure mode and earn its ongoing maintenance/validation cost.
+A new workflow rule should address a demonstrated failure and earn its
+maintenance and verification cost. [Remove it when that changes](#improve-the-workflow-from-existing-evidence).
 
 ## Resolving tradeoffs
 
@@ -1114,48 +1100,27 @@ the existing independent review route; explain their effect and preserve the
 
 ## PR titles and commit messages
 
-Use a descriptive title such as `Keep newer saves when restoring a slot`.
-An optional subsystem prefix can add useful context:
-`RDP: Check device requirements before creating the renderer`.
-This section owns the convention for humans, bots and local/cloud agents.
+Use one nonempty line describing the actual change, without surrounding
+whitespace, control characters or unfinished placeholders. Finalize even
+draft and emergency titles before merge and update them when scope changes.
+A runner, issue number, milestone or package ID alone cannot describe a
+change. Put ownership and issue links in the body (`Refs #…` while acceptance
+is open). Leave the PR's own number out of the title. The squash subject
+adds it automatically.
 
-**Required before merge:** describe the actual change in one nonempty line,
-without surrounding whitespace, control characters or unfinished placeholders.
-Keep the title accurate when scope changes. Do not use a runner name, issue
-number, milestone or work-package ID as a substitute for the change. Put
-ownership and issue/work-package links in the body; use `Refs #…` while
-acceptance remains open. Do not manually append the PR's own number to its
-title. GitHub's squash subject includes that reference.
+Prefer an imperative verb, sentence case and no final full stop, as in
+`Keep newer saves when restoring a slot`. A subsystem prefix can help,
+as in `RDP: Check device requirements before creating the renderer`.
+Aim for about 72 characters before the suffix, preserving identifiers and
+clarity. There is no hard length or grammar check, required prefix or
+Conventional Commits taxonomy. Preserve readable bot titles and the
+[dependency label](#labels-and-issue-metadata) on manual updates.
 
-**Recommended:** start with an imperative verb (`Add`, `Fix`, `Keep`, `Measure`),
-use sentence case and omit a final full stop. Preserve identifiers' actual
-spelling. Aim for about 72 characters before the PR-number suffix, but prefer
-an accurate longer title to an abbreviation that obscures the change. There
-is no hard length limit or grammar, capitalization or punctuation gate.
-
-**Optional:** use one recognizable subsystem prefix when it improves searching
-or distinguishes similar work. Use the shared behavior for a change spanning
-several subsystems; do not list every crate. There is no mandatory scope or
-closed type taxonomy. Conventional Commit prefixes are not required and do
-not carry release semantics here. Avoid adding one just to classify a change
-already explained by its words. Existing readable bot titles need no rewrite.
-
-| Work | Suitable title and required context |
-| --- | --- |
-| Defect or feature | `Keep controller assignments after reconnecting`; explain the observed problem and resulting behavior in the body. |
-| Documentation or roadmap | `Clarify the native runtime adoption criteria`; link the owning decision or issue. A plan is not completed implementation. |
-| Research | `Measure native runtime dispatch overhead`; state the hypothesis, limits and result without implying an unproved speedup. |
-| Dependency update | `Update Rust crate libc to v0.2.192`; preserve ordinary Renovate titles, grouped updates and lockfile-maintenance titles. Apply the existing `dependencies` label and dependency policy. |
-| Security fix | Describe the repair at the disclosure level permitted by [SECURITY.md](../SECURITY.md). The title alone establishes neither the vulnerability nor its resolution. |
-| Revert | `Revert "Keep controller assignments after reconnecting"`; identify the original commit and reason in the body. Git's generated revert form is acceptable. |
-| Breaking change | Name the changed behavior. Explain the affected contract, incompatibility and migration/recovery in the body and the [release note](../tools/package/README.md#release-changes-and-notes) when user-visible. A `!` or type prefix cannot replace that explanation or authorize the change. |
-| Draft or emergency work | Drafts may use provisional wording; use GitHub's draft state for readiness. Finalize the message before merge. Urgent repairs use the same descriptive form without an extra naming check or bot exception. Existing review and verification rules still apply. |
-
-`WIP`, `M4-03`, `Codex runner update` and `Fix stuff` do not describe a mergeable
-change. A title containing a newline is not a commit subject. A clear longer
-title or a version/identifier with unusual capitalization is not a defect.
-Review meaning in the normal PR review; do not implement an English-verb
-allowlist, scope registry or model-based title judge.
+Describe the effect in the body. Distinguish plans from implementation and
+research from demonstrated improvements. For breaking changes explain the
+migration or recovery, also in release notes when user-visible. For reverts
+identify the original and the reason. Follow [private disclosure](../SECURITY.md)
+on security fixes.
 
 ### Squash message and release authority
 
@@ -1166,7 +1131,7 @@ Before merging, review the current title and body as the permanent history:
 retain the problem, reason for the approach, issue references, compatibility
 consequences and useful verification links. Remove obsolete template prompts
 and temporary progress chatter. Preserve attribution and any reviewed
-`Release-note: ` lines. A deliberately edited squash body must preserve those
+`Release-note: ` and `Caused-by: ` lines. A deliberately edited squash body must preserve those
 facts too. Useful branch commit messages help review, but do not rewrite or
 lint every intermediate commit solely for text that squash discards.
 
@@ -1210,21 +1175,11 @@ and workspace version retain that authority; stable-release automation is not
 introduced by this convention. Do not add release-category labels as a second
 source of truth.
 
-**Decision and reconsideration.** The [December 26 investigation](https://github.com/boburning/pinch64/issues/2138)
-found descriptive titles in all 160 recent and 20 older sampled squash commits,
-correct native squash defaults, and no title-driven version consumer or observed
-naming-related automation failure. A hard 72-character limit would reject 12 of
-the recent titles. This follows the descriptive-subject principles in
-[Git](https://git-scm.com/docs/SubmittingPatches#_describe_your_changes_well)
-and [LLVM](https://www.llvm.org/docs/DeveloperPolicy.html#commit-messages),
-without importing another project's taxonomy.
-[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
-is a valid alternative when its semantics have a consumer;
-[SemVer](https://semver.org/) defines versions, not PR grammar.
-Reconsider stronger validation or semantic titles only after repeated defects,
-a measured release-note classification burden or adoption of a release tool
-that needs them. Keep the investigation and delivery evidence in the issue/PR,
-not another maintained research document.
+[#2138](https://github.com/boburning/pinch64/issues/2138) found descriptive
+subjects in 180 sampled squashes, correct defaults and no title-driven
+version consumer. A hard length check would have rejected 12 of 160 recent
+titles. Reconsider stronger validation only for repeated defects, measured
+classification cost or a release tool that needs it.
 
 ## Independent review
 
@@ -1329,223 +1284,141 @@ need assessment.
 
 **PR record.** Record the accepted policy base, exact reviewed candidate and
 target base, reviewer identity/model, requested native effort, reported effective
-settings, findings and repairs, and outcome. Confirm the reviewer left the
-candidate head and worktree unchanged. The PR record supplies the independent
-review evidence. GitHub's `Required` check supplies CI evidence.
+settings, findings, repairs and outcome. Explain why the depth fits the
+risk. Confirm the reviewer left the candidate head and worktree unchanged.
+Include or link the assessment once in the PR record. GitHub's `Required`
+supplies CI evidence.
+
+For a completed implementation through [`project finish`](#finish-the-claimed-outcome),
+use a PR comment or a submitted review of that head for the assessment.
+Put its URL in the receipt's [`review_url`](../crates/pinch64-project/src/delivery.rs).
+No PR description edit is needed.
 
 ## CI and merge contract
 
-Keep a stable `Required` result for every PR. Never path-filter the entire required
-workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
-commands, inputs and check selection. It runs for PRs, `main` pushes and
-manual dispatch. Parallel jobs on standard hosted runners cover check
-selection, repository checks, lint (including the interpreter-only core),
-headless checks, workspace tests, player and host checks
-(including libretro), rendered frontend checks, other rendered checks, Arm64
-native checks and Windows Slint checks.
+1. Finish [review](#independent-review) under accepted target policy and
+   resolve material findings and review threads. Freeze the candidate.
+   [Wait once](#wait-for-ci) for its GitHub Actions `Required` and all
+   applicable PR workflows. Also check any [manual package verification](#platform-and-package-checks)
+   the change requires. A successful wait alone never authorizes merge.
+2. Verify current `main` protections and PR results. Require a PR, resolved
+   threads, `Required`, deletion and force-push protection, no bypass actors
+   and no general approval count. Refresh the target and reassess conflicts,
+   policy changes and interactions. Reuse review and checks across unrelated
+   advances. An unfinished `main` run does not hold up a merge. A failed one
+   needs [repair](#ci-failures-and-concurrency) before related work lands.
+3. With those checks satisfied, the implementation owner can autonomously
+   [squash against the exact reviewed head](#squash-message-and-release-authority).
+   [Confirm the actual merge and clean up](#complete-a-merged-pr). Record
+   integration and cleanup in the PR thread. GitHub deletes merged heads.
+   Move on without waiting for `main`. Keep outstanding [acceptance](#finish-the-claimed-outcome)
+   in Verification. Feature and release qualification remain separate.
 
-Run `cargo xtask ci verify --help` to list steps that require more than
-a process exit status. For example, `cargo xtask ci verify hybrid` runs
-the seed case and the CPU, RSP and machine suites with their
-[required names](../crates/pinch64-ci/src/verify/) and the wrong-instruction
-negative control. It then builds the hybrid executable in the test profile
-and requires the [native controls](../crates/pinch64-program/tests/native.rs)
-for compilation, trial, replay, fallback and rebuilding. The four trial verdict
-and command checks in `verify tools` also run on documentation-only changes.
-When a test moves, update those lists with the replacement evidence. Keep the same step names in the workflows that consume them.
-`rdp-selection` accepts one lavapipe manifest via `VK_DRIVER_FILES` or uses
-the system install. The workflow owns the isolated tmpfs for
-`room-full-disk`. Run that step only with a dedicated, empty 1 MiB test
-filesystem mounted at `PINCH64_SMALL_TMPFS`.
+The owner chose against requiring up-to-date heads after parallel PRs
+repeatedly lost the merge race and paid for another `Required` cycle in
+the one-hour [trial](https://github.com/boburning/pinch64/pull/492).
+Personal repositories lack a merge queue. Two successful PRs can still
+combine into a failing `main`.
 
-The Linux x86-64 native jobs run the shared [native
-setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
-core's CPU and generated RSP code comparisons, their long ignored sweeps,
-the native backend's tests and the generated CPU function comparison on
-GitHub's standard `ubuntu-24.04-arm` runner. This runner is free for public
-repositories and includes Clang. These checks exercise AArch64 generated
-code on a cloud server CPU. Arm64 and Android qualification remain separate. The long-sweep step fails
-unless both sweeps run, and it keeps their reach counts in the log. The Windows
-job runs the whole interface suite, because a change to any screen can fail
-with the Windows fonts alone. Each native job keeps its own dependency
-cache, which only `main` saves. The `Required` job
-passes only when every job passed, or when the selection skipped the native
-jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
-long job well under its 20-minute timeout: when one grows near it, move steps
-or split it rather than raising the limit. Together the jobs check
-repository and workflow hygiene, the conformance result parser, formatting, lint,
-build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.rs)
-can omit native package setup and emulator lint/build/test execution only for three
-kinds of complete tested merge diff.
+### Check selection
 
-- Only additions or edits to regular Markdown under `docs/` or the root
-  `README.md`, `CONTRIBUTING.md`, or `SECURITY.md`.
-- A modification of the existing regular `docs/compatibility.json` alone.
-  The [site tests](../crates/pinch64-site/tests/publication.rs) validate and
-  render the live inventory. Mixing an inventory edit with any other change
-  runs full CI.
-- Only additions or edits to regular files under `android/`, alone or with the
-  Markdown above. The results of the emulator jobs do not depend on them, and the
-  repository checks test the developer tools that read them. A
-  [test](../crates/pinch64-ci/tests/selection.rs) fails when another file writes
-  out a path there. It cannot see a path put together from smaller pieces. No workflow builds or tests the
-  Android app, so `Required` says nothing about it. Run the
-  [local Android check](../android/README.md#check-a-revision-on-linux) and
-  record its result in the PR.
+The [workflow](../.github/workflows/ci.yml) owns commands and triggers.
+Keep a stable `Required` for every PR. Never path-filter it away. Its
+aggregate fails for missing, failed, canceled or unexpectedly skipped
+selected work, including failed selection. Uncertain inputs select the
+checks. Test [selection](../crates/pinch64-ci/tests/selection.rs) and
+remove an input from the allowlist if a new consumer depends on it.
 
-For PRs to `main`, the selection step checks the tested merge and its head
-against the event. The event can name an older `main` than the merge that
-GitHub made. The step then asks GitHub whether `main` contains the merge's own
-base. It extracts that base commit's single Rust source with Git and
-compiles it in `RUNNER_TEMP` using the runner's existing `rustc`. This step runs
-before project toolchain setup, outside the PR checkout with rustup downloads
-disabled. No Cargo command or PR-provided selector decides omissions. An older
-base without the helper, a base not shown to be on `main`, compilation failure or ambiguous
-output selects the full PR checks. CI changes need independent review against
-the accepted base contract.
+- **Every run.** Check whitespace, repository tools, hooks, workflows,
+  formatting and dependency bans, licenses and sources. Reproduce tool
+  tests on Linux with Git, Bash, `jq`, Node.js and `cargo xtask ci verify tools`.
+  Manual runs always use full CI including the advisory lookup.
+- **PR native checks.** Only the complete tested merge diff can justify
+  omission. The [selector](../tools/ci/select_checks.rs) allows regular
+  additions/edits of Markdown under `docs/` and root `README.md`,
+  `CONTRIBUTING.md` or `SECURITY.md`. Regular additions and edits under
+  `android/` that are not dependency inputs qualify alone or with that Markdown. It also allows modification
+  of the existing `docs/compatibility.json` alone. The [site tests](../crates/pinch64-site/tests/publication.rs)
+  validate and render that inventory. Mixing it with anything else runs
+  full native CI, as do deletions, renames, unexpected types or checkout,
+  site presentation and tooling. Run [site checks](../tools/site/README.md#local-verification)
+  for affected edits. No workflow builds or tests the Android app.
+  Run its [local check](../android/README.md#check-a-revision-on-linux)
+  and record the result on the PR. The path test for new Android consumers
+  cannot see paths assembled from pieces.
+- **Selection trust.** Verify the merge and head against the event. If the
+  event base is stale, verify the merge's actual base is on `main`. Only
+  its selector compiled with the existing `rustc` in `RUNNER_TEMP` outside
+  the checkout before setup, with rustup downloads disabled, may omit PR
+  checks. Missing, untrusted or ambiguous evidence or compilation failure
+  means full checks. No Cargo or PR selector can authorize omissions.
+- **`main` native checks.** Only the Markdown case qualifies. Check the
+  push event with `jq`, checkout identity and previous tip as sole parent.
+  Only eligible trusted pushes can use `cargo xtask ci required-state <parent>`
+  with read-only Actions access. Require the successful push and matching
+  `Required` job on that exact parent, within 120 seconds including Cargo
+  startup in the five-minute job. Otherwise run in full. Report carried
+  coverage accurately, including across consecutive eligible pushes.
+  Each still needs repository checks and `Required`.
+- **Advisories.** On a PR, changes to dependency inputs (manifests,
+  locks, Cargo config, `deny.toml` or the lookup machinery identified by
+  `dependency_input`), or uncertainty, require a successful lookup.
+  Other PRs and `main` pushes omit it. The separate
+  [advisory policy](DEPENDENCIES.md#policy-check) covers the unchanged
+  lock and blocks affected publication while unrelated merges continue.
 
-Site presentation and tooling changes run full CI. Keep the
-[site checks](../tools/site/README.md#local-verification) for affected edits.
+On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
+determined), the pinned Renovate validator runs with npm install scripts disabled.
+Its regular-expression checks use JavaScript RegExp in that mode. The validator's
+npm transitives are unlocked, so it stays out of the `main` runs that save the
+Cargo dependency cache. PRs restore the cache and workspace crates always rebuild.
+When two PRs both change the validator's inputs, refresh the second after the
+first merges so its integrated configuration is validated.
 
-On a `main` push only the Markdown case qualifies, so `main` still runs every
-emulator check after an Android change. The checked-out commit
-must match the push and have the previous tip as its only parent. The
-selector checks the event with `jq`. Only an eligible push on trusted `main`
-can invoke `cargo xtask ci required-state <parent>` with read-only Actions
-access. This [shared check](../crates/pinch64-ci/src/lib.rs) requires a
-successful `main` push and matching `Required` job for that
-exact parent. The runner limits this lookup, including Cargo startup, to
-120 seconds within the existing five-minute job. Timeout, missing tools or
-missing, ambiguous, unfinished, canceled or failed evidence run the full suite. Consecutive qualifying edits can carry forward verified
-native coverage. Each commit still needs its own repository checks and
-`Required` result. Record reused coverage accurately in the PR handoff.
+### Preserving executable coverage
 
-Whitespace, repository tool tests (including offline hooks and selector),
-workflow lint, Rust formatting and the dependency ban, license and source
-policy always run. Reproduce the developer tool tests on Linux with Git,
-Bash, `jq`, Node.js for the browser matcher and `cargo xtask ci verify tools`. This runs one locked Cargo
-selection under the development profile. The [same list](../crates/pinch64-ci/src/verify/workspace.rs)
-excludes those packages from the emulator test step. Unknown inputs,
-deletions, renames, nonregular files, an unexpected checkout or an unavailable
-diff select the full path. A new build or fixture consumer of an allowlisted
-file must remove that input from the allowlist. Manual runs
-always run in full, including the advisory lookup below. Independent review, release and feature gates still apply.
+Use [Testing](TESTING.md#what-each-ci-result-establishes) for what each
+result proves. Use `cargo xtask ci verify --help` and the
+[suite definitions](../crates/pinch64-ci/src/verify/mod.rs)
+for exact invocations and expected passes. When checks move, update the
+executable expectations with equivalent evidence. Preserve workflow step
+names consumed by other tools. A change to the evidence required needs
+independent review against the accepted contract. Adding a regression to
+an existing suite needs no parallel entry here.
 
-**Advisories.** `Required` depends on the tested merge, not on the day a
-RustSec notice is published. The selector adds the advisory lookup when a PR's
-tested merge diff changes a `Cargo.toml`, a `Cargo.lock`, `deny.toml`, Cargo
-configuration or the lookup's own tools, or when it cannot decide. A finding
-or an unfinished lookup then fails `Required`. Other PRs and all `main` pushes
-omit it, while manual CI runs include it. The [Advisories workflow](../.github/workflows/advisories.yml) owns
-the unchanged lock. It runs daily, on manual dispatch and when `main` changes
-one of those inputs, and records a finding in
-[one alert issue](DEPENDENCIES.md#policy-check). Its failure is not a failed
-integration: unrelated work can merge while `main` has a known advisory.
-[Preview releases](#preview-releases) cannot publish until it is resolved.
+- Keep interpreter-only and native RSP invocations separate. Require
+  passes per target and feature-specific passes for native features.
+  Check the research library's own manifest and lock for formatting,
+  dependency policy, lint and C/Rust layout.
+- `verify hybrid` runs the public seed and the named [context](../crates/pinch64-ci/src/verify/context.txt),
+  [CPU and RSP](../crates/pinch64-ci/src/verify/hybrid.txt) and
+  [machine](../crates/pinch64-ci/src/verify/fast-words.txt) cases.
+  The [verifier](../crates/pinch64-ci/src/verify/native.rs) also requires
+  the wrong-shift negative control and [native trials](../crates/pinch64-program/tests/native.rs)
+  in the test profile. Require both retirement in the compiled region
+  and agreement with the interpreter. Separate region counts from idle
+  skips and fallback. Preserve fresh compilation and refusal controls,
+  instruction and burst comparisons, device exits, interruption, remapping,
+  invalidation, restore, drawing retries, recording identity, first
+  divergence and replay through EOF. The trial verdict and command
+  controls in `verify tools` run even on prose changes.
+- Require whole-function retirement comparison on Linux x86-64 and Arm64.
+  The Arm64 runner compiles just the CPU emitter and its tests for that
+  comparison because the research RSP needs x86. Keep both long sweeps
+  and their reach counts. A cloud CPU does not qualify an Android device.
 
-The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
-invocations separate and require passing tests from each target. Check
-for a passing case specific to each native feature.
-
-The `Headless checks` job runs the two-process network room, builds the
-ordinary CLI and checks the interpreters and generated code. `Tests` runs the
-rest of the workspace. `Player and host checks` runs the player
-service, host, rooms, libretro and the full-disk room check. `Rendered frontend
-checks` runs libretro and desktop sessions with the renderer. The slowest job decides how
-long `Required` takes, so move work to the shortest suitable job when one grows.
-Do not split further without measuring: once about 16 jobs run across the
-repository, some [queue for
-minutes](https://github.com/boburning/pinch64/issues/2506).
-
-The Linux lint and headless jobs select the [opt-in whole-function
-compiler](../tools/bench/README.md#compile-a-native-function-plan),
-[CPU interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter)
-and [RSP interpreter](../tools/bench/README.md#check-the-headless-rsp-interpreter)
-explicitly. The interpreter library is outside the workspace. Check its own
-manifest and lock for formatting, dependency policy, lint and C/Rust layout.
-The headless tests compare M0 with the reference after each instruction.
-They also compare whole and split RSP bursts with the reference and check
-resumption after replacing a refused delay slot in IMEM.
-For [compiled RSP regions](../tools/bench/README.md#check-compiled-rsp-regions),
-require the named comparisons across word budgets and the cases for loops,
-jumps, slots, replaced IMEM, polls, partial exits and invalid inputs.
-Require words retired in the region as well as agreement with the interpreter.
-The headless job also runs the ordinary CLI by default, compiles a synthetic
-plan with Clang and checks the output without loading it. A separate
-[instruction comparison](../tools/bench/README.md#compare-cpu-instructions-across-engines)
-executes freshly built functions from authored words. Require the named
-comparisons with the exact CPU for the base interpreter, loaded code and
-Rust fast burst, including rejection of a deliberately wrong shift.
-The Linux x86-64 library tests [load a fresh CPU build](../tools/bench/README.md#load-fresh-cpu-functions).
-Check refusal of missing and altered records, even when a replacement
-library matches its supplied digest. Check that an earlier image cannot
-stand in for a fresh one. Require all symbols and run distinct
-entries that have the same name in different libraries.
-Both Linux architectures require the named [whole-function retirement
-comparison](../tools/bench/README.md#check-retirement-in-generated-cpu-functions).
-The Arm64 job builds just the CPU emitter and its tests with the pinned
-Rust toolchain. This keeps the x86-specific research RSP out of the check.
-The [cartridge CPU handoff](../tools/bench/README.md#check-the-cartridge-cpu-handoff)
-uses public guests in the same headless tests. Require the named results for
-boot, entry and refusal, C retirements across reference steps and request cuts,
-dirty data, device registers, remapping and Inexact.
-The [cartridge RSP tests](../tools/bench/README.md#check-the-cartridge-rsp-interpreter)
-also require live C RSP retirements, takeover during a task, clock samples,
-both branch-slot paths, single stepping, interrupt and DPC handling,
-IMEM replacement by DMA and vector state across device steps.
-For [prepared cartridge RSP code](../tools/bench/README.md#check-prepared-rsp-code-in-a-cartridge),
-require the named cases for host preparation schedules, delayed delivery
-after restore, a pending device slot, poll laps and reset. Check region
-and interpreter counts separately and compare guest results with Rust.
-For [host drawing](../tools/bench/README.md#check-cartridge-drawing-and-retry),
-require the named results for CPU and RSP submission, deferred reads, writes
-and DMA, recovery after rejection, capture limits, default refusal and
-publication of multiple passes with the ordinary fast engine's timing.
-For [cartridge continuation](../tools/bench/README.md#check-cartridge-continuation),
-require the named results for reset, exact boot and active restores, CPU
-and RSP slots, TLB and Inexact handling, identity and hardware checks,
-outstanding draws and completed output.
-For [cartridge interrupts](../tools/bench/README.md#check-cartridge-interrupts),
-require the named results for timer and caller stops, an idle wait, both
-slot paths, Status and MI mask writes, SP device order and slice limits.
-For [cartridge CPU positions](../tools/bench/README.md#check-the-cartridge-cpu-position),
-require the named results for takeover and annulment, nested faults and
-rewind, execution exceptions, fetch misses, immediate and postponed watches
-and drawing retries.
-Check both counters across idle waits, interrupts and restored slots.
-For [replay checkpoints](../tools/bench/README.md#check-cartridge-replay-boundaries),
-require the named cartridge results for VI fields, a restored slot, TLB
-remapping and fault delivery, Count and LL state, and CPU and RSP submissions.
-Check backing offsets after a guest moves a chip. Require the machine tests
-for isolated position, register, watch, TLB and page changes.
-For [bus recording](../tools/bench/README.md#record-research-cartridge-cpu-inputs),
-require the named cartridge results for device access, DMA and Repeat,
-chip remapping, COP0, interrupts, watch delivery, drawing retries, rewind,
-recording identity, EOF and writer failures. Check first watch and TLB
-shutdown effects at unchanged positions. Require the machine result for
-direct readback of the live CPU, installed memory and page changes.
-For [device-free CPU replay](../tools/bench/README.md#replay-the-research-cpu-without-devices),
-check the same recordings through EOF. Require the named results for both
-execution paths across a slot and restore, remapped lanes, sustained
-reference stores and MI modes.
-Check the first difference on validly framed recordings with changed
-commands, COP0 inputs, positions, register values and installed pages.
-An idle skip cannot stand in for retirement.
-
-Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
-libretro cartridge paths. CI lints the standalone player service and
-tests it without Slint. `cargo xtask ci verify player` tests it with
-`pinch64-host`, `pinch64-room` and `pinch64-libretro`, which change no feature
-of a standalone player. `cargo xtask ci verify workspace` excludes all four. The
-player suite therefore no longer runs with the extra dependency features that
-the rest of the workspace selects. The workspace command names the host feature
-that only the four select, because the core has tests that need it. The
+[Workspace selection](../crates/pinch64-ci/src/verify/workspace.rs)
+checks the service without Slint. `verify player` groups the player,
+host, room and libretro without changing standalone player features.
+`verify workspace` excludes them, preserving the host feature the
+core tests need. Use `room-full-disk` only with a dedicated empty
+1 MiB tmpfs at `PINCH64_SMALL_TMPFS`. The
 `pinch64-ci` tests compare both selections with the whole workspace and the
 standalone player, and fail when a feature list needs an update. The ignored
 full-disk room test always runs separately on a small tmpfs.
 
-The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
-loopback tests. They run one at a time in a child of the same test binary
+The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for the long
+loopback tests that call `ran_in_child`. They run one at a time in a child of the same test binary
 so another room can use SDL in the parent. The child must report exactly
 one pass for its own test. The chosen-port case excludes those children
 while releasing and rebinding its socket. For diagnosis run
@@ -1554,6 +1427,8 @@ variable set, then unset it for the ordinary in-process path.
 The progress tests then run again with `PINCH64_ENGINE=accurate`, the
 engine that the player doesn't choose on x86-64, and two room tests with
 `fast`, which rooms use only when a developer forces it.
+
+### Platform and package checks
 
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling
@@ -1576,66 +1451,37 @@ For changes to `cargo xtask package check-player` or `check-libretro`,
 dispatch the Linux candidate workflow to exercise the extracted package. Verify the
 tested SHA and investigate and record failures in the PR. Keep physical
 device, desktop portal and native GPU claims separate.
-CI also reports the effective SDL configuration.
-The headless renderer lint checks the host-only
-feature combination because Cargo unifies features. Vulkan fixtures run with
-default selection and forced mirroring. Use the reported RDRAM mode to
-substantiate imported-memory coverage, since default selection can use mirroring.
+
+Check the reported SDL configuration and lint the host-only renderer
+feature combination separately to avoid Cargo feature unification.
+Use default and forced mirroring across Vulkan paths. Confirm actual RDRAM
+mode before claiming an import. `rdp-selection` takes one lavapipe manifest
+via `VK_DRIVER_FILES` or uses the system install.
+
 The optimized test profile in `Required` retains Rust debug assertions and
 overflow checks. It uses `CARGO_PROFILE_TEST_DEBUG=limited` to reduce build
 time while keeping source locations and function names in Rust backtraces.
-Use the local default for inspecting variables in a debugger. CI optimizes the
+For inspecting variables in a debugger, pass
+`--config profile.test.opt-level=0`. CI optimizes the
 native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
-The [Windows session workflow](../.github/workflows/windows-session.yml)
-lists the PR paths for a native Windows x64 MSVC development check of
-save writers and recovery cases.
-The [Windows service workflow](../.github/workflows/windows-service.yml) runs
-on the same paths beside it, because the two no longer fit one 30-minute job
-on a slow runner. Keep their paths equal. Each lists both workflow files, so a
-change to either runs both.
-Neither supplies `Required`. Require both to succeed on each matching PR,
-and let the [wait command](#wait-for-ci) confirm it before the merge. A canceled
-or unfinished run is a missing check. Mixed changes still need
-every matching package workflow. For a separate diagnostic on main use
-`gh workflow run windows-session.yml --ref main`, and the same for
-`windows-service.yml`.
+[Windows session](../.github/workflows/windows-session.yml) and
+[Windows service](../.github/workflows/windows-service.yml) run separately
+so that each stays inside its 30-minute timeout. The same
+[timeout rule](#ci-failures-and-concurrency) applies to them. Keep their PR paths identical, including both
+workflow files. Both must pass when selected, alongside matching package
+workflows. Neither supplies `Required`. For separate diagnosis dispatch
+the relevant workflow on `main`. Verify SHA, toolchain, named passes and
+outcome. Reserve the real `windows-bench` lease test for dedicated Windows
+capacity. Its timing fixtures do not exercise a live player.
 
-The Windows Slint checks in CI count toward `Required` on every PR that runs
-native checks. They test the generated Slint UI first. The semantic control test
-uses fixed text metrics without rendering. Separate cases check compact
-controls, Windows file drops and closing a room with pending saves. The
-software renderer checks pixels on the primary action, ZIP list and report
-preview. The development executable must open and close Home on an isolated
-profile and report a misspelled shortcut in a window with exit status 2.
-This uses a development build in the checkout. The packaged player still
-needs its own profile-guided build, offline rebuild and installed checks.
+Windows Slint in `Required` runs the full interface suite with native fonts.
+Keep semantic checks independent from pixel checks and retain native file
+drops, room close with pending saves, Home lifecycle and misspelled shortcut
+refusal (exit 2) on an isolated profile. A development executable cannot
+qualify an installed package, physical controls or audio.
 
-The session workflow exercises generated core code, headless cartridge replay,
-libretro writes and offscreen SDL control with virtual pads, including stick
-center, disconnect pause and seat reconnect. It checks Windows file sharing
-and overlapping writes. Under `cargo xtask ci verify windows-bench` it
-also checks process contention, recovery from a terminated mutex owner,
-synchronous child status and independent wall and CPU readings. Reserve the
-real lease test for a dedicated Windows runner. The timing fixtures do
-not exercise a live player. The service workflow tests the player without
-Slint, with profile conflicts and numbered card recovery.
-Verify the run's SHA, toolchain, named passes and outcome. Rendered
-sessions, physical controls and audio need separate evidence.
-
-On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
-determined), the pinned Renovate validator runs with npm install scripts disabled.
-Its regular-expression checks use JavaScript RegExp in that mode. The validator's
-npm transitives are unlocked, so it stays out of the `main` runs that save the
-Cargo dependency cache. PRs restore the cache and workspace crates always rebuild.
-When two PRs both change the validator's inputs, refresh the second after the
-first merges so its integrated configuration is validated.
-
-Failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
-must prevent success; a selection that cannot decide runs the check. Split work
-into separate jobs only with a fail-closed `Required` aggregate. Unknown or shared
-inputs select their affected consumers conservatively. Test selection logic when it
-becomes consequential; do not build a selector framework.
+### CI failures and concurrency
 
 Use focused local feedback. A duplicate full local suite is not a prerequisite for
 equivalent required hosted evidence. Broaden checks for a concrete interaction or
@@ -1661,26 +1507,18 @@ Changed source, dependencies, workflows, or generated inputs require affected
 checks on the repaired head. Investigate repeated failures instead of retrying
 until green. Use existing step timings before adding caches, sharding, or services.
 
-Verify the active `main` protections and PR results. They require a PR, resolved
-review threads, the stable `Required` check from GitHub Actions, and protection
-from deletion and force pushes, with no bypass actors or general approval count.
-They do not require a head that is up to date with `main`. The owner chose merge
-speed over that requirement on 2026-12-09: during a one-hour trial (#492), PRs from
-parallel lanes repeatedly lost the race to merge, and each loss cost another
-`Required` cycle. GitHub's merge queue is unavailable for repositories owned by a
-personal account. So two PRs that pass separately can still combine into a `main`
-that fails `Required`; fix that forward as described above.
-Once review and verification pass and material findings and applicable threads
-are resolved, the implementation owner can merge autonomously. Refresh the target
-and reassess conflicts or relevant interactions. Reuse applicable review and
-verification across unrelated base advances. Keep the candidate steady through
-`Required` and squash-merge against its exact head using the
-[reviewed message and guarded request](#squash-message-and-release-authority).
-Confirm the actual merge and apply the
-[post-merge checks and cleanup](#complete-a-merged-pr).
-Merged head branches are deleted automatically. Merge readiness, feature acceptance,
-and release qualification each require their own evidence. Keep outstanding
-native/gameplay acceptance on the issue in Verification.
+A job timeout ends a job that hangs and bounds how long a PR waits for
+feedback. The [waiter's budget](#what-the-waiter-verifies) is the longest
+selected job timeout plus ten minutes. CI's long jobs have 20 minutes. Keep
+them well below their timeout. When a job comes near it, measure first.
+Rebalance or split the job if its parts can run without queueing. At about
+16 concurrent jobs some [queue for minutes](https://github.com/boburning/pinch64/issues/2506).
+Otherwise raise the timeout. Show the measured need in the PR and write what
+was measured beside the number.
+Use the [shared native setup](../.github/actions/native-setup/action.yml)
+for Linux x86-64 and separate native dependency caches.
+
+### Workflow permissions and cost
 
 Use standard public-repository hosted runners within the included allowance or
 already authorized local capacity. Never attach a self-hosted or personal machine
@@ -1731,6 +1569,9 @@ For desktop product work, start with the [Slint frontend](../crates/pinch64-slin
 Before resuming an old Qt claim, record a handoff and retarget it through
 [#370](https://github.com/boburning/pinch64/issues/370). Preserve reusable work,
 earlier checks and published Qt and ICU sources for prior releases.
+Limit Qt/QML work to reproduction and those source obligations. Do not
+extend the retired application bridge. Toolkit-independent work continues.
+
 On a shared Windows PC, both native and WSL runners check declared
 [benchmark quiet intervals](#shared-host-quiet-intervals) before starting
 competing builds, tests or players.
@@ -1838,32 +1679,22 @@ record retained paths privately. Report cleanup separately from verification.
 
 ### Context and effort
 
-Refresh the issue, accepted instructions, and affected contracts, code and
-evidence when their relevant inputs change. Reuse current orientation across
-related deliveries. Start with targeted searches, diffs, source sections and
-check summaries. Expand to full traces or wider source when a material question
-calls for it. Retain actionable findings and rejected hypotheses with their
-sources so the next task can reuse the investigation.
+Search first. Read the affected sections, diff, source and check summaries.
+Expand to full traces or wider source when a material question calls for it.
+Reuse current orientation across related deliveries. Refresh the issue,
+accepted instructions, contracts and evidence when their inputs change.
+[Keep reusable findings with their sources](README.md#keeping-guidance-current).
 
-Continue a useful session or compact it around the current contracts, decisions,
-and unresolved work. Start fresh when the next task would mainly inherit
-unrelated history. Use stable shared instructions and native caching where
-supported. Confirm important claims against their sources after a context switch.
+Continue or compact a session around decisions, contracts and open work.
+Start fresh when unrelated history would dominate. Confirm important
+claims after switching context. Use stable instructions, native caching
+where supported, and deterministic tools for facts they can establish.
 
-Match model capability and native reasoning effort to consequences, uncertainty,
-and available cost and capacity. Favor stronger reasoning for guest behavior,
-architecture, safety, independent test expectations, and difficult investigations.
-Use economical settings for well-understood, bounded work. Use Git, GitHub,
-formatters, test runners, and structured output for facts those tools can establish
-directly. Independent review follows its [own risk and effort rules](#independent-review).
-
-Use the active client's supported controls for context, session continuation,
-model, effort, usage, and notifications. See [Claude Code usage](https://code.claude.com/docs/en/costs)
-and [subagents](https://code.claude.com/docs/en/sub-agents), and
-[Codex commands](https://learn.chatgpt.com/docs/developer-commands) and
-[subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents).
-Interpret native usage in its reported scope. Context occupancy, cached input,
-reasoning or other output, API charges, and plan usage answer different questions.
+Match capability and effort to risk, uncertainty, capacity and cost.
+Favor stronger reasoning for guest behavior, architecture, safety, test
+expectations and difficult investigations. [Review has its own rules](#independent-review).
+Use the active client's supported controls. Distinguish context occupancy,
+cached input, reasoning, output and charges when [comparing usage](#improve-the-workflow-from-existing-evidence).
 
 ### Coordinate delegated work
 
@@ -1900,17 +1731,22 @@ while the first is active. Client UI refreshes can continue independently.
 
 Run the [wait command](../crates/pinch64-ci/src/watch/mod.rs) at the root of
 a trusted checkout using the pinned Rust toolchain. The command builds the
-CI helper and its own locked dependencies. Supply full commit IDs. Before merge use the candidate that went to review.
-After confirming the squash, move on without waiting for `main`. Use the main wait
-only when a release, a diagnosis or a repair of `main` needs the result, with the
-actual merge SHA. One main wait can cover several squashes.
+CI helper and its own locked dependencies. Use full commit IDs. For the
+reviewed candidate, choose the [`--merge-message` form](#squash-message-and-release-authority)
+if you want a proposed merge request, or run:
 
 ```sh
 cargo xtask ci wait --pr "$number" "$head"
-cargo xtask ci wait --main "$merge"
 ```
 
-**Evidence in one watch.** Start from a trusted checkout of the accepted
+After confirming the squash, move on without waiting for `main`. Only
+when a release, diagnosis or repair needs that result, use
+`cargo xtask ci wait --main "$merge"` with the actual squash SHA.
+One main wait can cover several squashes.
+
+#### What the waiter verifies
+
+Start from a trusted checkout of the accepted
 target. For a PR, the waiter expects CI and the workflows selected by that
 checkout's [PR triggers](../.github/workflows). It reads the PR files,
 including old names, across all pages. It also waits for **every** additional
@@ -1989,11 +1825,23 @@ can extend notification time. Prefer authenticated reads. Without the CLI,
 or with `--public`, the command uses curl for unauthenticated REST reads.
 The shared public allowance can run out during a long watch. Reconcile and resume when access is available.
 
-On HTTP 503 the waiter can repeat the same GET once after one second,
-within the original read and watch budgets. It counts attempted reads. A
-`Retry-After` header, exhausted quota or another failure stops the wait
-without confirming a result. This recovery leaves workflow attempts,
-subscriptions and release requests alone.
+The waiter repeats a failed GET up to four times, after pauses of 1, 2, 4
+and 8 seconds. It does so when GitHub answers with a server error (HTTP 5xx),
+sends no HTTP response, or gives no answer within the 20-second read limit.
+Each attempt has that limit to itself, and none starts past the watch budget.
+The waiter counts every attempted read. A `Retry-After` header, exhausted
+quota, missing authentication, a refusal or another client error stops the
+wait at once without confirming a result. So does a failure that outlasts the
+four repeats, which reports a longer outage in about two minutes. This
+recovery leaves workflow attempts, subscriptions and release requests alone.
+
+If an expected workflow has no run listed 60 seconds into the wait, the waiter
+rechecks the PR and stops with `Missing CI for this PR and head`. GitHub can
+take a moment to list the runs of a fresh push. After that a missing run will
+normally not appear by waiting, for example when a path filter missed the change. The
+early stop keeps the rest of the budget. The 60 seconds are a grace value
+from the first waiter and were not measured. Check Actions, then resume the
+printed command if the run is now listed.
 
 The default PR budget is the longest selected job timeout plus ten minutes,
 currently 30 minutes for CI alone and 100 minutes with either player
@@ -2216,7 +2064,7 @@ minimum=$(gh pr view 1788 -R boburning/pinch64 --json mergeCommit --jq .mergeCom
 cargo xtask package preview "$minimum" --json
 # Request, adopt or reuse. Repeat with the same private path to resume.
 state="$HOME/pinch64-$minimum.json"
-cargo xtask package preview "$minimum" --state "$state" --timeout 5400 --json
+cargo xtask package preview "$minimum" --state "$state" --json
 # Only for a deliberate additional build, with its own fresh state file
 cargo xtask package preview "$minimum" --state "$state.rebuild" --rebuild
 ```
@@ -2248,8 +2096,12 @@ an active main Release conservatively, even if it might select older source.
 With no suitable preview or active run the owner needs Actions write to
 dispatch on main. Hand the same minimum to an authorized owner if unavailable.
 Rebuild defers while another run is active. A pending run can be superseded.
-Never cancel an active publisher. The waiter checks the exact attempt at
-one-minute intervals and reads job outcomes once at completion. GitHub can
+Never cancel an active publisher. The waiter checks the exact attempt every
+40 seconds and reads job outcomes once at completion. It waits 9,900 seconds
+by default. That is the longest chain of job limits in the release workflow:
+plan, reserve, a player and publish. A [test](../crates/pinch64-package/src/release/workflow.rs)
+keeps the default equal to the workflows. Queue time and a Release that is
+already running come on top, so pass `--timeout` in seconds for more. GitHub can
 show a queued dispatch as `Release` before assigning its `Preview <request_id>`
 title. The waiter keeps checking that attempt within the same timeout and
 requires the requested title before accepting its result.
@@ -2269,8 +2121,10 @@ requires the requested title before accepting its result.
 
 **Nightly and manual planning.** The daily 06:30 UTC schedule is best effort.
 GitHub can delay it or disable it after 60 days of repository inactivity.
-Both it and manual dispatch select the newest of the last 50 main commits
-with passing main-push Required. Without a minimum, ordinary runs reuse
+Both it and manual dispatch select the newest main commit with passing
+main-push Required. The planner walks main from its tip until it finds one
+or history ends. An unreadable result stops the plan and never selects an
+older commit. Without a minimum, ordinary runs reuse
 a complete preview of that candidate or a descendant. With a minimum, any
 complete published descendant suffices, even as main advances. The
 serialized planner checks again after other runs finish. If no suitable
@@ -2359,6 +2213,13 @@ merge, rework, integration failures, and accepted milestone progress where the
 records support those conclusions. Separate administrative work from engineering
 and time waiting for review or CI. Add instrumentation only for a concrete,
 substantial need.
+
+A repair [names the PR that introduced its defect](#specify-the-change)
+where that is known, and the squash message keeps the line.
+`git log --grep='^Caused-by: #'` lists those commits. They are there for
+whoever next reassesses review depth or the scope of a check, and show which
+kinds of change let a defect through. The line records a cause and judges
+no agent.
 
 Remove or narrow a rule when its failure no longer occurs or a check now
 catches it. A limit that only an agent set, and that no decision, approval or

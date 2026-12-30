@@ -13,15 +13,17 @@ ownership, dependencies, and acceptance.
 1. Check [AGENTS.md](AGENTS.md), the [live priorities and next-task query](docs/WORK_SELECTION.md),
    and the selected issue. Use [claim and handoff](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice)
    to check a ready slice for overlap and make your ownership visible.
-2. Work in an owned checkout. Update the affected contracts alongside behavior,
-   and use [focused tests](docs/TESTING.md#choose-the-smallest-useful-boundary)
-   with independent expectations.
-3. Open a linked PR using the [PR template](.github/PULL_REQUEST_TEMPLATE.md).
-   Follow the [title and commit message convention](docs/DEVELOPMENT.md#pr-titles-and-commit-messages).
-   Use `Refs #…` while any owning issue's acceptance remains open.
-4. Follow [independent review](docs/DEVELOPMENT.md#independent-review) and
-   [CI and merge](docs/DEVELOPMENT.md#ci-and-merge-contract) under the accepted
-   target-branch policy, including post-merge checks and cleanup.
+2. Work in an owned checkout. Use [focused tests](docs/TESTING.md#choose-the-smallest-useful-boundary)
+   with independent expectations. [Update affected guidance](docs/README.md#keeping-guidance-current)
+   alongside changed behavior.
+3. Follow the accepted target branch's [review policy](docs/DEVELOPMENT.md#independent-review).
+   For substantive work, normally push the checked candidate for independent
+   review and resolve findings before opening the PR. Open earlier if review
+   needs hosted results or collaborators need the PR.
+4. Link the issue in the [PR](.github/PULL_REQUEST_TEMPLATE.md). Use a
+   [descriptive title](docs/DEVELOPMENT.md#pr-titles-and-commit-messages)
+   and `Refs #…` while acceptance is open. Follow the
+   [CI, merge and cleanup contract](docs/DEVELOPMENT.md#ci-and-merge-contract).
 
 Humans and AI-assisted contributors share responsibility for provenance,
 verification, and review.

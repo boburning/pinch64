@@ -90,11 +90,19 @@ jobs:
   native-workflow:
     name: Linux x64 Slint player
     runs-on: ubuntu-24.04
+    # The profile-guided candidate build is the long case. It took about 60
+    # minutes before #2473. The seven such runs of December 30, 2026 with it
+    # took 34 to 47, so no measured need for a higher limit exists (#2552).
+    # `cargo xtask ci wait` adds ten minutes to this value, and the default of
+    # `cargo xtask package preview --timeout` sums it with the release jobs.
     timeout-minutes: 90
     env:
       CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      # The player below is built from the output of these tests. Keep them
+      # at the development level so that it is not compiled a second time.
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       SDL_AUDIO_DRIVER: dummy
     steps:
       - name: Check out the tested source and renderer

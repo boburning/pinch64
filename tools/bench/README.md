@@ -295,6 +295,13 @@ pinch64 cartridge run --fields 4 --format json \
   --until-memory 0x237ff8:0203240502001000 posted.z64
 ```
 
+### SP DMA fixtures
+
+Generate the images with [`cargo xtask roms OUT_DIR`](#cartridges).
+These compare transfers across builds. Use the [model and console observations](../../docs/ARCHITECTURE.md#sp-dma-timing)
+for hardware timing and the [focused tests](../../docs/TESTING.md#sp-dma-timing)
+for individual boundaries.
+
 For `dma-rows`, the CPU alternates cached loads 8 KiB apart while the
 SP reads 16 rows into DMEM from offset 0xF80 and writes them back from
 the same offset. Each row holds eight big-endian words. Row `r` starts at
@@ -333,6 +340,8 @@ Repeat the sustained and restore checks above with
 `--memory 0x300400:8`. Keep `dma-rows` as the stalled CPU control.
 For timing, run the same image for 24 requests without tracing,
 round trips or counters on each build.
+
+### Clock and instruction timing fixtures
 
 For `clock`, eight instructions including the branch slot and two
 interlocks take ten clocks. Count advances once per two clocks, so the
@@ -379,6 +388,8 @@ for age in 00000046 00000047; do
     --until-memory "0x300000:${age}00000074" deadline.z64 || exit 1
 done
 ```
+
+### CPU throughput fixtures
 
 For `weighted`, a stride of 23 visits all 64 nodes in a circuit.
 Multiplying the packed value by 16 puts the weight in HI and the next
@@ -625,6 +636,8 @@ pinch64 cartridge run --fields 4 --format json \
   --until-memory 0x300000:001fe00000000000 ring8.z64
 ```
 
+### RSP synchronization fixtures
+
 For `rsp-status`, the RSP increments the DMEM count once for each of
 1,024 iterations before BREAK sets HALT and BROKE. The CPU copies the
 count and the status word that ended the wait to RDRAM before restarting
@@ -835,6 +848,54 @@ Exit 0 means the rounds were read and says nothing about the threshold.
 Exit 2 means they could not be used. The reading is for the host and
 workload that were measured.
 
+### Count instructions before a device run
+
+On Linux, a count of host instructions is a first filter for a speed idea
+before anyone books a Steam Deck. On a noisy shared host it still repeats to
+within a few instructions. Install Valgrind from the distribution (3.22 was
+used here), then count both [build copies](#compare-builds). Raise `--fields`
+until the scene does the work the change is about.
+
+```sh
+for label in base candidate; do
+  valgrind --tool=callgrind --smc-check=all-non-file \
+    --toggle-collect='*run_field_observing_exceptions*' \
+    --callgrind-out-file="$comparison/$label.callgrind" \
+    "$comparison/$label/pinch64" cartridge run --fast --fields 60 \
+    "$comparison/compute.z64" --format json > "$comparison/$label.json"
+done
+cmp "$comparison/base.json" "$comparison/candidate.json" &&
+grep -H '^summary:' "$comparison"/*.callgrind
+```
+
+Read the counts only if the reports are equal. Otherwise the builds may have
+done different guest work. The toggle limits the count to emulating fields.
+A summary of 0 means that the function was renamed or inlined, or that the
+build has no symbols. The count includes the fields from power-on. To leave
+them out, count a shorter run as well and subtract it. A count takes 40 to 80
+times as long as the run itself. Counts of retail cartridges follow the rules
+for [retail output](#limit-noise-on-shared-hosts).
+
+[Four ideas with Steam Deck results](https://github.com/boburning/pinch64/issues/2534#issuecomment-8230830927)
+were counted afterwards, mostly over 300 undrawn fields of play in a few games:
+
+- The Deck showed 0.2 to 1.2 times the counted saving, about half in the
+  middle. A second Deck record of one idea reaches 2 times. Measure on the
+  device before claiming a gain.
+- Differences of more than 3 points on the Deck came out in the right order,
+  but almost all of those pairs involved the same two large gains.
+- Two ideas that were equal on the Deck differed by a factor of two in the
+  instructions they saved, so do not choose between close ideas this way.
+- A count says nothing about branch prediction, memory layout or waiting.
+  A cycle estimate from Callgrind's cache and branch events (`--cache-sim`,
+  `--branch-sim`) predicted losses for two interpreter ideas that gained on
+  the Deck, so it is not a better guide.
+- Public images can show a larger saving than games. One idea counted as 0.885
+  on `compute.z64` and 0.93 to 0.95 in play.
+- No idea that lost on the Deck, or whose count hardly changed, was available.
+  Skipping the device for a change that is meant to do less work, but hardly
+  lowers the count, is therefore a judgment.
+
 ### Classify where fetched code came from
 
 From the repository root, `cargo xtask program --help` lists the offline
@@ -846,7 +907,7 @@ reports, dumps and work directories outside the checkout.
 
 `cartridge run --code-record FILE` lists the instruction-cache lines a run
 fetched and the cartridge loads before them
-([TESTING.md](../../docs/TESTING.md)). `code-origin` compares the
+([TESTING.md](../../docs/TESTING.md#code-recording)). `code-origin` compares the
 record with the image that was run and prints counts (and, with stores,
 guest PCs) but no game bytes.
 
@@ -909,22 +970,14 @@ extra byte if it is at least 127 bytes long or crosses a 2 KiB row.
 | `image_elsewhere` | No coverage. The bytes occur at a 4-byte-aligned offset in the image. |
 | `not_in_image` | No coverage and no aligned image match. |
 
-The tool indexes the ranges between load boundaries. Each load updates
-a segment tree so the lookup for a byte can find its latest load without
-walking back through the record. If there are more loads than fetches,
-the tool first excludes writes that cannot touch any fetched line.
-It can stop looking back once a write at or before the earliest fetch
-overwrites the full range of fetched addresses.
-
-For fewer than 512 distinct uncovered patterns the tool searches for
-each one. For larger sets it scans the aligned windows once for all of
-them. Duplicate observations count separately either way.
+Duplicate observations count separately. See the [classifier](../../crates/pinch64-program/src/origin.rs)
+and [cases for overlapping loads, gaps and alignment](../../crates/pinch64-program/tests/origin.rs).
 
 ### Measure the share of a run inside a code map
 
 `cartridge run --retire-record FILE` counts the CPU instructions that
 retired in a run and the instructions that calls went to
-([TESTING.md](../../docs/TESTING.md)). `map-share` reads that record, a
+([TESTING.md](../../docs/TESTING.md#retirement-records)). `map-share` reads that record, a
 code map and the image the map describes. It prints the share of the
 retired instructions that lie inside mapped functions.
 
@@ -2105,8 +2158,30 @@ cargo xtask program learn --interpreter target/release/pinch64 \
 - Every native report must equal the interpreted run of the session. Exit
   0 means that all did, 1 that one differed and learning stopped there,
   and 2 that a step failed. `runs` has the [CPU share](#run-and-replay-a-cartridge-from-the-research-cli)
-  of each native run, and `compiled_percent` is that of the last. It is
+  of each native learning run, and `compiled_percent` is that of the last. It is
   coverage of this session, no measure of speed or of other scenes.
+- To measure play after a menu, add e.g. `--share-from-request 1200`.
+  Use the zero-based script index from power-on. It must have a field
+  stop in the session. Each entry in `runs` gains an `interval` from
+  that request through the last, inclusive. It gives both request
+  numbers, `retired`, `share` and `compiled_percent` (compiled instructions
+  divided by retirements as a percentage, null if none retired).
+  The full report comparison and whole-run counts still cover the
+  entire session. [Sampling](#run-and-replay-a-cartridge-from-the-research-cli)
+  adds host work and larger private reports. Each report must fit in
+  64 MiB. Keep the same start on resume.
+- To check whether the final plan works on another path, add
+  `--holdout-input "$private/other.txt"` from the start. After every
+  learning run agrees, the command plays that script twice from power-on,
+  interpreted and with the final plan. Both use the same initial save,
+  memory size and field count as training. Neither contributes to the map.
+  A difference on this script also makes `passed` false and exits 1.
+- Read the separate `holdout` for `report_equal`, `share` and
+  `compiled_percent`. With `--share-from-request` it also has an `interval`.
+  The requested start must exist in both sessions. Use the same scripts on
+  resume. The command rejects a byte-for-byte copy of `--input`. Confirm
+  that the second script actually reaches different play before drawing
+  conclusions about reuse.
 - The work directory is private. The result is the `map.N`, `plan.N` and
   `image.N` with the largest N. `NAME.N.err` holds a run's messages.
 - After an interruption repeat the command with `--resume`. Finished runs
@@ -3047,7 +3122,7 @@ A code map gives each function an offset in an image. A game that holds
 its code compressed, or relocates it when it loads it, runs words that the
 cartridge image lacks. Guest memory holds them once the game has loaded
 them. `cartridge run --memory-out` writes a range of guest memory after a
-run's last request ([TESTING.md](../../docs/TESTING.md)), and
+run's last request ([TESTING.md](../../docs/TESTING.md#memory-ranges-and-dumps)), and
 `derived-image` joins such dumps to the cartridge image.
 
 ```sh
@@ -3876,7 +3951,7 @@ cargo xtask bench sm64-m64 "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/base"
 
 Three processes run 1,280 requests each with a 240-second deadline per
 process. The two
-[read-indexed scripts](../../docs/TESTING.md#headless-cartridge-field-runs)
+[read-indexed scripts](../../docs/TESTING.md#controller-observations-and-read-indexed-input)
 differ only at Start (zero-based sample 117). Both retain A at 135. Every
 reply must match the corresponding sample in order. Earlier observations and
 the Start read time must agree. The repeat must reproduce all positive fields.
@@ -4139,12 +4214,12 @@ gate this serves is the window alone:
   save makes another machine of it, and the comparison goes on and says
   so. The execution engine and the host are not settings here. Values
   are compared and never printed.
-  The [wider view](../../docs/TESTING.md#headless-cartridge-field-runs)
+  The [wider view](../../docs/TESTING.md#launch-hardware-and-report-fields)
   changes what the guest draws and when. The optional `wider_view` must
   be `true` if present. Audio comparisons and all five runs of a save
   check need the same view. Sweeps, cold starts, poll replays and surveys
   request the standard view and refuse this marker.
-- `timing` compares the [guest profiles](../../docs/TESTING.md#headless-cartridge-field-runs)
+- `timing` compares the [guest profiles](../../docs/TESTING.md#guest-timing)
   separately from launch settings and action verdicts. It is `same` for
   identical effective histories, `different` for different profiles or
   handover points, and `unknown` if either run has no history. A request
@@ -4442,7 +4517,7 @@ these changes for port 1:
 - Add `--pak 1` to the reader.
 
 Ports 2 to 4 mount a card with `--port-controller-pak PORT=FILE`. See
-[the export's limits](../../docs/TESTING.md#headless-cartridge-field-runs).
+[the export's limits](../../docs/TESTING.md#controller-pak-and-game-boy-files).
 
 Every report must record a Controller Pak in that port, and both replays
 must record it as `written`. Each cold boot must have mounted the bytes
@@ -4529,7 +4604,7 @@ VI gamma dither: record with --no-vi-gamma-dither
 ```
 
 Record the run again with
-[`--no-vi-gamma-dither`](../../docs/TESTING.md#headless-cartridge-field-runs)
+[`--no-vi-gamma-dither`](../../docs/TESTING.md#scanout-and-rendering)
 on every machine compared. The renderer then scans out as if the game left
 that bit clear, the report says `"vi_gamma_dither": false`, and the reader
 accepts the game. Equal scanouts remain the measure: two buffers count as

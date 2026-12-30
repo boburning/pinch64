@@ -39,7 +39,11 @@ export component SettingsPanel inherits FocusScope {
     // A long message in large text would leave no room for the list and Back.
     private property <bool> roomy: self.height >= 20rem;
     private property <string> problem: root.screen.status;
-    changed problem => {
+    // A fast retry can return the same error before the old one clears.
+    private property <bool> problem-odd: root.screen.status-odd;
+    changed problem => { root.show-problem(); }
+    changed problem-odd => { root.show-problem(); }
+    function show-problem() {
         if (!root.roomy && root.problem != "") { scroll.content-y = 0px; }
     }
 

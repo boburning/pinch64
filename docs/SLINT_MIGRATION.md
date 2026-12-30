@@ -1,32 +1,23 @@
-# Pinch64 — Slint big-bang implementation plan
+# Slint desktop cutover
 
-> **Reading this plan after the frontend change**
->
-> This is the December 18 design and acceptance plan. The runner directions,
-> versions and outstanding work below describe the starting point.
-> Use the [desktop guide](../crates/pinch64-slint/README.md) for the player,
-> [development guide](DEVELOPMENT.md) for current checks and
-> [dependency guide](DEPENDENCIES.md) for source obligations, including
-> earlier previews. The [behavior inventory](audits/2026-12-19-slint-player.md)
-> links to the evidence for the integration. Check
-> [#1577](https://github.com/boburning/pinch64/pull/1577) for the revision,
-> independent review, combined checks and main verification.
+[D13](DECISIONS.md#d13-frontend-delivery-boundaries) records the December 18,
+2026 choice. [#1577](https://github.com/boburning/pinch64/pull/1577)
+replaced the Qt application and bridge in one integration. See
+[#370's completion record](https://github.com/boburning/pinch64/issues/370#issuecomment-7881362762)
+and the [behavior and test evidence](audits/2026-12-19-slint-player.md)
+for the scope actually exercised.
 
-**Approved direction — December 18, 2026.** This specification records the maintainer-approved Qt → Slint big-bang migration following the current Slint documentation audit and Gopher64 comparison. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns implementation. The migration and native Slint qualification are not yet delivered.
-
-## Immediate runner direction
-
-Stop starting, extending or merging Qt/QML-specific product work, Qt-only UI/test/polish or package-announcement qualification, and future application-bridge expansion. Active owners should checkpoint their claims, preserve useful branches and evidence, and release or retarget the slice through #370. Continue toolkit-independent core, host, input, progress, renderer, audio, headless and libretro work; coordinate changes to migration-owned interfaces.
-
-The existing Qt build/test/package instructions describe the implemented baseline until replacement. Use them for necessary reproduction and existing checks, not as a queue for more Qt product investment. Keep current CI gates and published Qt/ICU source obligations until the implemented cutover replaces the relevant path. Prior Qt passes remain historical evidence; they do not complete Slint acceptance. The ordinary repository review/CI/merge rules remain in force.
+Use the [player guide](../crates/pinch64-slint/README.md) for current behavior,
+[qualification](TESTING.md#frontend-integration-qualification) for checks,
+[Dependencies](DEPENDENCIES.md#standalone-player) for release and source
+obligations and [future work](#future-roadmap-work) to retarget earlier plans.
+The design and acceptance criteria below describe the cutover.
 
 ## 1. Outcome, scope, and evidence
 
-Replace the maintained Qt Quick desktop product with one integrated Slint player for Windows and Linux. Reuse the working Rust session, progress, input, audio, renderer, and execution services. Remove the application C ABI, C++/QML frontend, Qt SDK acquisition, Qt deployment, and Qt-specific current instructions in the same integrated change.
-
-Use one integration branch and one final integration PR. Logical commits and parallel worktrees are useful; transitional coexistence on the working branch is acceptable. Do not ship a dual frontend, add rollout switches, preserve the old frontend ABI, build a rollback framework, or maintain a second launcher product. Internal interfaces may change freely. Retain meaningful existing application behavior and ordinary user data; rebuilding save/recovery behavior would create avoidable work.
-
-The migration decision is supplied by the maintainer. Update D13 and current Qt directions accordingly. Repository review, Required CI, dependency policy, guarded merge, and post-merge verification still apply. The documentation review is complete enough to begin implementation; do not repeat a framework-selection investigation before writing code.
+The aim was a single Windows and Linux player, with the Rust services and
+player behavior preserved. The [complete plan](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/SLINT_MIGRATION.md)
+records the original Qt baseline, instructions, work packages and lane assignments.
 
 ### Verified baselines
 
@@ -39,9 +30,7 @@ The migration decision is supplied by the maintainer. Update D13 and current Qt 
 | Pinch64 Rust toolchain | `1.100.1` | Already exceeds Slint 1.19.1's documented Rust 1.95 minimum |
 | Gopher64 comparison | `511f261f3a014eafb59db77e623594d0b4d12bab` | Architectural evidence; no code transplant or new performance benchmark |
 
-Rebase the implementation on fresh main and record changes affecting this specification. Recheck the current stable Slint release and selected dependency graph at adoption. If the version changes, review the relevant API and release-note delta, update the evidence, and proceed. Do not silently use nightly documentation or a development branch.
-
-Slint's current guide, language/UI references, Rust integration, platform, packaging, testing, tooling, licensing, and relevant source contracts were audited. The review covered all 145 pages in the version-tagged common guide/reference/tutorial tree, generated UI references, relevant Rust APIs and targeted implementation source. Alternative bindings/platforms were assessed for applicability; this does not claim exhaustive review of every generated foreign-language API symbol. Source inspection establishes API and ownership facts; native application behavior still requires implementation evidence.
+Slint's December 18 guide, language/UI references, Rust integration, platform, packaging, testing, tooling, licensing, and relevant source contracts were audited. The review covered all 145 pages in the version-tagged common guide/reference/tutorial tree, generated UI references, relevant Rust APIs and targeted implementation source. Alternative bindings/platforms were assessed for applicability; this does not claim exhaustive review of every generated foreign-language API symbol. Source inspection establishes API and ownership facts; native application behavior still requires implementation evidence.
 
 ## 2. Target architecture
 
@@ -110,7 +99,7 @@ Set `default-features = false` for Slint. At the audited version, the starting d
 - `raw-window-handle-06` for the public native-dialog parent bridge;
 - `unstable-winit-030` for the narrow physical-key/native-event adapter where required.
 
-Confirm exact feature names and target graph when implementing. `compat-1-2` remains an alias, but `compat-1-18` expresses the audited compatibility baseline. Do not enable the default bundle merely for convenience. Keep Slint's Qt backend out of the product graph; the replacement must not regain a Qt dependency through Slint. A second desktop backend, system tray, Skia, an interpreter, or `unstable-wgpu-30` needs a concrete consumer and applicable qualification. Ordinary RGBA images need no native-WGPU import API.
+Check the [manifest](../crates/pinch64-slint/Cargo.toml) for the selected features, including later WGPU diagnostics. `compat-1-2` remains an alias, but `compat-1-18` expresses the audited compatibility baseline. Do not enable the default bundle merely for convenience. Keep Slint's Qt backend out of the product graph; the replacement must not regain a Qt dependency through Slint. A second desktop backend, system tray, Skia, an interpreter, or `unstable-wgpu-30` needs a concrete consumer and applicable qualification. Ordinary RGBA images need no native-WGPU import API.
 
 Keep `slint`, `slint-build`, and any internal testing dependency at matching resolved versions. Internal test APIs require an exact `=1.19.1` pin at this baseline and coordinated updates. When relying on a versioned unstable extension, bound it to the audited minor series and review intentional minor upgrades through the normal dependency policy. Commit the root lockfile and use the existing grouped dependency-update policy; version matching is not a permanent dependency freeze.
 
@@ -160,7 +149,7 @@ Qualify Open/save/folder dialogs on the claimed desktop configurations: real own
 
 Keep RGBA conversion in the presentation adapter. Validate dimensions, checked allocation size, byte length, stride, channel order, and alpha convention before creating a Slint pixel buffer. The public `clone_from_slice` route copies; do not describe it as ownership transfer or zero-copy. Convert only a new frame revision and keep memory bounded.
 
-Represent intended display aperture separately from raw pixel dimensions. The current Qt view fits a 4:3 rectangle and uses linear filtering. Initially reproduce that behavior explicitly: fit the aperture in the available space, place the field/frame image in that rectangle with the intended stretch, and select filtering deliberately. Slint's context-dependent default image fit must not decide N64 field geometry. Preserve any later user-facing filtering choice under its existing owner.
+Represent intended display aperture separately from raw pixel dimensions. The former Qt view fitted a 4:3 rectangle with linear filtering. The cutover aimed to reproduce it explicitly. To check that behavior, fit the aperture in the available space, place the field/frame image in that rectangle with the intended stretch, and select filtering deliberately. Slint's context-dependent default image fit must not decide N64 field geometry. Preserve any later user-facing filtering choice under its existing owner.
 
 Keep session/timeline/frame/resource identity sufficient to reject obsolete images after restart, restore, end, or renderer replacement. Surface resize/minimize/fullscreen is not an instruction to reset the guest or create a new save writer. Keep the existing native image/retention path available for other frontends and future measured optimization; do not narrow the host API to CPU frames.
 
@@ -188,12 +177,14 @@ On accepted close: stop accepting new work, invalidate stale dialog/input/frame 
 
 ## 4. Existing behavior to carry across
 
-Inventory the Rust methods and Qt adapters before deleting them. The `Action` enum alone misses settings, mapping, calibration, diagnostics, and other entry points. Use `frontend/qt/player.h`, `player.cpp`, `main.cpp`, `keyboard.cpp`, QML callbacks, the player guide, and workflow tests together.
+The Qt `Action` enum missed settings, mapping, calibration, diagnostics and
+other entry points. The [behavior inventory](audits/2026-12-19-slint-player.md)
+compares the old adapters and tests with the Slint implementation.
 
 | Area | Required replacement behavior |
 | --- | --- |
 | Launch and identity | `pinch64` executable, app namespace, useful help/exit results, positional game, arbitrary working directory, explicit `--profile`, optional private `--brand-dir` |
-| Default profile | Preserve actual Windows/Linux profile paths and discovery of saves, mappings, hardware settings, and Paks. Measure the current QStandardPaths result; do not guess from a generic directory helper. |
+| Default profile | Preserve actual Windows/Linux profile paths and discovery of saves, mappings, hardware settings, and Paks. See the [measured Qt paths](audits/2026-12-19-slint-player.md#inputs). |
 | Open | Native picker, copy-only drop, raw images/ZIP, direct single-member open, explicit multiple-member choice, cancel/retry, unreadable-content feedback |
 | Playback | Integrated image and overlays, Play/Pause/Resume, Restart, End, fullscreen, resize, picture/audio unavailable states, renderer retry |
 | Input context | Keyboard and controller navigation, visible focus, held-key/button release, fresh activation, no menu/text/dialog input leaking into gameplay |
@@ -206,63 +197,28 @@ Inventory the Rust methods and Qt adapters before deleting them. The `Action` en
 | Diagnostics | Deliberate report export, correct UI and guest renderer/engine facts, audio/pacing observations, existing privacy defaults |
 | Text and access | Accessible labels/actions, keyboard order, scaling, contrast palettes, long-string/RTL pseudo-locale behavior, plural forms |
 
-Move C++-owned application behavior to the correct Rust owner: startup/profile resolution, portable key conversion, report/export formatting, secure card identifiers, and result interpretation. Do not reduce the migration to repainting the existing Rust `Action` enum.
-
-The shipping build currently selects the reference CPU with native RSP enabled. Keep that release configuration. Do not use `--all-features` as the new release recipe or change emulation defaults during a toolkit migration.
+The move to Rust included startup and profile resolution, portable key
+conversion, report and export formatting, secure card identifiers and
+result interpretation. A03 held the engine constant during the port.
+For today's engine selection see [D34](DECISIONS.md#d34-delivery-boundaries).
 
 ## 5. Work packages and execution order
 
-### W0 — Establish the implementation baseline
+The [W0–W6 plan](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+sets out the original owners, dependencies, file replacements and exit checks.
 
-**Owner:** integration lead. **Dependency:** none.
-
-- Start from fresh main in an isolated integration branch/worktree. Read current AGENTS and delivery instructions; check #370 and active frontend work to avoid overlapping edits.
-- Record the baseline, release feature set, current profile locations, and observable behavior inventory above. The review found no open Slint PR at its lookup; recheck before implementation.
-- Revalidate Slint/current toolchain/features and dependency policy. Historical Slint advisory/license findings are inputs, not current results. Resolve the actual graph or record a narrow policy-compliant disposition; do not blanket-ignore advisories or disable accessibility to hide them.
-- Agree on the small player request/observation/frame contract and file ownership for parallel lanes. Reuse existing public control semantics where applicable.
-
-**Done:** the concrete contract, current source inventory, dependency selection, and feature/profile requirements are recorded with the implementation. No new architecture study or migration platform is required.
-
-### W1 — Extract the typed player library and create the Slint build
-
-**Owner:** runtime/integration lead. **Dependency:** W0.
-
-- Rename/refactor `pinch64-qt` into `pinch64-player`; retain player/progress/audio implementation and meaningful tests.
-- Replace the unsafe application C ABI, numeric transport encodings, callback contexts, and borrowed `View` pointers with safe typed Rust operations and owned/lifetime-correct observations.
-- Add `pinch64-slint`, its `pinch64` binary, compiled `.slint` entry point, project file, explicit style/resources/features, and minimal startup shell.
-- Keep core/headless/libretro and service-only builds independent of Slint. Preserve SDL's required main-thread operations; do not move its event pump to an arbitrary worker to make the crate diagram look cleaner.
-- Establish weak/coalesced UI notification, coherent application observations, stable identities, and close/teardown ownership.
-
-**Done:** existing service tests pass without Slint; the real Slint shell builds under the intended release feature graph; the two crates have a small concrete API that other lanes can use.
-
-### W2 — Prove the real integrated player first
-
-**Owner:** frontend/runtime integration pair. **Dependency:** W1.
-
-- Present an actual authored fixture or authorized game's frames with correct colors, 4:3 aperture, filtering, bounded delivery, and a Slint pause overlay.
-- Connect retained audio/controller services, physical keyboard translation, focus/modal context, resize, fullscreen, minimize, and return to Home.
-- Complete Open → Play → Pause → Resume → End → reopen through the real interface. Include cancellation and stale-result handling.
-- Exercise a real parented native picker on each claimed desktop configuration and missing guest-renderer feedback.
-- Exercise software UI startup separately and confirm that default production startup and headless automation both remain reachable.
-- Attribute presentation cost using existing instrumentation: guest work, scanout/readback, UI conversion/upload, render/presentation stages. Do not add a broad benchmark campaign.
-
-**Done:** real integrated behavior is demonstrated before the full screen inventory is ported. Service calls or a Slint launcher that starts the old SDL/Qt player do not satisfy this package.
-
-### W3 — Port remaining workflows and application glue
-
-**Owner:** UI/workflow lane. **Dependency:** W1 data contract and W2 input/modal contract.
-
-- Implement every currently working behavior in the matrix in section 4, including controller/Pak and hardware setup, ordinary progress/history/recovery, all save interchange routes, temporary state, and diagnostics.
-- Move retained C++ product behavior to Rust and keep completion/failure/pending state authoritative.
-- Port the existing visual design into a small set of components/tokens. Use explicit bindings, stable models, accessibility semantics, localization, and responsive layouts.
-- Avoid an unrelated visual redesign, catalog expansion, new achievements/mods/cheats functionality, and broad accessibility work beyond retained behavior.
-- Maintain a behavior-to-implementation-to-evidence checklist. No inert controls or silent feature deletions.
-
-**Done:** all current product routes work through Slint and their observable effects are verified. Unimplemented roadmap work retains its original status.
+- **W0** established the behavior inventory, graph, profiles and service contract.
+- **W1** separated the Slint shell from the toolkit-independent Rust service,
+  replacing the C ABI with typed commands, observations and lifetime rules.
+- **W2** exercised real gameplay, input, modals, persistence, audio and
+  presentation before **W3** carried across the other player workflows.
+- **W4** tested the boundaries below. **W5** covered packaging, CI,
+  corresponding source, notices, site and delivery instructions in parallel.
+- **W6** integrated and reviewed the whole change, retired Qt application and
+  delivery code together and checked the result against A01–A20. Historical
+  Qt packages retain their [source obligations](DEPENDENCIES.md#published-qt-packages).
 
 ### W4 — Replace UI test drivers and establish runner workflows
-
-**Owner:** test/integration lane, alongside W1–W3.
 
 Use the three complementary levels below. All reuse the production callbacks/services; test hooks must not bypass the route being verified.
 
@@ -272,7 +228,10 @@ Use the three complementary levels below. All reuse the production callbacks/ser
 | Free semantic/headless Slint automation | Real controls/callbacks, application state, layout, screenshots, compact/text/focus scenarios | Does not establish OS-native input, native dialogs, physical audio, or GPU presentation |
 | Native packaged Windows/Linux journeys | Actual startup/backend, window events, picker ownership, physical-key path, presentation and recorded audio/device scope | Does not automatically qualify every driver, controller, compositor, or future platform |
 
-The default internal testing backend renders no pixels and uses fixed text metrics. Its exact-version APIs can support a small isolated semantic harness. Event-loop initialization is once per process; organize integration tests as independent processes/binaries or one orchestrated event-loop test rather than repeatedly initializing global state in parallel tests.
+The default internal testing backend renders no pixels and uses fixed text
+metrics. Its exact-version APIs support an isolated semantic harness. Initialize
+the event loop once per process. Separate test processes or orchestrate a single
+event-loop test.
 
 For the shipped crate, W4's headless inspection needs
 `--features player,slint/mcp --bin pinch64`. See the
@@ -287,50 +246,10 @@ Prefer accessible labels/actions, stable element identification, and existing pu
 
 Port the meaningful Qt workflow assertions, not every QtTest line. Preserve independently expected progress bytes and outcomes, mismatch/conflict negatives, recovery choices, renderer/audio failures, compact dialogs, text/plurals/contrast, and the exact enumerated filenames/case/bytes of all three export formats. Ensure the suite runs a nonzero expected inventory; an empty feature-disabled pass is a failure of qualification.
 
-**Done:** service, real UI semantic/screenshot, and scoped native evidence cover the current behaviors. The repeatable runner guide works without a paid testing product or mandatory external service.
-
-### W5 — Replace packaging, CI, source delivery, and current guides
-
-**Owner:** packaging/CI lane. **Dependency:** W1 executable/features; proceed in parallel with W2–W4.
-
-| Existing location | Required action |
-| --- | --- |
-| Root `Cargo.toml` / `Cargo.lock` | Replace old player member with player and Slint crates; audit production and test feature graphs |
-| `frontend/qt/CMakeLists.txt`, native frontend sources | Retire Qt application build/deployment after replacement is integrated |
-| `tools/package/qt.py`, `check_qt.py`, tests | Replace with toolkit-neutral `cargo xtask package player` / `check-player` and meaningful package checks |
-| `cargo xtask package release` | Update candidate schema, player names, notes, source closure, assembly mapping and expected assets |
-| `cargo xtask package libretro` | Update shared `SOURCE.md` and source-archive player instructions without breaking libretro packaging |
-| `qt-player.yml`, `windows-qt.yml` | Replace with Windows/Linux player workflows; remove Qt SDK/plugin/source acquisition |
-| `ci.yml` | Preserve service checks and explicitly compile/test generated Slint UI for frontend changes |
-| `release.yml` | Update workflow/artifact references and counts; remove new-release Qt-source staging |
-| Package `PLAYER.md`, manifests/notices | Document actual launch, profile, UI/guest backend, platform libraries, features, source and licenses |
-| Website/release generation and tests | Update current player artifact/link expectations; retain historical source-release recognition |
-| Repository-owned skills and discovery | Retire active QML-specific guidance, update session/performance commands and focused Slint instructions using existing provenance/maintenance machinery |
-
-Preserve current Windows ZIP and Linux archive delivery. AppImage/update-channel work remains with its existing owner unless already landed on fresh main. Slint's MSIX and Flatpak examples are options, not migration requirements. Do not add store accounts, signing charges, hosting, subscriptions, or recurring CI spend.
-
-Package all required permitted resources and native/runtime dependencies. Test extraction and launch from an arbitrary working directory on a machine without a Qt SDK or checkout. Removing Qt does not remove the renderer's C/C++ build, SDL, or all CMake usage. On Windows, exercise the real MSVC debug and release paths; use the documented stack-size remedy only if the generated/debug build needs it.
-
-Use Slint's GPLv3 option under Pinch64's existing GPL-compatible project policy. Record actual selected license expressions and third-party notices; preserve upstream license text rather than mechanically converting GPL-only components to GPL-or-later. Verify corresponding-source closure and a rebuild using the shipped feature set. Previously published Qt/ICU source artifacts remain available for old releases.
-
-Keep CI proportional: use current hosted capacity, relevant path selection, existing caches, and existing Required contract. Replace old jobs rather than maintaining parallel toolkit pipelines. Keep expensive full-source/reproducibility checks at their existing appropriate release scope. Test the integrated final revision, then rerun only affected checks after changes or concrete failures.
-
-**Done:** extracted Windows/Linux candidates launch without Qt; all resources, source, notices, release assembly, docs, and current links match the actual Slint product.
-
-### W6 — Final integration and single cutover
-
-**Owner:** integration lead, then a fresh independent non-writing reviewer. **Dependency:** W1–W5 complete.
-
-- Delete the active Qt frontend, obsolete C ABI/header, QtTest driver, Qt-only build/deployment logic, and toolkit-specific runtime workarounds.
-- Update D13, `FRONTEND.md`, `ARCHITECTURE.md`, implementation/product roadmaps, development/testing/dependency/agent guides, package instructions, website generation, and skill discovery as applicable.
-- Preserve historical audits, published evidence, and old source obligations. Add a supersession note where readers need current direction; do not rewrite historical observations.
-- Have the independent reviewer assess the integrated diff, requirements coverage, lifecycle/input/persistence boundaries, dependency graph, packaging, and the credibility of the evidence. Fix findings and reassess the changed final head.
-- Complete Required and relevant player checks, guarded squash merge under the repository's existing authorization and rules, and post-merge verification. Follow the existing preview-release policy; no separate rollout program is introduced.
-- Report delivered commit/artifacts, tested hosts/backends/engine modes, remaining limitations, and any genuine blockers. Do not claim main, a package, a release, or hardware verification that was not completed.
-
-**Done:** main has one maintained Slint desktop product, new builds/releases/current instructions use it, and Qt is absent from the active product dependency/runtime/package graph. Historical textual occurrences of Qt are legitimate.
-
 ## 6. Final acceptance matrix
+
+A03 refers to the **cutover** build. [D34](DECISIONS.md#d34-delivery-boundaries)
+governs current defaults.
 
 | ID | Required outcome and evidence |
 | --- | --- |
@@ -361,16 +280,9 @@ Do not add full-speed Mario/Kart/Zelda gates, every physical controller or scree
 
 ## 7. Parallel lanes and continuity
 
-| Lane | Owns | Coordination |
-| --- | --- | --- |
-| Runtime/integration | Player library, contract, lifetime, manifests, final branch | Establish W1 interfaces; integrate bounded changes |
-| Slint workflows/testing | Components, adapter, input/modal routes, real UI tests | Consume agreed types; coordinate contract changes |
-| Packaging/CI/docs | Packages, release wiring, current guides/skills | Consume agreed binary/features/resources |
-| Independent review | Non-writing assessment of complete integrated result | Fresh reviewer after writing; no competing implementation ownership |
-
-Use isolated worktrees for concurrent writers and repository-owned instructions shared across local/cloud Codex and Claude runners. Store concise implementation checkpoints: current head, completed packages, outstanding acceptance IDs, commands/results, and next action. Resume from evidence rather than repeating the audit. Retire disposable build outputs/worktrees through the existing cleanup procedure.
-
-The critical path is **typed player contract → integrated gameplay/input/modal slice → complete existing workflows → final packages/review/cutover**. Tests develop alongside the relevant behavior; packaging proceeds in parallel. Track completion by accepted outputs rather than calendar estimates or lines ported.
+The [lane assignments and handoff](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/SLINT_MIGRATION.md#7-parallel-lanes-and-continuity)
+ended with #1577. Use [live claims](DEVELOPMENT.md#claim-and-hand-off-a-slice)
+for new work.
 
 ## 8. Roadmap reconciliation and deliberate deferrals
 
@@ -420,9 +332,8 @@ C ABI generation, CXX-Qt adoption, Qt SDK/deployment expansion, and new Qt-only
 profiling, test or UI campaigns. Preserve the underlying behavior or measurement
 goal where it is still needed, and implement it with Slint or an appropriate
 shared Rust/native service under its existing owner. Do not recreate a Qt-only
-tool merely under a new name. Existing Qt commands, source obligations and
-recorded measurements keep their actual baseline scope until W5/W6 replaces
-the relevant consumer. New acceptance must identify the Slint implementation
+tool merely under a new name. Keep earlier Qt commands and measurements tied to their original
+versions and honor published source obligations. New acceptance must identify the Slint implementation
 and package actually exercised.
 
 The website follows the shared Pinch64 brand and product requirements; it does
@@ -432,7 +343,7 @@ superseded by this mapping and D13.
 
 Defer native GPU image sharing unless needed to meet the actual integration budget; custom Slint backends/renderers; general UI plugins/dynamic component loading; a second SDL gameplay product; store packaging/updaters not already selected by their owners; unrelated visual redesign; optional new emulator features; and full mobile/macOS delivery.
 
-For later Android work, current Slint documentation specifies a NativeActivity-based integration, API 26+, and NDK r30+ for prebuilt Skia. Keep existing Gradle/cargo-ndk ownership where suitable; document-storage grants, activity/surface/process lifetime, audio, touch, and durable recovery remain platform work. Desktop Winit success does not qualify Android. Gopher64's separate Slint/SDL activities are useful evidence for explicit platform ownership, not a requirement to reproduce that topology.
+The Slint sources reviewed for migration specified NativeActivity, API 26+ and NDK r30+ for prebuilt Skia. See the [Android guide](../android/README.md#optional-cartridge-player) for the optional player and its actual inputs. Keep existing Gradle/cargo-ndk ownership where suitable; document-storage grants, activity/surface/process lifetime, audio, touch, and durable recovery remain platform work. Desktop Winit success does not qualify Android. Gopher64's separate Slint/SDL activities are useful evidence for explicit platform ownership, not a requirement to reproduce that topology.
 
 ## 9. Source index
 

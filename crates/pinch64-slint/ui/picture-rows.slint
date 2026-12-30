@@ -13,30 +13,7 @@ export component MenuButton inherits WrappedButton {
 
     init => { if (preferred && self.enabled) { self.focus(); } }
     changed enabled => { if (preferred && self.enabled) { self.focus(); } }
-    // When a setting is taller than the list, read it in overlapping
-    // slices. At either edge, let the usual arrows move to the next row.
-    // Tab and the horizontal D-pad move between actions throughout.
-    key-pressed(event) => {
-        let page = root.viewport.height;
-        let extent = root.height + root.read-above + root.read-below;
-        if (!root.viewport.read-tall-rows || !root.enabled || page <= 0px
-                || (extent == root.height && extent <= page)
-                || event.modifiers.control || event.modifiers.alt || event.modifiers.shift
-                || event.modifiers.meta) { return reject; }
-        let top = root.absolute-position.y - root.read-above;
-        let here = root.viewport.top;
-        let last = top + extent - page;
-        if (event.text == Key.DownArrow && last > here + 1px && top < here + page) {
-            // Reveal one viewport's worth of this row, including its last pixel.
-            root.reveal(min(last, here + page / 2), page);
-            return accept;
-        }
-        if (event.text == Key.UpArrow && top < here - 1px && last + page > here) {
-            root.reveal(max(top, here - page / 2), page);
-            return accept;
-        }
-        return reject;
-    }
+    key-pressed(event) => { return self.read-range(event, self.read-above, self.read-below); }
     changed viewport => {
         if (self.viewport.follow != 0px && self.has-focus) {
             self.reveal(self.absolute-position.y, self.height);

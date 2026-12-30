@@ -49,6 +49,11 @@ jobs:
   stage:
     name: Build and open the installed Windows x64 player
     runs-on: windows-2025
+    # The profile-guided candidate build is the long case. It took 50 to 90
+    # minutes before #2473. The eight such runs of December 30, 2026 with it
+    # took 40 to 53, so no measured need for a higher limit remains (#2552).
+    # `cargo xtask ci wait` adds ten minutes to this value, and the default of
+    # `cargo xtask package preview --timeout` sums it with the release jobs.
     timeout-minutes: 90
     env:
       # Everything but a pull request builds the player that a release ships

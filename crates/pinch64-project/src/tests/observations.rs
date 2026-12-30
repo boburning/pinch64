@@ -69,9 +69,20 @@ fn omitted_claims_and_lag_remain_explicit_when_other_observations_succeed() {
     assert!(repo.writes.is_empty());
 }
 
-#[test]
-fn distinct_comment_links_stop_before_history_and_triage_never_expands_them() {
-    let mut repo = reader(23);
+fn unknown_fields(result: &Value) -> Vec<&str> {
+    result["unknown"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["field"].as_str().unwrap())
+        .collect()
+}
+fn pointer_reads(repo: &Repo) -> usize {
+    let single = |path: &&String| path.contains("/issues/comments/");
+    repo.requests.iter().filter(single).count()
+}
+/// A body that points at every comment, one of them twice, and at another issue.
+fn point_at_every_comment(repo: &mut Repo) {
     let links: Vec<_> = repo
         .comments
         .iter()
@@ -82,8 +93,36 @@ fn distinct_comment_links_stop_before_history_and_triage_never_expands_them() {
         links.join("\n"),
         links[0]
     ));
-    assert!(inspect(&mut repo, &args()).is_err());
-    assert_eq!(repo.requests, [issue_path(1)]);
+}
+
+#[test]
+fn pointers_within_the_read_bound_are_all_read_and_none_is_reported_unread() {
+    let mut repo = reader(23);
+    point_at_every_comment(&mut repo);
+    let result = inspect(&mut repo, &args()).unwrap();
+    assert_eq!(pointer_reads(&repo), 13);
+    assert_eq!(result["comments"].as_array().unwrap().len(), 23);
+    assert_eq!(result["unread_comment_pointers"], 0);
+    assert_eq!(result["older_comments_omitted"], 0);
+    assert!(result.get("unread_comment_pointer_ids").is_none());
+    assert!(result.get("comment_discovery").is_none());
+    assert!(!unknown_fields(&result).contains(&"comment_pointers"));
+}
+
+#[test]
+fn pointers_past_the_read_bound_are_reported_unread_and_triage_never_expands_them() {
+    let mut repo = reader(35);
+    point_at_every_comment(&mut repo);
+    let result = inspect(&mut repo, &args()).unwrap();
+    assert_eq!(pointer_reads(&repo), 20);
+    assert_eq!(result["comments"].as_array().unwrap().len(), 30);
+    assert_eq!(result["unread_comment_pointers"], 5);
+    assert_eq!(result["unread_comment_pointer_ids"], json!([1, 2, 3, 4, 5]));
+    assert_eq!(result["older_comments_omitted"], 5);
+    let discovery = result["comment_discovery"].as_str().unwrap();
+    assert!(discovery.starts_with("Incomplete."), "{discovery}");
+    assert!(unknown_fields(&result).contains(&"comment_pointers"));
+    repo.requests.clear();
     let result = inspect(
         &mut repo,
         &Options {
@@ -92,14 +131,9 @@ fn distinct_comment_links_stop_before_history_and_triage_never_expands_them() {
         },
     )
     .unwrap();
-    assert_eq!(result["unread_comment_pointers"], 13);
-    assert_eq!(result["comments"][0]["id"], 14);
-    assert!(
-        !repo
-            .requests
-            .iter()
-            .any(|s| s.contains("/issues/comments/"))
-    );
+    assert_eq!(result["unread_comment_pointers"], 25);
+    assert_eq!(result["comments"][0]["id"], 26);
+    assert_eq!(pointer_reads(&repo), 0);
     let selected = inspect(
         &mut repo,
         &Options {
@@ -108,8 +142,22 @@ fn distinct_comment_links_stop_before_history_and_triage_never_expands_them() {
         },
     )
     .unwrap();
-    assert_eq!(selected["older_comments_omitted"], 11);
+    assert_eq!(selected["older_comments_omitted"], 23);
     assert_eq!(selected["comments"].as_array().unwrap().len(), 12);
+    // An explicit selection is the caller's override of the bound.
+    repo.requests.clear();
+    let selected = inspect(
+        &mut repo,
+        &Options {
+            comments: (1..=25).collect(),
+            ..args()
+        },
+    )
+    .unwrap();
+    assert_eq!(pointer_reads(&repo), 25);
+    assert_eq!(selected["older_comments_omitted"], 0);
+    assert!(selected.get("unread_comment_pointers").is_none());
+    assert!(!unknown_fields(&selected).contains(&"comment_pointers"));
     assert!(
         inspect(
             &mut repo,
@@ -187,16 +235,6 @@ fn pr_discovery_preserves_failed_open_checks_and_only_defers_closed_prs() {
             .map(|n| format!("{WEB}/pull/{n}\n"))
             .collect::<String>()
     );
-    assert!(
-        inspect(
-            &mut repo,
-            &Options {
-                recent_comments: true,
-                ..args()
-            }
-        )
-        .is_err()
-    );
     let selected = Options {
         prs: vec![4],
         ..args()
@@ -210,6 +248,59 @@ fn pr_discovery_preserves_failed_open_checks_and_only_defers_closed_prs() {
     );
     repo.paths.get_mut(&format!("{API}/pulls/4")).unwrap()["number"] = json!(8);
     assert!(inspect(&mut repo, &selected).is_err());
+}
+
+#[test]
+fn prs_past_the_read_bound_are_listed_unread_and_open_citations_are_read_first() {
+    let mut repo = reader(1);
+    let head = "a".repeat(40);
+    repo.issue["body"] = json!(
+        (1..22)
+            .map(|n| format!("{WEB}/pull/{n}\n"))
+            .collect::<String>()
+    );
+    repo.paths.insert(
+        format!("{API}/pulls?state=open&per_page=100"),
+        json!([{"number":1,"body":"Addresses #1"}]),
+    );
+    for number in 1..22 {
+        let state = if number == 1 { "open" } else { "closed" };
+        repo.paths.insert(
+            format!("{API}/pulls/{number}"),
+            json!({"number":number,"head":{"sha":head},"state":state}),
+        );
+    }
+    repo.paths.insert(
+        format!("{API}/actions/runs?event=pull_request&head_sha={head}&per_page=100"),
+        json!({"total_count":0,"workflow_runs":[]}),
+    );
+    let numbers = |result: &Value| -> Vec<u64> {
+        let rows = result["pull_requests"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["number"].as_u64().unwrap())
+            .collect()
+    };
+    let triage = Options {
+        defer_closed_ci: true,
+        ..args()
+    };
+    let result = inspect(&mut repo, &triage).unwrap();
+    let mut expected = vec![1];
+    expected.extend(3..22);
+    assert_eq!(numbers(&result), expected);
+    assert_eq!(result["pull_requests_not_read"], json!([2]));
+    let discovery = result["pr_discovery"].as_str().unwrap();
+    assert!(discovery.starts_with("Incomplete."), "{discovery}");
+    assert!(unknown_fields(&result).contains(&"pull_requests"));
+    // An explicit selection is the caller's override of the bound.
+    let selected = Options {
+        prs: (1..22).collect(),
+        ..triage
+    };
+    let result = inspect(&mut repo, &selected).unwrap();
+    assert_eq!(numbers(&result).len(), 21);
+    assert!(result.get("pull_requests_not_read").is_none());
+    assert!(!unknown_fields(&result).contains(&"pull_requests"));
 }
 
 fn page(nodes: Value, count: u64, more: bool) -> Value {

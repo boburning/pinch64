@@ -131,6 +131,8 @@ pub fn hybrid() -> Result<()> {
             "live::a_failing_compiler_ends_the_learning_and_not_the_run",
             "live::code_learned_during_a_run_leaves_the_guest_as_it_was",
             "learn::one_command_equals_the_separate_steps",
+            "learn::coverage_after_the_countdown_in_each_learning_round",
+            "learn::another_script_checks_only_the_final_plan",
             "learn::a_different_report_fails",
             "learn::a_run_of_a_replaced_file_is_not_kept",
             "learn::a_run_that_outlives_the_command_keeps_the_directory",
