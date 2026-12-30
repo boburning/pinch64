@@ -216,6 +216,15 @@ fn parse_ticks(count: &str, line: usize) -> Result<u64, String> {
 }
 
 impl Start {
+    /// Only the three whole-second blocks, as used by the original room
+    /// handshake. A movie start must keep the complete clock instead.
+    pub fn clock_blocks(clock: &CartridgeClock) -> Box<CartridgeClock> {
+        Box::new(CartridgeClock {
+            subsecond_ticks: 0,
+            ..*clock
+        })
+    }
+
     /// For a boot with a clock, take the clock that `recorded` (a script's
     /// start) names instead, and return it for the session to boot with.
     /// A replay thereby starts from the recorded state rather than one
@@ -915,6 +924,12 @@ mod tests {
         let mut run = with_clock(Some(Box::default()));
         assert_eq!(run.adopt_recorded_clock(Some(&start)), Some(clock));
         assert_eq!(run, start);
+        let partial = pinch64_core::CartridgeClock {
+            subsecond_ticks: 42,
+            ..clock
+        };
+        assert_eq!(with_clock(Some(Start::clock_blocks(&partial))), start);
+        assert_ne!(with_clock(Some(Box::new(partial))), start);
         let mut clockless = with_clock(None);
         assert_eq!(clockless.adopt_recorded_clock(Some(&start)), None);
         assert!(script.check(&"00".repeat(32), &clockless).is_err());
