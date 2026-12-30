@@ -196,6 +196,41 @@ fn unavailable_device_counts_each_batch_and_resets_playback() {
 }
 
 #[test]
+fn interrupted_delivery_does_not_count_sound_that_never_reached_the_queue() {
+    // A device can reopen, or a callback can drain the remaining PCM
+    // and fail its write, while the worker converts the next batch.
+    let interruptions: [fn(&AudioBuffer); 2] = [AudioBuffer::clear, |buffer| {
+        assert_eq!(pull_frames(buffer, 64).len(), 64);
+        buffer.available.store(false, Ordering::Relaxed);
+    }];
+    for interrupt in interruptions {
+        let buffer = available_buffer();
+        let mut mixer = Mixer::default();
+        let batches = [batch(800)];
+        mixer.deliver(&buffer, &batches);
+
+        // Twice, leave too little sound for the next pull. Only the first
+        // lengthened batch reaches the queue.
+        let leave_low = || {
+            let queued = buffer.snapshot().queued_frames as usize;
+            pull_frames(&buffer, queued - 64);
+        };
+        leave_low();
+        mixer.deliver(&buffer, &batches);
+        let repeated = mixer.health.repeated_frames;
+        assert!(repeated > 0);
+        leave_low();
+        mixer.before_enqueue = Some(interrupt);
+        mixer.deliver(&buffer, &batches);
+
+        assert_eq!(buffer.snapshot().queued_frames, 0);
+        assert_eq!(mixer.health.batches, 2);
+        assert_eq!(mixer.health.unavailable_batches, 1);
+        assert_eq!(mixer.health.repeated_frames, repeated);
+    }
+}
+
+#[test]
 fn a_repaid_lag_keeps_the_target_and_latest_pull_of_newest_pcm() {
     let buffer = available_buffer();
     let mixer = Mixer::default();

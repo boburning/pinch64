@@ -868,7 +868,7 @@ clears the queue. Use session totals to examine earlier demand.
 | `dry_restarts` | Continuing batches planned with fewer than 16 frames queued. A full pull can drain the queue exactly. |
 | `startup_silence_frames` | Silence queued on the first delivery of an interval, including a partial top-up if frames remain. |
 | `recovery_silence_frames` | Reserve added after a short pull. Several short pulls before the next delivery trigger a single refill of 2,400 frames (50 ms). |
-| `repeated_frames` | Sound that played twice because the queue ran low. See below. |
+| `repeated_frames` | Extra frames queued to repeat sound when the queue ran low. A batch interrupted before it reaches the queue adds none. |
 
 When the game falls behind for a moment, 1x sound goes on at its pitch
 instead of breaking off. While the queue is lower than ordinary turns of
