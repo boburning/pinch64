@@ -10,7 +10,7 @@ use pinch64_artifacts::{cartridge, create_private_dir};
 use pinch64_program::{
     BuildOptions, FALLBACK_LIMIT, Fallback, LIMIT, RetireRecord, Sweep, build, derive_image,
     digest, file_digest,
-    native::{check_live, partition},
+    native::{check_live, partition, share_from_request},
     parse_json, process, read_input, rebuild, write_new,
 };
 use serde_json::{Value, json};
@@ -39,6 +39,9 @@ pub struct Options {
     /// VI field requests in the session.
     #[arg(long, value_parser = clap::value_parser!(u32).range(2..))]
     fields: u32,
+    /// Also count CPU paths from this input request (zero at power-on) to the end of each native run.
+    #[arg(long, value_name = "N")]
+    share_from_request: Option<u64>,
     /// Interpret this many requests for the first map. A third by default.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     seed_fields: Option<u32>,
@@ -195,12 +198,16 @@ impl Options {
             "the cartridge and the memory of its rounds exceed 64 MiB"
         );
         let inputs = self.inputs()?;
-        let recipe = serde_json::to_vec_pretty(&json!({
+        let mut recipe = json!({
             "format":"pinch64-learn","version":1,"inputs":inputs,
             "expansion_pak":self.expansion_pak,"render":!self.no_render,
             "fields":self.fields,"seed_fields":seed_fields,"rounds":self.rounds,
             "program_sha256":file_digest(&std::env::current_exe()?.canonicalize()?)?,
-        }))?;
+        });
+        if let Some(from) = self.share_from_request {
+            recipe["share_from_request"] = json!(from);
+        }
+        let recipe = serde_json::to_vec_pretty(&recipe)?;
         if !self.resume {
             create_private_dir(&self.work)
                 .map_err(|_| anyhow!("could not create the work directory, it must be new"))?;
@@ -226,7 +233,7 @@ impl Options {
             0,
             &self.binary,
             self.fields,
-            &["--discard-draws".as_ref()],
+            &self.hybrid_options(),
         )?;
         let record = self.path("record", 0);
         if let Err(error) = self.seed(&held, &record, seed_fields) {
@@ -236,7 +243,10 @@ impl Options {
             return Err(error);
         }
         let control = self.finish(&held, control)?;
-        check_live(&control, self.fields)?;
+        let stops = check_live(&control, self.fields)?;
+        if let Some(from) = self.share_from_request {
+            share_from_request(&control, stops, from)?;
+        }
         let seed = || RetireRecord::parse(&read("record", &record)?);
         let options = BuildOptions {
             derived_image: false,
@@ -257,13 +267,21 @@ impl Options {
                 .transpose()?;
             let last = round == self.rounds;
             let run = self.play(&held, round, &plan, &map_file, image_file.as_deref(), last)?;
+            let stops = check_live(&run, self.fields)?;
             let equal = run["report"] == control["report"];
-            runs.push(json!({"report_equal":equal,"share":run["share"],
-                "map":{"sections":summary["sections"]["mapped"],"functions":summary["functions"]["mapped"]}}));
+            let mut result = json!({"report_equal":equal,"share":run["share"],
+                "map":{"sections":summary["sections"]["mapped"],"functions":summary["functions"]["mapped"]}});
+            if let Some(from) = self.share_from_request {
+                result["interval"] = share_from_request(&run, stops, from)?;
+                ensure!(
+                    run["share_by_request"][0]["request"]
+                        == control["share_by_request"][0]["request"],
+                    "different CPU request numbering"
+                );
+            }
+            runs.push(result);
             if !equal || last {
-                let retired = check_live(&run, self.fields)?.last().unwrap()["at"]["retired"]
-                    .as_u64()
-                    .unwrap_or(0);
+                let retired = stops.last().unwrap()["at"]["retired"].as_u64().unwrap_or(0);
                 ensure!(
                     retired > 0 && partition(&run["share"], retired)?,
                     "inconsistent CPU share"
@@ -327,6 +345,14 @@ impl Options {
         self.finish(held, step).map(drop)
     }
 
+    fn hybrid_options(&self) -> Vec<&OsStr> {
+        let mut extra: Vec<&OsStr> = vec!["--discard-draws".as_ref()];
+        if self.share_from_request.is_some() {
+            extra.push("--share-by-request".as_ref());
+        }
+        extra
+    }
+
     fn play(
         &self,
         held: &Held,
@@ -347,13 +373,11 @@ impl Options {
             ]);
             options.extend(image.map(|path| ("--derived-image", path)));
         }
-        let mut extra: Vec<&OsStr> = vec!["--discard-draws".as_ref()];
+        let mut extra = self.hybrid_options();
         for (key, value) in &options {
             extra.extend([OsStr::new(key), value.as_os_str()]);
         }
         let step = self.start(held, "native", round, &self.binary, self.fields, &extra)?;
-        let run = self.finish(held, step)?;
-        check_live(&run, self.fields)?;
-        Ok(run)
+        self.finish(held, step)
     }
 }

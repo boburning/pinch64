@@ -129,6 +129,7 @@ pub fn hybrid() -> Result<()> {
             "fallback::stop_and_output_collisions_leave_no_new_record",
             "fallback::store_replacement_and_idle_budget_are_distinct",
             "learn::one_command_equals_the_separate_steps",
+            "learn::coverage_after_the_countdown_in_each_learning_round",
             "learn::a_different_report_fails",
             "learn::a_run_of_a_replaced_file_is_not_kept",
             "learn::a_run_that_outlives_the_command_keeps_the_directory",
