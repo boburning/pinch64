@@ -15,8 +15,9 @@ links and examples.
 
 ## Review
 
-Link the [assessment](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#independent-review)
-for this candidate (a PR comment or submitted review for `project finish`).
+Explain why the depth fits the risk. Record or link the
+[assessment](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#independent-review)
+here or in the PR conversation, including any reassessment of the final head.
 For an inert change, explain why delivery-owner review suffices.
 
 <!-- After merge, record integration and cleanup in a PR comment and acceptance on the issue. -->

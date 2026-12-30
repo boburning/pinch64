@@ -6633,7 +6633,7 @@ including a save whose size differs from the declared board. The machine owns
 the normalized image. The session takes its identity from the mounted image's
 SHA-256, so byte-swapped dumps match, and reuses the mounted image on a cold
 reset. `run_field` holds one controller state on port 1 and leaves
-ports 2–4 empty. [`Machine::run_to_field`](../crates/pinch64-core/src/vi.rs)
+ports 2–4 empty. [`Machine::run_to_field`](../crates/pinch64-core/src/m1.rs)
 runs to the next field start with a `CARTRIDGE_FIELD_BUDGET` of
 2,000,000 retirements. The exact engine respects that ceiling. The
 [fast engine](#fast-engine) can finish one delay slot beyond it.

@@ -1082,7 +1082,8 @@ whitespace, control characters or unfinished placeholders. Finalize even
 draft and emergency titles before merge and update them when scope changes.
 A runner, issue number, milestone or package ID alone cannot describe a
 change. Put ownership and issue links in the body (`Refs #…` while acceptance
-is open). GitHub adds the PR number to the squash subject.
+is open). Leave the PR's own number out of the title. The squash subject
+adds it automatically.
 
 Prefer an imperative verb, sentence case and no final full stop, as in
 `Keep newer saves when restoring a slot`. A subsystem prefix can help,
@@ -1260,12 +1261,15 @@ need assessment.
 
 **PR record.** Record the accepted policy base, exact reviewed candidate and
 target base, reviewer identity/model, requested native effort, reported effective
-settings, findings and repairs, and outcome. Confirm the reviewer left the
-candidate head and worktree unchanged. Keep one record. When using
-[`project finish`](#finish-the-claimed-outcome), put it in a PR comment
-or a submitted review of that head and link it from the description.
-The [helper checks that URL](../crates/pinch64-project/src/delivery.rs).
-GitHub's `Required` supplies CI evidence.
+settings, findings, repairs and outcome. Explain why the depth fits the
+risk. Confirm the reviewer left the candidate head and worktree unchanged.
+Include or link the assessment once in the PR record. GitHub's `Required`
+supplies CI evidence.
+
+For a completed implementation through [`project finish`](#finish-the-claimed-outcome),
+use a PR comment or a submitted review of that head for the assessment.
+Put its URL in the receipt's [`review_url`](../crates/pinch64-project/src/delivery.rs).
+No PR description edit is needed.
 
 ## CI and merge contract
 

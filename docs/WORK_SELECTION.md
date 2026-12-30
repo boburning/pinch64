@@ -162,8 +162,8 @@ Say which kind of result you have.
   measuring and keeping or discarding. A proxy such as host instructions
   per guest instruction can steer the next test. Findings are provisional.
   Record changes that affect interpretation. No declaration or wait per try.
-- **Verify** a claim a decision rests on. Freeze the candidate and fix the
-  comparison, inputs, correctness conditions and measures before the run.
+- **Verify** a claim a decision rests on. Freeze the candidate and declare
+  the comparison, inputs, correctness conditions and measures before the run.
   Match conditions, use inputs the search did not use and check
   [independent expectations](TESTING.md#evidence-and-independent-expectations).
   Independent review must challenge the method and the scope of positive
@@ -210,10 +210,12 @@ the original verdict and explain any later rule change and reinterpretation.
 
 Distinguish invalid measurement, failed implementation and evidence against
 the approach under the tested conditions. Only the last argues against a
-direction. A valid but inconclusive result, such as an interval spanning the
-target, may decide none of these. A screen on another host can prioritize a
-device run, never replace it. None changes the objective. Separate the decision
-to adopt, narrow, defer or reject from the issue's
+direction. When the interval spans the target or the host or workload
+doesn't answer the question, record the finding as inconclusive. The
+verdict under the declared rule still stands. A screen can rank what to
+verify on the named device and workload. It cannot replace that run.
+None changes the objective. Separate the decision to adopt, narrow,
+defer or reject from the issue's
 [close reason](DEVELOPMENT.md#finish-the-claimed-outcome).
 
 For execution research, search [prior outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)

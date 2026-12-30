@@ -60,8 +60,8 @@ For a coverage investigation:
 3. [Measure unmapped work](../../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map)
    per mode, including idle attribution. More records can yield fewer
    functions. Keep an unseen seed for a holdout. Catalogue work no longer
-   requires separate writers and scorers. A route used for discovery cannot
-   establish independent coverage. For a [key check](../../tools/bench/README.md#check-a-code-map-against-a-decompilation-key)
+   requires separate writers and scorers. Coverage on any route the
+   map builder has seen is not independent evidence. For a [key check](../../tools/bench/README.md#check-a-code-map-against-a-decompilation-key)
    read the decompilation as data. Do not build or run it. Report missing
    addresses, word evidence and unscored clauses.
 4. The [public trial](../../tools/bench/README.md#run-the-public-native-trial)
@@ -95,8 +95,9 @@ Named experiments keep their own budgets.
   was lost and what was run again.
 - Note other jobs on the same host. They slow runs and lengthen a game.
 - For catalogue games report the cost, order, basis of choice, route
-  depth and whether roles were isolated. Keep causes and abandoned games
-  in the private log. There is no per-game hour limit. If one costs
+  depth and whether roles were isolated. Include abandoned games in the
+  cost report. Log each game's cost and causes privately. Publish only
+  authorized aggregates. There is no per-game hour limit. If one costs
   clearly more than its predecessors, post an unnamed note on
   [#3](https://github.com/boburning/pinch64/issues/3) with the cost,
   kind of cause and whether continuing is worthwhile. The working agent
@@ -123,6 +124,12 @@ date | start | stop | order number | role | task | per game or shared | notes
 ```
 
 ## Reproducing Phase A
+
+A Phase A kit described a game's identity, switches, settings and checks,
+without game code or data. Completion meant scoring the route, coverage
+script, steady rate, map, native trial and setting (or recording no slowed
+span), logging cost and keeping raw outputs. See the
+[original kit criteria](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/audits/2026-12-26-bring-up-guide.md#1-what-a-kit-is-and-when-a-game-is-done).
 
 The [frozen gates](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test)
 and [full scoring procedure](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/audits/2026-12-26-bring-up-guide.md#4-steps) apply to the two historical

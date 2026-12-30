@@ -1110,8 +1110,8 @@ omit this flag.
 
 Use new names outside the [shots directory](#shots-and-output-paths).
 Both `--pak-out` and `--game-boy-save-out` [create new files](../crates/pinch64-headless/src/run/paks.rs).
-An output aliasing an input or another output fails before boot at
-`output_paths`. An unrelated existing export file survives unchanged.
+Aliasing an input or another explicitly named file output fails before
+boot at `output_paths`. An unrelated existing export file survives unchanged.
 In that case the [export fails after the run](../crates/pinch64-headless/tests/cartridge_run.rs)
 with exit 1 and `written: false`. Other exports may still succeed.
 After a directory sync error the new file may exist with unconfirmed
@@ -1228,9 +1228,13 @@ second after the game shows it. JSON `paks` reports the station's step and
 photo count, and `snap_station` reports `photos_shown`, the photos captured
 and missed (null without `--render`), the requests before which the console
 was reset, and `reset_due` when the game asked for a reset in the last
-request. The directory must exist when the run starts.
-`--snap-station` excludes movies, traces, `--poll-input`, a declared start
-and another Pak on port 4. A reset replaces the machine, so it also
+request. Use a separate existing directory. The [station](../crates/pinch64-headless/src/run/snap_station.rs)
+chooses photo names during the run and refuses existing files when writing.
+Startup does not check those names against other outputs.
+
+`--snap-station` excludes movies, `--verify-trace`, `--poll-input`, a declared
+start and another Pak on port 4. It can emit `--replay-trace` rows, which
+do not record station resets. A reset replaces the machine, so it also
 excludes the diagnostics kept in it or counted from its start:
 `--ai-activity`, `--code-record`, `--code-stores`, `--code-replay`, `--retire-record`,
 `--rsp-block-stats`, `--require-rsp-segment`, `--rsp-spans-out` and
@@ -1304,8 +1308,9 @@ request that scans out a picture writes `DIR/field-NNNNNN.ppm`, where
 bytes are exactly that field's `rgb_sha256` bytes. A selected request that
 the run does not perform, or that scans out no picture (`no_field`,
 `halted` or a scanout without pixels), has no file and is not a failure.
-Use an existing directory just for shots. A different output in that
-directory, however spelled, fails [before boot](../crates/pinch64-headless/src/run.rs).
+Use an existing directory just for shots. An explicitly named file
+output in that directory fails [before boot](../crates/pinch64-headless/src/run/shots.rs).
+Keep Snap Station photos separate too. Their names are chosen during play.
 `--scanout` and [`--save-out`](#cartridge-saves) may replace a destination.
 [Pak exports](#controller-pak-and-game-boy-files) and shots require new files.
 Shots use mode 0600 on Unix subject to umask. If a selected picture would
@@ -2161,7 +2166,7 @@ locate the failure.
 
 | Stage | Check |
 | --- | --- |
-| `output_paths` | Aliases, [reserved directories](#shots-and-output-paths), missing destination directories and existing files for new-file-only options [checked at startup](../crates/pinch64-headless/src/run.rs). Pak exports check for an unrelated existing file at write time. |
+| `output_paths` | [Aliases and shot conflicts](#shots-and-output-paths), missing directories for `--state-out`, `--shots` and `--snap-station-out`, and existing files for options [checked at startup](../crates/pinch64-headless/src/run.rs). Pak exports check for an unrelated existing file at write time. A missing `--route-script-out` parent also [fails at write time](../crates/pinch64-headless/tests/cartridge_run/route.rs). |
 | `read_image`, `read_save`, `read_pak`, `boot` | Reading inputs (including SD card, 64DD IPL and disk), conflicting Pak assignments or the session rejecting an image or save. |
 | `input` | Script, timing, movie, hardware or [route](#routes) validation, request counts, duplicate or out-of-range state requests and roundtrip boundaries. A malformed route line is identified by number without repeating it. |
 | `resume` | [State file and launch identity](#state-files) or `cartridge rollback --resume`. |
@@ -3849,7 +3854,7 @@ in the table.
 
 Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
 Build headless as below and walk the ROM. That covers the exact engine.
-The fast engine, which the packaged player and libretro use by default on x86-64, has
+The fast engine, the x86-64 default for solo play in the player and libretro, has
 [its own tests](../crates/pinch64-core/src/reference/fast/tests.rs), and a
 [wide check of games](DECISIONS.md#condition-for-switching-it-on) comes before
 the beta.
