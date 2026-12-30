@@ -319,7 +319,7 @@ resource caps and host lifecycle are still relevant. Qualified native compilatio
 requires execution provenance, publication, invalidation and safe fallback.
 Pinch64 already has private vulnerability reporting enabled and a dependency
 workflow. The audit's GitHub App could not read Dependabot alerts, so no alert
-count is inferred. [Headless loader](../crates/pinch64-headless/src/main.rs) ·
+count is inferred. [Headless loader](../crates/pinch64-headless/src/lib.rs) ·
 [Desktop loader](../crates/pinch64-desktop/src/cartridge.rs) ·
 [Desktop commit routine](../crates/pinch64-desktop/src/main.rs) ·
 [Android storage](../android/app/src/main/kotlin/io/github/boburning/pinch64/Storage.kt) ·

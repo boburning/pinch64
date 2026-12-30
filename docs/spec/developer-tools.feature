@@ -1,5 +1,5 @@
 # Sources: cases/README.md, docs/REFERENCE_DIAGNOSTICS.md, docs/TESTING.md ("Headless cartridge field runs"),
-#          crates/pinch64-headless/src/main.rs, crates/pinch64-desktop/README.md
+#          crates/pinch64-headless/src/lib.rs, crates/pinch64-desktop/README.md
 @developer
 Feature: Reproduce, inspect and automate guest behavior
   As an emulator developer or a test agent
