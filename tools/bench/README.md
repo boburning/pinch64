@@ -3320,9 +3320,17 @@ matching input digests, request counts, guest audio batch totals, last
 complete worker window duration, phase, backend, save board, controller
 modes, Pak choices and memory settings.
 For Slint it also matches guest ticks, the engine (fast or exact), the RSP
-engine and the effective scale. Use one toolkit and version per comparison. A Slint report needs
-an identified Winit presentation path and guest Vulkan device. The UI
-and guest renderers can use different APIs.
+engine and the effective scale. Use one toolkit and version per comparison.
+A Slint report needs an identified Winit presentation path and guest
+Vulkan device. The UI and guest renderers can use different APIs.
+
+Both Slint comparisons check and return the [timing record](../../crates/pinch64-player/README.md#reading-a-desktop-report).
+The requested and running profiles must match across reports, including
+versions and fixed costs. For separate sessions the reader also refuses
+any reported restore, even if the game is back on its chosen engine.
+Earlier Slint reports without this record can only be used together.
+Their result has `timing: null` because the reader cannot establish
+the versions or restore history.
 
 Check repeat variation, late work, missing frames, inserted silence,
 capacity drops and backlog trims separately.
@@ -3339,7 +3347,8 @@ on the owner's PC. Use a named installed Windows Slint candidate and the
 [worker timing boundaries](../../crates/pinch64-player/README.md#timing-boundaries).
 `--qpc` compares two paused reports from one reference CPU session.
 It needs the resumed `worker_run` and the advance in session counters.
-Slint reports with `worker_pacing.timeline` must agree on that counter.
+An earlier restore can precede this interval. Both Slint reports must
+agree on the last restore and on `worker_pacing.timeline` where present.
 Restart or loading a temporary state between reports invalidates the pair,
 even if the final guest clock is ahead. Fast-forward between them does too:
 `worker_pacing.uncapped_requests` and slow motion's `slow_requests` must

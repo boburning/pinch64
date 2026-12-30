@@ -552,10 +552,22 @@ chooser. The report stays local. Review it before sharing.
   runs the game. `timing_reason` says why: `default` is the player's own
   choice, `developer` a forced one (see below), `room` a game with other
   players, and `not_switched` a game that has yet to reach the chosen
-  engine, at its start or after loading a state from the other one. `cpu_engine` is always
-  `reference`: the CPU is interpreted on both engines.
+  engine, at its start or after loading a state from the other one.
+  Both engines interpret the CPU, so `cpu_engine` is always `reference`.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.
+- `session.timing.requested` and `running` give the name, version and
+  fixed costs of the chosen and current [timing profiles](../../docs/ARCHITECTURE.md#fast-engine).
+  Rooms use Exact for both. `last_restore` is null until a successful
+  slot load, Continue, undo or redo of a load. Then its `profile` gives
+  the timing in that state and `matches_request` says whether it agrees
+  with this session's choice. For example, if the player loads an Exact
+  state and later runs Fast, the last restore still says Exact and false.
+  A failed load, a save or a pause leaves that record in place. A restart
+  or a new game clears it.
+  A state taken before Fast takes over is Exact. The state cannot tell
+  which engine the earlier player requested or when it switched.
+  Matching profiles alone cannot establish identical play.
 - Read `outcome` and `failure_category` before comparing sessions.
   `observed` means no reported failure category. A failing recovery can
   also identify a `recovery_target`. The JSON omits game names, local

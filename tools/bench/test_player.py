@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Authored Slint and published Qt observations. No game or device needed."""
 from contextlib import redirect_stdout
+from copy import deepcopy
 import importlib.util
 import io
 import json
@@ -64,6 +65,19 @@ def slint(value=None):
     session["audio_callback"].setdefault("trimmed_frames", 0)
     session["worker_pacing"].setdefault("guest_ticks", 375_000_000)
     return value
+
+
+EXACT = {"name": "exact", "version": 1, "costs": {}}
+
+
+def profiled(value=None, version=1):
+    result = slint(value)
+    fast = {"name": "fast", "version": version,
+            "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
+                      "line_fill_ticks": 44, "rsp_half_ticks": 3}}
+    result["session"].update(timing_contract="fast", timing_reason="default",
+                             timing={"requested": fast, "running": deepcopy(fast), "last_restore": None})
+    return result
 
 
 def markers(ticks=187_500_000):
@@ -161,6 +175,76 @@ class PlayerComparison(unittest.TestCase):
             value["backend"].update(window_system="x11", slint_renderer="software", slint_graphics="software")
             value["session"]["rsp_engine"] = "reference"
         self.assertEqual(self.compare(reference, candidate)["requests"], 240)
+
+    def test_slint_compares_profiles_even_when_the_engine_names_agree(self):
+        before = profiled()
+        timing = before["session"]["timing"]
+        self.assertEqual(self.compare(before, profiled())["timing"], timing)
+        # Different rules can have identical costs.
+        self.compare(before, profiled(version=2), error="timing")
+        altered = profiled()
+        altered["session"]["timing"]["running"]["costs"]["line_fill_ticks"] = 45
+        self.compare(before, altered, error="costs")
+        waiting = profiled()
+        waiting["session"].update(timing_contract="exact", timing_reason="not_switched")
+        waiting["session"]["timing"]["running"] = EXACT
+        exact = profiled()
+        exact["session"]["timing"].update(requested=EXACT, running=EXACT)
+        exact["session"]["timing_contract"] = "exact"
+        self.compare(waiting, exact, error="timing differs")
+
+    def test_slint_older_reports_cannot_supply_a_version(self):
+        earlier = slint()
+        earlier["session"]["timing_contract"] = "fast"
+        self.assertIsNone(self.compare(earlier, earlier)["timing"])
+        self.compare(earlier, profiled(), error="timing differs")
+        self.compare(profiled(), earlier, error="timing differs")
+        before, after = markers()
+        self.compare(slint(before), profiled(after), qpc=QPC, error="timing differs")
+        before, after = markers()
+        self.compare(profiled(before), slint(after), qpc=QPC, error="timing differs")
+
+    def test_slint_restores_rule_out_a_cold_run_but_can_precede_the_interval(self):
+        saved = {"profile": EXACT, "matches_request": False}
+        loaded = profiled()
+        loaded["session"]["timing"]["last_restore"] = saved
+        self.compare(loaded, loaded, error="restore")
+        before, after = map(profiled, markers())
+        before["session"]["timing"]["last_restore"] = saved
+        self.compare(before, after, qpc=QPC, error="timing differs")
+        after["session"]["timing"]["last_restore"] = saved
+        result = self.compare(before, after, qpc=QPC)
+        self.assertEqual(result["timing"]["last_restore"], saved)
+        after["session"]["timing"]["last_restore"] = dict(saved, matches_request=True)
+        self.compare(before, after, qpc=QPC, error="timing")
+
+    def test_slint_rejects_inconsistent_or_unbounded_timing_evidence(self):
+        for field, value in [
+            ("timing", None), ("timing_contract", "exact"), ("timing_reason", "not_switched"),
+            ("timing", dict(profiled()["session"]["timing"], path="private")),
+        ]:
+            with self.subTest(field=field):
+                invalid = profiled()
+                invalid["session"][field] = value
+                self.compare(invalid, invalid, error="timing")
+        self.compare(profiled(version=True), profiled(), error="timing")
+        for saved in [dict(profile=EXACT, matches_request=0),
+                      dict(profile=EXACT, matches_request=False, path="private"),
+                      dict(profile=dict(EXACT, path="private"), matches_request=False)]:
+            before, after = map(profiled, markers())
+            for report in (before, after):
+                report["session"]["timing"]["last_restore"] = saved
+            self.compare(before, after, qpc=QPC, error="timing")
+
+    def test_slint_a_build_uses_one_version_per_engine(self):
+        mixed = profiled()
+        mixed["session"]["timing"]["running"]["version"] = 2
+        self.compare(mixed, mixed, error="timing")
+        before, after = map(profiled, markers())
+        for report in (before, after):
+            prior = profiled(version=2)["session"]["timing"]["running"]
+            report["session"]["timing"]["last_restore"] = dict(profile=prior, matches_request=False)
+        self.compare(before, after, qpc=QPC, error="timing")
 
     def test_slint_interval_preserves_guest_clock_and_requires_a_single_setup(self):
         before, after = map(slint, markers())

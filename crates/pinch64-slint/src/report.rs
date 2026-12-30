@@ -322,11 +322,19 @@ fn sampling(stats: InputSampling) -> Value {
 
 fn worker(session: &mut Value, view: &Observation) {
     let running = view.engine.map_or(Engine::Exact, |engine| engine.running);
-    session["timing_contract"] = json!(match running {
-        Engine::Exact => "exact",
-        Engine::Fast => "fast",
+    let chosen = view.engine.map(|engine| engine.chosen);
+    let requested = chosen.map_or(Engine::Exact, EngineChoice::engine);
+    let profile = running.timing_profile();
+    session["timing_contract"] = json!(profile.name);
+    session["timing"] = json!({
+        "requested": requested.timing_profile(),
+        "running": profile,
+        "last_restore": view.engine.and_then(|engine| engine.last_restore).map(|saved| json!({
+            "profile": saved.timing_profile(),
+            "matches_request": saved == requested,
+        })),
     });
-    session["timing_reason"] = json!(match view.engine.map(|engine| engine.chosen) {
+    session["timing_reason"] = json!(match chosen {
         None => "room",
         Some(chosen) if chosen.engine() != running => "not_switched",
         Some(EngineChoice::Forced(_)) => "developer",
