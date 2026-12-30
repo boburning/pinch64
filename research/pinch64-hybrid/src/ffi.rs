@@ -90,6 +90,7 @@ context! {
     fallback: *mut [u64; 2],
     fallback_limit: u64,
     fallback_count: u64,
+    merge: *mut u32,
 }
 
 unsafe extern "C" {
@@ -170,6 +171,21 @@ pub(super) fn run(
         // nor a callback retains the context.
         unsafe { hybrid_interpret(c, single.into()) }
     })
+}
+
+impl Interpreter {
+    /// Retry a known doubleword merge in a matching part after device sync.
+    /// On retirement return the start and store length (zero for loads).
+    /// The caller owns store visibility and the timing queue.
+    pub fn run_merge(&mut self, b: &mut Burst<'_>, lanes: &mut [u32; 2]) -> Report {
+        assert!(b.budget == 1 && b.slot.is_none());
+        with_context(self, b, |c, functions| {
+            c.merge = lanes.as_mut_ptr();
+            // SAFETY: Same buffers as run, plus two exclusive output words
+            // for the duration of this call. The entry checks its data page.
+            unsafe { functions.expect("installed code").run(c) }
+        })
+    }
 }
 
 fn with_context(
@@ -258,6 +274,7 @@ fn with_context(
         fallback: null_mut(),
         fallback_limit: 0,
         fallback_count: 0,
+        merge: null_mut(),
     };
     let functions = cpu.functions.as_ref();
     let why = execute(&mut c, functions);

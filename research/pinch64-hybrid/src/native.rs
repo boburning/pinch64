@@ -429,6 +429,11 @@ impl Function {
                 .unwrap();
                 return;
             }
+            // Still a block boundary. Only a synchronized retry may run it.
+            Kind::Refused if matches!(word.bits >> 26, 0x1a | 0x1b | 0x2c | 0x2d) => {
+                writeln!(out, "return merge_at(c, {text}, {pc:#x}u, {physical});").unwrap();
+                return;
+            }
             Kind::Refused => {
                 writeln!(out, "return refuse_at(c, {pc:#x}u);").unwrap();
                 return;

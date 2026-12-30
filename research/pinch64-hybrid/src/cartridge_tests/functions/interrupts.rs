@@ -4,8 +4,7 @@
 //! kernel does, while a timer interrupt keeps coming. The Fast engine of the
 //! ordinary core is the control for when each interrupt comes in.
 
-use super::super::cartridge;
-use super::{CODE, LOAD, STOP, budget, bus, payload, prepare, stopped};
+use super::{CODE, LOAD, STOP, budget, bus, control, payload, prepare, stopped};
 use pinch64_core as exact;
 use pinch64_hybrid_machine::BusEvent;
 
@@ -60,20 +59,6 @@ fn guest() -> (Vec<u32>, usize) {
         STOP,
     ]);
     (words, start)
-}
-
-/// The ordinary core at the first word, from there on the Fast engine.
-fn control(words: &[u32]) -> exact::Machine {
-    let image = exact::CartridgeImage::from_bytes(cartridge(words)).unwrap();
-    let mut m = exact::Machine::start_cartridge_ipl3(image).unwrap();
-    let entry = m.run(exact::RunRequest {
-        instruction_budget: 10_000_000,
-        stop_at: Some(exact::VirtualAddress(CODE)),
-        event_at: None,
-    });
-    assert_eq!(entry.exit, exact::ExecutionExit::ReachedPc);
-    m.set_engine(exact::Engine::Fast);
-    m
 }
 
 #[test]

@@ -5,15 +5,30 @@
 
 mod fallback;
 mod interrupts;
+mod merges;
 mod switching;
 
 use super::{
-    CODE, CartridgeCpu, ExecutionExit, GUEST, LOAD, STOP, boot, budget, bus, payload, position::at,
-    stopped, until,
+    CODE, CartridgeCpu, ExecutionExit, GUEST, LOAD, STOP, boot, budget, bus, cartridge, exact,
+    payload, position::at, stopped, until,
 };
 use pinch64_hybrid::compile::Prepared;
 use pinch64_hybrid_machine::InterpreterStats;
 use std::sync::Arc;
+
+/// The ordinary core at the first word, from there on the Fast engine.
+fn control(words: &[u32]) -> exact::Machine {
+    let image = exact::CartridgeImage::from_bytes(cartridge(words)).unwrap();
+    let mut m = exact::Machine::start_cartridge_ipl3(image).unwrap();
+    let entry = m.run(exact::RunRequest {
+        instruction_budget: 10_000_000,
+        stop_at: Some(exact::VirtualAddress(CODE)),
+        event_at: None,
+    });
+    assert_eq!(entry.exit, exact::ExecutionExit::ReachedPc);
+    m.set_engine(exact::Engine::Fast);
+    m
+}
 
 fn part(start: u32, words: &[u32]) -> String {
     let body = words

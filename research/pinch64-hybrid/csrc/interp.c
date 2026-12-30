@@ -268,6 +268,7 @@ int hybrid_layout(const size_t *layout, size_t count) {
     FIELD(ran), FIELD(found), FIELD(ways), FIELD(generation),
     FIELD(inexact_missing), FIELD(inexact_reads),
     FIELD(fallback), FIELD(fallback_limit), FIELD(fallback_count),
+    FIELD(merge),
   };
 #undef FIELD
   return count == sizeof(expected) / sizeof(size_t) &&

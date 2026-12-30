@@ -51,7 +51,7 @@ typedef struct Ctx {
   u32 *status;
   u64 *write_latch;
   u32 cause;
-  // The banks of RDRAM, 1 MiB each, that held a COP0 word that ran.
+  // RDRAM banks touched as in exact steps, one bit per MiB.
   u32 stepped_banks;
   u8 *ram;
   u8 *hidden;
@@ -116,6 +116,9 @@ typedef struct Ctx {
   u64 (*fallback)[2];
   u64 fallback_limit;
   u64 fallback_count;
+  // Only for one compiled word after device sync. Start and store length
+  // in RAM on success, length zero for a load.
+  u32 *merge;
 } Ctx;
 
 AI u64 sx(u32 v) { return (u64)(s64)(s32)v; }
@@ -911,6 +914,34 @@ AI int op_2b(FIELDS) {
   DECODE
   if (((a + imm) & 3) || !store_at(c, a + imm, &pa, interpreter)) return 0; put(c, pa, b, 4); return 1;
 }
+// LDL, LDR, SDL and SDR. Only the synchronized entry can call this.
+// Translate the byte address before selecting the lanes. No cache fills.
+AI int merge_double(FIELDS) {
+  DECODE
+  const int store = o >= 0x2c, left = !(o & 1);
+  const u64 va = a + imm;
+  const u32 deny = store ? NO_WRITE : NO_READ;
+  const u32 e = page(c, va, deny);
+  if (e & deny) return 0;
+  pa = (e & ~0xfffu) | ((u32)va & 0xfff);
+  const u32 k = pa & 7, n = left ? 8 - k : k + 1;
+  if (!left) pa &= ~7u;
+  u64 v = __builtin_bswap64(b);
+  u8 *bytes = (u8 *)&v + (left ? 0 : 8 - n);
+  if (store) {
+    if (c->code_pages[pa >> 12] && c->code_lines[pa >> 5])
+      code_stored(c, pa & ~7u);
+    put_bytes(c, pa, bytes, n);
+  } else {
+    memcpy(bytes, c->ram + pa, n);
+    SETR(rt, __builtin_bswap64(v));
+  }
+  c->merge[0] = pa;
+  c->merge[1] = store ? n : 0;
+  c->stepped_banks |= 1u << (pa >> 20 & 7);
+  return 1;
+}
+
 AI int op_3f(FIELDS) {
   DECODE
   if (((a + imm) & 7) || !store_at(c, a + imm, &pa, interpreter)) return 0; put(c, pa, b, 8); return 1;

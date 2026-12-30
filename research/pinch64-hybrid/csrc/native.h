@@ -32,6 +32,15 @@ AI int refuse_at(Ctx *c, u32 pc) {
   return stop_at(c, pc, c->left > 0 ? STEP : QUANTUM);
 }
 
+AI int merge_at(Ctx *c, u32 w, u32 pc, u32 pa) {
+  if (!c->merge || c->left <= 0 || !merge_double(c, c->r, w, 1))
+    return refuse_at(c, pc);
+  c->stepped_banks |= 1u << (pa >> 20 & 7);
+  c->left--;
+  c->stepped++;
+  return stop_at(c, pc + 4, QUANTUM);
+}
+
 // Only plain words are prepaid. Allow for their longest waits and a
 // possible transfer with its slot. Give unrun words back on every exit.
 AI int begin_block(Ctx *c, u32 words, u32 extra) {
