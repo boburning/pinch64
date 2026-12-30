@@ -49,7 +49,7 @@ AI int block_word(Ctx *c, u32 pc, u32 pa, u32 w, u32 next, int fill, u32 rest, i
     c->left += rest + 1;
     return stop_at(c, pc, STEP);
   }
-  if (fill) fetched(c, pc, pa);
+  if (fill || w >> 26 == 0x10) ran(c, w, pc, pa);
   if (is_in(LOADS | STORES, w) && !ends_page(pc)) stall(c, waits(w, next));
   if (is_in(STORES, w) && UNLIKELY(c->stale)) {
     c->left += rest;
@@ -73,7 +73,7 @@ AI int one(Ctx *c, u32 w, u32 pc, u32 pa) {
   c->left -= 1 + wait;
   c->stalls += wait;
   c->stepped++;
-  fetched(c, pc, pa);
+  ran(c, w, pc, pa);
   return UNLIKELY(c->stale) ? stop_at(c, pc + 4, NEXT) : 0;
 }
 
@@ -114,7 +114,7 @@ AI int transfer_at(Ctx *c, u32 pc, u32 pa, u32 w, u32 slot, int by_word) {
   if (run && !slot && may_idle(w, kind, sx(pc), to)) return stop_at(c, pc, IDLE);
   retire_transfer_word(c, pc, pa, by_word);
   if (run) {
-    if (branch_kind(slot) != NOT_BRANCH || !op(c, c->r, slot, 1))
+    if (branch_kind(slot) != NOT_BRANCH || !slot_op(c, c->r, slot))
       return leave_slot(c, pc + 4, to);
     retire_transfer_word(c, pc + 4, pa + 4, by_word);
   }

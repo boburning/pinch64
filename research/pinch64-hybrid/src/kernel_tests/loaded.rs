@@ -31,6 +31,7 @@ impl Sample {
             hi: &mut actual.hi,
             lo: &mut actual.lo,
             fcsr: &mut actual.fcsr,
+            interrupts: None,
             cop1: self.cop1,
             full_fpr: self.cop1,
             inexact_missing: false,

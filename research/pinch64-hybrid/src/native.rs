@@ -15,7 +15,8 @@
 //! `csrc/native.h` for its two forms of each word.
 
 use crate::region::{
-    self, CACHE, Kind, LINE, MAX_BLOCK, PAGE, accesses, branch_target, jump_target, kind, most,
+    self, CACHE, COP0, Kind, LINE, MAX_BLOCK, PAGE, accesses, branch_target, jump_target, kind,
+    most,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -355,9 +356,13 @@ impl Function {
             "  if (!begin_block(c, {length}, {extra})) goto X{start};"
         )
         .unwrap();
+        // A COP0 word leaves the fill of its line to the next word.
+        let mut unfilled = true;
         for at in start..end {
             let (word, pc) = (self.words[at].bits, self.pc(at));
-            let enters = at == start || (pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE;
+            unfilled |= (pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE;
+            let enters = unfilled && word >> 26 != COP0;
+            unfilled &= !enters;
             let owed = end - at - 1;
             // Waits depend only on the fixed opcode and register fields.
             let next = self.word(at + 1).map_or(0, |word| word.bits);

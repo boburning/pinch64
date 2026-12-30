@@ -1956,8 +1956,9 @@ Check each recorded fetch and operand at the reference step that requests
 it. Compare the full PC, bus address, transfer width and store source
 before applying separate backing writes. For COP0 replay the recorded
 clock and interrupt lines, checking Random and any write source against
-the CPU. Deliver recorded interrupts and postponed watches through the
-CPU's own eligibility checks.
+the CPU. The log omits moves of Status that a burst completed. Replay
+computes those again. Deliver recorded interrupts and postponed watches
+through the CPU's own eligibility checks.
 
 Carry expected page hashes forward from the recorded start and deltas.
 Compare every installed page and the [CPU state](#check-cartridge-replay-boundaries)

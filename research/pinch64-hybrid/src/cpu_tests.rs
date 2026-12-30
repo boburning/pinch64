@@ -35,6 +35,7 @@ fn machine(
         hi: &mut 0,
         lo: &mut 0,
         fcsr: &mut 0,
+        interrupts: None,
         cop1: false,
         full_fpr: true,
         inexact_missing: false,
@@ -76,7 +77,8 @@ fn blocked(report: Report, exit: Exit) {
             fills: 0,
             data_fills: 0,
             stalls: 0,
-            inexact_reads: 0
+            inexact_reads: 0,
+            stepped_banks: 0,
         }
     );
 }
@@ -231,7 +233,8 @@ fn an_alias_store_replaces_the_very_next_word() {
                 fills: 1,
                 data_fills: 1,
                 stalls: 1,
-                inexact_reads: 0
+                inexact_reads: 0,
+                stepped_banks: 0,
             }
         );
         assert_eq!((b.pc, b.gpr[3]), (START + 8, 7));

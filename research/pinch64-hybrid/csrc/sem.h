@@ -5,8 +5,9 @@
 //
 // Each operation either completes with the exact architectural result (less
 // the FPU Inexact flag) or returns 0 before any effect. A refused word goes
-// to Pinch64's reference step. Refusals include every device address, COP0
-// word, exception, subnormal, NaN, infinity and reserved encoding.
+// to Pinch64's reference step. Refusals include every device address,
+// exception, subnormal, NaN, infinity and reserved encoding, and every COP0
+// word but the moves of Status that `op_10` allows.
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -46,6 +47,12 @@ typedef struct Ctx {
   u64 *f;
   u64 *hi, *lo;
   u32 *fcsr;
+  // COP0 Status, what MTC0 last wrote, and Cause. Null refuses all of COP0.
+  u32 *status;
+  u64 *write_latch;
+  u32 cause;
+  // The banks of RDRAM, 1 MiB each, that held a COP0 word that ran.
+  u32 stepped_banks;
   u8 *ram;
   u8 *hidden;
   u64 *written;
@@ -816,6 +823,22 @@ AI int fp_move(FIELDS) {
     default: return 0;
   }
 }
+AI int op_10(FIELDS) {
+  DECODE
+  // MFC0 and MTC0 of Status, as the Fast engine's burst runs them. A write
+  // may only enable or disable interrupts. One that lets an interrupt in goes
+  // to the exact step, which ends the slice for it.
+  enum { STATUS = 12 << 11, IE = 1, EXL_ERL = 6, INTERRUPTS = 0xff00 };
+  if ((w & 0xffff) != STATUS || !c->status) return 0;
+  if (rs == 0) { SETR(rt, sx(*c->status)); return 1; }
+  const u32 v = (u32)b;
+  if (rs != 4 || ((v ^ *c->status) & ~(u32)(IE | INTERRUPTS))) return 0;
+  if ((v & (IE | EXL_ERL)) == IE && (v & c->cause & INTERRUPTS)) return 0;
+  *c->status = v;
+  *c->write_latch = b;
+  stall(c, 1);
+  return 1;
+}
 AI int op_11(FIELDS) {
   return ((w >> 21) & 31) < 8 ? fp_move(c, r, w, interpreter) : fp_arith(c, w);
 }
@@ -1038,6 +1061,7 @@ AI int op(FIELDS) {
     case 0x0e: return op_0e(c, r, w, interpreter);
     case 0x0f: return op_0f(c, r, w, interpreter);
     case 0x19: return op_19(c, r, w, interpreter);
+    case 0x10: return op_10(c, r, w, interpreter);
     case 0x11: return op_11(c, r, w, interpreter);
     case 0x20: return op_20(c, r, w, interpreter);
     case 0x24: return op_24(c, r, w, interpreter);
@@ -1061,6 +1085,16 @@ AI int op(FIELDS) {
     case 0x3d: return op_3d(c, r, w, interpreter);
     default: return 0;
   }
+}
+
+// W, in a delay slot. The Fast engine leaves COP0 there to the exact step.
+AI int slot_op(Ctx *c, u64 *r, u32 w) { return w >> 26 != 0x10 && op(c, r, w, 1); }
+
+// W, at PC and at PA in RAM, completed. A COP0 word records what an exact step
+// would: no line, but its fetch for the RDRAM interface.
+AI void ran(Ctx *c, u32 w, u32 pc, u32 pa) {
+  if (w >> 26 == 0x10) c->stepped_banks |= 1u << (pa >> 20 & 7);
+  else fetched(c, pc, pa);
 }
 
 // How a word can redirect control. Words that are not accepted here but are

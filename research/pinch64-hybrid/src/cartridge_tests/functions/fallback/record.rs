@@ -49,11 +49,11 @@ fn capture_preserves_generated_calls_and_the_ordered_bus() {
             assert_eq!(machine.position(), at(54, 0));
         }
         let paths = if replace {
-            [30, 15, 5, 4]
+            [31, 15, 4, 4]
         } else if include_b {
-            [44, 1, 6, 3]
+            [45, 1, 5, 3]
         } else {
-            [34, 11, 5, 4]
+            [35, 11, 4, 4]
         };
         share(&c, paths);
         assert_eq!(c.cpu_share(), control.cpu_share());
@@ -68,8 +68,9 @@ fn capture_preserves_generated_calls_and_the_ordered_bus() {
         id.replay_with_functions(&bytes[..], code).unwrap();
 
         let got = c.finish_fallback_record().unwrap();
-        // The handler is installed in RAM. A's four MTC0s and its
-        // delay-slot MMIO store are the only slow words in the caller.
+        // The handler is installed in RAM. A's delay-slot MMIO store and
+        // its MTC0s, but for the one that enables interrupts, are the only
+        // slow words in the caller.
         let mut expected = BTreeMap::from([
             ((VECTOR as u32, 0x4080_5800), OUTSIDE),
             ((VECTOR as u32 + 4, 0xad09_000c), OUTSIDE),
@@ -77,7 +78,7 @@ fn capture_preserves_generated_calls_and_the_ordered_bus() {
             ((VECTOR as u32 + 12, 0x4200_0018), OUTSIDE),
         ]);
         let key = |i: usize| (LOAD + 4 * i as u32, words[i]);
-        for i in [0, 21, 23, 25, 26] {
+        for i in [0, 21, 25, 26] {
             expected.insert(key(i), INSIDE);
         }
         if include_b {

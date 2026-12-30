@@ -32,7 +32,7 @@ typedef int (*Slot)(Ctx *, u64 *, u32);
 #define SLOT(e) \
   static int slot_##e(Ctx *c, u64 *r, u32 w) { \
     w = known(w, e); \
-    return branch_kind(w) == NOT_BRANCH && op(c, r, w, 1); \
+    return branch_kind(w) == NOT_BRANCH && slot_op(c, r, w); \
   }
 EACH(SLOT)
 #undef SLOT
@@ -42,7 +42,7 @@ static const Slot slots[128] = {EACH(NAME)};
 
 // The word at PC completed, from P in RAM.
 AI void retire(Ctx *c, u64 pc, u32 word, const u8 *p) {
-  fetched(c, (u32)pc, (u32)(p - c->ram));
+  ran(c, word, (u32)pc, (u32)(p - c->ram));
   // A store may already have overwritten *p.
   if (UNLIKELY(c->fallback_count < c->fallback_limit)) {
     u64 *row = c->fallback[c->fallback_count++];
@@ -157,7 +157,7 @@ static const Run runs[128] = {EACH(NAME)};
 static int run_slot_alone(Ctx *c) {
   const u8 *p = fetch(c, c->pc);
   const u32 w = p ? be32(p) : 0;
-  if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return 0;
+  if (!p || branch_kind(w) != NOT_BRANCH || !slot_op(c, c->r, w)) return 0;
   c->slot = 0;
   c->left--;
   retire(c, c->pc, w, p);
@@ -252,7 +252,8 @@ int hybrid_layout(const size_t *layout, size_t count) {
   static const size_t expected[] = {
     sizeof(Ctx), _Alignof(Ctx),
     FIELD(r), FIELD(f), FIELD(hi), FIELD(lo),
-    FIELD(fcsr), FIELD(ram), FIELD(hidden), FIELD(written),
+    FIELD(fcsr), FIELD(status), FIELD(write_latch), FIELD(cause),
+    FIELD(stepped_banks), FIELD(ram), FIELD(hidden), FIELD(written),
     FIELD(map), FIELD(code_pages), FIELD(code_lines), FIELD(pc),
     FIELD(branch_pc), FIELD(resume_pc), FIELD(left), FIELD(fetched),
     FIELD(fills), FIELD(fill_cost), FIELD(data), FIELD(unwritten),

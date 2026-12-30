@@ -70,6 +70,16 @@ impl Page {
     }
 }
 
+/// COP0 state for the moves of Status that a burst may run: those that only
+/// enable or disable interrupts and let none in.
+pub struct Interrupts<'a> {
+    pub status: &'a mut u32,
+    /// What MTC0 last wrote to COP0.
+    pub write_latch: &'a mut u64,
+    /// With the pending bits of this burst. They must not change within it.
+    pub cause: u32,
+}
+
 /// State borrowed for one CPU request. On return `pc` names the next word.
 /// A nonempty `slot` holds the branch PC and where to resume after this word.
 pub struct Burst<'a> {
@@ -78,6 +88,8 @@ pub struct Burst<'a> {
     pub hi: &'a mut u64,
     pub lo: &'a mut u64,
     pub fcsr: &'a mut u32,
+    /// None leaves every COP0 word to the reference step.
+    pub interrupts: Option<Interrupts<'a>>,
     pub cop1: bool,
     pub full_fpr: bool,
     /// The caller knows an earlier operation omitted the Inexact flag.
@@ -153,6 +165,8 @@ pub struct Report {
     pub data_fills: u64,
     pub stalls: u64,
     pub inexact_reads: u64,
+    /// The banks of RDRAM, 1 MiB each, that held a COP0 word that ran here.
+    pub stepped_banks: u8,
 }
 
 /// One machine's translations. No guest pointers survive a call.
