@@ -144,6 +144,14 @@ standard library to compile. Its Git parser also supplies the installed
 helper. The [selection contract](DEVELOPMENT.md#ci-and-merge-contract)
 describes when the runner additionally needs `jq` and Cargo.
 
+The [Project workflow helper](../crates/pinch64-project/Cargo.toml) is a
+non-default Cargo member. It reuses `pinch64-ci` for bounded command reads
+and exact workflow checks. It uses [base64](https://github.com/marshallpierce/rust-base64)
+to read the snapshot from GitHub and [percent-encoding](https://github.com/servo/rust-url)
+for REST paths and search queries. Both already appear in the lockfile and
+offer MIT or Apache-2.0 terms. The [workflow contract](DEVELOPMENT.md#task-context-and-updates)
+describes GitHub CLI and curl access.
+
 ### Standalone ZIP loading
 
 `pinch64-host` uses the MIT-licensed `zip` 9.10.1

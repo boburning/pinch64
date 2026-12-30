@@ -434,9 +434,15 @@ gh api repos/boburning/pinch64/issues/1988 --jq '{number,html_url,title,body,sta
 Use the [shared next-task query](WORK_SELECTION.md) to rank candidates, then task
 context for the selected slice, claims, handoff or acceptance.
 
-Use [project_work.py](../tools/ci/project_work.py) with the runner's existing
-GitHub CLI access. For example, `python3 -I tools/ci/project_work.py context 1986`
-starts with the owning issue. Check acceptance, current claims, relationships
+Use [`cargo xtask project`](../crates/pinch64-project/src/main.rs) with the
+runner's existing GitHub CLI access from a reviewed checkout. Use `--help` on
+the command or a subcommand for its options. For public REST reads with curl
+and no GitHub credentials, put `--public` before `next`, `context`, `audit` or
+a `finish` preview. Rate limits and access to Actions logs can restrict these
+observations. Contributors never need the workflow's Project token.
+
+`cargo xtask project context 1986` starts with the owning issue.
+Check acceptance, current claims, relationships
 and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
 affected contract, without routinely loading the whole roadmap or every comment.
 The parent and other related issues appear as links with title and state. Open
@@ -473,27 +479,37 @@ empty relationship list differs from an unavailable one. Use the issue/PR and
 [Project snapshot](#project-snapshot) through a connector when the CLI is
 unavailable; the same ownership and verification rules apply.
 
-Use `checkpoint` for the existing claim or handoff, with a distinct session and
-a body file. Repeating creation with the same issue, session and body reuses the
-existing record without a write. A different body needs an explicit guarded edit;
-multiple records for the same session need inspection.
-Editing it requires `--comment-id` and `--expected-comment-sha`
-from a fresh read; `--state paused` also requires `--next-check` in UTC.
-`request-status` requests a Project move through the
-[status-label route](#project-status-labels). For a pending attempt or an
-acknowledgement, `receipt` includes the parsed fields and `comment_id`.
-Read the original comment by ID if you need its full text.
-`finish --example` prints the temporary JSON input shape for an explicit
-disposition. Fill it with current criteria and evidence, then run
-`finish ISSUE --receipt-file PATH` to preview; `--apply` records the disposition
-and closes the issue. Its separate Project closure acknowledgement wait defaults
-to 90 seconds (`--wait` accepts 0–300). An unconfirmed projection needs inspection
-or a retry with the same input, not another completion record. Use the approved
-outcome and evidence under the existing authorization; the switch does not
-replace review or acceptance. `audit` reports discrepancies without changing
+For authorized updates use `cargo xtask project` with these subcommands.
+
+- `checkpoint ISSUE --session SESSION --body-file PATH` records the claim
+  or handoff. Repeating the same input reuses the comment. Editing it requires
+  `--comment-id` and `--expected-comment-sha` from a fresh read. Inspect
+  duplicate sessions before retrying. A paused claim also needs
+  `--state paused --next-check TIMESTAMP` with a UTC timestamp.
+- `request-status ISSUE PHASE` requests a Project move through the
+  [status-label route](#project-status-labels). Use `ready`, `in-progress`,
+  `review` or `verification`. For a pending attempt or acknowledgement,
+  `receipt` includes the parsed fields and `comment_id`. Read the original
+  comment by ID for its full text.
+- `finish --example` prints the temporary JSON input shape for a disposition.
+  Fill it with the approved outcome, current criteria and evidence, then use
+  `finish ISSUE --receipt-file PATH` to preview. Only `--apply` records the
+  disposition and closes the issue. Existing authorization, review and
+  acceptance requirements still apply.
+
+A GitHub client can append a footer to its comments. Work record checks
+allow one exact [Claude Code footer](../crates/pinch64-project/src/model.rs)
+at the very end, as observed in [#2470](https://github.com/boburning/pinch64/issues/2470).
+Other changes to the recorded text still fail verification. For a guarded
+edit use the digest of the complete stored body, including any footer.
+
+The status and closure acknowledgement waits default to 90 seconds each
+(`--wait` accepts 0–300). An unconfirmed operation exits nonzero. Inspect its
+source links and any pending receipt before retrying. Reuse the original
+`finish` input to confirm closure after a delayed Project update. Keep body
+files and draft receipts private. Only include public evidence in material
+sent to GitHub. The `audit` command reports discrepancies without changing
 issues or Project fields.
-Inspect the returned result and source links instead of independently posting
-the same checkpoint or completion record again.
 
 GitHub can remove a merged PR's Actions association after its branch is deleted.
 For that case, `finish` corroborates historical CI using the retained checkout
@@ -763,6 +779,17 @@ planning data in the exported fields.
 
 #### Project status workflow maintenance
 
+The [hosted jobs](../.github/workflows/project-status.yml) build
+`pinch64-project` with the checked-in Rust toolchain and Cargo lockfile on
+`main` before supplying credentials. Only the built helper receives each
+step's token. The status controller checks the event and checked-out revision,
+uses issue access for comments and labels, and uses the Project token for
+board requests. Snapshot publication receives only the workflow token and
+fast-forwards a one-file branch after validating the export. A concurrent
+change can stop publication. Inspect the current branch before retrying.
+Use `cargo test --locked -p pinch64-project` for synthetic requests, receipt
+recovery, delivery checks and publication to a disposable local repository.
+
 Before applying a request to a card created in the last five minutes, the
 repository workflow waits up to 60 seconds for its default Status. It then reads
 the requested Status back. On closure, or when a label request finds a closed
@@ -776,9 +803,8 @@ closure and reopening; a status label on an open issue restores it. The Dependen
 archived and takes no status labels, because Renovate resets the dashboard's
 labels. A run fails without changes when a present status label is missing from
 the issue's label history; re-run it, or remove and re-add the label if it fails
-again. A failed or unconfirmed operation fails the run, except a read-back that
-loses to the issue's own closure. Check the run and the Project when a requested
-move does not appear.
+again. A failed or unconfirmed operation fails the run. If a request races
+with closure, inspect both the run and the current card before any repair.
 
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
 deployment branches are limited to `main`, so workflows on other branches cannot
@@ -799,7 +825,7 @@ The [task helper](#task-context-and-updates) can inspect selected work without
 changing it. The `Project status` workflow runs a report-only job on trusted
 `main` weekly, Monday at 10:43 UTC. Run it manually with
 `gh workflow run project-status.yml --ref main -f mode=audit`, or use
-`python3 -I tools/ci/project_work.py audit --limit 200 --summary` at a useful work
+`cargo xtask project audit --limit 200 --summary` at a useful work
 boundary. It searches all open issues plus closed issues updated within the last
 seven days, reads their current records, and inspects each issue's newest twenty
 comments. The combined issue limit, time budget, search indexing and omitted

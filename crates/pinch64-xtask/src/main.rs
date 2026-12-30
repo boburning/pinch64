@@ -12,6 +12,7 @@ const HELP: &str = "Usage: cargo xtask <command> [arguments...]
   doctor       Check prerequisites for a chosen workflow
   hooks        Manage the optional per-clone Codex and Git hooks
   package      Build, check and assemble release artifacts
+  project      Inspect and update Pinch64 issues and Project status
   roms         Write the public benchmark cartridges
   setup        Install the pinned tools for a chosen workflow
   skills       Validate agent skills and refresh generated mirrors
@@ -28,6 +29,7 @@ fn main() {
         Some("roms") => "pinch64-fixtures",
         Some("hooks") => "pinch64-hooks",
         Some("package") => "pinch64-package",
+        Some("project") => "pinch64-project",
         _ => {
             eprintln!("Unknown task {task:?}\n{HELP}");
             std::process::exit(2)

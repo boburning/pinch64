@@ -4278,6 +4278,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-project"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "percent-encoding",
+ "pinch64-ci",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+]
+
+[[package]]
 name = "pinch64-rdp"
 version = "0.1.0"
 dependencies = [

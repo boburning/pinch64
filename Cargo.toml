@@ -12,6 +12,7 @@ members = [
     "crates/pinch64-native",
     "crates/pinch64-package",
     "crates/pinch64-player",
+    "crates/pinch64-project",
     "crates/pinch64-slint",
     "crates/pinch64-rdp",
     "crates/pinch64-repo",
