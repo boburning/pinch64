@@ -2047,10 +2047,11 @@ exact commit:
   fails before packaging. Publication checks again immediately before upload.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
-  `player.py --source --verify --tests --pgo`, so each player is
+  `player.py --source --verify --tests --pgo` and the core jobs
+  `libretro.py --source --verify --pgo`, so each of them is
   profile-guided
   ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7905230562)),
-  and assembly rejects a player manifest without a training record. Assembly
+  and assembly rejects a manifest without a training record. Assembly
   matches both player archives to the verified builds and compares every
   source path and file body with the common source archive from the Linux
   core job.

@@ -9,7 +9,7 @@ directories and requires byte-identical archives. `--source` also writes the
 corresponding source archive, and `--verify` then builds the second time from
 that archive without the network. See README.md.
 
-Usage: libretro.py --out DIR [--revision REV] [--source] [--verify]
+Usage: libretro.py --out DIR [--revision REV] [--source] [--verify] [--pgo]
 Exit status: 0 on success, 1 when a step fails or `--verify` finds different
 bytes, 2 for a usage error.
 """
@@ -33,6 +33,7 @@ from pathlib import Path
 
 # -I omits the sibling module's directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import training
 from package_inputs import (
     Failure,
     PATCHED_SOURCES,
@@ -72,11 +73,6 @@ LINUX_SYMBOL_ARGS = [
 BASE_ARGS = ["--locked", "--release", *PACKAGE_ARGS]
 CARGO_ARGS = BASE_ARGS if WINDOWS else [*BASE_ARGS, *LINUX_SYMBOL_ARGS]
 MAP_FILE = CORE + ".map"
-
-
-def command_line(args):
-    """A command line for the host's shell."""
-    return subprocess.list2cmdline(args) if WINDOWS else shlex.join(args)
 
 
 def checkout(repo, commit, dest):
@@ -189,23 +185,30 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
     return env
 
 
-def build(source, target, epoch, commit, environ=os.environ, registry=None):
+def build(source, work, epoch, commit, environ=os.environ, registry=None, pgo=False):
+    """Build the core under `work`. Returns its path, the build environment and,
+    with `pgo`, the record of its training."""
+    target = work / "target"
     env = build_env(source, target, epoch, environ, registry)
     # The core shows it as part of its version.
     env["PINCH64_COMMIT"] = commit
     if run(["rustc", "--print", "host-tuple"], cwd=source, env=env).strip() != TARGET:
         raise Failure(f"build on a {TARGET} host")
     offline = ["--offline"] if registry else []
+    command = ["cargo", "build", *CARGO_ARGS]
+    trained = None
     try:
-        subprocess.run(
-            ["cargo", "build", *offline, *CARGO_ARGS], cwd=source, env=env, check=True
-        )
+        if pgo:
+            env, trained = training.train(
+                source, work, env, bool(registry), command, PACKAGE_ARGS
+            )
+        subprocess.run(command + offline, cwd=source, env=env, check=True)
     except FileNotFoundError:
         raise Failure("cargo is not installed") from None
     except subprocess.CalledProcessError as error:
         raise Failure(f"cargo build exited with {error.returncode}") from None
     library = CORE_FILE if WINDOWS else f"lib{CORE}.so"
-    return target / "release" / library, env
+    return target / "release" / library, env, trained
 
 
 def debug_symbols(library, dest):
@@ -307,7 +310,7 @@ def runtime_floor(library):
     )
 
 
-def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_id=None):
+def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_id=None, trained=None):
     files = {}
 
     def put(name, data):
@@ -392,7 +395,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         "parallel_rdp_export": module_commit,
         "source_date_epoch": epoch,
         "target": TARGET,
-        "cargo_command": command_line(["cargo", "build", *CARGO_ARGS]),
+        "cargo_command": training.command_line(["cargo", "build", *CARGO_ARGS]),
         "rustc": rustc,
         "cargo": version("cargo", "--version"),
         "cc": version(env.get("CC", "cc"), "--version"),
@@ -418,6 +421,8 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         manifest["c_flags"] += ", /EHsc for C++"
         manifest["msvc_tools"] = env.get("VCTOOLSVERSION", "unavailable")
         manifest["windows_sdk"] = env.get("WINDOWSSDKVERSION", "unavailable")
+    if trained:
+        manifest["profile_guided"] = trained
     (stage_dir / "MANIFEST.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
     return manifest
 
@@ -638,14 +643,14 @@ def unpack(archive_path, dest):
     return root
 
 
-def package(repo, commit, epoch, work, out_dir, with_source=False):
+def package(repo, commit, epoch, work, out_dir, with_source=False, pgo=False):
     """Build and archive the core. With `with_source`, also write the source
     archive and return its path, digest and the registry directory name."""
     source = work / "src"
     try:
         pinned = checkout(repo, commit, source)
-        library, env = build(source, work / "target", epoch, commit)
-        result = finish(source, library, env, commit, pinned, epoch, work, out_dir)
+        library, env, trained = build(source, work, epoch, commit, pgo=pgo)
+        result = finish(source, library, env, commit, pinned, epoch, work, out_dir, trained)
         if with_source:
             written = write_source(repo, source, env, commit, pinned, epoch, work, out_dir)
     finally:
@@ -667,7 +672,9 @@ def write_source(repo, source, env, commit, module_commit, epoch, work, out_dir)
     return out, source_archive(entries, root, out, epoch), registry
 
 
-def package_from_source(source_out, registry, module_commit, commit, epoch, work, out_dir):
+def package_from_source(
+    source_out, registry, module_commit, commit, epoch, work, out_dir, pgo=False
+):
     """Rebuild the package from the unpacked source archive, offline and with
     an empty Cargo home."""
     work.mkdir(parents=True)
@@ -675,18 +682,19 @@ def package_from_source(source_out, registry, module_commit, commit, epoch, work
     home = work / "cargo-home"
     home.mkdir()
     environ = {**os.environ, "CARGO_HOME": str(home), "CARGO_NET_OFFLINE": "true"}
-    library, env = build(source, work / "target", epoch, commit, environ, registry)
-    return finish(source, library, env, commit, module_commit, epoch, work, out_dir)
+    library, env, trained = build(source, work, epoch, commit, environ, registry, pgo)
+    return finish(source, library, env, commit, module_commit, epoch, work, out_dir, trained)
 
 
-def finish(source, library, env, commit, module_commit, epoch, work, out_dir):
+def finish(source, library, env, commit, module_commit, epoch, work, out_dir, trained=None):
     """Stage and archive the core, and write its symbols to a separate
     archive. Returns the package's path, digest and manifest, and the symbols
     archive's path and digest."""
     name = f"{CORE}-{commit[:12]}-{PLATFORM}"
     library, debug, build_id = debug_symbols(library, work / "split")
     manifest = stage(
-        source, library, env, commit, module_commit, epoch, work / "stage", build_id
+        source, library, env, commit, module_commit, epoch, work / "stage", build_id,
+        trained,
     )
     out = out_dir / f"{name}.zip"
     digest = archive(work / "stage", out, epoch)
@@ -756,6 +764,11 @@ def main():
         help="build again in other directories, from the source archive with "
         "--source, and compare the bytes",
     )
+    parser.add_argument(
+        "--pgo",
+        action="store_true",
+        help="optimize with a profile trained on public benchmark images and a 3D scene",
+    )
     args = parser.parse_args()
 
     here = Path(__file__).resolve().parent
@@ -770,7 +783,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pinch64-package-") as tmp:
         work = Path(tmp).resolve() / "a"
         (out, digest, manifest, symbols), source = package(
-            repo, commit, epoch, work, out_dir, args.source
+            repo, commit, epoch, work, out_dir, args.source, args.pgo
         )
         report(out, digest, manifest)
     print(f"{symbols[0]}  sha256 {symbols[1]}  build id {manifest['build_id']}")
@@ -784,11 +797,12 @@ def main():
                 source_out, _, registry, module_commit = source
                 second_out, second, _, second_symbols = package_from_source(
                     source_out, registry, module_commit, commit, epoch,
-                    other / "elsewhere/b", other / "out",
+                    other / "elsewhere/b", other / "out", args.pgo,
                 )
             else:
                 (second_out, second, _, second_symbols), _ = package(
-                    repo, commit, epoch, other / "elsewhere/b", other / "out"
+                    repo, commit, epoch, other / "elsewhere/b", other / "out",
+                    pgo=args.pgo,
                 )
             if second != digest:
                 raise Failure(

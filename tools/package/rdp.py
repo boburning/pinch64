@@ -199,7 +199,8 @@ def candidate(repo, work):
     work.mkdir(parents=True)
     source = work / "src"
     player.export(repo, commit, renderer, source)
-    for name in ("rdp.py", "player.py", "libretro.py", "player_notices.py", "package_inputs.py"):
+    for name in ("rdp.py", "player.py", "libretro.py", "player_notices.py", "package_inputs.py",
+                 "training.py"):
         if Path(__file__).with_name(name).read_text(encoding="utf-8") != (
             source / "tools/package" / name
         ).read_text(encoding="utf-8"):

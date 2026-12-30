@@ -149,10 +149,10 @@ class Cli(unittest.TestCase):
         self.assertIn("wait for Required on a compatible main commit", result.stderr)
         self.assertNotIn("build=true", result.stdout)
 
-    def test_a_selected_revision_before_profile_guided_players_is_deferred(self):
-        # v2 tools predate player.py --pgo (#1773) or the assembly training
-        # check. The current workflows must not build or assemble with them.
-        before = 'RELEASE_CONTRACT = "pinch64-release/v2"\n'
+    def test_a_selected_revision_before_profile_guided_cores_is_deferred(self):
+        # v3 tools predate libretro.py --pgo. The current workflows must not
+        # build or assemble with them.
+        before = 'RELEASE_CONTRACT = "pinch64-release/v3"\n'
         result = self.selected_tools_plan("schedule", before)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
@@ -160,7 +160,7 @@ class Cli(unittest.TestCase):
         ])
         result = self.selected_tools_plan("workflow_dispatch", before)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("lacks release-tool contract pinch64-release/v3", result.stderr)
+        self.assertIn("lacks release-tool contract pinch64-release/v4", result.stderr)
         self.assertNotIn("build=true", result.stdout)
 
     def test_compatible_selected_revision_keeps_scheduled_and_manual_builds(self):
@@ -170,10 +170,10 @@ class Cli(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), ["tag=v0.1.0-preview.4", "build=true", "latest="])
 
     def test_contract_requires_one_literal_declaration_not_a_comment_or_dynamic_value(self):
-        for source in ('# RELEASE_CONTRACT = "pinch64-release/v3"\n',
+        for source in ('# RELEASE_CONTRACT = "pinch64-release/v4"\n',
                        'RELEASE_CONTRACT = "pinch64-release/future"\n',
                        'RELEASE_CONTRACT = get_contract()\n',
-                       'RELEASE_CONTRACT = "pinch64-release/v3"\n' * 2,
+                       'RELEASE_CONTRACT = "pinch64-release/v4"\n' * 2,
                        'this is not valid Python !'):
             with self.subTest(source=source):
                 self.assertFalse(release.compatible_tools(source))
@@ -433,12 +433,13 @@ class Assemble(unittest.TestCase):
             self.cores[host] = core_dir / f"pinch64_libretro-{A[:12]}-{host}-x86_64.zip"
             self.symbols[host] = core_dir / f"pinch64_libretro-{A[:12]}-{host}-x86_64-symbols.zip"
             identity = {"target": target, "commit": A}
-            manifest = {**identity, "parallel_rdp_export": B, "missing_license_texts": []}
+            manifest = {**identity, "parallel_rdp_export": B, "missing_license_texts": [],
+                        "profile_guided": {"inputs": ["cpu.z64"],
+                                           "profile_text_sha256": "a" * 64}}
             self.records[self.players[host]] = {
                 **manifest, "format": "pinch64-player-candidate/v1", "slint": "1.19.1",
                 "license": "GPL-3.0-only", "cpu": "reference", "native_rsp_default": True,
                 "player": binary,
-                "profile_guided": {"inputs": ["cpu.z64"], "profile_text_sha256": "a" * 64},
             }
             self.records[self.cores[host]] = {
                 **manifest, "format": "pinch64-libretro-package/v1", "build_id": key,
@@ -717,6 +718,7 @@ class Assemble(unittest.TestCase):
             (self.players["windows"], {"slint": None}, "valid Slint version"),
             (self.players["windows"], {"missing_license_texts": ["slint"]}, "license texts"),
             (self.players["linux"], {"profile_guided": None}, "profile-guided"),
+            (self.cores["windows"], {"profile_guided": None}, "profile-guided"),
             (self.players["windows"], {"profile_guided": {"inputs": []}}, "profile-guided"),
             (self.players["linux"], {"profile_guided": {"inputs": ["cpu.z64"],
                                                      "profile_text_sha256": "A" * 64}}, "profile-guided"),
