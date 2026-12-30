@@ -47,7 +47,7 @@ enum Cartridge {
         #[command(flatten)]
         requests: Requests,
         #[command(flatten)]
-        native: Native,
+        native: Box<Native>,
         /// Create this directory for bus.log and its separate identity.json.
         #[arg(long)]
         record: Option<PathBuf>,
@@ -86,7 +86,7 @@ struct Requests {
     share_by_request: bool,
 }
 
-/// Where compiled CPU code comes from. Without either, interpret.
+/// Where compiled CPU code comes from. Without a selection, interpret.
 #[derive(clap::Args)]
 struct Native {
     /// Compile these CPU functions in this process before the run.
@@ -98,6 +98,9 @@ struct Native {
     /// Write everything learned as a plan to this new private file.
     #[arg(long, conflicts_with_all = ["plan", "record", "fallback_record"], value_name = "PLAN")]
     learn: Option<PathBuf>,
+    /// Learn while running and reuse this cartridge's plan in a private directory.
+    #[arg(long, conflicts_with_all = ["learn", "plan", "record", "fallback_record"], value_name = "DIR")]
+    learn_store: Option<PathBuf>,
 }
 
 /// What a player adds to the cartridge. The report names all of it.

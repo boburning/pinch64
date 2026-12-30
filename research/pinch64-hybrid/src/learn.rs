@@ -9,6 +9,7 @@
 //! every entry still compares the whole region with live memory, and any
 //! guess gives the same guest as the interpreter.
 
+use crate::native::Function;
 use crate::region::{Kind, branch_target, kind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
@@ -43,6 +44,21 @@ struct Region {
 }
 
 impl Region {
+    fn from_line(line: &str) -> Option<Self> {
+        // Eight hex digits per word plus separator, and the initial PC.
+        if line.len() > 9 + 9 * (2 * REACH / 4) as usize {
+            return None;
+        }
+        let function = Function::from_line(line)?;
+        if function.fetch().is_err() || function.to_line() != line {
+            return None;
+        }
+        let (start, words) = function.into_exact()?;
+        // Leave room for the exclusive end in the learner's address space.
+        start.checked_add(4 * words.len() as u32)?;
+        Some(Self { start, words })
+    }
+
     fn end(&self) -> u32 {
         self.start + 4 * self.words.len() as u32
     }
@@ -72,6 +88,43 @@ pub struct Learner {
 }
 
 impl Learner {
+    fn full(&self, start: u32) -> bool {
+        self.known.get(&start).is_some_and(|v| v.len() >= VERSIONS)
+    }
+
+    fn remember(&mut self, region: Region) {
+        self.longest = self.longest.max(region.words.len());
+        self.known.entry(region.start).or_default().push(region);
+    }
+
+    /// Restore choice history only. Heat belongs to the new session.
+    pub fn from_plan(plan: &str) -> Option<Self> {
+        let mut learner = Self::default();
+        for line in plan.strip_suffix('\n')?.split('\n') {
+            let region = Region::from_line(line)?;
+            if learner.full(region.start) {
+                return None;
+            }
+            learner.remember(region);
+        }
+        Some(learner)
+    }
+
+    /// Merge against the latest published history. A concurrent learner may
+    /// already have chosen some of these words or filled the version limit.
+    pub fn additions(&mut self, lessons: &[String]) -> Option<String> {
+        let mut added = String::new();
+        for line in lessons.iter().rev().flat_map(|plan| plan.lines()) {
+            let region = Region::from_line(line)?;
+            if self.full(region.start) || self.knows(&region) {
+                continue;
+            }
+            self.remember(region);
+            writeln!(added, "{line}").unwrap();
+        }
+        Some(added)
+    }
+
     /// Add interpreted (PC, word) pairs with their counts from one field.
     pub fn sample(&mut self, field: u64, words: impl IntoIterator<Item = ((u32, u32), u64)>) {
         for (pair, count) in words {
@@ -117,8 +170,7 @@ impl Learner {
         let mut chosen: Vec<_> = regions(seeds.keys().copied(), live)
             .into_iter()
             .filter_map(|region| {
-                let versions = self.known.get(&region.start).map_or(0, Vec::len);
-                if versions >= VERSIONS || self.knows(&region) {
+                if self.full(region.start) || self.knows(&region) {
                     return None;
                 }
                 let ran = seeds.range(region.start..region.end());
@@ -163,8 +215,7 @@ impl Learner {
                 write!(lesson.plan, "{comma}{word:08x}").unwrap();
             }
             lesson.plan.push('\n');
-            self.longest = self.longest.max(region.words.len());
-            self.known.entry(region.start).or_default().push(region);
+            self.remember(region);
         }
         plans
     }

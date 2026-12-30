@@ -2221,6 +2221,34 @@ umask 077
   > "$private/live.json"
 ```
 
+To carry lessons between sessions automatically, replace
+`--learn "$private/learned.plan"` with `--learn-store "$private/plans"`.
+Use the same directory on later runs. Keep it private and under your
+control. The plans contain guest words. Both options are off by default
+and exclude each other, `--plan`, `--record` and fallback recording.
+
+- The runner selects a directory by the normalized cartridge SHA-256,
+  research machine source digest, core version, Fast timing name, version
+  and costs, drawing percentage, [compiler fingerprint](../../research/pinch64-hybrid/src/compile.rs),
+  plan revision and host architecture. Input scripts can differ.
+- It checks the key and plan bytes together against the stored SHA-256,
+  parses exact words and compiles the plan afresh before starting. Missing,
+  mismatched or damaged plans start cold. The checksum detects damage.
+  Anyone able to replace both files could also recompute it. Every native
+  entry still has to match live guest memory.
+- After a successful run, the runner locks the entry again, reads the
+  latest plan and adds new regions so concurrent sessions retain each
+  other's work. It replaces the plan and checksum separately under the
+  lock. An interruption between replacements causes a cold start.
+  Plans are limited to 16 MiB. Remove obsolete entries between runs.
+- In `learned.store`, `loaded` counts functions prepared before the run and
+  `saved` counts functions in the merged plan. Zero means none. A null
+  `saved` means the store was unavailable or publication failed. Compare
+  the entire `report` with an interpreted run and check `share_by_request`
+  for actual native retirements.
+
+Both modes use the same learning rules.
+
 - One request to the guest in eight, each of up to 16,384 instructions, is
   sampled for the words that the interpreter ran. Code that ran in two
   fields or more is taken from RDRAM together with what its branches reach,
@@ -2230,7 +2258,7 @@ umask 077
   length first.
 - The result goes in between two fields. When that happens depends on the
   host, and the guest must not notice: compare `report` with a run without
-  `--learn`, as [above](#run-and-replay-a-cartridge-from-the-research-cli).
+  learning, as [above](#run-and-replay-a-cartridge-from-the-research-cli).
 - The run keeps to the console's speed, so that compiling takes its share
   of play. In `learned`, `most_behind_ns` says how far a slow host fell
   behind and `waited_ns` how long the guest waited for choosing and
@@ -2239,13 +2267,12 @@ umask 077
 - A compiler or loader that fails ends the learning and not the run.
   `stopped` then has the reason. Every lesson keeps a file descriptor open,
   so the process limit on those also ends it.
-- After a successful run the new private file is a
+- With `--learn`, after a successful run the new private file is a
   [plan](#write-a-native-function-plan) of all that was chosen, also of
   what was not installed in time. Give it to `--plan` in the next session of
   the same cartridge. It is empty if nothing was chosen.
 - Code at mapped addresses is taken only as far as the sample saw it.
-  KSEG1 uses live RDRAM like KSEG0. `--learn` excludes `--plan`, `--record` and a
-  fallback record.
+  KSEG1 uses live RDRAM like KSEG0.
 - The command waits for its compilers before it ends, also after an error.
   A signal that kills it can leave them running, and their private temporary
   directories behind.

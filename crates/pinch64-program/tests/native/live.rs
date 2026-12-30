@@ -137,3 +137,6 @@ fn a_failing_compiler_ends_the_learning_and_not_the_run() {
     // Nothing of the guest's code stays behind.
     assert_eq!(fs::read_dir(temporary).unwrap().count(), 0);
 }
+
+#[path = "live/store.rs"]
+mod store;

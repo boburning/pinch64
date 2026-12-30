@@ -246,3 +246,38 @@ fn code_with_changing_data_is_given_up() {
     }
     assert_eq!(chosen, super::VERSIONS);
 }
+
+#[test]
+fn restored_regions_keep_exact_words_and_the_version_limit() {
+    let code = [add(1), JR_RA, NOP];
+    let plan = line(0, &code);
+    let mut learner = Learner::from_plan(&plan).unwrap();
+    for field in [1, 2] {
+        ran(&mut learner, field, &code, 1, 20);
+    }
+    assert!(learner.choose(&memory(&code), 1, 100).is_empty());
+    let changed = line(0, &[add(2), JR_RA, NOP]);
+    let lessons = [plan.clone(), changed.clone(), changed.clone()];
+    assert_eq!(learner.additions(&lessons), Some(changed));
+    let versions: String = (0..super::VERSIONS)
+        .map(|n| line(0, &[add(n as u32)]))
+        .collect();
+    let mut full = Learner::from_plan(&versions).unwrap();
+    assert_eq!(full.additions(&lessons), Some(String::new()));
+    assert!(Learner::from_plan(&(versions + &plan)).is_none());
+
+    let uncached = "a0001000 24420001,03e00008,00000000\n".to_owned();
+    let mut restored = Learner::from_plan(&uncached).unwrap();
+    assert_eq!(restored.additions(&[uncached]), Some(String::new()));
+
+    for bad in [
+        "",
+        "80001000 00000000x\n",
+        "a4000040 00000000\n",
+        "fffffffc 00000000\n",
+        "80001000 00000000",
+        "80001000 bad\n",
+    ] {
+        assert!(Learner::from_plan(bad).is_none(), "{bad}");
+    }
+}

@@ -5,6 +5,8 @@
 //! between two fields. When that happens depends on the host. What the guest
 //! does must not, so a report still has to equal the interpreted one.
 
+mod store;
+
 use super::{Error, compile::Prepared, private_file};
 use pinch64_hybrid::learn::{Learner, Lesson};
 use pinch64_hybrid_machine::{CartridgeCpu, FallbackSampler, GUEST_TICKS_PER_SECOND};
@@ -15,6 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use store::Store;
 
 /// Sample one request to the guest in this many. Counting an interpreted instruction costs
 /// several times what running it does.
@@ -41,8 +44,14 @@ impl Drop for Compiling {
     }
 }
 
+enum Output {
+    File(File),
+    Store(Option<Store>),
+}
+
 pub(super) struct Lessons {
-    file: File,
+    output: Output,
+    loaded: usize,
     /// Every lesson in the order of choice.
     plans: Vec<String>,
     learner: Learner,
@@ -64,8 +73,26 @@ pub(super) struct Lessons {
 
 impl Lessons {
     pub(super) fn start(plan: &Path) -> Result<Self, Error> {
-        Ok(Self {
-            file: private_file(plan)?,
+        Ok(Self::new(Output::File(private_file(plan)?)))
+    }
+
+    pub(super) fn resume(root: &Path, digest: [u8; 32], cpu: &mut CartridgeCpu) -> Self {
+        let mut lessons = Self::new(Output::Store(Store::open(root, digest).ok()));
+        if let Output::Store(Some(store)) = &lessons.output
+            && let Ok(Some((plan, learner))) = store.load()
+            && let Ok(code) = Prepared::compile(&plan)
+        {
+            lessons.loaded = plan.lines().count();
+            lessons.learner = learner;
+            cpu.set_cpu_functions(Some(lessons.code.insert(Arc::new(code)).clone()));
+        }
+        lessons
+    }
+
+    fn new(output: Output) -> Self {
+        Self {
+            output,
+            loaded: 0,
             plans: Vec::new(),
             learner: Learner::default(),
             sampler: Some(CartridgeCpu::new_sampler()),
@@ -80,7 +107,7 @@ impl Lessons {
             waited: Duration::ZERO,
             stopped: None,
             log: Vec::new(),
-        })
+        }
     }
 
     pub(super) fn before_request(&mut self, cpu: &mut CartridgeCpu) {
@@ -185,18 +212,27 @@ impl Lessons {
         }
     }
 
-    pub(super) fn finish(mut self) -> Result<Value, Error> {
+    pub(super) fn finish(self) -> Result<Value, Error> {
         // The first match runs, so what was chosen last comes first. In the
         // run the order was that in which the compilers finished.
-        for plan in self.plans.iter().rev() {
-            self.file.write_all(plan.as_bytes())?;
-        }
-        self.file.sync_all()?;
-        Ok(json!({
+        let mut result = json!({
             "lessons": self.log,
             "stopped": self.stopped,
             "waited_ns": self.waited.as_nanos(),
             "most_behind_ns": self.late.as_nanos(),
-        }))
+        });
+        match self.output {
+            Output::File(mut file) => {
+                for plan in self.plans.iter().rev() {
+                    file.write_all(plan.as_bytes())?;
+                }
+                file.sync_all()?;
+            }
+            Output::Store(store) => {
+                let saved = store.and_then(|s| s.publish(&self.plans).ok());
+                result["store"] = json!({"loaded": self.loaded, "saved": saved});
+            }
+        }
+        Ok(result)
     }
 }
