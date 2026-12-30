@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/pinch64-android",
+    "crates/pinch64-ci",
     "crates/pinch64-core",
     "crates/pinch64-desktop",
     "crates/pinch64-headless",
@@ -12,6 +13,7 @@ members = [
     "crates/pinch64-rdp",
     "crates/pinch64-room",
     "crates/pinch64-sdl",
+    "crates/pinch64-xtask",
 ]
 # Plain `cargo build` and `cargo test` need neither the renderer submodule
 # nor Slint, and build no networking. Build the graphical player separately

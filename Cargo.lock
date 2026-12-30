@@ -4061,6 +4061,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-ci"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "tempfile",
+ "time",
+]
+
+[[package]]
 name = "pinch64-core"
 version = "0.1.0"
 dependencies = [
@@ -4269,6 +4279,10 @@ dependencies = [
  "zbus",
  "zip",
 ]
+
+[[package]]
+name = "pinch64-xtask"
+version = "0.1.0"
 
 [[package]]
 name = "piper"

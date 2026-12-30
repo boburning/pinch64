@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::REPO;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Use the runner's own GitHub CLI credentials. HTTP validators belong to a
+/// particular endpoint, so jobs can change while their workflow is unchanged.
+#[derive(Default)]
+pub struct GitHub {
+    pub reads: usize,
+    pub unchanged: usize,
+    pub deadline: Option<Instant>,
+    tags: HashMap<String, String>,
+    public: bool,
+}
+
+impl GitHub {
+    pub fn public() -> Self {
+        Self {
+            public: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.tags.clear();
+    }
+
+    pub fn get(&mut self, path: &str) -> Result<Value> {
+        self.read(path, false)?.context("Unexpected empty response")
+    }
+
+    pub fn get_conditional(&mut self, path: &str) -> Result<Option<Value>> {
+        self.read(path, true)
+    }
+
+    fn read(&mut self, path: &str, conditional: bool) -> Result<Option<Value>> {
+        let endpoint = format!("repos/{REPO}/{path}");
+        let mut command = if self.public {
+            let mut curl = Command::new("curl");
+            curl.args([
+                "-q",
+                "--silent",
+                "--show-error",
+                "--include",
+                "--suppress-connect-headers",
+            ])
+            .arg(format!("https://api.github.com/{endpoint}"));
+            curl
+        } else {
+            let mut gh = Command::new("gh");
+            gh.args(["api", "--hostname", "github.com", "--include", &endpoint])
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("GH_NO_UPDATE_NOTIFIER", "1");
+            gh
+        };
+        let tag = conditional.then(|| self.tags.get(path)).flatten();
+        if let Some(tag) = tag {
+            command.arg("-H").arg(format!("If-None-Match: {tag}"));
+        }
+        self.reads += 1;
+        let (success, output) = capture(&mut command, self.deadline)?;
+        let (value, etag) = response(success, &output, tag.is_some())
+            .with_context(|| format!("GitHub read failed for {path}"))?;
+        if value.is_none() {
+            self.unchanged += 1;
+        } else if conditional {
+            self.tags.remove(path);
+            if let Some(tag) = etag {
+                self.tags.insert(path.into(), tag);
+            }
+        }
+        Ok(value)
+    }
+}
+
+fn response(
+    success: bool,
+    output: &str,
+    conditional: bool,
+) -> Result<(Option<Value>, Option<String>)> {
+    let (head, body) = output
+        .split_once("\r\n\r\n")
+        .or_else(|| output.split_once("\n\n"))
+        .context("Missing HTTP headers. Check CLI access")?;
+    let mut status = head.lines().next().unwrap_or_default().split_whitespace();
+    ensure!(
+        status.next().is_some_and(|s| s.starts_with("HTTP/")),
+        "Missing HTTP status"
+    );
+    let code = status.next().context("Missing HTTP status code")?;
+    // gh also exits nonzero on HTTP 304.
+    if conditional && code == "304" {
+        return Ok((None, None));
+    }
+    ensure!(success && code == "200", "Unexpected HTTP {code}");
+    let tag = head
+        .lines()
+        .filter_map(|s| s.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("etag"))
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    Ok((Some(serde_json::from_str(body)?), tag))
+}
+
+/// Bound every read, including the last check before reporting success. Drain
+/// the pipe while waiting so a page larger than the pipe buffer cannot block.
+fn capture(command: &mut Command, deadline: Option<Instant>) -> Result<(bool, String)> {
+    let mut end = Instant::now() + Duration::from_secs(20);
+    if let Some(deadline) = deadline {
+        end = end.min(deadline);
+    }
+    ensure!(Instant::now() < end, "CI watch deadline reached");
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("Could not start {:?}", command.get_program()))?;
+    let mut pipe = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || -> std::io::Result<String> {
+        let mut text = String::new();
+        pipe.read_to_string(&mut text)?;
+        Ok(text)
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = reader
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Failed GitHub reader"))??;
+                return Ok((status.success(), output));
+            }
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                result?;
+                bail!("GitHub read timed out");
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_response_requires_a_validator() {
+    for newline in ["\n", "\r\n"] {
+        let ok = format!("HTTP/2.0 200 OK{newline}ETag: xyz{newline}{newline}true");
+        assert_eq!(
+            response(true, &ok, false).unwrap(),
+            (Some(Value::Bool(true)), Some("xyz".into()))
+        );
+        let same = format!("HTTP/2.0 304 Not Modified{newline}{newline}");
+        assert_eq!(response(false, &same, true).unwrap(), (None, None));
+        assert!(response(false, &same, false).is_err());
+        assert!(response(false, &ok, true).is_err());
+        assert!(response(true, "HTTP/2.0 500\n\n{}", true).is_err());
+    }
+}

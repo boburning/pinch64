@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Keep this entry point independent of emulator builds and optional tools.
+//! Pass through OS strings, streams and the child status. Cargo owns locating
+//! and building the selected executable for this checkout.
+
+use std::{env, ffi::OsString, process::Command};
+
+const HELP: &str = "Usage: cargo xtask <command> [arguments...]
+
+  ci           Check workflow results and run repository checks
+
+Run a command with --help for its options.";
+
+fn main() {
+    let mut args = env::args_os().skip(1);
+    let task = args.next().unwrap_or_else(|| OsString::from("--help"));
+    let package = match task.to_str() {
+        Some("-h" | "--help" | "help") => return println!("{HELP}"),
+        Some("ci") => "pinch64-ci",
+        _ => {
+            eprintln!("Unknown task {task:?}\n{HELP}");
+            std::process::exit(2)
+        }
+    };
+
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .args(["run", "--locked", "--quiet", "-p", package, "--"])
+        .args(args);
+    #[cfg(unix)]
+    let error = {
+        use std::os::unix::process::CommandExt;
+        command.exec()
+    };
+    #[cfg(not(unix))]
+    let error = match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    };
+    eprintln!("Could not run {package} through Cargo: {error}");
+    std::process::exit(1)
+}

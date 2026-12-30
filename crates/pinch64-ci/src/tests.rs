@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use serde_json::json;
+
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn push() -> Value {
+    json!({"id":61,"run_attempt":2,"path":".github/workflows/ci.yml","event":"push",
+        "head_branch":"main","head_sha":SHA,"status":"completed","conclusion":"success"})
+}
+fn job() -> Value {
+    json!({"id":92, "name":"Required", "run_id":61,"run_attempt":2,"head_sha":SHA,
+        "status":"completed","conclusion":"success","completed_at":"2026-12-16T12:00:00Z"})
+}
+
+fn state(runs: &[Value], jobs: &[Value]) -> Result<&'static str> {
+    let mut requests = 0;
+    query_state(SHA, |path| {
+        requests += 1;
+        match requests {
+            1 => {
+                assert_eq!(
+                    path,
+                    format!("actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={SHA}")
+                );
+                Ok(json!({"workflow_runs": runs, "total_count": runs.len()}))
+            }
+            2 => {
+                assert_eq!(path, "actions/runs/61/jobs?filter=latest");
+                Ok(json!({"jobs":jobs,"total_count":jobs.len()}))
+            }
+            _ => panic!("unexpected read"),
+        }
+    })
+}
+
+#[test]
+fn requires_exact_push_and_required_attempt() {
+    let mut tests = job();
+    tests["id"] = json!(91);
+    tests["name"] = json!("Tests");
+    assert_eq!(state(&[push()], &[tests, job()]).unwrap(), "success");
+    for (field, replacement) in [
+        ("event", "workflow_dispatch"),
+        ("event", "pull_request"),
+        ("head_branch", "another"),
+        ("head_sha", "b"),
+        ("path", "other.yml"),
+    ] {
+        let mut changed = push();
+        changed[field] = json!(replacement);
+        assert!(state(&[changed], &[job()]).is_err());
+    }
+    for (field, replacement) in [
+        ("run_id", json!(62)),
+        ("run_attempt", json!(1)),
+        ("head_sha", json!("b")),
+        ("status", json!("in_progress")),
+        ("conclusion", json!("skipped")),
+        ("completed_at", json!(null)),
+        ("completed_at", json!("2026-02-30T01:02:03Z")),
+        ("completed_at", json!("2026-12-1T12:00:00Z")),
+    ] {
+        let mut changed = job();
+        changed[field] = replacement;
+        assert!(state(&[push()], &[changed]).is_err());
+    }
+}
+
+#[test]
+fn missing_and_unfinished_runs_are_distinct_from_failures_and_unknown_evidence() {
+    assert_eq!(state(&[], &[]).unwrap(), "missing");
+    for status in ["queued", "in_progress"] {
+        let mut pending = push();
+        pending["status"] = json!(status);
+        pending["conclusion"] = Value::Null;
+        assert_eq!(state(&[pending], &[]).unwrap(), "running");
+    }
+    for result in ["cancelled", "failure", "skipped"] {
+        let mut failed = push();
+        failed["conclusion"] = json!(result);
+        assert_eq!(state(&[failed], &[job()]).unwrap(), "failed");
+    }
+    assert!(query_state(SHA, |_| anyhow::bail!("read failed")).is_err());
+    assert!(query_state("HEAD", |_| panic!()).is_err());
+}
+
+#[test]
+fn ambiguous_or_incomplete_evidence_is_an_error() {
+    let mut other = push();
+    other["id"] = json!(62);
+    assert!(state(&[push(), other], &[job()]).is_err());
+    assert!(state(&[push()], &[]).is_err());
+    let mut other = job();
+    other["id"] = json!(93);
+    assert!(state(&[push()], &[job(), other]).is_err());
+    for data in [
+        json!({"total_count":true,"jobs":[job()]}),
+        json!({"total_count":2,"jobs":[job()]}),
+        json!({"total_count":2,"jobs":[job(),job()]}),
+        json!({"total_count":1,"jobs":[{"id":false}]}),
+        json!({"total_count":1,"jobs":[{"id":0}]}),
+    ] {
+        assert!(records(&data, "jobs", "test").is_err());
+    }
+}
