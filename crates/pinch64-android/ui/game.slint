@@ -12,6 +12,9 @@ component Control inherits Rectangle {
     accessible-role: button;
     accessible-label: label;
     Text {
+        // Don't clip "Open game" to the shorter "Opening…" width when
+        // DocumentsUI returns and Android recreates the surface.
+        width: parent.width;
         text: root.label;
         font-weight: 650;
         font-size: 16px;

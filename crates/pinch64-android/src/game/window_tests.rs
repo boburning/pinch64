@@ -127,6 +127,23 @@ fn stopped_window_keeps_both_open_routes_after_a_save_error() {
         }
     }
 
+    // Render the shorter busy label before focus returns. On the phone the
+    // final letter of "Open game" could be clipped to the old text width.
+    ui.window().set_size(PhysicalSize::new(480, 240));
+    ui.set_message("Open canceled.".into());
+    let label = bounds(&snapshot(&ui), 0x102229, 56);
+    assert!(label.2 > 0);
+    ui.set_busy(true);
+    ui.set_message("Choose a cartridge file.".into());
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    assert!(bounds(&snapshot(&ui), 0x9dabb4, 56).2 > 0);
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui.set_message("Open canceled.".into());
+    ui.set_busy(false);
+    assert_eq!(bounds(&snapshot(&ui), 0x102229, 56), label);
+
     // An even longer error can scroll to the hint. The next error must
     // start at the top, even when the content height doesn't change.
     ui.window().set_size(PhysicalSize::new(320, 230));

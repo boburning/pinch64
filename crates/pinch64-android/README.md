@@ -69,8 +69,10 @@ to check the stopped screen with Slint's software renderer on the host.
 For a [device check](../../android/README.md#device-journey), use a
 disposable authored game. With its save locked by another session, check
 that opening it reports the failure. Rotate, read the explanation, try
-both file actions and cancel. Check that committed progress is unchanged.
-Release the lock and retry the same document.
+both file actions and cancel. After returning from the system picker,
+read the entire Open game label, including the last letter. Check that
+committed progress is unchanged. Release the lock and retry the same
+document.
 
 The normalized cartridge digest selects the private `.sav` file for
 the cartridge board. Independently, `AutoPak::at_launch` selects a
