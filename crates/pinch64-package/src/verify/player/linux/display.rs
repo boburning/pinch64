@@ -116,13 +116,23 @@ impl Display {
         save: Option<(&Path, &[u8])>,
     ) -> Result<(Window, f64)> {
         let deadline = Instant::now() + Duration::from_secs(120);
+        // There is no window manager on Xvfb. After a launcher window
+        // closes, the next player can receive FocusOut as it maps, pausing
+        // the guest before the first save. Activate only this child's own
+        // visible window before waiting for its picture and save together.
+        let mut focus = save.is_some();
         loop {
             let pid = player.running()?;
             let ready = save
                 .is_none_or(|(path, expected)| fs::read(path).is_ok_and(|bytes| bytes == expected));
-            if ready {
+            if ready || focus {
                 for window in self.connection.query_tree(self.root)?.reply()?.children {
-                    match self.candidate(window, pid, save.is_some()) {
+                    match self.candidate(window, pid, save.is_some() && !focus) {
+                        Ok(Some(_)) if focus => {
+                            self.focus(window)?;
+                            focus = false;
+                            break;
+                        }
                         Ok(Some(red)) => return Ok((window, red)),
                         Ok(None) => {}
                         // A transient window can vanish after the tree query.
@@ -269,7 +279,21 @@ mod tests {
         conn.map_window(window)?.check()?;
         assert_eq!(display.candidate(window, 1234, true)?, Some(1.));
         assert_eq!(display.candidate(window, 4321, true)?, None);
-        display.focus(window)?;
+        let mut owner = Session::start(std::process::Command::new("sleep").arg("20"))?;
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            display.pid,
+            AtomEnum::CARDINAL,
+            &[owner.running()?],
+        )?
+        .check()?;
+        let save = tempfile::NamedTempFile::new()?;
+        assert_eq!(
+            display.wait(&mut owner, Some((save.path(), &[])))?,
+            (window, 1.)
+        );
+        assert_eq!(conn.get_input_focus()?.reply()?.focus, window);
         display.press(&[xkeysym::key::Tab])?;
         display.close(window)?;
         let (mut tab, mut close) = (false, false);
