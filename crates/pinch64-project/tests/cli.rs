@@ -54,16 +54,19 @@ fn previews_and_public_mode_refuse_implicit_mutations() {
 }
 
 #[cfg(unix)]
+#[path = "../../pinch64-ci/tests/program/mod.rs"]
+mod program;
+
+#[cfg(unix)]
 mod transport {
     use super::*;
+    use program::write_program;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     fn isolated(root: &Path, name: &str, body: &str) -> Command {
         let path = root.join(name);
-        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&path, &format!("#!/bin/sh\nset -eu\n{body}\n"));
         let mut cmd = cli();
         cmd.current_dir(root)
             .env("TMPDIR", root)

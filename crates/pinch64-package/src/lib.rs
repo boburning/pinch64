@@ -14,6 +14,9 @@ pub use driver::Driver;
 mod guest;
 mod interrupt;
 mod notices;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../pinch64-ci/tests/program/mod.rs"]
+mod program;
 mod runtime;
 mod stage;
 mod training;

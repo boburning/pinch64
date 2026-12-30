@@ -7,11 +7,18 @@
 #[path = "../../../pinch64-desktop/tests/support/mod.rs"]
 mod support;
 
+#[path = "../../../pinch64-ci/tests/program/mod.rs"]
+mod program;
+
 use super::peer::Peer;
 use super::*;
+use program::write_program;
 use sha2::{Digest, Sha256};
-use std::{net::TcpListener, path::Path};
-use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+use std::os::unix::fs::PermissionsExt;
+use std::{
+    net::TcpListener,
+    path::{Path, PathBuf},
+};
 
 const DESKTOP: &str = r#"#!/bin/sh
 set -eu
@@ -41,26 +48,20 @@ fn cartridge(cold: bool) -> Vec<u8> {
     }
 }
 
-fn script(path: PathBuf, source: &str) -> Result<()> {
-    fs::write(&path, source)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
 fn run(mode: &'static str, cold: bool, mismatch: bool) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let bin = dir.path().canonicalize()?;
     fs::create_dir(bin.join("examples"))?;
-    script(bin.join("pinch64-desktop"), DESKTOP)?;
+    write_program(&bin.join("pinch64-desktop"), DESKTOP);
     let probe = if cold {
         r#"test "$1" = --count-sram"#
     } else {
         r#"test "$#" = 0"#
     };
-    script(
-        bin.join("examples/four-port-probe"),
+    write_program(
+        &bin.join("examples/four-port-probe"),
         &format!("#!/bin/sh\nset -eu\n{probe}\nexec cat \"$FIXTURE/probe\"\n"),
-    )?;
+    );
     let rom = cartridge(cold);
     let sha = hex::encode(Sha256::digest(&rom));
     fs::write(bin.join("probe"), rom)?;
