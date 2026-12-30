@@ -3914,6 +3914,9 @@ impl Machine {
         let one_word = transfer.width == 4;
         let mut bytes = self.cpu.gpr[register].to_be_bytes();
         if transfer.access == Access::Load {
+            if one_word && self.wait_for_dmem(&mapped) {
+                return Ok(InstructionFlow::WaitForDmem);
+            }
             let loads_word_sign = transfer.width == 4 && lanes.start == 4;
             let cached = mapped.cached;
             if one_word {
@@ -3921,7 +3924,7 @@ impl Machine {
             } else {
                 self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
             }
-            if cached {
+            if cached || SpLocalMemory::in_cpu_aperture(physical) {
                 self.charge_load_interlock(register);
             }
             let value = u64::from_be_bytes(bytes);

@@ -862,8 +862,8 @@ and measures SWL and SWR as
 [one word on the bus](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs).
 Partial stores to these targets and the start of LWR are inferred from those
 and the narrow accesses. Pinned ares reads the aligned word for LWL, so it
-differs at offsets 2 and 3. With MI Repeat armed, uncached merges outside
-RDRAM still stop. LDL, LDR, SDL and SDR keep the existing unsupported boundary
+differs at offsets 2 and 3. With MI Repeat armed, uncached SWL and SWR
+outside RDRAM still stop. LDL, LDR, SDL and SDR keep the existing unsupported boundary
 outside RAM. Cached merge loads see
 the selected bytes from the data cache. Cached stores merge into the
 selected line and mark it dirty. Uncached RDRAM sees the prior bytes

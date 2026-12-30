@@ -205,7 +205,8 @@ impl Ai {
                 if let Some(fifo) = &mut self.cartridge {
                     // AI_BITRATE sets the serial half period, not the PCM
                     // width. A queued or playing buffer needs the frame to
-                    // fit the current DAC rate. Otherwise the AI_LEN that fills an empty FIFO checks it.
+                    // fit the current DAC rate. Otherwise the AI_LEN that
+                    // fills an empty FIFO checks it.
                     let half_period = (value & 0x0f) as u8 + 1;
                     if self.transfer.is_some() && !serial_frame_fits(half_period, self.dac_rate) {
                         return false;
