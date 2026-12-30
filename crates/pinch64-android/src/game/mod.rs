@@ -162,18 +162,21 @@ impl Game {
             self.resampler.process(&batch, 1.0, &mut self.pcm);
         }
         self.saw_field |= matches!(outcome, CartridgeField::Field);
-        self.save(false)?;
-        match outcome {
-            CartridgeField::Field => {
-                self.pictures.submit(self.session.take_pending_frame())?;
-                Ok(true)
-            }
+        // Report storage trouble first, but always hand off the field.
+        // Even a clear must displace older pixels while the game is stopped.
+        let saved = self.save(false);
+        let field = match outcome {
+            CartridgeField::Field => self
+                .pictures
+                .submit(self.session.take_pending_frame())
+                .map(|()| true),
             CartridgeField::NoField if self.boot_refused() => {
                 Err("Boot code rejected the game.".into())
             }
             CartridgeField::NoField => Ok(false),
             CartridgeField::Halted(reason) => Err(format!("Game stopped: {reason:?}")),
-        }
+        };
+        saved.and(field)
     }
 
     fn boot_refused(&self) -> bool {

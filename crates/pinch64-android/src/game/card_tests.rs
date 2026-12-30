@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{End, Game, GameCard, guest};
-use pinch64_host::{Accessory, SaveLock, previous_save_name, sha256_hex};
+use super::{End, Game, GameCard, guest, pictures::Picture};
+use pinch64_host::{Accessory, SaveLock, Scanout, previous_save_name, sha256_hex};
 use std::fs;
 
 // An authored program with a header ID for which the launch policy
@@ -72,7 +72,27 @@ fn either_save_can_fail_without_losing_the_other_or_advancing_on_retry() {
         let original = fs::read(&card).unwrap();
         let blocked = if block_card { &card } else { &save }.with_added_extension("previous");
         fs::write(&blocked, b"unrelated").unwrap();
-        assert!(game.run().is_err());
+        // Leave a distinguishable previous picture waiting for the window.
+        // Even when the save fails, the guest's NTSC field must replace it.
+        let old = Scanout {
+            width: 1,
+            height: 1,
+            rgba: vec![[255; 4]],
+        };
+        game.pictures.submit(Some(old.into())).unwrap();
+        game.pictures.drain();
+        let error = game.run().unwrap_err();
+        let expected = if block_card {
+            "Could not save the Controller Pak."
+        } else {
+            "Save files changed elsewhere."
+        };
+        assert!(error.starts_with(expected), "{error}");
+        assert!(game.saw_field);
+        let Some(Picture::Pixels(frame)) = game.pictures.latest() else {
+            panic!("missing NTSC field during storage error");
+        };
+        assert_eq!((frame.width, frame.height), (640, 240));
         game.session.finish_drawing();
         let before = game.session.machine().state_digest();
         assert!(game.prepare_end().is_err());
