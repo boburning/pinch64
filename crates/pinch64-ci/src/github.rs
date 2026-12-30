@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct GitHub {
     pub reads: usize,
+    pub writes: usize,
     pub unchanged: usize,
     pub deadline: Option<Instant>,
     tags: HashMap<String, String>,
@@ -191,4 +192,40 @@ fn stop_and_reap_a_slow_read() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("timed out"));
+}
+
+impl GitHub {
+    /// Submit one JSON request using the runner's CLI. An uncertain response
+    /// must be reconciled by the caller. Never replay a mutation here.
+    pub fn write(&mut self, method: &str, path: &str, body: &Value) -> Result<Value> {
+        ensure!(!self.public, "Public-read mode cannot change GitHub");
+        ensure!(
+            matches!(method, "POST" | "PATCH" | "PUT" | "DELETE"),
+            "Unexpected GitHub method"
+        );
+        ensure!(
+            !path.is_empty() && !path.starts_with('/') && !path.contains("://"),
+            "Expected a repository path"
+        );
+        let mut request = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(&mut request, body)?;
+        let mut cmd = Command::new("gh");
+        cmd.args(["api", "--hostname", "github.com", "-X", method])
+            .arg(format!("repos/{REPO}/{path}"))
+            .arg("--input")
+            .arg(request.path())
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1");
+        self.writes += 1;
+        let (ok, output) = capture(&mut cmd, self.deadline, Duration::from_secs(90))?;
+        ensure!(
+            ok,
+            "Unconfirmed {method} for {path}. Read back before retrying."
+        );
+        if output.trim().is_empty() {
+            Ok(Value::Null)
+        } else {
+            Ok(serde_json::from_str(&output)?)
+        }
+    }
 }

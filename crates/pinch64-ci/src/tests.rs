@@ -105,3 +105,10 @@ fn ambiguous_or_incomplete_evidence_is_an_error() {
         assert!(records(&data, "jobs", "test").is_err());
     }
 }
+
+#[test]
+fn public_reads_cannot_mutate_issues() {
+    let mut api = GitHub::public();
+    assert!(api.write("POST", "issues", &json!({})).is_err());
+    assert_eq!(api.writes, 0);
+}

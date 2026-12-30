@@ -11,5 +11,4 @@ anyhow.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["parsing", "macros"] }
 
-[dev-dependencies]
 tempfile.workspace = true
