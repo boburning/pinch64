@@ -446,6 +446,9 @@ Use `checkpoint` for the existing claim or handoff, with a distinct session and
 a body file. Repeating creation with the same issue, session and body reuses the
 existing record without a write. A different body needs an explicit guarded edit;
 multiple records for the same session need inspection.
+A provider's GitHub access can append its own footer to a comment it posts.
+The helper sets aside one such footer, known by its exact text, at the end of
+a record. Any other change to a record still reads as an edit.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
 `request-status` requests a Project move through the
