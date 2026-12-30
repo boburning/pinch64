@@ -347,6 +347,19 @@ fn two_players_play_one_game_in_real_time() {
     assert!(pressed(1, 0x1000) >= 15 && pressed(1, 0x8000) == 0);
     assert!(ours.iter().all(|(ports, _)| ports[2..] == [None, None]));
 
+    // Each worker picked up its own press and release. The shared trace
+    // shows the release three requests later, on the request after last_held.
+    for (player, port) in [(&mut host, 0), (&mut guest, 1)] {
+        let sample = player.observe(false).keyboard_sampling;
+        assert_eq!((sample.samples, sample.superseded), (2, 0));
+        let last_held = ours
+            .iter()
+            .rposition(|(ports, _)| ports[port].unwrap().buttons != 0)
+            .unwrap();
+        let released = last_held as u64 + 2; // Requests count from one.
+        assert_eq!(sample.last_request + 3, released);
+    }
+
     // The guest leaves. The host goes on with that controller at rest.
     guest.set_keys(START, true, true);
     end(&mut guest);
@@ -358,6 +371,60 @@ fn two_players_play_one_game_in_real_time() {
     let alone = trace(&host);
     assert_eq!(alone.last().unwrap().0[1], Some(ControllerState::default()));
     assert_plain_run_matches(&game, &alone);
+    end(&mut host);
+}
+
+#[test]
+fn room_input_wait_ends_at_local_pickup() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 0);
+    // Control this guest's submissions to bracket pickup at the host.
+    let guest = pinch64_room::Guest::join(&invite, Duration::from_secs(10)).unwrap();
+    let contract = guest.offer().contract().clone();
+    let mut guest = guest.accept(&contract).unwrap();
+    let waiting = |v: &Observation| v.room.as_ref().is_some_and(|r| r.waiting);
+    let first = until(&mut host, waiting);
+    assert_eq!(first.pacing_health.requests, 0);
+
+    // Connect and press while request one waits for the guest.
+    let pad = ControllerState {
+        buttons: 0x4000,
+        ..Default::default()
+    };
+    let published = {
+        let mut input = host.exchange.input.lock().unwrap();
+        input.set_gamepads([None; 4], false);
+        input.set_gamepads([Some(ControllerState::default()), None, None, None], true);
+        let held = [Some(pad), None, None, None];
+        input.set_gamepads(held, true);
+        input.set_gamepads(held, true);
+        input.gamepad_change.latest.unwrap()
+    };
+    // The host can only pick up the press after we let request one run
+    // and before it waits for us again. Report it when request two runs.
+    let earliest = published.elapsed();
+    guest.submit(Default::default());
+    let ports = guest.take(Duration::from_secs(10)).unwrap();
+    assert_eq!(ports[0], Some(ControllerState::default()));
+    let second = until(&mut host, |v| v.pacing_health.requests == 1 && waiting(v));
+    let latest = published.elapsed();
+    assert_eq!(second.gamepad_sampling.samples, 0);
+    guest.leave();
+    until_ran(&host, 4);
+    assert_eq!(trace(&host)[1].0[0], Some(pad));
+    let view = host.observe(false);
+    assert_eq!(view.keyboard_sampling.samples, 0);
+    let sample = view.gamepad_sampling;
+    assert_eq!(
+        (sample.samples, sample.superseded, sample.last_request),
+        (1, 1, 2)
+    );
+    let wait = Duration::from_nanos(sample.last_wait_ns);
+    assert!(
+        (earliest..=latest).contains(&wait),
+        "{wait:?} outside {earliest:?}..={latest:?}"
+    );
     end(&mut host);
 }
 

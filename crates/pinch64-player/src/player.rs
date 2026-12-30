@@ -1407,6 +1407,18 @@ impl Output {
         self.work_budget = WorkBudget::default();
     }
 
+    // Count the paced request first, but time only up to pickup under the
+    // input lock, before any wait for other players.
+    fn observe_input(&mut self, input: &InputSample, pickup: Option<Instant>) {
+        if let Some(pickup) = pickup {
+            let request = self.pacing_health.requests;
+            self.keyboard_sampling
+                .observe(input.keyboard_change, pickup, request);
+            self.gamepad_sampling
+                .observe(input.gamepad_change, pickup, request);
+        }
+    }
+
     // The guest can first check a card well after the first field.
     // Inspect new media before it runs, never infer a new hazard from
     // an in-progress guest write on a later pause.
@@ -5323,14 +5335,7 @@ impl Active {
         output.pacing_health.step(decision, work);
         let request = output.pacing_health.requests;
         exchange.audio.finish_paced_request(request);
-        if let Some(pickup) = pickup {
-            output
-                .keyboard_sampling
-                .observe(input.keyboard_change, pickup, request);
-            output
-                .gamepad_sampling
-                .observe(input.gamepad_change, pickup, request);
-        }
+        output.observe_input(&input, pickup);
         if ticks == before || halted {
             output.reset_worker_run();
         } else {
