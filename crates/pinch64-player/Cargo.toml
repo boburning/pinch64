@@ -7,7 +7,7 @@ publish.workspace = true
 description = "Standalone session, device and progress services for Pinch64"
 
 [dependencies]
-getrandom = "0.4.4"
+getrandom.workspace = true
 # Reads the pictures that people choose for their games.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 pinch64-core = { path = "../pinch64-core" }
@@ -23,4 +23,4 @@ crc32fast.workspace = true
 sha2.workspace = true
 tempfile = { workspace = true, default-features = true }
 # Writes test ZIPs; the same pinned version the host reads them with.
-zip = { version = "=9.10.1", default-features = false }
+zip.workspace = true

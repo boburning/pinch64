@@ -18,8 +18,8 @@ tempfile.workspace = true
 # Android and the bundled database where the platform has none (Windows).
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # ZipIterable is an upstream unstable API, so its version is pinned exactly.
-zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"], optional = true }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"], optional = true }
+flate2 = { workspace = true, optional = true }
 # Raw LZMA and LZMA2 decoding for 7z. Without `optimization` it has no unsafe code.
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std"], optional = true }
 crc32fast.workspace = true
