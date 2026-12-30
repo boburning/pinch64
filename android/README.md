@@ -158,16 +158,43 @@ APK. Record which one you actually ran.
    Once the destination is repaired, retry End and choose Cancel to
    continue a runnable game. Both actions recheck storage.
    A busy save normally needs more foreground play. If the machine has
-   halted during programming, only explicit confirmation abandons the
-   unfinished operation. Earlier committed data stays in place.
+   halted during programming or a Controller Pak update is incomplete,
+   only explicit confirmation abandons the unfinished operation. Use
+   Cancel to continue a runnable game. Earlier committed data stays in place.
 5. After a clean End, stop the app, verify process exit, start a fresh
    process and select the document again. Check the saved change through
    ordinary in-game loading. Keep saves, captures and private inputs out
    of public evidence. Restore temporary settings and remove staged copies.
 
-Only cartridge saves are mounted. Controller Pak progress, diagnostic
-snapshots in games, automatic resume and process-death recovery are outside
-this build. Use the APK only with isolated test progress.
+The player mounts a game's own Controller Pak in port 1 when the shared
+launch policy recommends it, including for games with no cartridge save.
+Cartridge saves and cards are independent. Keep the
+[card, owner record and history](../crates/pinch64-android/README.md#optional-cartridge-session)
+together. This build has no manual card selection, recovery UI, other
+accessories, in-game diagnostic snapshots or process-death recovery.
+Use the APK only with isolated test progress.
+
+### Check both ordinary saves
+
+Generate the public [player probe](../docs/TESTING.md#authored-player-probe) in a
+fresh directory. In a copy of `fill-input.z64`, set the five bytes at
+offset `0x3b` to `4e 50 34 45 00`. This selects an SRAM board and the
+port 1 card recommendation without changing the guest program. Use that
+copy in the device journey above. With a fresh profile, expect the
+following big-endian word at offset 0 in `<digest>.sav` and byte at
+`0x7fe0` in `<digest>.mpk`. Read the app's private files through
+`run-as` on the debug package. Use the SHA-256 of the big-endian copy.
+
+| Step | SRAM | Controller Pak |
+| --- | ---: | ---: |
+| First boot | 0 | 1 |
+| Press and release B | 1 | 1 |
+| Press and release Z | 1 | 2 |
+| Home and return | 1 | 2 |
+| End, stop the process and cold open | 2 | 3 |
+
+The owner record and card ID must stay fixed. The original probe uses
+only SRAM. Never edit an existing game or save to prepare this check.
 
 ### Cartridge document access
 
@@ -439,6 +466,14 @@ and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
     - rejected states;
     - reset and restore forgetting the last field's frame and PCM, and a stopped guest running again (from the start after a reset, from the saved point after a restore).
   - `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1 sequence through the adapter's `Instance` and compares it field by field with the desktop and libretro adapters, fresh and after restoring each adapter's state.
+  - `cargo test --locked -p pinch64-android --features game --lib` also
+    checks the cartridge adapter. Use a working Vulkan driver. On Linux
+    the suite requires a temporary directory that allows hard links.
+    Android can deny hard links even between two private test files.
+    On that target only, the hard-link alias case is opt-in. Run it with
+    `--ignored refuse_a_hard_link_between_the_card_and_cartridge_save`
+    on a supporting filesystem. Report missing coverage. The symbolic
+    link, replaced lock and save publication checks run independently.
 - **JVM unit tests** (`./gradlew testDebugUnitTest`):
   - the controller mapping, including hat axes, the trigger and clearing;
   - bounded document reads;

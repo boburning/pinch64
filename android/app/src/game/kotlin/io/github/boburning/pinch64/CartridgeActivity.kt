@@ -73,7 +73,7 @@ class CartridgeActivity : NativeActivity() {
                 return@runOnUiThread
             }
             val warning = if (unfinished) {
-                "The game stopped during a save. Ending discards the unfinished write. " +
+                "A save is incomplete. Ending discards the unfinished write. " +
                     "Previously saved progress will be kept."
             } else {
                 "Only progress saved in the game will be kept."

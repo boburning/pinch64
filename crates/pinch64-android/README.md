@@ -41,7 +41,7 @@ host runs cover the adapter logic, not Android.
 With `game`, the debug app adds a Slint NativeActivity. Android owns
 the picker, activity lifetime, native confirmation dialog and audio sink.
 A dedicated Rust worker owns one `CartridgeSession`, its renderer, input,
-resampler, pacing and the lifetime lock for ordinary cartridge progress.
+resampler, pacing and the lifetime locks for ordinary progress.
 It publishes owned images through a single replaceable slot. The Slint
 thread owns the window. Surface replacement cannot invalidate a borrowed
 frame or force a second boot. Suspension clears input and host audio.
@@ -53,15 +53,35 @@ activity returns before the queued callback runs. A launched picker can
 pause the activity and still deliver its result once. A shortcut never
 accepts a picker result.
 
-The normalized cartridge digest selects the app-private `.sav` file.
-This shares `SaveHistory` and the stable-write rule with the desktop
-player. The worker checks the mounted bytes against disk before replacing
-them and at End, including after confirmation. Errors retain the session
-for retry. A game can start with an empty board only if both the save
-and its recovery history are absent. The worker checks again before
-the first write and on both End decisions. If history appears without
-a primary, it leaves the copies untouched. This path never opens the
-diagnostic `m1.state`.
+The normalized cartridge digest selects the private `.sav` file for
+the cartridge board. Independently, `AutoPak::at_launch` selects a
+dedicated port 1 Controller Pak for `ControllerSave` or `PossibleSave`.
+Some games need both. The `.mpk` holds the raw 32 KiB card. Its `.owner`
+binds the digest and card ID using the desktop player's `GameCardOwner`
+format. Only a new card gets a fresh serial. An interrupted creation
+can finish binding an untouched, freshly formatted card without history.
+Never guess the owner of a used card or replace a missing card.
+
+Each medium has its own lock and `SaveHistory`. A missing primary with
+surviving history blocks a blank start. If this build finds no cartridge
+save board, existing cartridge progress or history for the same digest
+blocks opening the game before card creation. Before replacement and on both
+End decisions, the worker rechecks the mount against disk, including
+that first cartridge write and the card's owner record. A failure on
+one medium leaves the other eligible to save. Storage errors retain the
+session for retry. This path never opens the diagnostic `m1.state`.
+
+Android has no card repair UI. Keep the last mountable card on disk
+while a guest update fails the ownership, format or note check. Such
+an update breaks the count of consecutive unchanged requests for an
+unsettled save. A completed save keeps its recovery protection. This
+includes [Doom 64's unfinished note](../../docs/HARDWARE_RESEARCH.md#doom-64-us-revision-0).
+For [Free64Doom v0.23](../../docs/HARDWARE_RESEARCH.md#free64doom-v023),
+`PakActivity` also protects a temporary empty directory. Only guest
+requests count toward settling a deletion. Cancel can resume a runnable
+guest with its changes intact. Discarding the unfinished write requires
+explicit confirmation. A mountable filesystem alone cannot prove that
+every game's own save format is complete.
 
 After a confirmed End the worker tells Android whether this game produced
 a field and stayed runnable. Only then can the user opt into a
