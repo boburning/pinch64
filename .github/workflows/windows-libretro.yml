@@ -29,7 +29,11 @@ jobs:
   package:
     name: Rebuild and load the Windows x64 core
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      # As for the player, a pull request builds without the training profile.
+      # See tools/package/README.md#candidate-and-release-scope.
+      PROFILE: ${{ github.event_name != 'pull_request' && '--pgo' || '' }}
     steps:
       - name: Check out the tested source and renderer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,6 +43,9 @@ jobs:
           ref: ${{ inputs.commit }}
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Install the profile tools for the profile-guided build
+        if: env.PROFILE != ''
+        run: rustup component add llvm-tools-preview
       - name: Fetch locked crates for offline license inventory
         run: cargo fetch --locked
       - name: Test the packaging helpers
@@ -55,9 +62,9 @@ jobs:
           clang-cl --version || exit /b 1
           lld-link --version || exit /b 1
           if defined COMMIT (
-            python -I tools/package/libretro.py --revision %COMMIT% --out "%RUNNER_TEMP%\package" --source --verify
+            python -I tools/package/libretro.py --revision %COMMIT% --out "%RUNNER_TEMP%\package" --source --verify %PROFILE%
           ) else (
-            python -I tools/package/libretro.py --out "%RUNNER_TEMP%\package" --source --verify
+            python -I tools/package/libretro.py --out "%RUNNER_TEMP%\package" --source --verify %PROFILE%
           )
       - name: Load the extracted DLL, boot a guest and find retro_run in its symbols
         run: |

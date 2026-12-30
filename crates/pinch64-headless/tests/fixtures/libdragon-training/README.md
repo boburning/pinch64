@@ -1,8 +1,8 @@
 # libdragon training scene
 
 `training.z64` is a small homebrew cartridge that keeps the emulator busy
-the way a 3D game does. The [player packager](../../../../../tools/package/README.md)
-runs it to train profile-guided builds, because the generated benchmark
+the way a 3D game does. The [package tools](../../../../../tools/package/README.md)
+run it to train profile-guided builds, because the generated benchmark
 images draw nothing.
 
 - Size 180,224 bytes, SHA-256

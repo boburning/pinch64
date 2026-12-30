@@ -244,6 +244,37 @@ class BuildEnv(unittest.TestCase):
         with self.assertRaises(libretro.Failure):
             libretro.build_env(Path("/a b"), Path("/t"), 7, {"CARGO_HOME": "/c"})
 
+    def test_a_trained_build_compiles_with_the_profile_it_records(self):
+        record = {"profile_text_sha256": "a" * 64}
+
+        def train(source, work, env, offline, build, package_args):
+            self.assertEqual((offline, package_args), (True, libretro.PACKAGE_ARGS))
+            return {**env, "RUSTFLAGS": env["RUSTFLAGS"] + " -Cprofile-use=/w/p"}, record
+
+        with patch.object(libretro.training, "train", side_effect=train) as trained, patch.object(
+            libretro.training, "check_trainer_graph"
+        ) as checked, patch.object(
+            libretro, "run", return_value=libretro.TARGET
+        ), patch.object(libretro.subprocess, "run") as cargo:
+            for pgo in (True, False):
+                _, env, found = libretro.build(
+                    Path("/s"), Path("/w"), 7, "c" * 40, {"CARGO_HOME": "/c"}, "index", pgo
+                )
+                used = cargo.call_args.kwargs["env"]
+                self.assertEqual(used, env)
+                self.assertEqual("-Cprofile-use=/w/p" in used["RUSTFLAGS"].split(), pgo)
+                self.assertIn("--remap-path-prefix", used["RUSTFLAGS"])
+                self.assertEqual(used["PINCH64_COMMIT"], "c" * 40)
+                self.assertEqual(found, record if pgo else None)
+            trained.assert_called_once()
+            # An untrained build still refuses features that training would change.
+            checked.assert_called_once()
+            checked.side_effect = libretro.Failure("graph")
+            cargo.reset_mock()
+            with self.assertRaisesRegex(libretro.Failure, "graph"):
+                libretro.build(Path("/s"), Path("/w"), 7, "c" * 40, {"CARGO_HOME": "/c"}, "index")
+            cargo.assert_not_called()
+
 
 class Archive(unittest.TestCase):
     def test_bytes_depend_only_on_contents(self):
