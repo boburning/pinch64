@@ -63,11 +63,61 @@ fn inside_function(m: &Machine) -> bool {
         .covers_step(m.cpu.pc.0, &m.ram, translate, readable)
 }
 
+// These four words are never CPU-local. The scheduler has synchronized
+// devices and sampled interrupts. Recheck the live word, run only that
+// word, and leave DMA, stall payment and the slice end to run_fast.
+fn compiled_merge(m: &mut Machine) -> bool {
+    if m.replay.is_some()
+        || m.cpu.delay_slot.is_some()
+        || !m.can_burst()
+        || m.rdp_output_deferred()
+        || m.cpu.time.checked_next().is_none()
+    {
+        return false;
+    }
+    let map = m.fast_map.as_mut().unwrap();
+    map.update(m.dp.as_ref());
+    let Some(word) = map.word(&m.ram, m.cpu.pc.0) else {
+        return false;
+    };
+    if !matches!(word >> 26, 0x1a | 0x1b | 0x2c | 0x2d) {
+        return false;
+    }
+    let now = m.cpu.time.ticks();
+    map.research.as_mut().unwrap().merge = Some([0; 2]);
+    let request = RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    };
+    let progress = m.burst_fast(&request, 0);
+    let cpu = m.fast_map.as_mut().unwrap().research.as_mut().unwrap();
+    let [at, n] = cpu.merge.take().unwrap();
+    if !matches!(progress, super::Progress::Used(1)) {
+        return false;
+    }
+    let wait = if n == 0 {
+        crate::cpu_stall::UNCACHED_ACCESS + m.store_buffer.read_wait(now)
+    } else {
+        m.fast
+            .as_mut()
+            .unwrap()
+            .show_unwritten(at as usize..(at + n) as usize);
+        m.store_buffer.post(now, n as usize)
+    };
+    cpu.stats.stalls += u64::from(wait);
+    m.cpu_stall.as_mut().unwrap().pending = wait;
+    true
+}
+
 // Count here, before the scheduler folds different exits together. A
 // watch delivered by this step faults. One postponed under EXL and later
 // sampled between steps does not. A drawing retry may never reach execute.
 pub(super) fn step(m: &mut Machine) -> Result<Step, ExecutionExit> {
     let inside = inside_function(m);
+    if inside && compiled_merge(m) {
+        return Ok(Step::Retired { used_ir: false });
+    }
     let before = m.begin_bus_step();
     let result = m.step::<false, false>(None);
     if let Some(cpu) = m.fast_map.as_mut().and_then(|map| map.research.as_mut()) {
@@ -150,6 +200,7 @@ pub struct InterpreterStats {
 
 pub(super) struct Cpu {
     interpreter: Interpreter,
+    merge: Option<[u32; 2]>,
     stats: InterpreterStats,
     share: CpuShare,
     fallback: Option<Box<Capture>>,
@@ -297,9 +348,10 @@ impl Cpu {
             budget: b.left.try_into().expect("positive, slice-bounded budget"),
             single,
         };
-        let report = match &mut self.fallback {
-            Some(capture) => capture.run(&mut self.interpreter, &mut guest),
-            None => self.interpreter.run(&mut guest),
+        let report = match (&mut self.merge, &mut self.fallback) {
+            (Some(lanes), _) => self.interpreter.run_merge(&mut guest, lanes),
+            (_, Some(capture)) => capture.run(&mut self.interpreter, &mut guest),
+            _ => self.interpreter.run(&mut guest),
         };
         if report.retired > 0 {
             self.stats.first_pc.get_or_insert(VirtualAddress(b.pc));
@@ -433,6 +485,7 @@ impl CartridgeCpu {
         let mut map = Box::new(PageMap::new(bytes));
         map.research = Some(Cpu {
             interpreter: interpreter(bytes, code),
+            merge: None,
             stats: InterpreterStats::default(),
             share: CpuShare::default(),
             fallback: None,

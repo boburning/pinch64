@@ -165,7 +165,7 @@ pub struct Report {
     pub data_fills: u64,
     pub stalls: u64,
     pub inexact_reads: u64,
-    /// The banks of RDRAM, 1 MiB each, that held a COP0 word that ran here.
+    /// RDRAM banks touched as in exact steps, one bit per MiB.
     pub stepped_banks: u8,
 }
 
