@@ -36,6 +36,25 @@ pub struct FallbackRecord {
     pub idle_budget: u64,
 }
 
+/// Counts what some requests interpret. Move it into a machine for those and
+/// out again for the rest: every counted instruction costs a lookup.
+pub struct FallbackSampler(pub(crate) Box<Capture>);
+
+impl FallbackSampler {
+    /// Pairs of address and word since the last call, with their counts.
+    /// This includes steps of the reference machine.
+    pub fn take(&mut self) -> impl Iterator<Item = ((u32, u32), u64)> + use<> {
+        self.0.fresh.clear();
+        std::mem::take(&mut self.0.record)
+            .words
+            .into_iter()
+            .map(|(pair, c)| {
+                let count = c.interpreted + c.stepped_inside + c.stepped_outside;
+                (pair, count)
+            })
+    }
+}
+
 pub(crate) struct Capture {
     limit: usize,
     burst: Vec<[u64; 2]>,

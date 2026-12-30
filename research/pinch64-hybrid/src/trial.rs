@@ -5,11 +5,13 @@
 
 mod fallback;
 mod launch;
+mod learn;
 mod memory;
+mod tasks;
 
-use super::{Cartridge, Fallback, Launch, Requests, compile};
+use super::{Cartridge, Fallback, Launch, Native, Requests, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
-use pinch64_hybrid::{rsp, thread_cpu_time};
+use pinch64_hybrid::thread_cpu_time;
 use pinch64_hybrid_machine::{
     BusIdentity, BusTiming, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, CpuShare,
     ExecutionExit, RdpCompletion, RdpOutput,
@@ -21,8 +23,9 @@ use std::io::{BufReader, BufWriter, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Arc;
+pub(crate) use tasks::RspTasks;
 
-type Error = Box<dyn std::error::Error>;
+pub(crate) type Error = Box<dyn std::error::Error>;
 
 pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
     match action {
@@ -34,7 +37,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
         }
         Cartridge::Run {
             requests,
-            plan,
+            native,
             record,
             discard_draws,
             launch,
@@ -43,7 +46,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
         } => run(
             &rom,
             requests,
-            plan.as_deref(),
+            &native,
             record.as_deref(),
             discard_draws,
             &launch,
@@ -120,7 +123,7 @@ fn hex(bytes: [u8; 32]) -> String {
 fn run(
     rom: &Path,
     requests: Requests,
-    plan: Option<&Path>,
+    native: &Native,
     record: Option<&Path>,
     discard_draws: bool,
     launch: &Launch,
@@ -154,16 +157,21 @@ fn run(
             &mut cpu,
             output,
             fallback,
-            plan.ok_or("missing fallback plan")?,
+            native.plan.as_deref().ok_or("missing fallback plan")?,
             record,
             digest,
         )?)
     } else {
-        if let Some(plan) = plan {
+        if let Some(plan) = &native.plan {
             cpu.set_cpu_functions(Some(prepare(plan)?));
         }
         None
     };
+    let mut lessons = native
+        .learn
+        .as_deref()
+        .map(learn::Lessons::start)
+        .transpose()?;
     if let Some(dir) = record {
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         cpu.start_bus_log(BufWriter::new(private_file(&dir.join("bus.log"))?))?;
@@ -172,7 +180,7 @@ fn run(
     let mut stops = Vec::new();
     let mut samples = Vec::new();
     let mut next_request = 0;
-    let mut prepared = None;
+    let mut tasks = RspTasks::default();
     // Exclude plan compilation, the final digest and file close. This
     // measurement never enters a guest result or a timing decision.
     let mut start = thread_cpu_time();
@@ -180,15 +188,16 @@ fn run(
         let request = next_request;
         input.hold(&mut cpu, request)?;
         next_request += 1;
-        let event =
-            next_field(&mut cpu, &mut prepared, capture.as_mut()).map_err(|error| -> Error {
+        let event = next_field(&mut cpu, &mut tasks, capture.as_mut(), lessons.as_mut()).map_err(
+            |error| -> Error {
                 if capture.is_some() {
                     // A stop can include the private instruction or address.
                     "cartridge stopped before completing the fallback run".into()
                 } else {
                     error
                 }
-            })?;
+            },
+        )?;
         if cpu.takeover().is_none() {
             // A commercial boot can cross fields before its program starts.
             // The run counts fields from takeover, so go on without one.
@@ -197,6 +206,9 @@ fn run(
             }
             start = thread_cpu_time();
             continue;
+        }
+        if let Some(lessons) = &mut lessons {
+            lessons.after_field(&mut cpu, request);
         }
         if requests.share_by_request {
             samples.push((request, cpu.cpu_share().ok_or("incomplete CPU counts")?));
@@ -246,6 +258,9 @@ fn run(
     if discard_draws {
         result["report"]["draws_discarded"] = json!(true);
     }
+    if let Some(lessons) = lessons {
+        result["learned"] = lessons.finish()?;
+    }
     if let Some(capture) = capture {
         let words = cpu
             .finish_fallback_record()
@@ -293,24 +308,18 @@ fn discard_draw(cpu: &mut CartridgeCpu) -> Result<(), Error> {
 
 fn next_field(
     cpu: &mut CartridgeCpu,
-    prepared: &mut Option<[u8; 4096]>,
+    tasks: &mut RspTasks,
     mut capture: Option<&mut fallback::Capture>,
+    mut lessons: Option<&mut learn::Lessons>,
 ) -> Result<Option<u64>, Error> {
     let mut remaining = CARTRIDGE_FIELD_BUDGET;
     let mut retired_since_delivery = false;
     let mut unretired_at = None;
     let mut stalled_at = None;
     while remaining != 0 {
-        // Sample between bounded requests, even on a long uninterrupted
-        // field. A short task can finish entirely in the interpreter.
-        if let Some((pc, image)) = cpu.running_rsp()
-            && prepared.as_ref() != Some(image)
-        {
-            let code = rsp::Prepared::compile(image, &[0, pc])?;
-            *prepared = Some(*image);
-            if !cpu.set_rsp_region(Some(code)) {
-                return Err("cartridge refused the RSP region".into());
-            }
+        tasks.prepare(cpu)?;
+        if let Some(lessons) = &mut lessons {
+            lessons.before_request(cpu);
         }
         let report = cpu.run_to_field(remaining.min(16_384));
         if let Some(capture) = &mut capture {
