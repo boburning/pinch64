@@ -1392,7 +1392,7 @@ impl Dpc {
             saved.load_through = 0;
             saved.clear_debt();
         }
-        saved.retire_cmd(work);
+        saved.retire_cmd(self.cmd_retired_through(work));
         saved.retire_plain(work);
         saved
     }
@@ -1476,7 +1476,7 @@ impl Dpc {
                 scan.hash(hash);
             }
         }
-        self.hash_cmd(hash, work);
+        self.hash_cmd(hash, self.cmd_retired_through(work));
         self.hash_intakes(hash, now.ticks());
         self.hash_tmem(hash, work);
         self.hash_hold(hash);

@@ -185,6 +185,19 @@ impl Delay {
 }
 
 impl Dpc {
+    /// During an RSP pause the DPC may not have advanced to the observation
+    /// time. The first unsettled SyncFull can still shift every later CMD
+    /// edge by the work debt. Keep those edges until advance settles it.
+    pub(super) fn cmd_retired_through(&self, work: u64) -> u64 {
+        if self.debt.work != 0
+            && let Some(&due) = self.syncs.front()
+        {
+            work.min(due)
+        } else {
+            work
+        }
+    }
+
     /// The end of the outstanding work, or zero.
     pub(super) fn work_end(&self) -> u64 {
         if self.load_through == 0 {
