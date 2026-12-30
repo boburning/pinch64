@@ -231,7 +231,7 @@ fn the_compiler_takes_every_line_at_the_edges_of_memory() {
 fn code_with_changing_data_is_given_up() {
     let mut learner = Learner::default();
     let mut chosen = 0;
-    for n in 0..40 {
+    for n in 0..200 {
         // A branch leads past a word that is new each time.
         let code = [0x1000_0002, NOP, n, JR_RA, NOP];
         for field in [2 * n, 2 * n + 1] {

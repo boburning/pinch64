@@ -25,8 +25,9 @@ const REACH: u32 = 4 * 2048;
 
 /// Versions of the code at one start. A region with data that keeps changing
 /// would otherwise be compiled for as long as the guest runs, and every one
-/// is compared on entry. Commercial games loaded up to three.
-const VERSIONS: usize = 16;
+/// is compared on entry. One of thirteen commercial games loaded 14 different
+/// pieces of code at one address in two minutes, so leave ample room.
+const VERSIONS: usize = 128;
 
 /// How often sampled words ran, and in which of the guest's fields.
 struct Heat {

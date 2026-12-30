@@ -2130,7 +2130,7 @@ umask 077
   sampled for the words that the interpreter ran. Code that ran in two
   fields or more is taken from RDRAM together with what its branches reach,
   up to a function's return and at most 2,048 words to either side, in up
-  to 16 versions for code that changes in memory. Each
+  to 128 versions for code that changes in memory. Each
   processor but one compiles about 500 words at a time, most used for their
   length first.
 - The result goes in between two fields. When that happens depends on the
