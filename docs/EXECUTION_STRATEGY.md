@@ -9,12 +9,10 @@ owns qualification, and the [implementation plan](IMPLEMENTATION_PLAN.md#general
 and existing issues own delivery. This assessment does not establish new game,
 host or performance support.
 
-The [December 23 status](IMPLEMENTATION_PLAN.md#december-23-status) sets the
-current work under [D33](DECISIONS.md#d33-delivery-boundaries). E21 and the parallel
-base runtime gate are headless research only, apart from the [December 26 amendment](DECISIONS.md#december-26-committed-direction).
-The gate passed on December 28, and [D34](DECISIONS.md#d34-delivery-boundaries) makes the base runtime
-the first beta's standalone default once its conditions are met. E20's December 20–22 checkpoints
-closed as superseded, not as passed. Its comparisons below retain their original scope.
+For current work see [native-build scope](DECISIONS.md#d33-delivery-boundaries),
+[player defaults](DECISIONS.md#d34-delivery-boundaries) and the
+[disposition of the two gates](IMPLEMENTATION_PLAN.md#december-23-status).
+The E20 comparisons below retain their original scope.
 
 ## Feasibility and intended outcome
 
@@ -652,34 +650,13 @@ follows [D34's performance priorities](DECISIONS.md#d34-delivery-boundaries).
 The compiled CPU path is [removed](#native-cpu-speed-measured-and-removed). Optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
-From December 23 the current native work is the **per-game factory test** and
-the base runtime's gate, which passed on December 28 ([D34](DECISIONS.md#d34-delivery-boundaries)), under [D33](DECISIONS.md#d33-delivery-boundaries) and
-the [plan's status](IMPLEMENTATION_PLAN.md#december-23-status). No further
-recognizers or compiled CPU units are added to the ordinary machine under #10. The next two
-paragraphs record the checkpoints it replaced. The limits in the third
-paragraph still apply.
-
-Until December 23 the native work was **E20 prepared gameplay and transfer**, owned by
-[#3](https://github.com/boburning/pinch64/issues/3) and
-[#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement.
-The superseded [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer) called for this sequence:
-select a reusable component integration and declare its contract; demonstrate
-useful gameplay, preparation and internal fallback; prove bounded native
-continuation; freeze for a materially different workload; then decide adoption
-before Slint product qualification.
-The first checkpoint sets a finite implementation budget and numerical
-route-level success/stop criteria against the reproduced default-player baseline.
-A longer preparation step is permitted when measured play or launch benefit
-repays it. Record first and repeated launches, tails, memory and manual work.
-
-Preserve E17/E18 and #792 as scoped evidence rather than prerequisites to repeat.
-Freeze runtime, translator changes, integration bridge, recognizers, preparation
-and reusable continuation machinery before the holdout. Declare allowable per-game
-facts; behavioral patches and adapters carry separate maintenance costs and cannot
-hide a port behind data files. If shared code changes, record the failed transfer
-and use a fresh holdout for the next claim. A reusable runtime with manual
-preparation is a partial result; a fast first game alone does not establish
-generalization.
+The [E20 checkpoints](IMPLEMENTATION_PLAN.md#superseded-e20-checkpoints)
+were superseded. Neither further recognizers nor compiled CPU units are
+added to the ordinary machine under #10. E17, E18 and #792 remain scoped
+evidence. For a [transfer claim](DECISIONS.md#d29-delivery-boundaries)
+freeze before the holdout, account for manual preparation, and use a
+fresh holdout if shared code changes. A reusable runtime with manual
+preparation is a partial result.
 
 Reject unsupported authority from names or profiles, unvalidated artifacts,
 unbounded preparation and changes to default machine fidelity within this

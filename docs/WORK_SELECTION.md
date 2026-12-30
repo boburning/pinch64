@@ -109,15 +109,13 @@ and an idle specialist can advance compatible work elsewhere.
 
 ## Claim, coordinate and recover
 
-Use the existing [claim protocol](DEVELOPMENT.md#claim-and-hand-off-a-slice), then
-reread before implementing. Task context does not refresh priority or pause labels;
-recheck those with a live issue read or the next-task query before and after claiming.
-Four runners may receive the same first candidate.
+Follow the [claim protocol](DEVELOPMENT.md#claim-and-hand-off-a-slice).
+Task context does not refresh priority or pause labels. Recheck them
+before and after claiming using live issue reads or the next-task query.
+Several runners can see the same first candidate.
 For simultaneous new claims on the same previously unclaimed scope, the earliest
 valid public claim takes it; later claimants release or agree a disjoint slice.
 Comment IDs break ties. Existing ownership and accepted handoffs take precedence.
-This is cooperative conflict resolution, not an atomic lock or automatic takeover.
-An overdue next check requires reconciliation and preservation of recoverable work.
 Check scope across issues and respect shared hardware, independent review and
 integration capacity. Do not impose a permanent global runner limit.
 
@@ -141,106 +139,93 @@ there is no immediate-notification guarantee for a runner that has not checked.
 
 ## Research and effectiveness
 
-Ready research names the consequential question, the decision it informs, a
-credible baseline/comparison, observable outcomes, a scope, a resource budget
-and a checkpoint or stop condition. Choose the smallest test that can change
-that decision. The approval that authorized the work, or
-[D35](DECISIONS.md#d35-delivery-boundaries), sets its scope and budget. D33 and
-D34 govern product adoption.
+An ordinary fix needs no research phase. For genuine uncertainty, name the
+question, decision, baseline, observable outcomes, scope, budget and a
+checkpoint or stop condition on the owning issue. Use the existing claim.
+A specific approval or [D35](DECISIONS.md#d35-delivery-boundaries) governs
+scope, budget and any additional conditions. Parallel investigations share
+one budget and one owner accounts for it.
 
-This applies to work whose outcome is genuinely uncertain. An ordinary fix needs
-no research phase. Within an approved scope and budget, the working agent owns
-the research question. It may refine follow-up questions, and change the
-implementation, the order of experiments and exploratory methods, without
-another approval when the change can be undone, and records changes that affect
-how a result is read. It picks the next test for the uncertainty it resolves and
-considers competing explanations. Parallel investigations share one budget with
-one owner accounting for it. Anything that lands in `main` still follows
-[Specify the change](DEVELOPMENT.md#specify-the-change) and independent review.
-Return to the owner to change the approved objective, scope, budget or an
-explicit boundary, or for a step that cannot be undone. A new question under
-D35 is not such a change; D35's own conditions bound it.
+Inside those bounds, the agent owns the research question and may refine it,
+change the order of tests and choose reversible methods and implementations
+without another approval.
+Consider competing explanations and choose the smallest test that could
+change the decision. Return to the owner for changes to the approved objective,
+scope, budget or an explicit boundary and for irreversible steps. A new D35
+question follows D35's own conditions.
 
-Keep three kinds of work apart, and say which one a result comes from:
+### Exploration, verification and adoption
 
-| Work | Purpose | What it needs |
-| --- | --- | --- |
-| Exploration | Find causes, options and the next useful test | Freedom to change course. Its provisional findings may decide the next test and inform an investment checkpoint. Don't present them as confirmed or as qualifying adoption. |
-| Verification | Support a claim that a decision rests on | Comparison, inputs and measures fixed before the run, a frozen candidate, matched conditions, [independent expectations](TESTING.md#evidence-and-independent-expectations) and independent review that also questions the measuring method and the scope of positive and negative conclusions. |
-| Production adoption | Change what `main`'s runtime or a player uses | Qualification and the authority that already applies: the owner where a decision such as D33 or D34 reserves it, otherwise ordinary independent review. A research result alone does not grant it. A recommendation to adopt names a realistic consumer and the integration and maintenance costs. |
+Say which kind of result you have.
 
-When you set a limit that can fail or stop research, state its reason: what goes
-wrong for a player, a contributor or a claim beyond that value. Without one,
-report the measure as a number and weigh it in the recommendation. This applies
-to limits not yet declared. It loosens no check, test expectation, CI limit,
-declared measure, or limit, budget or scope that the owner or an accepted
-decision set. If one of those lacks a reason, raise it where it was set; it
-holds until changed there.
+- **Explore** by changing something, checking preserved guest results,
+  measuring and keeping or discarding. A proxy such as host instructions
+  per guest instruction can steer the next test. Findings are provisional.
+  Record changes that affect interpretation. No declaration or wait per try.
+- **Verify** a claim a decision rests on. Freeze the candidate and declare
+  the comparison, inputs, correctness conditions and measures before the run.
+  Match conditions, use inputs the search did not use and check
+  [independent expectations](TESTING.md#evidence-and-independent-expectations).
+  Independent review must challenge the method and the scope of positive
+  and negative conclusions. For timing, state planned rounds and the
+  smallest difference they can show beforehand. Report the
+  [paired interval](../tools/bench/README.md#read-paired-rounds-with-their-interval)
+  with the measure.
+- **Recommend adoption** for a realistic consumer with integration and
+  maintenance costs. Production use requires qualification and applicable
+  authority, including owner decisions under D33 and D34. Research alone
+  grants none. Changes to `main` still need a
+  [specification](DEVELOPMENT.md#specify-the-change) and independent review.
 
-Preserve earlier results and the rules they were run under. When rules change,
-add the change and its reason beside them, and don't reinterpret a finished run
-under the new rules without saying so.
+### Limits and checkpoints
 
-Scope a negative conclusion to what was tested: the implementation, workload,
-device and conditions. Distinguish an invalid measurement, a failed
-implementation, and evidence against an approach under stated conditions; none
-alone changes the strategic objective. A negative result can complete an
-investigation. Link earlier findings and name new evidence or changed
-constraints before revisiting a stopped approach. When parking work, keep useful
-partial results and the condition for revisiting it in the issue.
+Give the basis for each target. Missing a target or exhausting the budget
+triggers a checkpoint. A target alone does not stop work. Declare a stop
+rule when a decision requires it (see [D34](DECISIONS.md#d34-delivery-boundaries)
+for the accurate machine) or continuing risks irreversible harm. Say which.
 
-When work stops or is parked, record which of those three the evidence shows,
-and no more. A result whose interval contains the target, or whose host or
-workload does not suit the question, could not decide: record it as that, not
-as a failed implementation. Its result under the declared rule stands as it
-fell. Only evidence against the approach argues against a direction, and only
-for the conditions tested. A screen on another host or workload can rank what to
-verify. It does not answer a question that names a device. Record what was not
-tried and a condition for revisiting that an agent can check. This says what
-the evidence shows. Adopt, narrow, defer or reject is still the decision taken
-on it, and an issue's close reason follows
-[the claimed outcome](DEVELOPMENT.md#finish-the-claimed-outcome), not the fate
-of the approach. The
-[recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
-list earlier stops of execution research. Add a row when such work stops or
-parks.
+For each new limit that could fail or stop work, explain what would go wrong
+beyond it for a player, contributor or claim. Without a reason, report the
+number and weigh it in the recommendation. Existing checks, test expectations,
+CI limits, declared measures, owner and decision constraints still hold. Raise
+an unexplained limit where it was set. Only its governing authority or
+procedure can change it.
 
-A missed target or a used-up budget is a checkpoint. Report what was learned,
-the remaining discrepancy and its cause where known, the measured benefit, the
-likely cost of resolving what is open, and whether further investment is
-worthwhile. Explicit limits and stop rules imposed by the owner or an accepted
-decision remain binding until their governing authority or procedure changes
-them. Within delegated scope and budget, the working agent may prospectively
-revise exploratory methods and self-imposed checkpoints, including after a miss,
-when the evidence supports another useful test. Record the new test, its reason
-and the original result. Changing a method or checkpoint cannot retroactively
-turn a failed confirmation into a pass; apply
-[validation integrity](TESTING.md#validation-integrity). A used-up budget ends spending until its
-governing procedure or the owner allows more; it does not show that the approach
-fails.
+At a checkpoint summarize on the issue what was kept or ruled out and why,
+measured benefit, remaining gap and known cause, likely cost to close it
+and whether continuing is worthwhile. Inside the delegated budget an agent
+may revise exploratory methods and its own checkpoints prospectively, even
+after a miss. Record the original result, next test and why it could help.
+Exhausting the budget stops spending until authorized. It says nothing
+about technical viability. A change cannot retroactively pass a failed confirmation.
+Apply [validation integrity](TESTING.md#validation-integrity).
 
-Exploration is a loop: change something, confirm that guest results are
-unchanged where the change is meant to preserve them, measure, keep or
-discard, and go on. Don't declare each try or wait between tries. Keep a short
-log on the owning issue of what was kept, what was discarded and why, so that
-the next session does not repeat it. A quiet proxy, such as host instructions
-for each guest instruction, can steer the loop; it settles nothing. Freeze and
-declare only the run that supports a claim, and take that run on inputs the
-search did not use.
+### Stopping or parking research
 
-When declaring an experiment, keep three things apart. What makes a run count:
-the comparison, inputs and measures, fixed before a run that supports a claim.
-What would be worthwhile: targets, each with where its number comes from. When
-to report: the budget and checkpoints. A target is not a stop rule. Declare a
-stop rule where a decision asks for one, as
-[D34's amendment](DECISIONS.md#d34-delivery-boundaries) does for work on the
-accurate machine, or where going on could do harm that cannot be undone, and
-say which. For a timed comparison, report the paired interval beside the
-declared measure and state beforehand the rounds planned and the smallest
-difference they can show. The
-[paired reader](../tools/bench/README.md#read-paired-rounds-with-their-interval)
-computes the interval and, from the spread of earlier rounds, the rounds a
-given difference needs.
+Keep the result on its issue with the original rule, inputs, revision,
+workload, device, method, limits, what was not tried and a checkable reason to revisit.
+Keep [private inputs and evidence](../tools/bench/README.md#private-test-inputs)
+private. Link earlier findings and say what changed before retrying. Preserve
+the original verdict and explain any later rule change and reinterpretation.
+
+Distinguish invalid measurement, failed implementation and evidence against
+the approach under the tested conditions. Only the last argues against a
+direction. When the interval spans the target or the host or workload
+doesn't answer the question, record the finding as inconclusive. The
+verdict under the declared rule still stands. A screen can rank what to
+verify on the named device and workload. It cannot replace that run.
+None changes the objective. Separate the decision to adopt, narrow,
+defer or reject from the issue's
+[close reason](DEVELOPMENT.md#finish-the-claimed-outcome).
+
+For execution research, search [prior outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
+and follow relevant evidence. Update the table when a result changes how
+another investigation should proceed or would be hard to find by topic.
+Prefer a short finding and link in the existing row. Keep routine stops on
+the issue. Preserve decision-specific records and checkpoints, including
+[D35](DECISIONS.md#d35-delivery-boundaries).
+
+### Evaluating work selection
 
 Use selection counters and existing issue/PR evidence for a bounded evaluation:
 selection time/reads, agreement on identical inputs, reprioritization adoption,
