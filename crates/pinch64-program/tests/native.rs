@@ -256,6 +256,36 @@ fn check_share(run: &Value, retired: u64) {
     assert!(n(&share["by_word"]) <= n(&share["compiled"]));
 }
 
+fn check_requests(w: &Work, run: &Value) {
+    let [first, second] = array(&run["share_by_request"]) else {
+        panic!()
+    };
+    let [a, b] = array(&run["report"]["fields"]) else {
+        panic!()
+    };
+    assert_eq!(first["request"], 0);
+    assert_eq!(second["request"], 1);
+    let prefix = w.invoke(&["run", "--fields", "1", CART, "--plan", PLAN]);
+    assert_eq!(prefix["report"]["fields"][0], *a);
+    assert_eq!(first["share"], prefix["share"]);
+    let cut = n(&a["at"]["retired"]);
+    check_share(first, cut);
+    check_share(second, n(&b["at"]["retired"]) - cut);
+    for path in [
+        "compiled",
+        "interpreted",
+        "stepped_inside",
+        "stepped_outside",
+        "by_word",
+    ] {
+        assert_eq!(
+            n(&first["share"][path]) + n(&second["share"][path]),
+            n(&run["share"][path]),
+            "{path}"
+        );
+    }
+}
+
 fn check_receipt(receipt: &Value, report: &Value) {
     assert_eq!(receipt["at"], report["fields"][1]["at"]);
     assert_eq!(receipt["contract"], contract());

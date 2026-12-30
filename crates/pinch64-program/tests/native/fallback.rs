@@ -177,10 +177,19 @@ fn actual_words_preserve_dispatch_state_and_bus_bytes() {
         0,
     );
     assert!(plain.get("fallback").is_none() && !w.path(OUT).exists());
-    let observed = observe(&w, "2", &["--record", "other"], 0);
+    assert!(plain.get("share_by_request").is_none());
+    let observed = observe(&w, "2", &["--record", "other", "--share-by-request"], 0);
     assert_eq!(plain["report"], observed["report"]);
     assert_eq!(plain["share"], observed["share"]);
     assert!(n(&observed["share"]["compiled"]) > 0);
+    check_requests(&w, &observed);
+    // The plan covers setup. By the second request only the uncompiled
+    // arithmetic loop remains, with no more exceptions.
+    let tail = &observed["share_by_request"][1]["share"];
+    assert_eq!(tail["compiled"], 0);
+    assert_eq!(tail["stepped_inside"], 0);
+    assert_eq!(tail["stepped_outside"], 0);
+    assert!(n(&tail["interpreted"]) > 0);
     assert_eq!(w.bytes(IDENTITY), w.bytes("other/identity.json"));
     let bus = w.bytes(BUS);
     assert_eq!(bus, w.bytes("other/bus.log"));

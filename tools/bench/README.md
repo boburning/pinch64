@@ -1978,6 +1978,20 @@ and intermediate checkpoints. It starts with the request in which the
 engine takes over. It excludes CPU compilation, the final checkpoint,
 close and final digest. Keep it out of the equality check.
 
+Add `--share-by-request` to measure part of a run, for example the
+requests in a script after a menu. The top-level `share_by_request`
+has one row per `report.fields` entry in the same order, including a
+null event tick or a wait with no retirements. Each row has a `request`
+number and its own `share`. Numbers start at zero at power-on, as in
+the script. Requests entirely before takeover have no rows. The first
+row counts only work from takeover onward.
+
+For native coverage, sum `compiled` over the chosen rows and divide by
+the sum of `compiled`, `interpreted`, `stepped_inside` and
+`stepped_outside` over those rows. Leave the ratio undefined if the
+total is zero. Don't add `by_word` again. The whole-run `share` stays
+available. Sampling adds host work inside the timed loop.
+
 Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
 and prints its five counters as JSON. The command requires a named JSON
 receipt of at most 4 KiB. Whitespace and member order can vary. It checks
