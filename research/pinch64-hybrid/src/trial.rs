@@ -167,11 +167,15 @@ fn run(
         }
         None
     };
-    let mut lessons = native
-        .learn
-        .as_deref()
-        .map(learn::Lessons::start)
-        .transpose()?;
+    let mut lessons = if let Some(root) = &native.learn_store {
+        Some(learn::Lessons::resume(root, digest, &mut cpu))
+    } else {
+        native
+            .learn
+            .as_deref()
+            .map(learn::Lessons::start)
+            .transpose()?
+    };
     if let Some(dir) = record {
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         cpu.start_bus_log(BufWriter::new(private_file(&dir.join("bus.log"))?))?;

@@ -159,7 +159,8 @@ fn write(plan: &str, output: &Path) -> io::Result<Build> {
 }
 
 /// Include the compiler, flags and generator with the instruction semantics.
-fn version() -> io::Result<String> {
+/// Fingerprint of the compiler, options, emitter, headers and timing profile.
+pub fn version() -> io::Result<String> {
     let compiler = Command::new("clang")
         .arg("--version")
         .output()
