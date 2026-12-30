@@ -20,32 +20,41 @@ export global Theme {
     out property <TextHorizontalAlignment> reading: rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
     in property <SystemColors> system-colors;
     private property <bool> use-system: high-contrast && system-colors.active;
-    // Keep the platform binding live. On Linux the scheme can arrive
-    // after window construction. Pinch64 defaults to dark and Fluent to
-    // light while the scheme is unknown. Only tests override scheme-known.
-    in property <bool> dark: Palette.color-scheme != ColorScheme.light;
-    in property <bool> scheme-known: Palette.color-scheme != ColorScheme.unknown;
-    out property <bool> paint-controls: high-contrast || !scheme-known;
+    // In Fluent, setting Palette to unknown restores live system colors
+    // for standard widgets. Read the same live scheme for our own surfaces
+    // then. A desktop with no preference uses dark here and light in Fluent.
+    pure callback desktop-scheme() -> ColorScheme;
+    private property <ColorScheme> scheme: Palette.color-scheme == ColorScheme.unknown
+        ? desktop-scheme() : Palette.color-scheme;
+    in property <bool> dark: scheme != ColorScheme.light;
+    in property <bool> scheme-known: scheme != ColorScheme.unknown;
     in property <bool> high-contrast;
+    in property <bool> true-black;
+    out property <bool> true-black-active: true-black && !high-contrast;
+    changed true-black-active => {
+        Palette.color-scheme = true-black-active ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    out property <bool> dark-appearance: dark || true-black-active;
+    out property <bool> paint-controls: high-contrast || !scheme-known || (true-black-active && !dark);
 
     pure function pick(dark: color, light: color, contrast-dark: color, contrast-light: color) -> color {
-        return high-contrast ? (self.dark ? contrast-dark : contrast-light) : (self.dark ? dark : light);
+        return high-contrast ? (self.dark ? contrast-dark : contrast-light) : (self.dark-appearance ? dark : light);
     }
 
     // Game video can be any color. Keep the overlay pairs independent
     // of the desktop appearance and dim the paused picture only once.
-    out property <color> game-background: #0b0a0e;
-    out property <color> play-notice: #18151ce6;
+    out property <color> game-background: true-black-active ? #000000 : #0b0a0e;
+    out property <color> play-notice: true-black-active ? #000000e6 : #18151ce6;
     out property <color> play-text: #f7ecdf;
     out property <color> pause-shade: #100d159e;
     out property <color> preview-background: #000000;
     out property <color> preview-text: #ffffff;
 
-    out property <color> background: use-system ? system-colors.window : pick(#1c1920, #f6f0e6, #000000, #ffffff);
-    out property <color> header: use-system ? system-colors.window : pick(#18151c, #eee6dc, #000000, #ffffff);
-    out property <color> surface: use-system ? system-colors.window : pick(#26212b, #fffaf2, #000000, #ffffff);
-    out property <color> raised: use-system ? system-colors.button : pick(#302936, #fffdfa, #000000, #ffffff);
-    out property <color> hover: use-system ? system-colors.button : pick(#39313f, #efe6dd, #1f1f1f, #e6e6e6);
+    out property <color> background: true-black-active ? #000000 : use-system ? system-colors.window : pick(#1c1920, #f6f0e6, #000000, #ffffff);
+    out property <color> header: true-black-active || use-system ? background : pick(#18151c, #eee6dc, #000000, #ffffff);
+    out property <color> surface: true-black-active || use-system ? background : pick(#26212b, #fffaf2, #000000, #ffffff);
+    out property <color> raised: true-black-active ? #100e13 : use-system ? system-colors.button : pick(#302936, #fffdfa, #000000, #ffffff);
+    out property <color> hover: true-black-active ? #28222d : use-system ? system-colors.button : pick(#39313f, #efe6dd, #1f1f1f, #e6e6e6);
     out property <color> divider: use-system ? system-colors.text : pick(#433b49, #d2c5c6, #a0a0a0, #5f5f5f);
     out property <color> control-text: use-system ? system-colors.button-text : text;
     out property <color> control-line: use-system ? system-colors.button-text : pick(#817386, #87748c, #ffffff, #000000);

@@ -36,6 +36,12 @@ selection, and text alongside semantic color. Keep the layout adaptive to
 available space, with touch and controller behavior based on actual input
 capabilities. The prototype supplies design evidence for later roadmap owners.
 
+**System** follows the desktop. **True black** uses black for large
+surfaces and keeps the approved dark mark, text and action colors.
+System contrast takes priority over both choices. Keep Fluent’s controls
+and the player theme together when changing appearance. Recheck the
+Diagnostics editor and live system changes when upgrading Slint.
+
 For player actions, start with [WrappedButton](../crates/pinch64-slint/ui/button.slint)
 so enlarged or translated labels can reflow. Use Button for a measured
 single line. Reserve the filled primary treatment for a clear next step

@@ -5,7 +5,7 @@ export enum Intent { open-game, cancel-open, pause, resume, review-card, end-gam
     copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background, resume-games, reopen-last, game-start, starting, switch-games, settings,
     picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing, picture-resolution, picture-delete,
     quick-save, quick-load, continue-game, next-slot, previous-slot, previous-game, screenshot,
-    mute, quieter, louder, volume, text-size }
+    mute, quieter, louder, volume, text-size, appearance }
 // Whether play goes back while that is held, and why it goes no further.
 export enum Rewinding { no, back, off, oldest, progress, failed }
 // Which games the picture settings in the menu are for.
@@ -215,6 +215,7 @@ export struct Screen {
     // change.
     text-size: int,
     text-size-editable: bool,
+    appearance-readable: bool,
     // A quick save or load is in progress, or the player is in another
     // window: the pause it needs stays hidden.
     quick: bool,

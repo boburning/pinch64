@@ -4,7 +4,7 @@
 //! desktop notifications and assistive technology require separate exercises.
 
 use super::*;
-use crate::surface_tests::{capture, has_ink};
+use crate::surface_tests::{capture, has_ink, setting_edges};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use slint::platform::{Key, WindowEvent};
 use slint::{Color, LogicalSize, ModelRc, StandardListViewItem, VecModel};
@@ -505,4 +505,163 @@ fn contrast_controls_keep_text_and_focus_visible() {
         readable(&ui, label);
     }
     ui.hide().unwrap();
+}
+
+#[test]
+fn true_black_preserves_system_contrast_and_returns_to_the_live_desktop() {
+    use i_slint_backend_selector::with_global_context;
+    use slint::private_unstable_api::re_exports::ColorScheme::{Dark, Light, Unknown};
+    let ui = software_window();
+    app::brand::connect(&ui, None);
+    app::connect_appearance(&ui);
+    let theme = ui.global::<Theme>();
+    let desktop = |scheme| with_global_context(|c| c.set_color_scheme(scheme)).unwrap();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    let black = Color::from_rgb_u8(0, 0, 0);
+    let white = Color::from_rgb_u8(255, 255, 255);
+    ui.window().set_size(LogicalSize::new(800., 600.));
+    ui.set_text_size(12.);
+    ui.set_screen(Screen {
+        home: true,
+        volume: 100,
+        text_size: 100,
+        text_size_editable: true,
+        launch_editable: true,
+        speed_editable: true,
+        display_editable: true,
+        appearance_readable: true,
+        ..Default::default()
+    });
+    desktop(Light);
+    ui.show().unwrap();
+    settle();
+    let light = theme.get_background();
+    assert!(light.red() > 220);
+    theme.set_true_black(true);
+    settle();
+    let primary = action_outline(&ui);
+    assert_eq!(primary[0], [255, 145, 121]);
+    check_margin(&ui, "Open game", black);
+    capture(&ui, "home-true-black");
+    for scheme in [Dark, Unknown, Light] {
+        desktop(scheme);
+        settle();
+        assert_eq!(theme.get_background(), black);
+        assert_eq!(theme.get_header(), black);
+        assert_eq!(theme.get_surface(), black);
+        assert_eq!(action_outline(&ui), primary);
+    }
+    // The stock editor must stay legible and dark on a light desktop.
+    ui.set_report(ReportView {
+        step: ReportStep::Preview,
+        content: r#"{"renderer": "software"}"#.into(),
+        ..Default::default()
+    });
+    settle();
+    readable(&ui, "Report contents");
+    let editor = find(&ui, "Report contents");
+    let pos = editor.absolute_position();
+    let image = ui.window().take_snapshot().unwrap();
+    let x = (pos.x + editor.size().width / 2.) as usize;
+    let y = (pos.y + editor.size().height / 2.) as usize;
+    let p = image.as_slice()[y * image.width() as usize + x];
+    assert!(p.r.max(p.g).max(p.b) < 85);
+    ui.set_report(ReportView::default());
+
+    ui.set_settings(SettingsView {
+        showing: true,
+        return_focus: false,
+    });
+    settle();
+    tap(&ui, Key::Tab);
+    tap(&ui, Key::Tab);
+    let focused = button_outline(&ui, "Appearance · True black");
+    assert_eq!(focused[2], [255, 208, 106]);
+    capture(&ui, "settings-true-black");
+    let check_choice = |name: &str| {
+        readable(&ui, name);
+        let row = find(&ui, name);
+        let image = ui.window().take_snapshot().unwrap();
+        for (part, [x, y, width, height]) in
+            ["caption", "value"].into_iter().zip(setting_edges(&row))
+        {
+            assert!(has_ink(&image, x, y, width, height), "{name} {part}");
+        }
+    };
+    check_choice("Appearance · True black");
+    theme.set_high_contrast(true);
+    settle();
+    assert_eq!(theme.get_background(), white);
+    find(&ui, "Appearance · True black when high contrast is off");
+    let window = Color::from_rgb_u8(10, 18, 26);
+    theme.set_system_colors(SystemColors {
+        active: true,
+        window,
+        text: white,
+        button: white,
+        button_text: black,
+        disabled: white,
+        highlight: white,
+        highlighted_text: black,
+    });
+    assert_eq!(theme.get_surface(), window);
+    check_choice("Appearance · True black when high contrast is off");
+    theme.set_high_contrast(false);
+    settle();
+    assert_eq!(theme.get_surface(), black);
+    assert_eq!(button_outline(&ui, "Appearance · True black"), focused);
+
+    desktop(Dark);
+    theme.set_true_black(false);
+    settle();
+    find(&ui, "Appearance · System");
+    assert_eq!(theme.get_background(), Color::from_rgb_u8(28, 25, 32));
+    desktop(Light);
+    settle();
+    assert_eq!(theme.get_background(), light);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn true_black_changes_the_bars_without_tinting_or_moving_the_game() {
+    use slint::Rgba8Pixel;
+    let ui = software_window();
+    ui.window().set_size(LogicalSize::new(800., 480.));
+    // Fit an opaque 4:3 picture between two 80-pixel bars. Include dark
+    // and bright pixels right up to the boundary on each side.
+    let mut picture = slint::SharedPixelBuffer::new(640, 480);
+    let (rows, rest) = picture.make_mut_slice().as_chunks_mut::<640>();
+    assert!(rest.is_empty());
+    for (y, row) in rows.iter_mut().enumerate() {
+        row[..320].fill(Rgba8Pixel::new(1, 2, (y % 256) as u8, 255));
+        row[320..].fill(Rgba8Pixel::new(231, 255, 197, 255));
+    }
+    ui.set_game_image(slint::Image::from_rgba8(picture.clone()));
+    ui.set_screen(Screen {
+        full: true,
+        playing: true,
+        picture_size: PictureSize::Fit,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    for enabled in [false, true, false] {
+        ui.global::<Theme>().set_true_black(enabled);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+        let image = ui.window().take_snapshot().unwrap();
+        assert_eq!((image.width(), image.height()), (800, 480));
+        let bar = if enabled {
+            Rgba8Pixel::new(0, 0, 0, 255)
+        } else {
+            Rgba8Pixel::new(11, 10, 14, 255)
+        };
+        let (rows, rest) = image.as_slice().as_chunks::<800>();
+        let (expected, tail) = picture.as_slice().as_chunks::<640>();
+        assert!(rest.is_empty() && tail.is_empty());
+        assert_eq!((rows.len(), expected.len()), (480, 480));
+        for (row, source) in rows.iter().zip(expected) {
+            assert!(row[..80].iter().chain(&row[720..]).all(|p| *p == bar));
+            assert_eq!(&row[80..720], source);
+        }
+    }
 }

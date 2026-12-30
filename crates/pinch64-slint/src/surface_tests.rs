@@ -72,6 +72,18 @@ pub(super) fn has_ink(
         .is_some()
 }
 
+// Outer sixths of a setting, left then right. Inset each sample
+// beyond the focus stroke so a border cannot pass for a label.
+pub(super) fn setting_edges(row: &ElementHandle) -> [[usize; 4]; 2] {
+    let pos = row.absolute_position();
+    let x = pos.x.round() as usize + 7;
+    let y = pos.y.round() as usize + 7;
+    let width = row.size().width as usize - 14;
+    let height = row.size().height as usize - 14;
+    let span = width / 6;
+    [[x, y, span, height], [x + width - span, y, span, height]]
+}
+
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_enabled().is_some());

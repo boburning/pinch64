@@ -31,6 +31,7 @@ use pinch64_host::{
     pak_directory,
 };
 use pinch64_room::Code as RoomCode;
+use pinch64_sdl::appearance::Appearance;
 use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as DisplaySettings};
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
@@ -1778,6 +1779,7 @@ pub struct Player {
     pub(crate) display: DisplaySettings,
     pub(crate) volume: Volume,
     pub(crate) text_size: TextSize,
+    pub(crate) appearance: Appearance,
     pub(crate) launch_settings: LaunchSettings,
     /// Buttons of the controllers that the player set up.
     pub(crate) layouts: pinch64_sdl::layouts::Layouts,
@@ -1850,6 +1852,7 @@ impl Player {
             display: DisplaySettings::default(),
             volume: Volume::default(),
             text_size: TextSize::default(),
+            appearance: Appearance::default(),
             launch_settings: Default::default(),
             layouts: Default::default(),
             pad_order: Order::default(),
@@ -3038,6 +3041,7 @@ impl Player {
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::TextSize { next, .. } => self.text_size = next,
+                        Change::Appearance { next, .. } => self.appearance = next,
                         Change::Launch { next, .. } => self.launch_settings = next,
                         Change::Layouts { next, .. } => {
                             controller_setup::replace(&mut self.layouts, self.sdl.as_ref(), next);
