@@ -45,49 +45,51 @@ pub fn tools() -> Result<()> {
     )
 }
 
-/// Every crate without a job of its own. The features are those that the player
-/// and libretro select in the core and host. Without them, those crates would
-/// lose tests or run another combination.
-pub fn run() -> Result<()> {
-    let mut selection = vec![
-        "--workspace",
-        "--features",
-        "pinch64-host/rdp,pinch64-host/archive-content,\
-         pinch64-core/native-rsp,pinch64-core/rdp-output-window",
-    ];
-    for name in [
-        "pinch64-rdp",
-        "pinch64-slint",
-        "pinch64-player",
-        "pinch64-room",
-        "pinch64-libretro",
-    ]
-    .iter()
-    .chain(TOOLS)
+// The player's own graph. The host tests run here with the dependencies that
+// the player ships. Rooms and libretro change no feature of that graph.
+const PLAYER: &[&str] = &[
+    "pinch64-player",
+    "pinch64-host",
+    "pinch64-room",
+    "pinch64-libretro",
+];
+
+// What only the crates in `PLAYER` select in the host and, through it, the core.
+// Without it, the core would lose tests and the adapters would run another
+// combination.
+const SHARED: &str = "pinch64-host/rdp";
+
+fn without_own_job(excluded: &[&'static str]) -> Vec<&'static str> {
+    let mut selection = vec!["--workspace"];
+    for name in ["pinch64-rdp", "pinch64-slint"]
+        .iter()
+        .chain(TOOLS)
+        .chain(excluded)
     {
-        selection.extend(["--exclude", name]);
+        selection.extend(["--exclude", *name]);
     }
-    super::run(&mut test(&selection))?;
+    selection
+}
+
+fn player_selection() -> Vec<&'static str> {
+    PLAYER.iter().flat_map(|name| ["-p", *name]).collect()
+}
+
+/// Every crate without a job of its own.
+pub fn run() -> Result<()> {
+    let mut command = test(&without_own_job(PLAYER));
+    command.args(["--features", SHARED]);
+    super::run(&mut command)?;
     super::run(&mut test(&["-p", "pinch64-slint"]))
 }
 
-/// The player service, rooms and libretro. The last two change no feature of the
-/// player's own graph, so its tests run as a standalone player builds.
+/// The player service, host, rooms and libretro.
 pub fn player() -> Result<()> {
-    const PLAYER: &[&str] = &[
-        "-p",
-        "pinch64-player",
-        "-p",
-        "pinch64-room",
-        "-p",
-        "pinch64-libretro",
-    ];
-    super::run(test(PLAYER).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
-    // The same selection reuses the executables. Name the player's library so
-    // that filters cannot match elsewhere.
+    super::run(test(&player_selection()).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
+    // The same features reuse the player's executable.
     let library = |filters: &[&str]| {
-        let mut cmd = test(PLAYER);
-        cmd.args(["--lib", "--"]).args(filters);
+        let mut cmd = test(&["-p", "pinch64-player", "--lib", "--"]);
+        cmd.args(filters);
         cmd
     };
     let mut accurate = library(&["player::progress_tests"]);
@@ -106,4 +108,70 @@ pub fn player() -> Result<()> {
             "player::room_tests::each_player_draws_the_game_with_its_own_settings",
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, process::Command};
+
+    /// The features of every package in a selection, from Cargo's resolver.
+    fn features(selection: &[&str]) -> BTreeMap<String, String> {
+        let output = Command::new(env!("CARGO"))
+            .args(["tree", "--locked", "--target", "x86_64-unknown-linux-gnu"])
+            .args(["--edges", "normal,build,dev", "--prefix", "none"])
+            .args(["--no-dedupe", "--format", "{p}|{f}"])
+            .args(selection)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut packages = BTreeMap::<String, String>::new();
+        // Cargo can build one package twice, for the target and for build scripts.
+        let mut lines: Vec<_> = str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        for line in lines {
+            let (package, features) = line.split_once('|').unwrap();
+            let all = packages.entry(package.to_owned()).or_default();
+            all.push_str(features);
+            all.push(';');
+        }
+        packages
+    }
+
+    fn own(packages: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+        packages
+            .iter()
+            .filter(|(name, _)| name.starts_with("pinch64-"))
+            .map(|(name, features)| (name.as_str(), features.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn separate_test_jobs_keep_the_features_of_the_whole_workspace() {
+        let whole = features(&without_own_job(&[]));
+        let mut rest = without_own_job(PLAYER);
+        rest.extend(["--features", SHARED]);
+        let (rest, player) = (features(&rest), features(&player_selection()));
+        let whole = own(&whole);
+        for (name, features) in own(&rest).into_iter().chain(own(&player)) {
+            assert_eq!(whole.get(name), Some(&features), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_player_job_tests_what_a_standalone_player_builds() {
+        let together = features(&player_selection());
+        for (name, features) in features(&["-p", "pinch64-player"]) {
+            assert_eq!(together.get(&name), Some(&features), "{name}");
+        }
+    }
 }

@@ -1327,8 +1327,9 @@ workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes and
 manual dispatch. Parallel jobs on standard hosted runners cover check
 selection, repository checks, lint (including the interpreter-only core),
-headless checks, workspace tests, player and libretro checks, rendered
-frontend checks, other rendered checks, Arm64 native checks and Windows Slint checks.
+headless checks, workspace tests, player and host checks
+(including libretro), rendered frontend checks, other rendered checks, Arm64
+native checks and Windows Slint checks.
 
 Run `cargo xtask ci verify --help` to list steps that require more than
 a process exit status. For example, `cargo xtask ci verify hybrid` runs
@@ -1424,13 +1425,13 @@ for a passing case specific to each native feature.
 
 The `Headless checks` job runs the two-process network room, builds the
 ordinary CLI and checks the interpreters and generated code. `Tests` runs the
-rest of the workspace. `Player and libretro checks` runs the player service,
-rooms, libretro and the full-disk room check. `Rendered frontend checks` runs
-libretro and desktop sessions with the renderer. The slowest job decides how
+rest of the workspace. `Player and host checks` runs the player
+service, host, rooms, libretro and the full-disk room check. `Rendered frontend
+checks` runs libretro and desktop sessions with the renderer. The slowest job decides how
 long `Required` takes, so move work to the shortest suitable job when one grows.
-Do not split further without measuring: jobs start to [queue for
-minutes](https://github.com/boburning/pinch64/issues/2506) when about 16 run at
-once across the repository.
+Do not split further without measuring: once about 16 jobs run across the
+repository, some [queue for
+minutes](https://github.com/boburning/pinch64/issues/2506).
 
 The Linux lint and headless jobs select the [opt-in whole-function
 compiler](../tools/bench/README.md#compile-a-native-function-plan),
@@ -1510,12 +1511,14 @@ An idle skip cannot stand in for retirement.
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and
 tests it without Slint. `cargo xtask ci verify player` tests it with
-`pinch64-room` and `pinch64-libretro`, which change no feature of a
-standalone player. `cargo xtask ci verify workspace` excludes all three. It
-names the features that they give the core and host, because those crates have
-tests that need them. When one of the three starts selecting another feature
-of a workspace crate, add it there too. The ignored full-disk room
-test always runs separately on a small tmpfs.
+`pinch64-host`, `pinch64-room` and `pinch64-libretro`, which change no feature
+of a standalone player. `cargo xtask ci verify workspace` excludes all four. The
+player suite therefore no longer runs with the extra dependency features that
+the rest of the workspace selects. The workspace command names the host feature
+that only the four select, because the core has tests that need it. The
+`pinch64-ci` tests compare both selections with the whole workspace and the
+standalone player, and fail when a feature list needs an update. The ignored
+full-disk room test always runs separately on a small tmpfs.
 
 The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
 loopback tests. They run one at a time in a child of the same test binary

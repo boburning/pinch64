@@ -254,8 +254,7 @@ jobs:
       - name: Set up the native build
         uses: ./.github/actions/native-setup
       - name: Run the workspace tests
-        # The player, rooms and libretro have their own job. Keep the features
-        # that they give the core and host here.
+        # The player, host, rooms and libretro have their own job.
         run: cargo xtask ci verify workspace
       - name: Show the effective SDL configuration
         shell: bash
@@ -266,7 +265,7 @@ jobs:
           sed -n '/SDL3 was configured/,/Camera drivers/p' "$newest" | grep .
 
   player:
-    name: Player and libretro checks
+    name: Player and host checks
     runs-on: ubuntu-24.04
     needs: scope
     if: needs.scope.outputs.native != 'false'
@@ -284,7 +283,7 @@ jobs:
           submodules: true
       - name: Set up the native build
         uses: ./.github/actions/native-setup
-      - name: Test the player service, rooms and libretro
+      - name: Test the player service, host, rooms and libretro
         run: cargo xtask ci verify player
       - name: End a room on a full disk
         # Real ENOSPC in the last write. The test fills a dedicated, empty
