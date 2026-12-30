@@ -14,11 +14,12 @@ The [Rust helper](../../crates/pinch64-hooks/src/main.rs) is optional. Its
 installed commands and Git wrappers run without Cargo or Python. Keep Git
 and rustfmt on a trusted absolute `PATH` outside the checkout.
 
-Linux has synthetic Rust regression coverage. Client qualification of the
-previous Python version does not cover a replacement executable. Recheck the
-events you use in your local client. Native macOS verification remains open in
-[#1388](https://github.com/boburning/pinch64/issues/1388), and Windows
-activation remains disabled.
+The [Linux checks](https://github.com/boburning/pinch64/issues/1388)
+include all ten events in Codex CLI 0.172.0-alpha.2 with local test
+responses. After an update, the client marked changed definitions as
+modified and skipped them until trust review. Recheck the events you use
+in your own client. Native macOS verification remains open in #1388.
+Windows activation remains disabled.
 
 Review the helper, [selector](../ci/select_checks.rs),
 [template](codex-hooks.template.json) and
@@ -145,12 +146,13 @@ hooks="$(git rev-parse --path-format=absolute --git-common-dir)/pinch64-hooks"
 ```
 
 Recognized commands include common Cargo test, Clippy and formatting checks,
-`cargo xtask skills`, `cargo xtask ci wait`, headless case runs and Python
-unittest where separately installed. The explicit command inherits your
-environment. Direct INT and TERM signals are forwarded to the child. Signal
-exits are recorded as negative signal numbers, while the launcher returns
-128 plus the signal. A final checkpoint error warns without changing an
-already completed command’s exit.
+`cargo xtask skills`, `cargo xtask ci verify SUITE`, `cargo xtask ci wait`,
+and headless case runs. The helper still recognizes `python -m unittest`
+for checkouts of older revisions. It does not install an interpreter.
+The explicit command inherits your environment. Direct INT and TERM
+signals are forwarded to the child. Signal exits are recorded as negative
+signal numbers, while the launcher returns 128 plus the signal. A final
+checkpoint error warns without changing an already completed command’s exit.
 A negative control requires inspection of its expected mismatch. Keep one
 [CI wait](../../docs/DEVELOPMENT.md#wait-for-ci) per head with the owner.
 Each runner generates a unique execution ID. `checkpoint --show` lists

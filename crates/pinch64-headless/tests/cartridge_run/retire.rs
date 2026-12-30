@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cartridge run --retire-record` and its reader `tools/bench/map_share.py`.
+//! `cartridge run --retire-record` and the independent `pinch64-program` reader.
 //!
 //! The guest is the listing in [`code`]. It fills the framebuffer, starts
 //! the VI with an interrupt at line 2 and then counts those interrupts by
@@ -21,6 +21,10 @@
 
 use super::state::{fields, refused};
 use super::*;
+use pinch64_program::{
+    BuildOptions, Sweep,
+    explore::{Explorer, Options as Search},
+};
 
 /// The payload word at `index`, as a KSEG0 address.
 const fn at(index: u32) -> u32 {
@@ -292,33 +296,14 @@ const COMPLETE: [(u32, &str, u32, u32); 6] = [
     (2, "b", 0, 4),
 ];
 
-/// Run the reader: its exit status and what it printed, or `None` where
-/// there is no python3 to run it with.
-fn map_share(options: &[&str], files: [&Path; 3]) -> Option<(i32, Value)> {
-    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/map_share.py");
-    assert!(tool.is_file(), "{}", tool.display());
-    let output = Command::new("python3")
-        .args(["-I", "-B"])
-        .arg(&tool)
-        .args(options)
-        .args(files)
-        .output();
-    let output = match output {
-        Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "python3 is needed to run tools/bench/map_share.py"
-            );
-            eprintln!("SKIPPED: no python3 to run tools/bench/map_share.py with");
-            return None;
-        }
-        Err(error) => panic!("python3: {error}"),
-    };
-    let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(errors.is_empty(), "{options:?}: {errors}");
-    let printed = serde_json::from_slice(&output.stdout).unwrap();
-    Some((output.status.code().expect("an exit status"), printed))
+/// The real map reader, even on a host with no interpreter installed.
+fn map_share(threshold: &str, derived: bool, [record, map, image]: [&Path; 3]) -> (i32, Value) {
+    use pinch64_program::{CodeMap, RetireRecord, measure};
+    let record = RetireRecord::parse(&std::fs::read(record).unwrap()).unwrap();
+    let map = CodeMap::parse(&std::fs::read(map).unwrap()).unwrap();
+    let image = std::fs::read(image).unwrap();
+    let (verdict, report) = measure(&record, &map, &image, threshold, 0, derived).unwrap();
+    (i32::from(verdict.status()), report)
 }
 
 /// `inside / retired` in lowest terms, as the reader prints it.
@@ -582,9 +567,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         let [masked, uncovered, other, unverified, lost] = placed;
         let map_file = scratch.file(&format!("{name}.toml"), text.as_bytes());
         let files = [file.as_path(), map_file.as_path(), rom.as_path()];
-        let Some((status, share)) = map_share(&[], files) else {
-            return;
-        };
+        let (status, share) = map_share("95", false, files);
         let inside = retired - uncovered - other - unverified - lost;
         let passes = inside * 100 >= 95 * retired;
         // Every idle lap was passed in the boot code's waits or its idle
@@ -636,7 +619,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
             "{name}"
         );
         // Anything short of all of it fails a threshold of 100.
-        let (status, share) = map_share(&["--threshold", "100"], files).unwrap();
+        let (status, share) = map_share("100", false, files);
         assert_eq!(status, i32::from(inside != retired), "{name}: {share}");
     }
     // The idle laps that were passed outnumber the retirements here.
@@ -649,12 +632,12 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
     let other = scratch.file("other.z64", &other);
     let map_file = scratch.0.join("complete.toml");
     let files = [file.as_path(), map_file.as_path(), other.as_path()];
-    let (status, share) = map_share(&[], files).unwrap();
+    let (status, share) = map_share("95", false, files);
     assert_eq!(status, 3, "{share}");
     assert_eq!(share["verdict"], "unscored");
     assert_eq!(share["image"], "other");
     assert_eq!(share["inside"], retired);
-    let (status, share) = map_share(&["--derived-image"], files).unwrap();
+    let (status, share) = map_share("95", true, files);
     assert_eq!(status, 0, "{share}");
     assert_eq!(share["verdict"], "pass");
     assert_eq!(share["image"], "derived, unverified");
@@ -951,36 +934,19 @@ fn the_retire_record_refuses_what_it_cannot_honour() {
     assert!(!unwritten.exists());
 }
 
-/// Run the map builder on `records` of `image`: what it printed, or
-/// `None` where there is no python3 to run it with.
-fn map_build(options: &[&str], image: &Path, records: &[&Path], out: &Path) -> Option<Value> {
-    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/map_build.py");
-    assert!(tool.is_file(), "{}", tool.display());
-    let output = Command::new("python3")
-        .args(["-I", "-B"])
-        .arg(&tool)
-        .args(options)
-        .arg("--out")
-        .arg(out)
-        .arg(image)
-        .args(records)
-        .output();
-    let output = match output {
-        Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "python3 is needed to run tools/bench/map_build.py"
-            );
-            eprintln!("SKIPPED: no python3 to run tools/bench/map_build.py with");
-            return None;
-        }
-        Err(error) => panic!("python3: {error}"),
-    };
-    let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(errors.is_empty(), "{errors}");
-    assert_eq!(output.status.code(), Some(0));
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+/// Exercise program discovery against the real observer's file. The
+/// program package tests the CLI and its refusal exit statuses separately.
+fn map_build(
+    image: &Path,
+    record: &Path,
+    out: &Path,
+    options: BuildOptions,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    use pinch64_program::{RetireRecord, build, write_new};
+    let record = RetireRecord::parse(&std::fs::read(record)?)?;
+    let (text, summary) = build(&[record], &std::fs::read(image)?, options)?;
+    write_new(out, text.as_bytes(), "map file")?;
+    Ok(summary)
 }
 
 /// The functions of a map that the builder wrote: section, start, size,
@@ -1023,9 +989,7 @@ fn the_builder_maps_the_control_from_its_record() {
     let (file, _, record) = record_control(&scratch, "control", &[]);
     let rom = scratch.0.join("control.z64");
     let built = scratch.0.join("built.toml");
-    let Some(summary) = map_build(&[], &rom, &[&file], &built) else {
-        return;
-    };
+    let summary = map_build(&rom, &file, &built, BuildOptions::default()).unwrap();
     let text = std::fs::read_to_string(&built).unwrap();
 
     // The frame's code from where the record begins, which no call enters;
@@ -1093,7 +1057,7 @@ fn the_builder_maps_the_control_from_its_record() {
     // The reader credits every retirement, four of them through the
     // relocation, and excludes no function.
     let files = [file.as_path(), built.as_path(), rom.as_path()];
-    let (status, share) = map_share(&[], files).unwrap();
+    let (status, share) = map_share("95", false, files);
     assert_eq!(status, 0, "{share}");
     assert_eq!(share["inside"], record.retired);
     assert_eq!(share["inside_masked"], 4);
@@ -1111,17 +1075,7 @@ fn the_builder_maps_the_control_from_its_record() {
         (&other, scratch.0.join("other.toml")),
         (&rom, built.clone()),
     ] {
-        let output = Command::new("python3")
-            .args(["-I", "-B"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/map_build.py"))
-            .arg("--out")
-            .arg(&out)
-            .arg(image)
-            .arg(&file)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
+        assert!(map_build(image, &file, &out, BuildOptions::default()).is_err());
     }
     assert!(!scratch.0.join("other.toml").exists());
     assert_eq!(std::fs::read_to_string(&built).unwrap(), text);
@@ -1181,9 +1135,7 @@ fn the_builder_finds_the_functions_of_compiled_code() {
 
     // Against the cartridge, the builder says what it cannot place.
     let compressed = scratch.0.join("compressed.toml");
-    let Some(summary) = map_build(&[], &rom, &[&file], &compressed) else {
-        return;
-    };
+    let summary = map_build(&rom, &file, &compressed, BuildOptions::default()).unwrap();
     assert_eq!(summary["image"], "cartridge");
     assert!(
         number(&summary["absent_from_image"]["pairs"]) > 3000,
@@ -1192,7 +1144,16 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     assert!(number(&summary["own_records"]["inside"]) * 2 < number(&summary["retired"]));
 
     let built = scratch.0.join("built.toml");
-    let summary = map_build(&["--derived-image"], &elf, &[&file], &built).unwrap();
+    let summary = map_build(
+        &elf,
+        &file,
+        &built,
+        BuildOptions {
+            derived_image: true,
+            sweep: Sweep::On,
+        },
+    )
+    .unwrap();
     assert_eq!(summary["image"], "derived, unverified");
     let key = elf_functions(&std::fs::read(&elf).unwrap());
     let (first, last) = (
@@ -1226,7 +1187,7 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     // code's decompressor ran from memory that the ELF does not hold: it
     // is about a tenth of this short run, so the threshold is 80.
     let files = [file.as_path(), built.as_path(), elf.as_path()];
-    let (status, share) = map_share(&["--derived-image", "--threshold", "80"], files).unwrap();
+    let (status, share) = map_share("80", true, files);
     assert_eq!(status, 0, "{share}");
     assert_eq!(share["image"], "derived, unverified");
     assert_eq!(share["functions"]["excluded"], 0, "{share}");
@@ -1236,7 +1197,16 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     // functions are found, and the record's share is the same: the
     // sweep adds only code that did not run.
     let bare = scratch.0.join("bare.toml");
-    let unswept = map_build(&["--derived-image", "--no-sweep"], &elf, &[&file], &bare).unwrap();
+    let unswept = map_build(
+        &elf,
+        &file,
+        &bare,
+        BuildOptions {
+            derived_image: true,
+            sweep: Sweep::Off,
+        },
+    )
+    .unwrap();
     assert_eq!(unswept["swept"], false);
     assert_eq!(unswept["functions"]["after_function"], 0);
     assert_eq!(unswept["own_records"], summary["own_records"]);
@@ -1250,35 +1220,17 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     assert!(starts.iter().all(|start| key.contains_key(start)));
 }
 
-/// Run `tools/bench/explore.py`: its exit status, output and errors, or
-/// `None` where there is no python3 to run it with.
-fn explore(arguments: &[&str]) -> Option<(i32, String, String)> {
-    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/explore.py");
-    assert!(tool.is_file(), "{}", tool.display());
-    let output = Command::new("python3")
-        .args(["-I", "-B"])
-        .arg(&tool)
-        .arg(arguments[0])
-        .args(["--binary", env!("CARGO_BIN_EXE_pinch64"), "--no-render"])
-        .args(&arguments[1..])
-        .output();
-    let output = match output {
-        Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "python3 is needed to run tools/bench/explore.py"
-            );
-            eprintln!("SKIPPED: no python3 to run tools/bench/explore.py with");
-            return None;
-        }
-        Err(error) => panic!("python3: {error}"),
-    };
-    Some((
-        output.status.code().expect("an exit status"),
-        String::from_utf8(output.stdout).unwrap(),
-        String::from_utf8(output.stderr).unwrap(),
-    ))
+/// Exercise the reusable library against the real headless binary. CLI
+/// parsing, interruptions and status codes are tested by pinch64-program.
+fn explorer<'a>(image: &'a Path, work: &'a Path) -> Explorer<'a> {
+    Explorer {
+        binary: Path::new(env!("CARGO_BIN_EXE_pinch64")),
+        image,
+        work,
+        render: false,
+        expansion_pak: false,
+        interrupted: None,
+    }
 }
 
 /// The explorer on the exact machine. The control guest does all of its
@@ -1291,45 +1243,36 @@ fn explore(arguments: &[&str]) -> Option<(i32, String, String)> {
 fn the_explorer_replays_from_its_seed_and_from_boot() {
     let scratch = Scratch::new("retire-explore");
     let rom = scratch.file("control.z64", &control_image());
-    let rom_arg = rom.to_str().unwrap();
-    let run = |work: &Path, seed: &str| {
-        explore(&[
-            "run",
-            "--work",
-            work.to_str().unwrap(),
-            "--seed",
-            seed,
-            "--rounds",
-            "3",
-            "--fields",
-            "6",
-            "--start-fields",
-            "12",
-            "--keep",
-            "1",
-            rom_arg,
-        ])
+    let run = |work: &Path, seed| {
+        explorer(&rom, work)
+            .run(&Search {
+                seed,
+                rounds: 3,
+                fields: 6,
+                start_fields: 12,
+                keep: 1,
+                ..Default::default()
+            })
+            .unwrap()
     };
     let first_work = scratch.0.join("first");
-    let Some((status, first, errors)) = run(&first_work, "4") else {
-        return;
-    };
-    assert_eq!((status, errors.as_str()), (0, ""), "{first}");
-    let (status, second, _) = run(&scratch.0.join("second"), "4").unwrap();
-    assert_eq!(status, 0);
-    assert_eq!(second, first);
-    let manifest: Value = serde_json::from_str(&first).unwrap();
+    let second_work = scratch.0.join("second");
+    let manifest = run(&first_work, 4);
+    assert_eq!(run(&second_work, 4), manifest);
+    assert_eq!(
+        std::fs::read(first_work.join("manifest.json")).unwrap(),
+        std::fs::read(second_work.join("manifest.json")).unwrap()
+    );
     assert_eq!(manifest["format"], "pinch64-explore");
     assert_eq!(manifest["image_sha256"], sha256_hex(&control_image()));
     assert_eq!(manifest["trials"], 3);
     assert_eq!(manifest["fields_run"], 12 + 3 * 6);
     let nodes = manifest["nodes"].as_array().unwrap();
-    assert_eq!(nodes.len(), 1, "{first}");
+    assert_eq!(nodes.len(), 1, "{manifest}");
     assert_eq!(nodes[0]["start"], 0);
     assert_eq!(nodes[0]["end"], 11);
     // Another seed tries other inputs. This guest reads none of them.
-    let (_, other, _) = run(&scratch.0.join("other"), "5").unwrap();
-    let other: Value = serde_json::from_str(&other).unwrap();
+    let other = run(&scratch.0.join("other"), 5);
     assert_eq!(other["nodes"], manifest["nodes"]);
 
     // The kept record is the one a plain run from boot writes, and the
@@ -1354,23 +1297,12 @@ fn the_explorer_replays_from_its_seed_and_from_boot() {
     assert!(output.status.success(), "{report}");
     assert_eq!(std::fs::read(&again).unwrap(), kept);
     let built = scratch.0.join("built.toml");
-    let summary = map_build(&[], &rom, &[&again], &built).unwrap();
+    let summary = map_build(&rom, &again, &built, BuildOptions::default()).unwrap();
     assert_eq!(summary["own_records"]["share"], "1/1");
 
     // The derived image is the cartridge and guest memory after the
     // start segment. A run from boot reports the same digest for it.
-    let derived = scratch.0.join("derived.z64");
-    let (status, layout, errors) = explore(&[
-        "image",
-        "--work",
-        first_work.to_str().unwrap(),
-        "--out",
-        derived.to_str().unwrap(),
-        rom_arg,
-    ])
-    .unwrap();
-    assert_eq!((status, errors.as_str()), (0, ""), "{layout}");
-    let layout: Value = serde_json::from_str(&layout).unwrap();
+    let (image, layout) = explorer(&rom, &first_work).image(40, 10).unwrap();
     let parts = layout["parts"].as_array().unwrap();
     assert_eq!(parts.len(), 1, "{layout}");
     assert_eq!(parts[0]["node"], 0);
@@ -1390,7 +1322,6 @@ fn the_explorer_replays_from_its_seed_and_from_boot() {
     );
     assert!(output.status.success(), "{report}");
     assert_eq!(parts[0]["sha256"], report["memory"][0]["sha256"]);
-    let image = std::fs::read(&derived).unwrap();
     assert_eq!(layout["sha256"], sha256_hex(&image));
     assert_eq!(image[..control_image().len()], control_image()[..]);
     // The payload ran from RDRAM, so memory holds its retired words and
@@ -1421,29 +1352,19 @@ fn the_explorer_replays_from_its_seed_and_from_boot() {
 fn kept_segments_from_snapshots_replay_from_boot() {
     let rom =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libdragon-crash/crash.z64");
-    let rom_arg = rom.to_str().unwrap();
     let scratch = Scratch::new("retire-explore-replay");
     let work = scratch.0.join("work");
-    let Some((status, printed, errors)) = explore(&[
-        "run",
-        "--work",
-        work.to_str().unwrap(),
-        "--seed",
-        "9",
-        "--rounds",
-        "4",
-        "--fields",
-        "8",
-        "--start-fields",
-        "16",
-        "--keep",
-        "1",
-        rom_arg,
-    ]) else {
-        return;
-    };
-    assert_eq!((status, errors.as_str()), (0, ""), "{printed}");
-    let manifest: Value = serde_json::from_str(&printed).unwrap();
+    let explorer = explorer(&rom, &work);
+    let manifest = explorer
+        .run(&Search {
+            seed: 9,
+            rounds: 4,
+            fields: 8,
+            start_fields: 16,
+            keep: 1,
+            ..Default::default()
+        })
+        .unwrap();
     let nodes = manifest["nodes"].as_array().unwrap();
     // A kept segment that starts from the snapshot of another kept
     // segment that itself started from one: two snapshots deep.
@@ -1452,21 +1373,9 @@ fn kept_segments_from_snapshots_replay_from_boot() {
         nodes
             .iter()
             .any(|node| parent(node).and_then(parent).is_some()),
-        "{printed}"
+        "{manifest}"
     );
-    let derived = scratch.0.join("derived.z64");
-    let (status, _, errors) = explore(&[
-        "image",
-        "--work",
-        work.to_str().unwrap(),
-        "--out",
-        derived.to_str().unwrap(),
-        "--min-gain",
-        "0",
-        rom_arg,
-    ])
-    .unwrap();
-    assert_eq!((status, errors.as_str()), (0, ""));
+    explorer.image(0, 10).unwrap();
     for node in nodes {
         let id = number(&node["id"]);
         let folder = work.join(format!("nodes/{id:04}"));
@@ -1504,4 +1413,63 @@ fn kept_segments_from_snapshots_replay_from_boot() {
             "node {id}"
         );
     }
+}
+
+/// A deep start counts absolute fields after the checkpoint. Replaying
+/// from the same checkpoint without the explorer must reproduce the exact
+/// retire record, even if exploration starts part-way through the guest.
+#[test]
+fn exploration_from_a_checkpoint_replays_the_absolute_retire_span() {
+    let scratch = Scratch::new("retire-deep");
+    let rom = scratch.file("deep.z64", &control_image());
+    let state = scratch.0.join("checkpoint");
+    let planned = format!("2={}", state.display());
+    let (output, report) = run_json(&rom, &["--fields", "3", "--state-out", &planned]);
+    assert!(output.status.success(), "{report}");
+    let work = scratch.0.join("work");
+    let search = explorer(&rom, &work);
+    let start = scratch.file("start.script", b"2 0x1000 0 0\n");
+    let mut options = Search {
+        rounds: 0,
+        start_fields: 10,
+        start_state: Some(&state),
+        start_script: Some(&start),
+        ..Default::default()
+    };
+    let manifest = search.run(&options).unwrap();
+    assert_eq!(manifest["version"], 2);
+    assert_eq!(manifest["start_state"]["request"], 2);
+    assert!(manifest["start_state"]["render_scale"].is_null());
+    assert_eq!(manifest["fields_run"], 10);
+    let node = &manifest["nodes"][0];
+    assert_eq!(node["start"], 2);
+    assert_eq!(node["end"], 11);
+    let folder = work.join("nodes/0000");
+    assert_eq!(
+        node["state_sha256"],
+        sha256_hex(&std::fs::read(folder.join("state")).unwrap())
+    );
+    let again = scratch.0.join("again.json");
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "12",
+            "--state",
+            state.to_str().unwrap(),
+            "--input",
+            start.to_str().unwrap(),
+            "--retire-from",
+            "2",
+            "--retire-record",
+            again.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        std::fs::read(&again).unwrap(),
+        std::fs::read(folder.join("retire.json")).unwrap()
+    );
+    options.resume = true;
+    assert_eq!(search.run(&options).unwrap(), manifest);
 }

@@ -51,13 +51,13 @@ ureq = { version = "3.6.0", default-features = false, features = ["platform-veri
 rfd = { version = "=0.18.0", default-features = false, features = ["wayland"], optional = true }
 async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
-url = { version = "2.5.9", optional = true }
+url = { workspace = true, optional = true }
 x11rb = { workspace = true, optional = true, features = ["dl-libxcb", "dpms", "screensaver"] }
 zbus = { version = "5.19.2", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 fragile = { version = "3.0.0", default-features = false, optional = true }
-windows = { version = "0.101.0", optional = true, features = [
+windows = { workspace = true, optional = true, features = [
     "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi", "Win32_Security",
     "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Ole",
     "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemServices",

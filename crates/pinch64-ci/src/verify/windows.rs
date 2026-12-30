@@ -32,6 +32,32 @@ pub fn slint() -> Result<()> {
     )
 }
 
+pub fn bench() -> Result<()> {
+    // Only a dedicated Windows runner should take the real global mutex.
+    // The ordinary tests use a distinct kernel object even on Windows.
+    check(
+        &[
+            "--profile",
+            "dev",
+            "-p",
+            "pinch64-bench",
+            "--bin",
+            "pinch64-bench",
+            "--test",
+            "player",
+        ],
+        &["--include-ignored", "windows::", "player::", "player_cli_"],
+        &[
+            "windows::desktop::tests::windows_clocks_follow_the_held_child_through_exit",
+            "windows::desktop::tests::both_filetime_halves_count_for_kernel_and_user",
+            "windows::lease::tests::two_processes_contend_and_an_abandoned_owner_is_recoverable",
+            "windows::measurement::tests::only_two_actions_are_invoked_and_cpu_never_substitutes_for_qpc",
+            "player_cli_holds_the_host_lease_and_forwards_arguments_and_status",
+            "player_cli_accepts_historical_reports_and_keeps_failures_private",
+        ],
+    )
+}
+
 pub fn storage() -> Result<()> {
     check(
         &[

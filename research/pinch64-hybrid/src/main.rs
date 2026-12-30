@@ -34,7 +34,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum Cartridge {
-    /// Compile a native_plan.py plan with Clang on Linux x86-64.
+    /// Compile a plan from cargo xtask program native-plan with Clang on Linux x86-64.
     /// The output contains the original code. Keep it private.
     NativeBuild {
         plan: PathBuf,

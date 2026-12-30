@@ -22,7 +22,7 @@
 //! three-character game ID at 0x3b. Retail headers do not declare their
 //! save chip, so the board must be recognized.
 //!
-//! `tools/catalog/save_boards.py` reproduces `BOARDS` and the conditional
+//! `cargo xtask catalog save-boards` reproduces `BOARDS` and the conditional
 //! IDs from a local copy of the pinned ares file.
 
 use crate::cartridge::{

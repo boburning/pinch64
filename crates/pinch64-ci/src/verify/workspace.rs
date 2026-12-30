@@ -17,6 +17,13 @@ const TOOLS: &[&str] = &[
     "pinch64-package",
     "pinch64-windows",
     "pinch64-android-tools",
+    "pinch64-artifacts",
+    "pinch64-bench",
+    "pinch64-catalog",
+    "pinch64-catalog-check",
+    "pinch64-program",
+    "pinch64-route",
+    "pinch64-site",
 ];
 
 pub fn tools() -> Result<()> {
@@ -26,7 +33,16 @@ pub fn tools() -> Result<()> {
     for name in TOOLS {
         command.args(["-p", name]);
     }
-    super::run(&mut command)
+    // Keep the trial controls mandatory when the native suite is skipped.
+    passed(
+        command,
+        &[
+            "rounding_cannot_admit_a_near_miss",
+            "one_workload_with_fresh_code_and_no_inherited_options",
+            "require_recorded_timing_and_untimed_replay_of_the_same_log",
+            "faulty_controls_never_change_the_verdict",
+        ],
+    )
 }
 
 fn workspace() -> Vec<&'static str> {

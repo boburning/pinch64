@@ -1,0 +1,96 @@
+{
+  "scope": "pinch64-qt-player",
+  "schema": 1,
+  "outcome": "observed",
+  "failure_category": "none",
+  "build": {
+    "architecture": "x86_64",
+    "qt_runtime": "6.12.1",
+    "executable_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "backend": {
+    "window_system": "windows",
+    "qt_graphics": "direct3d11",
+    "configured_guest_renderer": "parallel-rdp-vulkan",
+    "guest_vulkan": {
+      "vendor_id": 1,
+      "device_id": 2,
+      "driver_id": 3,
+      "driver_version": 4,
+      "api_version": 4206592,
+      "device_type": "discrete_gpu",
+      "rdram": "imported"
+    }
+  },
+  "session": {
+    "phase": "Paused",
+    "input_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "save_blocked": false,
+    "temporary_state": "Idle",
+    "requested_memory_mib": null,
+    "active_memory_mib": 8,
+    "expansion_conflict": false,
+    "controller_modes": [
+      "Auto",
+      "Auto",
+      "Auto",
+      "Auto"
+    ],
+    "requested_paks": [
+      "AutoPak",
+      "AutoPak",
+      "AutoPak",
+      "AutoPak"
+    ],
+    "active_paks": [
+      "NoPak",
+      "NoPak",
+      "NoPak",
+      "NoPak"
+    ],
+    "cartridge_save": true,
+    "save_board": {
+      "device": "eeprom",
+      "bytes": 512,
+      "source": "header_hint"
+    },
+    "eeprom_activity": {
+      "writes_accepted": 1,
+      "writes_busy": 2,
+      "reads_busy": 3
+    },
+    "worker_pacing": {
+      "requests": 240,
+      "late_requests": 7,
+      "rebases": 1,
+      "max_late_ns": 80000000,
+      "work_ns": 3100000000,
+      "requested_wait_ns": 950000000,
+      "elapsed_wait_ns": 970000000
+    },
+    "worker_window": {
+      "guest_ns": 1005000000,
+      "work_ns": 900000000,
+      "sustained_over_budget": false
+    },
+    "audio_producer": {
+      "batches": 300,
+      "unavailable_batches": 0,
+      "dropped_frames": 0,
+      "dry_restarts": 2,
+      "peak_queued_frames": 3300,
+      "startup_silence_frames": 2400,
+      "recovery_silence_frames": 2400
+    },
+    "audio_callback": {
+      "requests": 390,
+      "short_pulls": 2,
+      "missing_frames": 130,
+      "low_after_pull": 5,
+      "low_at_step_start": 2,
+      "queued_frames": 0,
+      "failed_writes": 0,
+      "failed_write_frames": 0
+    }
+  }
+}

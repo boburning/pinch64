@@ -14,6 +14,14 @@ on:
       - "crates/pinch64-ci/src/libtest.rs"
       - "crates/pinch64-xtask/src/main.rs"
       - "crates/pinch64-ci/src/verify/windows.rs"
+      # The benchmark launcher uses a named Windows mutex and native handles.
+      - "crates/pinch64-bench/Cargo.toml"
+      - "crates/pinch64-bench/src/main.rs"
+      - "crates/pinch64-bench/src/player/**"
+      - "crates/pinch64-bench/src/process.rs"
+      - "crates/pinch64-bench/src/windows/**"
+      - "crates/pinch64-bench/tests/player.rs"
+      - "crates/pinch64-windows/**"
       # Windows file sharing, first publication, conflicts and recovery.
       - "crates/pinch64-host/src/storage.rs"
       - "crates/pinch64-desktop/src/cartridge.rs"

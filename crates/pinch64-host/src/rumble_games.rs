@@ -21,7 +21,7 @@
 //! the header's three-character game ID at 0x3b. A header does not declare
 //! accessories, and some games refuse to start with a Pak they don't know.
 //!
-//! `tools/catalog/rumble_games.py` reproduces `GAMES` and the conditional
+//! `cargo xtask catalog rumble-games` reproduces `GAMES` and the conditional
 //! IDs from a local copy of the pinned ares file.
 
 /// Sorted for the lookup.

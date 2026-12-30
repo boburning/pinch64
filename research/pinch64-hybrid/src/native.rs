@@ -3,7 +3,7 @@
 //! Compile whole functions of a code map ahead of time.
 //!
 //! The plan names each function's address and words, one line each:
-//! `VRAM WORD,WORD,...`, all in hexadecimal. `tools/native_plan.py` makes it
+//! `VRAM WORD,WORD,...`, all in hexadecimal. `cargo xtask program native-plan` makes it
 //! from a map and the image that the map's offsets refer to. A loader may
 //! change part of some words, which a letter after the word says: `h` for the
 //! low 16 bits, `j` for the low 26, `x` if nothing is known of the word.
