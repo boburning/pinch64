@@ -758,7 +758,7 @@ it transfer to other games?
 
 #2394 closed on December 30, 2026, after the owner
 [deferred the second thread](https://github.com/boburning/pinch64/issues/2394#issuecomment-8229623186).
-Its budget of hours is spent and binds no later work. The other boundaries stand as written for
+Its budget of hours ended with the experiment and binds no later work. The other boundaries stand as written for
 anything that takes the experiment up again.
 
 The boundaries are:
@@ -938,21 +938,21 @@ slice changed only the default, with the evidence for the previews' conditions i
 4. **The diagnostics report names the engine that runs**, and why if it is the exact machine.
 5. **A rewrite of an interpreter is not slower than the one it replaces.** The research version,
    with C interpreters, [met the gate's speed limits](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349)
-   then in force, and the Rust version was
-   [measured against the same limits](https://github.com/boburning/pinch64/issues/1896#issuecomment-8158283009).
+   then in force, and the Rust version
+   [met them too](https://github.com/boburning/pinch64/issues/1896#issuecomment-8158283009).
    A later rewrite of an interpreter is compared with the one it would replace, before it replaces
    it, by the [headless gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)'s
    method: its games, with none excluded, its paired rounds and equal-work rule, and its rules for
    the sixth game and for reruns. The comparison is declared before its run, with the rounds
    planned and the smallest difference they can show. For each game the ratio of the old time over
    the new is read on the estimate with its interval, as the
-   [December 28 direction](#december-28-speed-direction-for-native-builds) describes. A game in
-   which the rewrite reads slower fails the condition. The rewrite's speed against the exact
+   [December 28 direction](#december-28-speed-direction-for-native-builds) describes. The
+   declaration says how a game is read as slower, and such a game fails the condition. The rewrite's speed against the exact
    machine is reported for each game. Until December 30, 2026 the speed limits were at least 1.5
    times the exact machine for each game, with the interval's lower end at 1.3. No reason was
    recorded for those values, and the owner
    [replaced them](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979) for later rewrites.
-   The gate's other marks, for named actions and sound, are unchanged.
+   The gate's other marks, for named actions, sound and saves, are unchanged.
 
 **The beta** also needs:
 
