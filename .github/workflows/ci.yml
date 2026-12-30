@@ -105,12 +105,12 @@ jobs:
         run: python3 -I -B -m unittest discover -s conformance/nemu64-test
       - name: Check offline hooks, trusted selection and Required
         run: cargo test --locked --profile dev -p pinch64-hooks -p pinch64-ci
-      - name: Check CI tools
-        run: python3 -I -B -m unittest discover -s tools/ci
+      - name: Check issue and Project operations
+        run: cargo test --locked --profile dev -p pinch64-project
       - name: Check repository skills and generated discovery files
         run: cargo xtask skills
-      - name: Check the package script
-        run: python3 -I -B -m unittest discover -s tools/package
+      - name: Check package and release tools
+        run: cargo test --locked --profile dev -p pinch64-package -p pinch64-windows
       - name: Check benchmark result comparisons
         run: python3 -I -B -m unittest discover -s tools/bench
       - name: Check the headless native build tools
@@ -435,29 +435,7 @@ jobs:
         run: |
           cargo build --locked -p pinch64-slint --features player --bin pinch64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = (Resolve-Path target/debug/pinch64.exe).Path
-          $work = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/session"
-          foreach ($case in @(
-            @{ args = '--profile isolated'; title = 'Pinch64'; code = 0 }
-            @{ args = '--fulscreen'; title = "Pinch64 can’t start"; code = 2 }
-          )) {
-            $player = Start-Process $exe -ArgumentList $case.args -WorkingDirectory $work.FullName -PassThru
-            try {
-              $timer = [Diagnostics.Stopwatch]::StartNew()
-              while ($player.MainWindowTitle -cne $case.title) {
-                if ($player.HasExited) { throw "Early exit $($player.ExitCode)" }
-                if ($timer.Elapsed.TotalSeconds -gt 30) { throw "No $($case.title) window" }
-                Start-Sleep -Milliseconds 200
-                $player.Refresh()
-              }
-              if (!$player.CloseMainWindow() -or !$player.WaitForExit(15000)) { throw 'Window did not close' }
-              if ($player.ExitCode -ne $case.code) { throw "Unexpected exit $($player.ExitCode)" }
-              Write-Host "$($case.title) closed with exit $($player.ExitCode)"
-            } finally {
-              if (!$player.HasExited) { $player.Kill(); $player.WaitForExit() }
-              $player.Dispose()
-            }
-          }
+          cargo xtask package check-player --binary target/debug/pinch64.exe --windows-session
 
   required:
     name: Required
