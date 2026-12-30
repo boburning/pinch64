@@ -104,11 +104,11 @@ pub fn required(run: &Value, jobs: &Value) -> Result<Value> {
     Ok(job.clone())
 }
 
-fn push_path(sha: &str) -> String {
+pub fn push_path(sha: &str) -> String {
     format!("actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={sha}")
 }
 
-fn jobs_path(run: &Value) -> Result<String> {
+pub fn jobs_path(run: &Value) -> Result<String> {
     Ok(format!(
         "actions/runs/{}/jobs?filter=latest",
         id(run, "id")?

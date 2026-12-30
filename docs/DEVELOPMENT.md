@@ -1137,7 +1137,7 @@ request from its final live PR read without another API call:
 
 ```sh
 # Choose a new temporary path outside the checkout; the file must not exist.
-python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head" --merge-message "$message"
+cargo xtask ci wait --pr "$number" "$head" --merge-message "$message"
 # Inspect the JSON title and body and finish the ordinary review/merge checks.
 gh api -X PUT "repos/boburning/pinch64/pulls/$number/merge" --input "$message"
 ```
@@ -1809,14 +1809,14 @@ including for a client that normally yields early. Avoid model-driven sleep and
 status loops, repeated job listings alongside other work, and a second watch
 while the first is active. Client UI refreshes can continue independently.
 
-Run the [wait command](../tools/ci/wait_for_ci.py) from a trusted checkout
-with Python 3.9+ (`python` on Windows where appropriate). Supply full commit
-IDs. Before merge use the candidate that went to review. After confirming the
+Run the [wait command](../crates/pinch64-ci/src/watch/mod.rs) at the root of
+a trusted checkout using the pinned Rust toolchain. The command builds the
+CI helper and its own locked dependencies. Supply full commit IDs. Before merge use the candidate that went to review. After confirming the
 squash, use its actual merge SHA. One main wait can cover several squashes.
 
 ```sh
-python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head"
-python3 -I tools/ci/wait_for_ci.py --main "$merge"
+cargo xtask ci wait --pr "$number" "$head"
+cargo xtask ci wait --main "$merge"
 ```
 
 **Evidence in one watch.** Start from a trusted checkout of the accepted
@@ -1839,7 +1839,7 @@ owns verification inside
 conditional routes. A renamed step or a change in job layout needs explicit
 reconciliation against the accepted check before delivery.
 
-The [trigger reader](../tools/ci/pr_workflows.py) handles our literal positive
+The [trigger reader](../crates/pinch64-ci/src/watch/workflows.rs) handles our literal positive
 paths, single-segment wildcards and final `/**`. Keep it and its tests in
 sync with trigger syntax. An unsupported filter, incomplete comparison or
 more than 3,000 PR files needs explicit inspection. GitHub can filter on
@@ -1894,8 +1894,8 @@ including on quiet streams and on `main`. Each running attempt's job list
 can change while the workflow list stays the same. It rechecks a quiet PR
 about every five minutes. Network delays, API limits and delayed publication
 can extend notification time. Prefer authenticated reads. Without the CLI,
-or with `--public`, the shared public REST allowance can run out during
-a long watch. Reconcile and resume when access is available.
+or with `--public`, the command uses curl for unauthenticated REST reads.
+The shared public allowance can run out during a long watch. Reconcile and resume when access is available.
 
 The default PR budget is the longest selected job timeout plus ten minutes,
 currently 30 minutes for CI alone and 100 minutes with either player

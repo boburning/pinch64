@@ -6,6 +6,10 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 /// Use the runner's own GitHub CLI credentials. HTTP validators belong to a
@@ -18,9 +22,26 @@ pub struct GitHub {
     pub deadline: Option<Instant>,
     tags: HashMap<String, String>,
     public: bool,
+    gh: Option<std::path::PathBuf>,
+    pub interrupted: Option<Arc<AtomicBool>>,
 }
 
 impl GitHub {
+    pub fn with_cli(path: std::path::PathBuf) -> Self {
+        Self {
+            gh: Some(path),
+            ..Self::default()
+        }
+    }
+
+    fn cli(&self) -> Command {
+        Command::new(
+            self.gh
+                .as_deref()
+                .unwrap_or_else(|| std::path::Path::new("gh")),
+        )
+    }
+
     pub fn public() -> Self {
         Self {
             public: true,
@@ -54,7 +75,7 @@ impl GitHub {
             .arg(format!("https://api.github.com/{endpoint}"));
             curl
         } else {
-            let mut gh = Command::new("gh");
+            let mut gh = self.cli();
             gh.args(["api", "--hostname", "github.com", "--include", &endpoint])
                 .env("GH_PROMPT_DISABLED", "1")
                 .env("GH_NO_UPDATE_NOTIFIER", "1");
@@ -65,7 +86,12 @@ impl GitHub {
             command.arg("-H").arg(format!("If-None-Match: {tag}"));
         }
         self.reads += 1;
-        let (success, output) = capture(&mut command, self.deadline, Duration::from_secs(20))?;
+        let (success, output) = capture_until(
+            &mut command,
+            self.deadline,
+            Duration::from_secs(20),
+            self.interrupted.as_deref(),
+        )?;
         let (value, etag) = response(success, &output, tag.is_some())
             .with_context(|| format!("GitHub read failed for {path}"))?;
         if value.is_none() {
@@ -116,6 +142,17 @@ pub fn capture(
     deadline: Option<Instant>,
     limit: Duration,
 ) -> Result<(bool, String)> {
+    capture_until(command, deadline, limit, None)
+}
+
+fn capture_until(
+    command: &mut Command,
+    deadline: Option<Instant>,
+    limit: Duration,
+    interrupted: Option<&AtomicBool>,
+) -> Result<(bool, String)> {
+    let stopped = || interrupted.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    ensure!(!stopped(), "Interrupted");
     let mut end = Instant::now() + limit;
     if let Some(deadline) = deadline {
         end = end.min(deadline);
@@ -142,13 +179,17 @@ pub fn capture(
                 let output = receive
                     .recv_timeout(remaining)
                     .context("Command output timed out")??;
+                ensure!(!stopped(), "Interrupted");
                 return Ok((status.success(), output));
             }
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < end && !stopped() => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
                 result?;
+                ensure!(!stopped(), "Interrupted");
                 bail!("Command timed out");
             }
         }
@@ -209,7 +250,7 @@ impl GitHub {
         );
         let mut request = tempfile::NamedTempFile::new()?;
         serde_json::to_writer(&mut request, body)?;
-        let mut cmd = Command::new("gh");
+        let mut cmd = self.cli();
         cmd.args(["api", "--hostname", "github.com", "-X", method])
             .arg(format!("repos/{REPO}/{path}"))
             .arg("--input")

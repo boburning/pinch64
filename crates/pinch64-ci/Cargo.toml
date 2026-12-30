@@ -10,6 +10,8 @@ description = "Verify Pinch64 workflow runs and their exact attempts"
 anyhow.workspace = true
 clap.workspace = true
 dunce.workspace = true
+glob = "0.3.4"
+signal-hook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["parsing", "macros"] }

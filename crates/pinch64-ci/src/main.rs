@@ -2,6 +2,7 @@
 
 mod cleanup;
 mod verify;
+mod watch;
 
 use clap::{Parser, Subcommand};
 use pinch64_ci::{GitHub, required_state};
@@ -19,6 +20,8 @@ enum Task {
     /// Capture and verify disposable worktree receipts. Never removes a path.
     #[command(subcommand)]
     Cleanup(cleanup::Cleanup),
+    /// Wait for an exact candidate from the accepted checkout. No merge.
+    Wait(watch::Wait),
     /// Print the status of Required on this exact main push.
     RequiredState { sha: String },
     /// Run one existing workflow step with its pass and negative controls.
@@ -30,6 +33,7 @@ enum Task {
 
 fn main() -> anyhow::Result<ExitCode> {
     match Args::parse().command {
+        Task::Wait(wait) => return Ok(wait.run()),
         Task::Cleanup(action) => return Ok(action.run()),
         Task::RequiredState { sha } => {
             println!("{}", required_state(&mut GitHub::default(), &sha)?);
