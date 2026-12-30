@@ -72,6 +72,10 @@ printf '%s\n' "$*" >> "$TEST_ROOT/log"
 if test "$FAULT" != missing; then touch "$LLVM_PROFILE_FILE"; fi
 if test "$6" = --fast && test "$FAULT" != engine; then
   echo '{"engine":"fast"}'
+elif test "$FAULT" = null-engine; then
+  echo '{"engine":null}'
+elif test "$FAULT" = array; then
+  echo '[]'
 else
   echo '{}'
 fi"#,
@@ -143,6 +147,8 @@ fn training_requires_images_profiles_and_both_engines() {
         ("empty", "unexpected public training fixture set"),
         ("missing", "training wrote no fast profile"),
         ("engine", "did not run on the fast engine"),
+        ("null-engine", "did not run on the exact engine"),
+        ("array", "did not run on the exact engine"),
     ] {
         let error = exercise(fault).unwrap_err().to_string();
         assert!(error.contains(expected), "{error}");

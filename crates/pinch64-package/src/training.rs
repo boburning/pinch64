@@ -292,7 +292,11 @@ pub(crate) fn train(build: &mut Build<'_>, args: &[&str]) -> Result<Value> {
         if name == "training.z64" {
             let data: Value = serde_json::from_str(&report)?;
             ensure!(
-                data["engine"].as_str().unwrap_or("exact") == engine,
+                data.as_object()
+                    .is_some_and(|scene| match scene.get("engine") {
+                        None => engine == "exact",
+                        Some(value) => value == engine,
+                    }),
                 "training scene did not run on the {engine} engine"
             );
         }
