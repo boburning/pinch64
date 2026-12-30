@@ -93,10 +93,16 @@ fn elf(text: &str, abi: &str, machine: &str, game: bool) -> Result<()> {
             "Missing JNI {method} on {abi}"
         );
     }
-    ensure!(
-        exports.contains("ANativeActivity_onCreate") == game,
-        "Wrong activity entry on {abi}"
-    );
+    for symbol in [
+        "ANativeActivity_onCreate",
+        "Java_io_github_boburning_pinch64_ShortcutFile_read",
+        "Java_io_github_boburning_pinch64_ShortcutFile_write",
+    ] {
+        ensure!(
+            exports.contains(symbol) == game,
+            "Wrong game export {symbol} on {abi}"
+        );
+    }
     Ok(())
 }
 
@@ -190,6 +196,10 @@ mod tests {
         assert!(elf(&info, "arm64-v8a", "AArch64", true).is_err());
         info.push_str("2: 0001 4 FUNC GLOBAL DEFAULT 13 ANativeActivity_onCreate\n");
         assert!(check(&info).is_err());
+        for name in ["read", "write"] {
+            assert!(elf(&info, "arm64-v8a", "AArch64", true).is_err());
+            info.push_str(&format!(" 3: 0001 4 FUNC GLOBAL DEFAULT 13 Java_io_github_boburning_pinch64_ShortcutFile_{name}\n"));
+        }
         elf(&info, "arm64-v8a", "AArch64", true).unwrap();
     }
 

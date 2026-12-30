@@ -4061,11 +4061,14 @@ checksum = "b330c9d1b92dfe68442ca20b009c717d5f0b1e3cf4965e62f704c3c6e95a1305"
 name = "pinch64-android"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "getrandom 0.4.4",
  "jni 0.22.5",
  "ndk 0.9.0",
  "pinch64-core",
  "pinch64-host",
+ "rustix 1.1.7",
+ "sha2",
  "skia-bindings",
  "slint",
  "tempfile",

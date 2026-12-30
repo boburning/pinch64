@@ -322,7 +322,7 @@ fn fingerprint(
             }
         }
         if name == "out/parallel-rdp/shaders/slangmosh.hpp" {
-            // The limits in capabilities.hpp were checked against this bank.
+            // The limits in src/policy.rs were checked against this bank.
             let bank = hex(&Sha256::digest(&text));
             assert_eq!(
                 bank,

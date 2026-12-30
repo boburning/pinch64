@@ -3,22 +3,17 @@ package io.github.boburning.pinch64
 
 import io.github.boburning.pinch64.FileGrants.Access
 import java.io.IOException
-import java.nio.file.Files
 import java.util.concurrent.CancellationException
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class FileShortcutTest {
-    @get:Rule val temporary = TemporaryFolder()
-    private val path get() = temporary.root.toPath().resolve("game.shortcut")
+    private var visible: GameFile? = null
     private val bytes = byteArrayOf(0x41, 0x42, 0x43)
     private val first = GameFile("content://example/document/1", bytes)
     private val second = GameFile("content://example/document/2", bytes)
@@ -45,8 +40,8 @@ class FileShortcutTest {
         }
     }
 
-    private fun store() = FileShortcut(path, grants) { _, data ->
-        Files.write(path, data)
+    private fun store() = FileShortcut(grants, { visible }) {
+        visible = it
         true
     }
 
@@ -104,7 +99,7 @@ class FileShortcutTest {
     }
 
     @Test
-    fun neverAdoptAnExistingPermissionOrReplaceAnotherShortcut() {
+    fun aLossyUriCannotOwnAnUnmatchedGrant() {
         // On the JVM, encoding an unpaired surrogate can turn the
         // selected URI into one for which we already have permission.
         val prefix = "content://example/document/"
@@ -116,13 +111,15 @@ class FileShortcutTest {
                 store().remember(GameFile(uri, bytes))
             }
             assertFalse(GameFile.supported(uri))
-            assertFalse(Files.exists(path))
+            assertNull(store().current())
             assertEquals(0, takes)
             assertEquals(0, releases)
             assertEquals(mapOf(existing to Access.ReadOnly), access)
         }
-        access.clear()
+    }
 
+    @Test
+    fun neverAdoptAnExistingPermissionOrReplaceAnotherShortcut() {
         for (mode in listOf(Access.ReadOnly, Access.Other)) {
             access[first.uri] = mode
             assertThrows(IllegalStateException::class.java) { store().remember(first) }
@@ -132,9 +129,9 @@ class FileShortcutTest {
         assertEquals(0, takes)
         access.clear()
         store().remember(first)
-        val original = Files.readAllBytes(path)
+        val original = visible
         assertThrows(IllegalStateException::class.java) { store().remember(second) }
-        assertArrayEquals(original, Files.readAllBytes(path))
+        assertSame(original, visible)
         assertEquals(1, takes)
         access[first.uri] = Access.Other
         assertFalse(store().granted(first))
@@ -144,12 +141,12 @@ class FileShortcutTest {
 
     @Test
     fun interruptedWritesNeverTakeAccessWithoutAConfirmedOwner() {
-        val refused = FileShortcut(path, grants) { _, _ -> throw IOException() }
+        val refused = FileShortcut(grants, { visible }) { throw IOException() }
         assertThrows(IOException::class.java) { refused.remember(first) }
         assertEquals(0, takes)
         assertNull(store().current())
-        val uncertain = FileShortcut(path, grants) { _, data ->
-            Files.write(path, data)
+        val uncertain = FileShortcut(grants, { visible }) {
+            visible = it
             false
         }
         assertThrows(IOException::class.java) { uncertain.remember(first) }
@@ -194,7 +191,7 @@ class FileShortcutTest {
         assertThrows(IllegalStateException::class.java) { store().forget(first) }
         assertTrue(store().granted(first))
         refuseRelease = false
-        val failed = FileShortcut(path, grants) { _, _ ->
+        val failed = FileShortcut(grants, { visible }) {
             assertFalse(access.containsKey(first.uri))
             throw IOException()
         }
@@ -219,22 +216,13 @@ class FileShortcutTest {
     }
 
     @Test
-    fun aDamagedRecordCannotSelectADifferentPermission() {
-        access[second.uri] = Access.ReadOnly
-        store().remember(first)
-        val raw = Files.readAllBytes(path)
-        assertEquals('1'.code.toByte(), raw.last())
-        raw[raw.lastIndex] = '2'.code.toByte()
-        Files.write(path, raw)
-        assertThrows(IllegalArgumentException::class.java) { store().forget(second) }
-        assertThrows(IllegalArgumentException::class.java) { store().current() }
-        Files.write(path, raw.copyOf(10))
-        assertThrows(IllegalArgumentException::class.java) { store().current() }
-        Files.write(path, ByteArray(65537))
-        assertThrows(IOException::class.java) { store().current() }
-        val moved = Files.move(path, path.resolveSibling("other"))
-        Files.createSymbolicLink(path, moved)
-        assertThrows(IOException::class.java) { store().forget(first) }
+    fun aFailedReadBlocksBothPermissionChanges() {
+        val unavailable = FileShortcut(grants, { throw IOException() }) { error("must not write") }
+        assertThrows(IOException::class.java) { unavailable.remember(first) }
+        access[first.uri] = Access.ReadOnly
+        assertThrows(IOException::class.java) { unavailable.forget(first) }
+        assertEquals(0, takes)
         assertEquals(0, releases)
+        assertEquals(Access.ReadOnly, access[first.uri])
     }
 }

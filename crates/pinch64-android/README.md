@@ -107,8 +107,22 @@ every game's own save format is complete.
 After a confirmed End the worker tells Android whether this game produced
 a field and stayed runnable. Only then can the user opt into a
 [file shortcut](../../android/README.md#file-shortcut). Android owns
-the document grant and stores the shortcut separately with
-`writePrivateFile`. Reopening still passes through ordinary game loading.
+the document grant and checks the exact bytes of the selected document.
+Its `FileShortcut` holds the app-wide lock across publication, permission
+changes and verification. The game APK and host JVM library provide two
+[stateless JNI methods](src/shortcut/bridge.rs) on `ShortcutFile`.
+They exchange the locator and source digest. Neither method touches a
+resolver, reads the game or takes a handle to an activity.
+
+[Shortcut storage](src/shortcut.rs) bounds `game.shortcut` to 64 KiB.
+A missing file or exactly `No shortcut\n` means no remembered game.
+Version 1 has a 44-byte padded Base64 SHA-256 of the remaining bytes
+followed immediately by `1\n`, the source SHA-256 in the same encoding,
+one LF and the verbatim UTF-8 URI. The writer adds no trailing newline.
+The original reader counted the inner field in UTF-16 units. Only an
+exact digest match can reopen a document. A bad checksum or malformed
+record refuses access. Publication uses the same confirmation semantics
+as `writePrivateFile`. Reopening still passes through ordinary game loading.
 
 See the [build and device journey](../../android/README.md#optional-cartridge-player)
 for the scope, checks and limitations.

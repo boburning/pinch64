@@ -3,7 +3,7 @@
 //! Declarations matching `native/shim.h`. Safety obligations are stated there
 //! and at each call site in `lib.rs`.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 
 pub(crate) const OK: i32 = 0;
 pub(crate) const LOADER_UNAVAILABLE: i32 = 1;
@@ -66,7 +66,7 @@ pub(crate) const REFUSED_DEVICE_CREATION: u32 = 2;
 // P64_RDP_REFUSED_UNSUPPORTED (3) is every other reason.
 pub(crate) const MAX_REFUSALS: usize = 8;
 
-// The shim supplies a pair of static literals or two nulls. Private pointer
+// A check contains a pair of static literals or two nulls. Private pointer
 // fields keep other Rust code from constructing a check with borrowed data.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -78,6 +78,24 @@ pub(crate) struct Check {
 }
 
 impl Check {
+    pub fn new(
+        stage: &'static CStr,
+        property: &'static CStr,
+        required: u32,
+        available: u32,
+    ) -> Self {
+        Self {
+            stage: stage.as_ptr(),
+            property: property.as_ptr(),
+            required,
+            available,
+        }
+    }
+
+    pub fn failed(self) -> bool {
+        !self.stage.is_null()
+    }
+
     pub fn failure(self) -> Option<super::CapabilityFailure> {
         if self.stage.is_null() || self.property.is_null() {
             return None;
@@ -154,8 +172,28 @@ pub(crate) struct Refusals {
     pub entries: [Refusal; MAX_REFUSALS],
 }
 
+// The shim calls these functions synchronously. The mutable arguments refer
+// to initialized, exclusive outputs for the duration of the callback.
+// No policy callback owns or can access a renderer, context or GPU handle.
+#[repr(C)]
+pub(crate) struct Policy {
+    pub rank: extern "C" fn(u32, u32) -> u32,
+    pub features: extern "C" fn(u32, u32, u32) -> Check,
+    pub choose: extern "C" fn(&mut DeviceInfo, usize, usize, u32, u32, u32) -> Choices,
+    pub failed_import: extern "C" fn(&mut Profile, Check),
+}
+
+#[repr(C)]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Choices {
+    pub host_block: u32,
+    pub host_tile: u32,
+    pub async_fallback: u32,
+}
+
 // shim.cpp checks the same sizes.
 const _: () = {
+    assert!(size_of::<Choices>() == 3 * size_of::<u32>());
     assert!(size_of::<Refusal>() == 264 + 2 * size_of::<Check>());
     assert!(size_of::<Refusals>() == 8 + MAX_REFUSALS * size_of::<Refusal>());
     assert!(size_of::<super::DeviceLimits>() == 18 * size_of::<u32>());
@@ -218,6 +256,7 @@ impl DeviceInfo {
 
 unsafe extern "C" {
     pub(crate) fn p64_rdp_create(
+        policy: &Policy,
         rdram: *mut std::ffi::c_void,
         rdram_size: usize,
         rdram_alignment: usize,
@@ -233,6 +272,7 @@ unsafe extern "C" {
         refusals: *mut Refusals,
     ) -> i32;
     pub(crate) fn p64_rdp_rebuild(
+        policy: &Policy,
         rdp: *mut Rdp,
         rdram: *mut std::ffi::c_void,
         rdram_size: usize,
@@ -244,6 +284,7 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn p64_rdp_destroy(rdp: *mut Rdp);
     pub(crate) fn p64_rdp_frontend_context_create(
+        policy: &Policy,
         instance: *mut c_void,
         gpu: *mut c_void,
         surface: u64,
@@ -284,6 +325,7 @@ unsafe extern "C" {
         capacity: usize,
     ) -> i32;
     pub(crate) fn p64_rdp_create_on_frontend(
+        policy: &Policy,
         frontend: *mut FrontendContext,
         rdram: *mut c_void,
         rdram_size: usize,

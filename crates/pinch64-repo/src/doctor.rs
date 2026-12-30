@@ -74,14 +74,20 @@ fn check_rust() -> Result<()> {
     Ok(())
 }
 
-fn check_jdk(line: &str) -> Result<()> {
-    let major = line
-        .strip_prefix("javac ")
-        .and_then(|text| text.split('.').next()?.parse::<u32>().ok());
+fn check_java(tool: &str, out: &str) -> Result<()> {
+    // Review the runtime range with Gradle wrapper updates.
+    let line = out.lines().next().context("Missing Java version")?;
+    let mut fields = line.split_ascii_whitespace();
+    let name = fields.next();
+    let major = fields
+        .next()
+        .and_then(|version| version.split(['.', '-', '+']).next()?.parse::<u32>().ok());
     ensure!(
-        major.is_some_and(|v| v >= 17),
-        "Need JDK 17 or newer. Found {line}"
+        (name == Some(tool) || (tool == "java" && name == Some("openjdk")))
+            && matches!(major, Some(17..=27)),
+        "Need {tool} from a JDK supported by the Gradle runtime (17 through 27). Found {line}"
     );
+    println!("{line}");
     Ok(())
 }
 
@@ -92,13 +98,15 @@ fn android(pins: &Pins) -> Result<()> {
             errors.push(format!("{err:#}"));
         }
     };
-    let javac = env::var_os("JAVA_HOME")
-        .map(|home| PathBuf::from(home).join("bin/javac"))
-        .unwrap_or_else(|| "javac".into());
-    probe(output(javac, &["-version"]).and_then(|v| {
-        println!("{}", v.trim());
-        check_jdk(v.trim())
-    }));
+    // The wrapper starts java. A compiler alone cannot launch Gradle.
+    let home = env::var_os("JAVA_HOME").filter(|v| !v.is_empty());
+    for tool in ["java", "javac"] {
+        let program = home
+            .as_ref()
+            .map(|path| PathBuf::from(path).join("bin").join(tool))
+            .unwrap_or_else(|| tool.into());
+        probe(output(program, &["--version"]).and_then(|v| check_java(tool, &v)));
+    }
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     probe(
         output(cargo, &["ndk", "--version"])
@@ -201,11 +209,23 @@ mod tests {
     }
 
     #[test]
-    fn jre_or_old_compiler_is_insufficient() {
-        check_jdk("javac 17.0.12").unwrap();
-        check_jdk("javac 21").unwrap();
-        assert!(check_jdk("javac 11.0.24").is_err());
-        assert!(check_jdk("openjdk 21.0.1").is_err());
+    fn android_needs_a_compatible_launcher_and_compiler() {
+        check_java("javac", "javac 17.0.12").unwrap();
+        check_java("javac", "javac 21").unwrap();
+        check_java(
+            "java",
+            "openjdk 21.0.13.1 2026-11-17 LTS\r\nRuntime Environment",
+        )
+        .unwrap();
+        check_java("java", "java 27 2026-09-15").unwrap();
+        for tool in ["java", "javac"] {
+            for version in ["11.0.24", "16", "28", "210", "missing"] {
+                assert!(check_java(tool, &format!("{tool} {version}")).is_err());
+            }
+        }
+        assert!(check_java("javac", "openjdk 21.0.1").is_err());
+        assert!(check_java("java", "javac 21").is_err());
+        assert!(check_java("java", "").is_err());
     }
 
     #[test]

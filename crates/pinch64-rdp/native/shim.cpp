@@ -17,11 +17,11 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
-#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -175,7 +175,7 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	copy_string(info.driver_info, features.vk12_props.driverInfo);
 	// On a frontend instance, which Granite treats as Vulkan 1.1, Granite
 	// keeps only the driver ID from VK_KHR_driver_properties. Device defaults
-	// match on the driver name and info too, so read them the same way.
+	// match on the driver info, so read the same properties on this path.
 	const auto properties2 = device.get_instance_table().vkGetPhysicalDeviceProperties2;
 	if (info.driver_name[0] == '\0' && features.supports_driver_properties && properties2)
 	{
@@ -187,96 +187,6 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 		copy_string(info.driver_info, driver.driverInfo);
 	}
 }
-
-struct RadeonDefaults
-{
-	bool host_uploads;
-	bool async_fallback;
-};
-
-constexpr RadeonDefaults radeon_defaults(bool windows, const p64_rdp_device_info &info)
-{
-	// Several boards share the PCI ID. Qualify uploads and rasterizer
-	// compilation separately on the exact board and driver build.
-	if (!windows || info.vendor_id != 0x1002 || info.device_id != 0x7550 ||
-	    info.driver_id != VK_DRIVER_ID_AMD_PROPRIETARY ||
-	    std::string_view(info.device_name) != "AMD Radeon RX 9070 XT")
-		return {};
-
-	const std::string_view release(info.driver_info);
-	const bool driver_26_11_2 = info.driver_version == 0x8001a0 && release == "26.11.2 (LLPC)";
-	const bool driver_26_12_1 = info.driver_version == 0x8001a8 && release == "26.12.1 (LLPC)";
-	return { driver_26_11_2, driver_26_11_2 || driver_26_12_1 };
-}
-
-// Exercise the Windows selection on hosts other than the qualified board.
-static_assert([] {
-	constexpr p64_rdp_device_info november = {
-		0, 0x8001a0, 0x1002, 0x7550, 2, VK_DRIVER_ID_AMD_PROPRIETARY, 0, 0, 0,
-		"AMD Radeon RX 9070 XT", "AMD proprietary driver", "26.11.2 (LLPC)"};
-	constexpr p64_rdp_device_info december = {
-		0, 0x8001a8, 0x1002, 0x7550, 2, VK_DRIVER_ID_AMD_PROPRIETARY, 0, 0, 0,
-		"AMD Radeon RX 9070 XT", "AMD proprietary driver", "26.12.1 (LLPC)"};
-	constexpr auto both = radeon_defaults(true, november);
-	constexpr auto rasterizer = radeon_defaults(true, december);
-	const auto neither = [](RadeonDefaults defaults) {
-		return !defaults.host_uploads && !defaults.async_fallback;
-	};
-	auto sibling = december;
-	sibling.device_name[18] = '\0'; // Radeon RX 9070, which shares this PCI ID.
-	auto mixed = november;
-	mixed.driver_version = december.driver_version;
-	auto reverse = december;
-	reverse.driver_version = november.driver_version;
-	return both.host_uploads && both.async_fallback && !rasterizer.host_uploads && rasterizer.async_fallback &&
-	       neither(radeon_defaults(false, november)) && neither(radeon_defaults(false, december)) &&
-	       neither(radeon_defaults(true, sibling)) && neither(radeon_defaults(true, mixed)) &&
-	       neither(radeon_defaults(true, reverse));
-}(), "Renderer defaults require the qualified Windows board and driver.");
-
-RadeonDefaults radeon_defaults(const p64_rdp_device_info &info)
-{
-#ifdef _WIN32
-	return radeon_defaults(true, info);
-#else
-	return radeon_defaults(false, info);
-#endif
-}
-
-// On this build compiling the generic rasterizer can block the first draw
-// for two seconds. Use the existing cold specialization path until ready.
-constexpr bool adreno_fallback(bool android_arm64_storage32, const p64_rdp_device_info &info)
-{
-	return android_arm64_storage32 && info.vendor_id == 0x5143 && info.device_id == 0x06040001 &&
-	       info.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && info.driver_version == 0x801f6000 &&
-	       info.api_version == VK_MAKE_API_VERSION(0, 1, 1, 128) &&
-	       std::string_view(info.device_name) == "Adreno (TM) 640" &&
-	       std::string_view(info.driver_info) ==
-	           "Driver Build: 83a0eede45, If3f4a1ab82, 1637303585\nDate: 11/18/21\n"
-	           "Compiler Version: EV031.32.02.15\nDriver Branch: \n";
-}
-
-static_assert([] {
-	constexpr p64_rdp_device_info phone = {
-		VK_MAKE_API_VERSION(0, 1, 1, 128), 0x801f6000, 0x5143, 0x06040001, 1, VK_DRIVER_ID_QUALCOMM_PROPRIETARY,
-		0, 0, 0, "Adreno (TM) 640", "Qualcomm Technologies Inc. Adreno Vulkan Driver",
-		"Driver Build: 83a0eede45, If3f4a1ab82, 1637303585\nDate: 11/18/21\n"
-		"Compiler Version: EV031.32.02.15\nDriver Branch: \n"};
-	auto other = phone;
-	other.device_id++;
-	auto newer = phone;
-	newer.driver_version++;
-	auto rebuilt = phone;
-	rebuilt.driver_info[14] = '7';
-	return adreno_fallback(true, phone) && !adreno_fallback(false, phone) && !adreno_fallback(true, other) &&
-	       !adreno_fallback(true, newer) && !adreno_fallback(true, rebuilt);
-}(), "Cold specialization requires the qualified Android build, GPU and driver.");
-
-#if defined(__ANDROID__) && defined(__aarch64__)
-constexpr bool android_arm64_storage32 = Profile::storage32;
-#else
-constexpr bool android_arm64_storage32 = false;
-#endif
 
 // Volk uses a global vkGetDeviceProcAddr while loading a device table.
 // Serialize creation from loader initialization through table loading.
@@ -303,7 +213,7 @@ bool valid_rdram(void *rdram, size_t rdram_size, size_t rdram_alignment)
 
 // Builds the processor on `rdp->device`, whose context is already set.
 // `refuse` fails the support check, for diagnostics and tests.
-int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+int initialize_processor(const p64_rdp_policy &policy, p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                          size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
                          p64_rdp_device_info *info, bool refuse = false,
                          RDP::Renderer::ScratchBuffers scratch = {})
@@ -316,8 +226,8 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	profile = rdp->profile;
 	profile.scale = rdp->scale;
 	const char *allow = std::getenv("PARALLEL_RDP_ALLOW_EXTERNAL_HOST");
-	Profile::choose_memory(profile, info->import_alignment, rdram_alignment, rdram_size,
-	                       !allow || std::strtol(allow, nullptr, 0) > 0);
+	const auto choices = policy.choose(info, rdram_alignment, rdram_size, !allow || std::strtol(allow, nullptr, 0) > 0,
+	                                   host_block_mode, host_tile_mode);
 	if (profile.failure.stage)
 		return P64_RDP_DEVICE_UNSUPPORTED;
 
@@ -333,18 +243,13 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	if (profile.mirror_check.stage)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_REQUIRE_HOST_IMPORT_BIT;
 
-	const auto defaults = radeon_defaults(*info);
-	if (defaults.async_fallback || adreno_fallback(android_arm64_storage32, *info))
+	if (choices.async_fallback)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT;
 	// Upstream still renders every pass at native scale for RDRAM, so
 	// guest-visible memory does not depend on the scale.
 	if (rdp->scale == 2)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT;
 
-	const auto enabled = [defaults](unsigned mode) {
-		return mode == P64_RDP_HOST_UPLOAD_HOST || mode == P64_RDP_HOST_UPLOAD_COUNTED ||
-		       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && defaults.host_uploads);
-	};
 	rdp->count_host_blocks = host_block_mode == P64_RDP_HOST_UPLOAD_COUNTED;
 	rdp->count_host_tiles = host_tile_mode == P64_RDP_HOST_UPLOAD_COUNTED;
 	// A failed import can stop construction before the command ring starts.
@@ -352,11 +257,11 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	const char *import_failure = nullptr;
 	auto processor = std::make_unique<RDP::CommandProcessor>(rdp->device, rdram, 0, rdram_size,
 	                                                         hidden_rdram_size, flags, import_failure,
-	                                                         enabled(host_block_mode), rdp->count_host_blocks,
-	                                                         enabled(host_tile_mode), rdp->count_host_tiles,
+	                                                         choices.host_block != 0, rdp->count_host_blocks,
+	                                                         choices.host_tile != 0, rdp->count_host_tiles,
 	                                                         std::move(scratch));
 	if (import_failure)
-		Profile::failed_import(profile, import_failure);
+		policy.failed_import(&profile, { "import", import_failure, 1, 0 });
 	if (profile.failure.stage || refuse || !processor->device_is_supported() ||
 	    (!rdp->owned_context && processor->has_queue_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
@@ -394,11 +299,11 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	return P64_RDP_OK;
 }
 
-int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+int finish_create(const p64_rdp_policy &policy, std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                   size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
                   p64_rdp_device_info *info, bool refuse = false)
 {
-	const int status = initialize_processor(rdp.get(), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+	const int status = initialize_processor(policy, rdp.get(), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 	                                        host_block_mode, host_tile_mode, info, refuse);
 	if (status == P64_RDP_OK)
 		*out = rdp.release();
@@ -451,38 +356,14 @@ bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
 
 namespace
 {
-// Granite's own preference: discrete, integrated, CPU, then anything else,
-// keeping enumeration order within a type.
-constexpr unsigned device_rank(const VkPhysicalDeviceProperties &props)
-{
-	if (props.apiVersion < VK_API_VERSION_1_1)
-		return 0;
-	switch (props.deviceType)
-	{
-	case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
-		return 3;
-	case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
-		return 2;
-	case VK_PHYSICAL_DEVICE_TYPE_CPU:
-		return 1;
-	default:
-		return 0;
-	}
-}
-
-static_assert([] {
-	VkPhysicalDeviceProperties discrete = {}, integrated = {}, cpu = {}, virtual_gpu = {}, old = {};
-	discrete.apiVersion = integrated.apiVersion = cpu.apiVersion = virtual_gpu.apiVersion = VK_API_VERSION_1_1;
-	old.apiVersion = VK_API_VERSION_1_0;
-	discrete.deviceType = old.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-	integrated.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-	cpu.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
-	virtual_gpu.deviceType = VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU;
-	return device_rank(discrete) > device_rank(integrated) && device_rank(integrated) > device_rank(cpu) &&
-	       device_rank(cpu) > device_rank(virtual_gpu) && device_rank(old) == device_rank(virtual_gpu);
-}(), "Candidates follow Granite's type preference.");
+// Vulkan scalar values consumed by the Rust policy.
+static_assert(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU == 1 && VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU == 2 &&
+              VK_PHYSICAL_DEVICE_TYPE_CPU == 4);
+static_assert(VK_DRIVER_ID_AMD_PROPRIETARY == 1 && VK_DRIVER_ID_QUALCOMM_PROPRIETARY == 8);
+static_assert(VK_API_VERSION_1_1 == 0x401000 && VK_API_VERSION_1_2 == 0x402000);
 
 // The Rust declarations in ffi.rs check the same sizes.
+static_assert(sizeof(p64_rdp_choices) == 3 * sizeof(uint32_t));
 static_assert(sizeof(p64_rdp_refusal) == 264 + 2 * sizeof(p64_rdp_check));
 static_assert(sizeof(p64_rdp_refusals) == 8 + P64_RDP_MAX_REFUSALS * sizeof(p64_rdp_refusal));
 static_assert(sizeof(p64_rdp_limits) == 18 * sizeof(uint32_t));
@@ -494,6 +375,7 @@ struct Candidate
 	VkPhysicalDevice gpu;
 	VkPhysicalDeviceProperties props;
 	uint32_t enumeration_index;
+	uint32_t rank;
 };
 
 std::vector<VkPhysicalDevice> enumerate(const Vulkan::Context &context)
@@ -511,21 +393,22 @@ std::vector<VkPhysicalDevice> enumerate(const Vulkan::Context &context)
 }
 
 // The physical devices of `context`'s instance in the order to try them.
-std::vector<Candidate> candidates(const Vulkan::Context &context)
+std::vector<Candidate> candidates(const p64_rdp_policy &policy, const Vulkan::Context &context)
 {
 	const auto gpus = enumerate(context);
 	std::vector<Candidate> found;
 	for (uint32_t i = 0; i < gpus.size(); i++)
 	{
-		Candidate candidate = { gpus[i], {}, i };
+		Candidate candidate = { gpus[i], {}, i, 0 };
 		context.get_instance_table().vkGetPhysicalDeviceProperties(gpus[i], &candidate.props);
+		candidate.rank = policy.rank(candidate.props.apiVersion, uint32_t(candidate.props.deviceType));
 		found.push_back(candidate);
 	}
 	const int forced = Util::get_environment_int("GRANITE_VULKAN_DEVICE_INDEX", -1);
 	if (forced >= 0 && forced < int(found.size()))
 		return { found[forced] };
 	std::stable_sort(found.begin(), found.end(), [](const Candidate &a, const Candidate &b) {
-		return device_rank(a.props) > device_rank(b.props);
+		return a.rank > b.rank;
 	});
 	return found;
 }
@@ -553,12 +436,13 @@ int exhausted(bool created_any)
 }
 }
 
-extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
+extern "C" int p64_rdp_create(const p64_rdp_policy *policy,
+                              void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                               unsigned host_block_mode, unsigned host_tile_mode, unsigned scale, uint32_t refuse_mask,
                               uint32_t fail_creation_mask, uint32_t storage_ceiling, p64_rdp **out,
                               p64_rdp_device_info *info, p64_rdp_refusals *refusals)
 {
-	if (!out || !info || !refusals || !valid_rdram(rdram, rdram_size, rdram_alignment) || !valid_scale(scale))
+	if (!policy || !out || !info || !refusals || !valid_rdram(rdram, rdram_size, rdram_alignment) || !valid_scale(scale))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
 	*refusals = {};
@@ -582,7 +466,7 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 			rdp->owned_context.reset(new Vulkan::Context);
 			if (!rdp->owned_context->init_instance(nullptr, 0))
 				return exhausted(created_any);
-			const auto gpus = candidates(*rdp->owned_context);
+			const auto gpus = candidates(*policy, *rdp->owned_context);
 			if (index >= gpus.size())
 				return exhausted(created_any);
 			// A copy: a refused attempt destroys the instance that owns its handle.
@@ -598,13 +482,13 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 			const auto selected = enumerate(*rdp->owned_context);
 			const auto at = std::find(selected.begin(), selected.end(), rdp->owned_context->get_gpu());
 			const uint32_t selected_index = at == selected.end() ? UINT32_MAX : uint32_t(at - selected.begin());
-			rdp->profile = Profile::inspect(*rdp->owned_context, false);
+			rdp->profile = Profile::inspect(*policy, *rdp->owned_context, false);
 			if (storage_ceiling)
 				rdp->profile.limits.stage_storage_buffers =
 				    std::min(rdp->profile.limits.stage_storage_buffers, storage_ceiling);
 			rdp->device.set_context(*rdp->owned_context);
 			const bool refuse_this = masked(refuse_mask);
-			const int status = finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+			const int status = finish_create(*policy, std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 			                                 host_block_mode, host_tile_mode, out, info, refuse_this);
 			const uint32_t reason = refuse_this ? P64_RDP_REFUSED_BY_CALLER : P64_RDP_REFUSED_UNSUPPORTED;
 			if (status == P64_RDP_OK)
@@ -638,7 +522,8 @@ struct FrontendDeviceFactory final : Vulkan::DeviceFactory
 	}
 };
 
-extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface,
+extern "C" int p64_rdp_frontend_context_create(const p64_rdp_policy *policy,
+                                               void *instance, void *gpu, uint64_t surface,
                                                void *get_instance_proc_addr,
                                                const char *const *device_extensions,
                                                unsigned device_extension_count, const void *required_features,
@@ -646,7 +531,7 @@ extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64
                                                p64_rdp_frontend_context **out,
                                                struct p64_rdp_frontend_device *device)
 {
-	if (!instance || !get_instance_proc_addr || !out || !device ||
+	if (!policy || !instance || !get_instance_proc_addr || !out || !device ||
 	    (device_extension_count && !device_extensions))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
@@ -674,7 +559,7 @@ extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64
 		frontend->context.set_device_factory(nullptr);
 		// Preserve the negotiated frontend device even when later renderer
 		// attachment will refuse it. No private device substitution.
-		frontend->profile = Profile::inspect(frontend->context, true);
+		frontend->profile = Profile::inspect(*policy, frontend->context, true);
 		const auto &queues = frontend->context.get_queue_info();
 		device->gpu = frontend->context.get_gpu();
 		device->device = frontend->context.get_device();
@@ -850,12 +735,13 @@ extern "C" void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context
 	frontend->lock_handle = lock_handle;
 }
 
-extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram,
+extern "C" int p64_rdp_create_on_frontend(const p64_rdp_policy *policy,
+                                          p64_rdp_frontend_context *frontend, void *rdram,
                                           size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                                           unsigned host_block_mode, unsigned host_tile_mode, unsigned scale,
                                           p64_rdp **out, struct p64_rdp_device_info *info)
 {
-	if (!frontend || !frontend->lock || !frontend->unlock || !out || !info ||
+	if (!policy || !frontend || !frontend->lock || !frontend->unlock || !out || !info ||
 	    !valid_rdram(rdram, rdram_size, rdram_alignment) || !valid_scale(scale))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
@@ -871,7 +757,7 @@ extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, vo
 		rdp->profile = frontend->profile;
 		rdp->device.set_context(frontend->context);
 		rdp->frontend = frontend;
-		return finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+		return finish_create(*policy, std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 		                     host_block_mode, host_tile_mode, out, info);
 	}
 	catch (const std::bad_alloc &)
@@ -884,14 +770,15 @@ extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, vo
 	}
 }
 
-extern "C" int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+extern "C" int p64_rdp_rebuild(const p64_rdp_policy *policy,
+                               p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                                size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
                                struct p64_rdp_device_info *info)
 {
 	const bool owned = rdp && rdp->owned_context;
 	// On an owned device nothing else may hold the device or a delivered
 	// image. A frontend's retained images share the device, which stays.
-	if (!rdp || !info || !rdp->processor || rdp->host_access ||
+	if (!policy || !rdp || !info || !rdp->processor || rdp->host_access ||
 	    (owned && (rdp->delivered_image || !rdp->retiring_images.empty() || rdp->device_owner.use_count() != 1)) ||
 	    (!owned && !rdp->frontend) || rdp->rdram != rdram || rdp->rdram_size != rdram_size ||
 	    rdp->rdram_alignment != rdram_alignment || rdp->hidden_rdram_size != hidden_rdram_size ||
@@ -920,7 +807,7 @@ extern "C" int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, siz
 		if (idle != VK_SUCCESS)
 			return P64_RDP_INTERNAL_ERROR;
 		std::memset(rdram, 0, rdram_size);
-		return initialize_processor(rdp, rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+		return initialize_processor(*policy, rdp, rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 		                            host_block_mode, host_tile_mode, info, false, std::move(scratch));
 	}
 	catch (const std::bad_alloc &)
