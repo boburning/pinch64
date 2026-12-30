@@ -18,7 +18,7 @@ use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 
 const REPOSITORY: &str = "https://github.com/thelemmy/nemu64-test";
@@ -127,7 +127,7 @@ impl Options {
                 patch: Path::new(PATCH),
                 walker: &env::current_exe()?,
             },
-            |skips| self.round(skips),
+            |skips| self.round(skips, process::run),
         )
     }
 
@@ -186,8 +186,12 @@ impl Options {
         args
     }
 
-    fn round(&self, skips: &Skips) -> Result<Value> {
-        let build = process::run(
+    fn round(
+        &self,
+        skips: &Skips,
+        mut run: impl FnMut(&mut Command, &str, Option<u64>) -> Result<Output>,
+    ) -> Result<Value> {
+        let build = run(
             &mut self.guest_build(skips)?,
             "building the ROM",
             Some(self.build_timeout),
@@ -200,7 +204,7 @@ impl Options {
         let rom = self.nemu_dir.join(ROM);
         let before = cartridge::identity(&rom).context("identifying the built test ROM")?;
         ensure!(before.0 == before.1, "expected a big-endian test ROM");
-        let output = process::run(
+        let output = run(
             Command::new(&self.pinch64)
                 .args(["cartridge", "run"])
                 .arg(&rom)

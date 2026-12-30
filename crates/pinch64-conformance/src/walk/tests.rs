@@ -395,6 +395,67 @@ fn interrupted_publication_retains_the_previous_record() -> Result<()> {
 }
 
 #[test]
+fn a_host_failure_after_a_successful_build_is_never_a_guest_skip() -> Result<()> {
+    use std::process::ExitStatus;
+    #[cfg(unix)]
+    let failed = <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(2 << 8);
+    #[cfg(windows)]
+    let failed = <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(2);
+    assert_eq!(failed.code(), Some(2));
+
+    let f = Fixture::new()?;
+    let rom = f.args.nemu_dir.join(ROM);
+    let mut image = vec![0; 4096];
+    image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    let text = "Running Probe...\n";
+    // An otherwise complete two-field stop could be attributed with the hook.
+    let report = json!({
+        "format": "pinch64-cartridge-run", "version": 2, "requested_fields": 2,
+        "cartridge_sha256": pinch64_artifacts::digest(&image), "halt": null,
+        "fields": [{"index":1,"outcome":"field","ticks":10},{"index":2,"outcome":"field","ticks":20}],
+        "is_viewer": {"output":text,"output_found":false,"dropped":0}
+    });
+    let mut calls = 0;
+    let mut run = |program: &mut Command, _: &str, timeout: Option<u64>| {
+        calls += 1;
+        let (status, stdout) = match calls {
+            1 => {
+                assert_eq!(program.get_program(), "rustup");
+                assert_eq!(timeout, Some(10));
+                fs::create_dir_all(rom.parent().unwrap())?;
+                fs::write(&rom, &image)?;
+                (ExitStatus::default(), vec![])
+            }
+            2 => {
+                assert_eq!(program.get_program(), f.args.pinch64.as_os_str());
+                assert_eq!(timeout, Some(20));
+                (failed, serde_json::to_vec(&report)?)
+            }
+            _ => panic!("must not retry a failed host command"),
+        };
+        Ok(Output {
+            status,
+            stdout,
+            stderr: vec![],
+        })
+    };
+    let err = f
+        .args
+        .walk(&f.pin(), |skips| f.args.round(skips, &mut run))
+        .unwrap_err();
+    assert_eq!(calls, 2);
+    assert!(
+        err.to_string().contains("unexpected Pinch64 exit"),
+        "{err:#}"
+    );
+    let out = &f.args.out_dir;
+    assert_eq!(fs::read_to_string(out.join("output.txt"))?, text);
+    assert!(load_skips(&out.join("skips.json"), &f.identity()?)?.is_empty());
+    assert!(!out.join("baseline.json").exists());
+    Ok(())
+}
+
+#[test]
 fn rejected_round_retains_text_without_creating_a_baseline() -> Result<()> {
     use std::process::{ExitStatus, Output};
     let dir = tempfile::tempdir()?;
