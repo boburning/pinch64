@@ -13,10 +13,14 @@
 //! * no guest cache holds data, so memory is coherent, except that SP DMA
 //!   can read older bytes. Those from before a store through cached KSEG0
 //!   last for it until the store's line leaves the data line record below or
-//!   is written back. A write near the line by SP DMA, PI, SI, an exact step
-//!   or a store through another segment also ends that, for the whole line.
-//!   Drawing over the line does not. The CPU always reads its own stores,
-//!   also after an invalidation without a write-back;
+//!   is written back, or a store through another segment reaches the line.
+//!   While the RSP runs, it sees these three, and that other store itself,
+//!   only once it has caught up with the CPU, which is ahead of it. A write
+//!   near the line by SP DMA, PI, SI or an exact step ends all this for the
+//!   whole line. Drawing over the line does not. The CPU always reads its own
+//!   stores, also after an invalidation without a write-back;
+//! * at most [`POSTED`] such changes wait for the RSP. A store or CACHE that
+//!   would add one more is an exact step. A fill that would shows them all;
 //! * an instruction in a burst takes one tick. One whose line is not among
 //!   those that the VR4300's instruction cache would hold also takes
 //!   [`LINE_FILL`], and so does a load or store for the data cache. Uncached
@@ -24,7 +28,8 @@
 //!   costs nothing more. CACHE drops lines from the two records, or adds one
 //!   for Create Dirty Exclusive, and otherwise only takes time. An Index Store
 //!   Tag drops its line whatever the tag, and Fill I fills none. Exact steps
-//!   neither read nor change the records, except to end what SP DMA reads;
+//!   neither read nor change the records, except to end what SP DMA reads and
+//!   for Index Load Tag, which finds the lines there;
 //! * integer multiplies and divides, floating-point operations, CACHE, a load
 //!   whose register the next word names and a store before another load or
 //!   store take the clocks that the exact engine charges for them;
@@ -62,7 +67,9 @@
 
 use super::*;
 use crate::dp::contention;
-use burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, PAGES, Rounds, UNFILLED};
+use burst::{
+    Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, PAGES, POSTED, Rounds, UNFILLED,
+};
 
 mod burst;
 #[cfg(test)]
@@ -80,7 +87,7 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number.
-const PROFILE: u8 = 2;
+const PROFILE: u8 = 3;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
 /// More ticks than a slice, the instruction at its end and what that owes can
@@ -150,6 +157,10 @@ pub(crate) struct FastState {
     /// What RDRAM would still hold of each line that the CPU has changed and
     /// not written back, for SP DMA.
     unwritten: Vec<[u8; 16]>,
+    /// What the RSP has not reached yet: the first `posts` entries.
+    posted: Vec<u32>,
+    posted_old: Vec<[u8; 16]>,
+    posts: u32,
     /// What line fills will take from the RDP's work, in ticks. Counted at the
     /// next [`Machine::sync_fast`], whose time is the same for every host.
     traffic: u32,
@@ -164,6 +175,9 @@ impl FastState {
             fetched: vec![0; FETCH_LINES],
             data: vec![0; DATA_LINES],
             unwritten: vec![[0; 16]; DATA_LINES],
+            posted: vec![0; POSTED],
+            posted_old: vec![[0; 16]; POSTED],
+            posts: 0,
             traffic: 0,
         }
     }
@@ -179,6 +193,9 @@ impl FastState {
         self.fetched.len() == FETCH_LINES
             && self.data.len() == DATA_LINES
             && self.unwritten.len() == DATA_LINES
+            && self.posted.len() == POSTED
+            && self.posted_old.len() == POSTED
+            && self.posts as usize <= POSTED
             && self.data.iter().enumerate().all(|(index, held)| {
                 let line = (held & burst::LINE) as usize;
                 held & burst::UNWRITTEN == 0 || line != 0 && (line - 1) % DATA_LINES == index
@@ -213,6 +230,16 @@ impl FastState {
                 hash.update(bytes);
             }
         }
+        hash.update(self.posts.to_be_bytes());
+        for (line, old) in self
+            .posted
+            .iter()
+            .zip(&self.posted_old)
+            .take(self.posts as usize)
+        {
+            hash.update(line.to_be_bytes());
+            hash.update(old);
+        }
     }
 
     /// Call `each` with the record of every line in a span of RDRAM that a
@@ -232,6 +259,32 @@ impl FastState {
             if *held & burst::UNWRITTEN != 0 && lines.contains(&line) {
                 each(held, &mut self.unwritten[index], line << 4);
             }
+        }
+    }
+
+    /// Put what the RSP finds in this span into RDRAM.
+    fn hide(&mut self, ram: &mut [u8], span: std::ops::Range<usize>) {
+        self.swap_unwritten(ram, span.clone());
+        for index in (0..self.posts as usize).rev() {
+            self.swap_posted(ram, &span, index);
+        }
+    }
+
+    /// Undo [`Self::hide`].
+    fn reveal(&mut self, ram: &mut [u8], span: std::ops::Range<usize>) {
+        for index in 0..self.posts as usize {
+            self.swap_posted(ram, &span, index);
+        }
+        self.swap_unwritten(ram, span);
+    }
+
+    fn swap_posted(&mut self, ram: &mut [u8], span: &std::ops::Range<usize>, index: usize) {
+        let start = (self.posted[index] as usize) << 4;
+        if start < span.end
+            && start + 16 > span.start
+            && let Some(line) = ram.get_mut(start..start + 16)
+        {
+            line.swap_with_slice(&mut self.posted_old[index]);
         }
     }
 
@@ -268,31 +321,53 @@ impl FastState {
         }
     }
 
+    /// What Index Load Tag finds: TagLo of the line held at this index. A guest
+    /// can write back its changed lines by the tags that it finds there.
+    pub(super) fn index_tag(&self, address: u64, operation: usize) -> u32 {
+        let (record, line_bits, valid) = if operation == 4 {
+            (self.fetched[(address >> 5) as usize % FETCH_LINES], 5, 0x80)
+        } else {
+            let record = self.data[(address >> 4) as usize % DATA_LINES];
+            (record & burst::LINE, 4, 0xc0)
+        };
+        (record.checked_sub(1)).map_or(0, |line| line << line_bits >> 12 << 8 | valid)
+    }
+
     /// RDRAM in this span is written by a device or an exact step, and shows
     /// all that the CPU stored there before.
     pub(crate) fn show_unwritten(&mut self, span: std::ops::Range<usize>) {
+        let lines = span.start >> 4..span.end.div_ceil(16);
+        for line in &mut self.posted[..self.posts as usize] {
+            if lines.contains(&(*line as usize)) {
+                *line = NOTHING;
+            }
+        }
         self.for_unwritten(span, |held, _, _| *held &= !burst::UNWRITTEN);
     }
 }
 
+/// An entry of [`FastState::posted`] that names no line of RDRAM.
+const NOTHING: u32 = u32::MAX;
+
 /// Whether the RSP and the devices can neither see nor influence this
 /// instruction: MFC0 or MTC0 of Index, EntryLo0, EntryLo1, PageMask, EntryHi,
-/// Status or EPC, MFC0 of Count, which follows the CPU's own time, TLBR,
-/// TLBWI, TLBP, ERET, any COP1 operation but a load or store, or LW and SW of
-/// MI_INTR_MASK, which only the CPU reads and writes. Others end the slice,
-/// though some of them could be here too.
+/// Status, EPC or TagLo, MFC0 of Count, which follows the CPU's own time, TLBR,
+/// TLBWI, TLBP, ERET, Index Load Tag, any COP1 operation but a load or store, or
+/// LW and SW of MI_INTR_MASK, which only the CPU reads and writes. Others end
+/// the slice, though some of them could be here too.
 fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
     const MI_INTR_MASK: u64 = 0xffff_ffff_a430_000c;
     match word >> 21 {
         0x200 if word & 0xffff == 9 << 11 => true,
         0x200 | 0x204 => {
-            word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14)
+            word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14 | 28)
         }
         0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
         _ if matches!(word >> 26, 0x23 | 0x2b) => {
             let base = gpr[(word >> 21 & 31) as usize];
             base.wrapping_add(word as i16 as u64) == MI_INTR_MASK
         }
+        _ if word >> 26 == 0x2f => matches!(word >> 16 & 31, 4 | 5),
         _ => word >> 26 == 0x11,
     }
 }
@@ -618,7 +693,7 @@ impl Machine {
             if access == crate::rdp_footprint::Access::Write {
                 fast.show_unwritten(span);
             } else {
-                fast.swap_unwritten(&mut self.ram, span.clone());
+                fast.hide(&mut self.ram, span.clone());
                 read = Some(span);
             }
         }
@@ -629,7 +704,7 @@ impl Machine {
             self.ai_observer.as_deref_mut(),
         );
         if let (Some(fast), Some(span)) = (self.fast.as_mut(), read) {
-            fast.swap_unwritten(&mut self.ram, span);
+            fast.reveal(&mut self.ram, span);
         }
         if let Some(ri) = self.ri.as_mut() {
             ri.forget_read_rows();
@@ -658,6 +733,7 @@ impl Machine {
         if self.rdp_output_pending() {
             return Ok(false);
         }
+        self.fast_state().posts = 0;
         let time = self.cpu.time;
         // A host's request makes the devices due at the next sync. The RDP
         // must get here without one too, or the RSP, which can be a tick
@@ -978,6 +1054,10 @@ impl Machine {
             return Progress::Step { local: false };
         }
         let rcp_interrupt = self.rcp_interrupt_requested();
+        let rsp_runs = self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active);
         let pc = self.cpu.pc.0;
         let now = self.cpu.time.ticks();
         // A burst can end one instruction late, after a delay slot.
@@ -1039,6 +1119,10 @@ impl Machine {
             fetched: fast.fetched.as_mut_slice().try_into().expect("valid"),
             data: fast.data.as_mut_slice().try_into().expect("valid"),
             unwritten: fast.unwritten.as_mut_slice().try_into().expect("valid"),
+            posted: fast.posted.as_mut_slice().try_into().expect("valid"),
+            posted_old: fast.posted_old.as_mut_slice().try_into().expect("valid"),
+            posts: &mut fast.posts,
+            rsp_runs,
             cached_segment: if cop0.cached_kseg0() { 4 } else { 8 },
             fills: 0,
             data_fills: 0,

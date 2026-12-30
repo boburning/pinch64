@@ -1119,7 +1119,7 @@ several entries. Two variants count separately in the input totals but share
 an entry when the entire part has the same address, words and relocation masks.
 
 The version subdirectory identifies the generator, flags, headers, timing
-profile and Clang version output. Its `profile` records `fast 2`, the same
+profile and Clang version output. Its `profile` records `fast 3`, the same
 name and version as the interpreted machine. The `index` lists the SHA-256
 of the complete plan and then the library names without extensions. Each
 `.functions` file records the version, the words for each exported function in order
@@ -1507,14 +1507,14 @@ uneven stops, independently computed answers and the complete recording.
 
 A shallow plan can leave functions out. The
 [omitted callee](../../research/pinch64-hybrid/src/cartridge_tests/functions/fallback.rs)
-runs in the same Fast v2 machine. Its arithmetic runs in the interpreter
+runs in the same Fast v3 machine. Its arithmetic runs in the interpreter
 and a device read takes a reference step. A timer armed by the caller
 can fire in the callee. The guest handler changes the MI masks before
 the read, then the callee returns to generated code. Check the actual
 retirement paths on both sides, the ordered recording, device-free
 replay and continuation from a checkpoint with the timer armed.
 
-Fast v2 sees a guest store to code immediately. If the callee changes
+Fast v3 sees a guest store to code immediately. If the callee changes
 the next target, the old part must fail its word check even after a
 successful earlier call. An unsupported word still stops at that word.
 This fallback neither changes timing profiles nor transfers state to
@@ -1794,7 +1794,7 @@ Call `CartridgeCpu::start_bus_log` with a private writer. The first
 segment starts at takeover or immediately on an active CPU. It contains
 CPU state and all installed RDRAM. **Treat the entire stream as private
 guest data.** Keep it, the identity and any traces outside Git. Use
-trusted inputs from the same build. Recording covers the Fast v2
+trusted inputs from the same build. Recording covers the Fast v3
 profile after takeover. Use `Engine::Fast.timing_profile()` for its costs.
 The stream omits the exact boot interval.
 
@@ -2045,7 +2045,7 @@ byte order or repeat `--derived-image` with the original derived bytes.
 ```
 
 The builder checks the bytes against the separate report, including the
-runtime source identity. It requires Fast v2 with the recorded costs and
+runtime source identity. It requires Fast v3 with the recorded costs and
 100% drawing. It rebuilds the original map, regenerates the plan and
 compares both byte digests. Keep the seed recipe yourself. Different
 recipes can produce identical bytes. These checks cannot authenticate
@@ -2090,7 +2090,7 @@ same runtime. A partial file from an interrupted write fails validation.
 
 For the public check on Linux x86-64, use a one-field exact recording
 to build the seed and a two-field exact recording as a fixed route. On
-the same cartridge the Fast v2 research run reaches a new indirect call.
+the same cartridge the Fast v3 research run reaches a new indirect call.
 The check isolates its new function, executes it live and in replay, and
 changes one word to check stale-code refusal.
 
@@ -2138,7 +2138,7 @@ Keep the JSON, inputs and work directory private. The tool removes
 `PINCH64*` settings from child environments and invokes `native_plan.py`
 once. It records the interpreter, runs the same workload with fresh CPU
 functions and replays the recording with a fresh build of that plan.
-Each live report must declare Fast v2 with full drawing cost, 3 half
+Each live report must declare Fast v3 with full drawing cost, 3 half
 ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
 quarter ticks) per burst instruction. The receipt must name this same
 contract. Successful replay must report untimed execution and return

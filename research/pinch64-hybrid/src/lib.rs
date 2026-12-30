@@ -98,6 +98,12 @@ pub struct Burst<'a> {
     /// back, and the top three bits of the addresses whose stores wait.
     pub unwritten: &'a mut [[u8; 16]; 512],
     pub cached_segment: u32,
+    /// The lines that changed since the time that a running RSP has reached,
+    /// what each held before, and how many entries.
+    pub posted: &'a mut [u32; 128],
+    pub posted_old: &'a mut [[u8; 16]; 128],
+    pub posts: &'a mut u32,
+    pub rsp_runs: bool,
     pub fill_cost: u32,
     pub data_fill_cost: u32,
     /// Time in instruction units. A fill, stall or final slot may pass zero.

@@ -19,6 +19,8 @@ typedef struct {
   u64 r[32], f[32], hi, lo, written;
   u32 fcsr, fetched[512], data[512];
   u8 unwritten[512][16];
+  u32 posted[POSTED], posts;
+  u8 posted_old[POSTED][16];
   u8 ram[16384], hidden[8192], pages[4], lines[512];
   u32 clears, stores;
 } State;
@@ -63,6 +65,9 @@ static void bind_state(Ctx *ctx, State *state) {
   ctx->fetched = state->fetched;
   ctx->data = state->data;
   ctx->unwritten = state->unwritten;
+  ctx->posted = state->posted;
+  ctx->posted_old = state->posted_old;
+  ctx->posts = &state->posts;
   ctx->code_pages = state->pages;
   ctx->code_lines = state->lines;
   ctx->engine = ctx;

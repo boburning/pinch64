@@ -847,6 +847,7 @@ fn device_copy(high: u32, words: &[(u32, u32, u32)], status: u32, busy: u32) -> 
 #[test]
 fn sp_dma_reads_what_the_data_cache_has_not_written_back() {
     const CACHE: u32 = 0x2f;
+    const INDEX_LOAD_TAG: u32 = 0x05;
     const HIT_INVALIDATE: u32 = 0x11;
     const HIT_WRITEBACK: u32 = 0x19;
     let new = || store(T0, 0, 0x222).to_vec();
@@ -858,6 +859,26 @@ fn sp_dma_reads_what_the_data_cache_has_not_written_back() {
         (
             "a write-back",
             [new(), vec![immediate(CACHE, T0, HIT_WRITEBACK, 0)]].concat(),
+            0,
+            0x222,
+        ),
+        (
+            // Some games write back every line that Index Load Tag finds.
+            "a write-back by the line's tag",
+            [
+                new(),
+                vec![
+                    immediate(LUI, ZERO, T5, 0x8000),
+                    immediate(CACHE, T5, INDEX_LOAD_TAG, 0),
+                    mfc0(T1, 28),
+                    // T1 = T1 >> 8 << 12 | T5
+                    T1 << 16 | T1 << 11 | 8 << 6 | 2,
+                    T1 << 16 | T1 << 11 | 12 << 6,
+                    T1 << 21 | T5 << 16 | T1 << 11 | 0x25,
+                    immediate(CACHE, T1, HIT_WRITEBACK, 0),
+                ],
+            ]
+            .concat(),
             0,
             0x222,
         ),
@@ -1015,5 +1036,113 @@ fn sp_dma_reads_what_the_data_cache_has_not_written_back() {
         machine.set_engine(engine);
         run(&mut machine, 20_000);
         assert_eq!(machine.observe_cpu().register(S0 as u8), Some(expected));
+    }
+}
+
+/// The CPU runs ahead of the RSP, which must not find a word sooner than the
+/// CPU let it out of the cache. An RSP loop counts its copies of a line until
+/// a new word is in one. The CPU reads that count right after the change, so
+/// both engines must find about the same.
+#[test]
+fn a_running_rsp_does_not_find_the_cpus_stores_early() {
+    const CACHE: u32 = 0x2f;
+    const HIT_WRITEBACK: u32 = 0x19;
+    const LAPS: u32 = 500;
+    let cached = || store(T0, 0, 0x222).to_vec();
+    // The count at 0, and the count when the word came at 4.
+    let rsp = [
+        immediate(ORI, ZERO, 1, 0x40),
+        immediate(LUI, ZERO, 2, 0x0030),
+        immediate(ORI, ZERO, 3, 7),
+        immediate(ORI, ZERO, 7, 0x222),
+        immediate(ADDIU, 4, 4, 1),
+        immediate(SW, ZERO, 4, 0),
+        mtc0(1, 0),
+        mtc0(2, 1),
+        mtc0(3, 2),
+        mfc0(5, 6), // SP_DMA_BUSY
+        immediate(BNE, 5, ZERO, 0xfffe),
+        0,
+        immediate(LW, ZERO, 6, 0x40),
+        immediate(BNE, 6, 7, 0xfff6),
+        0,
+        immediate(SW, ZERO, 4, 4),
+        0x0d, // BREAK
+    ];
+    // What happens before the RSP starts, and what lets the word out.
+    let cases: Vec<(&str, Vec<u32>, Vec<u32>)> = vec![
+        ("an uncached store", vec![], store(T2, 0, 0x222).to_vec()),
+        (
+            "a write-back",
+            cached(),
+            vec![immediate(CACHE, T0, HIT_WRITEBACK, 0)],
+        ),
+        (
+            "a load 8 KiB away",
+            cached(),
+            vec![immediate(LW, T0, T1, 0x2000)],
+        ),
+        (
+            "an uncached store over a changed line",
+            store(T0, 8, 0x333).to_vec(),
+            store(T2, 0, 0x222).to_vec(),
+        ),
+        (
+            "a store after more than the fast engine can note",
+            vec![],
+            (1..200)
+                .map(|line| immediate(SW, T2, T1, 0x10 * line))
+                .chain(store(T2, 0, 0x222))
+                .collect(),
+        ),
+    ];
+    let run = |machine: &mut Machine, instruction_budget| {
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    };
+    for (name, before, change) in cases {
+        let mut words = vec![];
+        put(&mut words, 0xa400, 0x1000, &rsp);
+        put(&mut words, 0xa400, 0, &[0, 0]);
+        put(&mut words, 0xa408, 0, &[0]);
+        words.extend(bases());
+        words.extend(store(T2, 0, 0x111));
+        words.extend(before);
+        words.extend([
+            immediate(LUI, ZERO, T5, 0xa400),
+            immediate(ORI, ZERO, T6, LAPS),
+            immediate(ORI, ZERO, T1, 1),
+            immediate(SW, T4, T1, 0x10),
+        ]);
+        words.extend(delay(T6));
+        words.extend(change);
+        let changed = words.len();
+        words.extend([immediate(LW, T5, S1, 0), immediate(ORI, ZERO, T6, LAPS)]);
+        words.extend(delay(T6));
+        words.extend([immediate(LW, T5, S0, 4), 0x1000_ffff, 0]);
+        for start in [exact_machine, fast_machine] {
+            let mut machine = start(&words);
+            let engine = machine.engine();
+            while machine.observe_cpu().pc.0 as u32 != LOAD + 4 * changed as u32 {
+                run(&mut machine, 1);
+            }
+            let mut restored = start(&words);
+            restored.restore(&machine.snapshot());
+            for machine in [&mut machine, &mut restored] {
+                run(machine, 20_000);
+            }
+            assert_eq!(machine.state_digest(), restored.state_digest(), "{name}");
+            let [found, count] =
+                [S0, S1].map(|at| machine.observe_cpu().register(at as u8).unwrap());
+            assert!(count > 20, "{name}, {engine:?}: {count}");
+            assert!(
+                (count..=count + 2).contains(&found),
+                "{name}, {engine:?}: found at {found}, changed at {count}"
+            );
+        }
     }
 }

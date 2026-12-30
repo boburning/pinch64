@@ -107,7 +107,7 @@ const OWN_CODE: u32 = 20;
 const FOR_STATUS: u32 = 19;
 /// CACHE operations that can change which lines are held, and two that cannot.
 const CACHE_OPERATIONS: [u32; 11] = [
-    0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x05,
+    0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x18,
 ];
 
 fn i(op: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
@@ -354,6 +354,20 @@ struct Bench {
     fetched: [u32; FETCH_LINES],
     data: [u32; DATA_LINES],
     unwritten: [[u8; 16]; DATA_LINES],
+    posted: [u32; POSTED],
+    posted_old: [[u8; 16]; POSTED],
+    posts: u32,
+    rsp_runs: bool,
+    /// Whether stores through KSEG0 wait in the data cache.
+    cached: bool,
+}
+
+/// The guest's caches, and what the RSP has not reached.
+struct Caches {
+    lines: [u32; FETCH_LINES],
+    data: [u32; DATA_LINES],
+    unwritten: [[u8; 16]; DATA_LINES],
+    posted: Vec<(u32, [u8; 16])>,
 }
 
 impl Bench {
@@ -369,6 +383,21 @@ impl Bench {
             fetched: [0; FETCH_LINES],
             data: [0; DATA_LINES],
             unwritten: [[0; 16]; DATA_LINES],
+            posted: [0; POSTED],
+            posted_old: [[0; 16]; POSTED],
+            posts: 0,
+            rsp_runs: false,
+            cached: true,
+        }
+    }
+
+    fn caches(&self) -> Caches {
+        let posted = self.posted.iter().copied().zip(self.posted_old);
+        Caches {
+            lines: self.fetched,
+            data: self.data,
+            unwritten: self.unwritten,
+            posted: posted.take(self.posts as usize).collect(),
         }
     }
 
@@ -399,7 +428,11 @@ impl Bench {
             fetched: &mut self.fetched,
             data: &mut self.data,
             unwritten: &mut self.unwritten,
-            cached_segment: 4,
+            posted: &mut self.posted,
+            posted_old: &mut self.posted_old,
+            posts: &mut self.posts,
+            rsp_runs: self.rsp_runs,
+            cached_segment: if self.cached { 4 } else { 8 },
             fills: 0,
             data_fills: 0,
             stalls: 0,
@@ -473,7 +506,11 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
         bench.data[line as usize % DATA_LINES] =
             rng.pick(&[0, line + 1, line + 1 + DATA_LINES as u32]);
     }
-    let before = (bench.fetched, bench.data, bench.unwritten);
+    bench.cached = rng.below(4) != 0;
+    bench.rsp_runs = rng.below(4) != 0;
+    // Sometimes little room is left.
+    bench.posts = rng.pick(&[0, 0, POSTED as u32 - 2]);
+    let before = bench.caches();
     let mut bursts = Vec::new();
     let finished = loop {
         let longest = rng.pick(&[40, 400]);
@@ -491,6 +528,8 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
             End::Time => {}
             End::Publish { .. } => unreachable!("nothing is deferred"),
             End::Step => {
+                // The RSP catches up first.
+                bench.posts = 0;
                 let report = fast.run_exact(1);
                 if report.exit != ExecutionExit::BudgetExhausted {
                     break false;
@@ -650,17 +689,13 @@ fn next_wait(word: u32, next: u32) -> i64 {
 /// 16 for data. Each burst must end where, and with the time and lines that,
 /// this gives. A data line keeps what RDRAM held before its first store until
 /// it is written back or loses its place.
-fn check_time(
-    bench: &Bench,
-    first: &Probe,
-    words: &[u32],
-    (mut lines, mut data, unwritten): (
-        [u32; FETCH_LINES],
-        [u32; DATA_LINES],
-        [[u8; 16]; DATA_LINES],
-    ),
-    bursts: &[Record],
-) {
+fn check_time(bench: &Bench, first: &Probe, words: &[u32], before: Caches, bursts: &[Record]) {
+    let Caches {
+        mut lines,
+        mut data,
+        unwritten,
+        mut posted,
+    } = before;
     let mut kept: [Option<[u8; 16]>; DATA_LINES] = std::array::from_fn(|index| {
         let held = data[index] & UNWRITTEN != 0;
         data[index] &= !UNWRITTEN;
@@ -689,16 +724,35 @@ fn check_time(
                 Some((None, at)) => {
                     let line = at / 16;
                     let held = &mut data[line as usize % 512];
-                    if *held & !CHANGED != line + 1 {
+                    let kept = &mut kept[line as usize % 512];
+                    let hit = *held & !CHANGED == line + 1;
+                    let stores = word >> 26 >= 0x28 && !matches!(word >> 26, 0x31 | 0x35 | 0x37);
+                    let start = line as usize * 16;
+                    let ram = probe.ram[start..start + 16].try_into().unwrap();
+                    if stores && !bench.cached {
+                        let old = kept.take_if(|_| hit).unwrap_or(ram);
+                        if bench.rsp_runs && posted.last().is_none_or(|last| last.0 != line) {
+                            posted.push((line, old));
+                        }
+                        assert!(posted.len() <= POSTED, "a full list refuses a store");
+                    }
+                    if !hit {
+                        if let Some(old) = kept.take()
+                            && bench.rsp_runs
+                        {
+                            posted.push(((*held & !CHANGED) - 1, old));
+                            if posted.len() > POSTED {
+                                posted.clear();
+                            }
+                        }
                         *held = line + 1;
-                        kept[line as usize % 512] = None;
                         left -= FILL;
                     }
-                    if word >> 26 >= 0x28 && !matches!(word >> 26, 0x31 | 0x35 | 0x37) {
+                    if stores {
                         *held |= CHANGED;
-                        let start = line as usize * 16;
-                        kept[line as usize % 512]
-                            .get_or_insert(probe.ram[start..start + 16].try_into().unwrap());
+                        if bench.cached {
+                            kept.get_or_insert(ram);
+                        }
                     }
                 }
                 Some((Some(operation), at)) => {
@@ -710,7 +764,12 @@ fn check_time(
                         || matches!(operation, 0x11 | 0x15 | 0x19) && hit
                         || operation == 0x0d && !hit
                     {
-                        kept[at as usize / 16 % 512] = None;
+                        if let Some(old) = kept[at as usize / 16 % 512].take()
+                            && bench.rsp_runs
+                        {
+                            posted.push(((*data & !CHANGED) - 1, old));
+                        }
+                        assert!(posted.len() <= POSTED, "a full list refuses CACHE");
                     }
                     match operation {
                         // Index Invalidate and Index Store Tag.
@@ -726,7 +785,6 @@ fn check_time(
                                 _ => 0,
                             };
                         }
-                        0x05 => left -= 5, // Index Load Tag
                         // Hit Invalidate, for data also with Writeback.
                         0x10 if *code == at / 32 + 1 => *code = 0,
                         0x11 if hit => *data = 0,
@@ -760,12 +818,14 @@ fn check_time(
         match burst.exit {
             End::Time => assert!(left <= 0),
             End::Step => {
+                posted.clear();
                 probe.run_exact(1);
             }
             _ => {}
         }
     }
     assert_eq!(lines, bench.fetched);
+    assert!(posted == bench.caches().posted);
     for (index, kept) in kept.iter().enumerate() {
         let held = bench.data[index];
         assert_eq!(held & !UNWRITTEN, data[index]);
@@ -1195,6 +1255,7 @@ fn mapped_code_is_indexed_by_its_virtual_address() {
 /// NEC VR4300 User's Manual, pp. 402–404. Bits 17:16 select I or D (0 or 1).
 /// Operations 0 through 6 cover both, except Create Dirty Exclusive (3),
 /// which covers only D. The exact engine refuses the unlisted combinations.
+/// It also runs Index Load Tag (1), which sets TagLo.
 #[test]
 fn cache_refuses_uncovered_selectors_before_any_effect() {
     let mut bench = Bench::new();
@@ -1207,7 +1268,7 @@ fn cache_refuses_uncovered_selectors_before_any_effect() {
         let before = probe.clone();
         let (end, count, left) = bench.burst(&mut probe, 1);
         match (op >> 2, op & 3) {
-            (0..=2 | 4..=6, 0 | 1) | (3, 1) => {
+            (0 | 2 | 4..=6, 0 | 1) | (3, 1) => {
                 assert_eq!((end, count), (End::Time, 1), "CACHE {op:#x}");
                 assert_eq!(probe.pc, before.pc + 4);
             }
@@ -1342,7 +1403,6 @@ fn a_word_waits_for_the_one_after_it() {
         ),
         ("MTC1", load(1, 6), 0x4480_0000 | 6 << 16, 1),
         ("a stored value", load(1, 6), i(0x2b, 1, 6, 0), 1),
-        ("Index Load Tag", load(1, 6), i(0x2f, 6, 5, 0), 1 + 5),
         ("Hit Writeback", load(1, 6), i(0x2f, 6, 0x19, 0), 0),
         ("LUI's target", load(1, 6), i(0x0f, 0, 6, 1), 1),
         ("a loaded FPR", i(0x31, 1, 6, 0), addu(7, 6, 6), 0),
@@ -1541,11 +1601,20 @@ fn single_steps(bench: &mut Bench, probe: &mut Probe, time: i64) -> (End, i64, i
 /// each of these times.
 /// Returns why the last one ended.
 fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>) -> End {
+    check_loop_from(Bench::new, words, first, times)
+}
+
+fn check_loop_from(
+    bench: fn() -> Bench,
+    words: &[u32],
+    first: &Probe,
+    times: impl IntoIterator<Item = i64>,
+) -> End {
     let mut last = End::Time;
     let mut first = first.clone();
     write(&mut first.ram, CODE, words);
     for time in times {
-        let (mut whole, mut steps) = (Bench::new(), Bench::new());
+        let (mut whole, mut steps) = (bench(), bench());
         let (mut fast, mut slow) = (first.clone(), first.clone());
         let (end, count, left) = whole.burst(&mut fast, time);
         last = end;
@@ -1570,6 +1639,7 @@ fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>
             "{names} for {time}"
         );
         assert!(whole.fetched == steps.fetched && whole.data == steps.data);
+        assert!(whole.caches().posted == steps.caches().posted, "{names}");
         assert_eq!(whole.written, steps.written);
     }
     last
@@ -1762,6 +1832,40 @@ fn passed_laps_leave_what_running_them_leaves() {
         first.gpr[5] = u64::from(rng.below(2));
         first.gpr[6] = u64::from(rng.below(2));
         check_loop(&words, &first, times.map(|time| i64::from(time) + 1));
+    }
+}
+
+/// Each lap stores what is there already, but the RSP still has to pass it.
+#[test]
+fn laps_that_add_to_what_the_rsp_has_not_reached_all_run() {
+    const SW: u32 = 0x2b;
+    let mut probe = blank(CODE);
+    probe.gpr[1] = DATA as i32 as u64;
+    probe.gpr[3] = (DATA + (DATA_LINES * DATA_LINE) as u32) as i32 as u64;
+    probe.gpr[8] = 5;
+    let back = |words: usize| i(5, 8, 0, (words as u32 + 1).wrapping_neg());
+    for cached in [false, true] {
+        let bench = match cached {
+            false => || Bench {
+                rsp_runs: true,
+                cached: false,
+                ..Bench::new()
+            },
+            true => || Bench {
+                rsp_runs: true,
+                ..Bench::new()
+            },
+        };
+        // Two lines with one index, and one line.
+        let end = check_loop_from(
+            bench,
+            &[i(SW, 1, 0, 0), i(SW, 3, 0, 0), back(2), 0],
+            &probe,
+            (1..700).step_by(7).chain([20_000]),
+        );
+        // A full list ends the burst at a store, but not at a fill.
+        assert_eq!(end, if cached { End::Time } else { End::Step });
+        check_loop_from(bench, &[i(SW, 1, 0, 0), back(1), 0], &probe, 1..200);
     }
 }
 
@@ -2064,6 +2168,21 @@ fn an_exact_cache_step_shows_the_line_it_writes_back_or_drops() {
     }
 }
 
+/// NEC VR4300 User's Manual, TagLo register: PTagLo, from bit 8 up, holds bits
+/// 31 to 12 of the physical address, and PState is in bits 7 and 6. The exact
+/// engine's tags have the same form.
+#[test]
+fn index_load_tag_finds_the_lines_held() {
+    let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+    fast.data[0x15c] = (0x59_55c0 >> 4) + 1 | CHANGED | UNWRITTEN;
+    fast.fetched[0xae] = (0x59_55c0 >> 5) + 1;
+    let tag = |address, operation| fast.index_tag(address, operation);
+    assert_eq!(tag(0xffff_ffff_8000_15c0, 5), 0x0005_95c0);
+    assert_eq!(tag(0xffff_ffff_8000_15c0, 4), 0x0005_9580);
+    assert_eq!(tag(0xffff_ffff_8000_15d0, 5), 0);
+    assert_eq!(tag(0xffff_ffff_8000_15e0, 4), 0);
+}
+
 /// A digest covers the kept bytes, and only those a transfer could read.
 #[test]
 fn a_digest_tells_kept_lines_apart() {
@@ -2077,6 +2196,46 @@ fn a_digest_tells_kept_lines_apart() {
     };
     assert_ne!(digest(4 | UNWRITTEN, 1), digest(4 | UNWRITTEN, 2));
     assert_eq!(digest(4, 1), digest(4, 2));
+    let digest = |posts, byte| {
+        let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+        fast.posts = posts;
+        fast.posted_old[1][5] = byte;
+        let mut hash = sha2::Sha256::default();
+        fast.hash_state(crate::GuestTime::from_ticks(0), &mut hash);
+        sha2::Digest::finalize(hash)
+    };
+    assert_ne!(digest(2, 1), digest(2, 2));
+    assert_eq!(digest(1, 1), digest(1, 2));
+}
+
+/// SP DMA finds each line as it was before the first change that the RSP has
+/// not reached, and a device's write ends that.
+#[test]
+fn a_transfer_reads_lines_from_before_what_the_rsp_has_not_reached() {
+    let mut ram: Vec<u8> = (0..64).collect();
+    let now = ram.clone();
+    let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+    // Line 1 changed twice, and line 2 once between.
+    for (entry, (line, old)) in [(1, 0xaa), (2, 0xbb), (1, 0xcc)].into_iter().enumerate() {
+        fast.posted[entry] = line;
+        fast.posted_old[entry] = [old; 16];
+        fast.posts += 1;
+    }
+    // A later store through the cache waits as well.
+    fast.data[1] = 2 | CHANGED | UNWRITTEN;
+    fast.unwritten[1] = [0xdd; 16];
+    fast.hide(&mut ram, 0x18..0x28);
+    assert_eq!(ram[..16], now[..16]);
+    assert_eq!(ram[16..32], [0xaa; 16]);
+    assert_eq!(ram[32..48], [0xbb; 16]);
+    fast.reveal(&mut ram, 0x18..0x28);
+    assert_eq!(ram, now);
+    fast.show_unwritten(0x10..0x18);
+    fast.hide(&mut ram, 0..64);
+    assert_eq!(ram[..32], now[..32]);
+    assert_eq!(ram[32..48], [0xbb; 16]);
+    fast.reveal(&mut ram, 0..64);
+    assert_eq!(ram, now);
 }
 
 /// A cheat's store and an exact CACHE step must reach the kept lines.

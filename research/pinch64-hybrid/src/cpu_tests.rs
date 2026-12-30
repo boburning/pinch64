@@ -46,6 +46,10 @@ fn machine(
         data: &mut [0; 512],
         unwritten: &mut [[0; 16]; 512],
         cached_segment: 4,
+        posted: &mut [0; 128],
+        posted_old: &mut [[0; 16]; 128],
+        posts: &mut 0,
+        rsp_runs: false,
         fill_cost: 44,
         data_fill_cost: 44,
         budget: 1,
@@ -496,12 +500,13 @@ fn cache_accepts_only_the_reference_operations() {
             b.fetched.fill(0);
             b.data.fill(0);
             let result = cpu.run(b);
-            // integer_ir::supported_cache_op. A cold line contributes no
+            // integer_ir::supported_cache_op, but for Index Load Tag, whose
+            // TagLo the exact step sets. A cold line contributes no
             // dirty writeback. Even operations with no line change retire.
             let stalls = match op {
                 1 | 0x11 | 0x15 | 0x19 => 4,
-                0 | 5 | 9 | 0x10 | 0x18 => 5,
-                4 | 8 | 0x0d => 6,
+                0 | 9 | 0x10 | 0x18 => 5,
+                8 | 0x0d => 6,
                 0x14 => 0,
                 _ => {
                     assert_eq!(b.pc, START + 4, "CACHE {op:#x}");
@@ -543,10 +548,10 @@ fn data_cache_operations_take_the_time_of_the_line_they_find() {
                 (0x11, 4, 0x201 | CHANGED),
             ],
         ),
-        (1, [(0x15, 6, 0), (0x19, 4, 1), (5, 5, 1)]),
+        (1, [(0x15, 6, 0), (0x19, 4, 1), (0x18, 5, 1)]),
         (
             1 | CHANGED,
-            [(0x15, 10, 0), (0x19, 17, 1), (5, 5, 1 | CHANGED)],
+            [(0x15, 10, 0), (0x19, 17, 1), (0x18, 5, 1 | CHANGED)],
         ),
     ];
     machine(&mut direct, &|_, _| true, |cpu, b| {
@@ -612,6 +617,68 @@ fn a_cached_store_keeps_the_old_line_until_it_is_written_back() {
             };
             assert_eq!(b.unwritten[0x80][..4], old);
         }
+    });
+}
+
+/// The rule of the core's fast engine while the RSP runs behind the CPU: what
+/// a store through another segment, a write-back or a replaced line lets out
+/// is noted with the old bytes, oldest first. A full list refuses the first
+/// two and drops all at the third.
+#[test]
+fn what_a_running_rsp_has_not_reached_is_listed_in_order() {
+    const STORE: u32 = 0xac22_0800; // SW r2, 0x800(r1)
+    const WRITE_BACK: u32 = 0xbc39_0800;
+    const LOAD: u32 = 0x8c23_0800;
+    const OTHER: u64 = START + 0x2000_0000;
+    machine(&mut direct, &|_, _| true, |cpu, b| {
+        b.single = true;
+        b.rsp_runs = true;
+        // Each word, its base, whether it runs, and the entries after it.
+        for (posts, steps) in [
+            (
+                0,
+                [
+                    (STORE, START, true, vec![]),
+                    (WRITE_BACK, START, true, vec![(0x80, 0x11)]),
+                    (STORE, OTHER, true, vec![(0x80, 0x11)]),
+                    (STORE, START, true, vec![(0x80, 0x11)]),
+                    (LOAD, START + 0x2000, true, vec![(0x80, 0x11), (0x80, 0x22)]),
+                ],
+            ),
+            (
+                128,
+                [
+                    (STORE, OTHER, false, vec![(0, 0); 128]),
+                    (STORE, START, true, vec![(0, 0); 128]),
+                    (WRITE_BACK, START, false, vec![(0, 0); 128]),
+                    (STORE, OTHER, false, vec![(0, 0); 128]),
+                    (LOAD, START + 0x2000, true, vec![]),
+                ],
+            ),
+        ] {
+            *b.posts = posts;
+            b.posted.fill(0);
+            b.posted_old.fill([0; 16]);
+            b.data[0x80] = 0;
+            b.gpr[2] = 0x2222_2222;
+            word(b, 0x800, 0x1111_1111);
+            for (code, base, runs, entries) in steps {
+                word(b, 0, code);
+                (b.pc, b.gpr[1]) = (START, base);
+                assert_eq!(cpu.run(b).retired, u64::from(runs), "{code:x} from {posts}");
+                let found: Vec<_> = b.posted[..*b.posts as usize]
+                    .iter()
+                    .zip(&*b.posted_old)
+                    .map(|(&line, old)| (line, old[0]))
+                    .collect();
+                assert_eq!(found, entries, "{code:x} from {posts}");
+            }
+        }
+        b.rsp_runs = false;
+        *b.posts = 0;
+        word(b, 0, STORE);
+        (b.pc, b.gpr[1]) = (START, OTHER);
+        assert_eq!((cpu.run(b).retired, *b.posts), (1, 0));
     });
 }
 

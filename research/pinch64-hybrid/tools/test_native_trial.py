@@ -20,7 +20,7 @@ REPORT = {
     "fields": [{"at": POSITION, "ticks": 3456, "event_tick": 3400}],
     "cpu": {"time": 3456, "gpr": [0] * 32},
     "drawing_percent": 100, "rsp": {"compiled": 50, "interpreted": 1},
-    "timing": {"name": "fast", "version": 2, "costs": {
+    "timing": {"name": "fast", "version": 3, "costs": {
         "line_fill_ticks": 44, "slice_ticks": 3072, "burst_instruction_ticks": 1,
         "rsp_half_ticks": 3}},
 }
