@@ -4,7 +4,8 @@ use super::super::mapping_program;
 use super::{LOAD, Prepared, STOP, budget, control, exact, payload};
 use std::sync::Arc;
 
-// Boot both on Exact. Only the control uses the ordinary core after CODE.
+// Boot all three on Exact. From CODE, compare ordinary Fast with the
+// research interpreter (which steps merges) and with installed functions.
 fn compare(
     words: &[u32],
     plan: &str,
@@ -12,6 +13,7 @@ fn compare(
     compiled: u64,
 ) -> (super::CartridgeCpu, exact::Machine) {
     let mut m = control(words);
+    let mut interpreted = payload(words);
     let mut c = payload(words);
     c.set_cpu_functions(Some(Arc::new(Prepared::compile(plan).unwrap())));
     let mut last = 0;
@@ -22,22 +24,28 @@ fn compare(
             stop_at: None,
             event_at: None,
         });
-        let b = c.run(budget(n));
         assert_eq!(
             (a.exit, a.retired),
             (exact::ExecutionExit::BudgetExhausted, n)
         );
-        assert_eq!(
-            (b.exit, b.retired),
-            (super::ExecutionExit::BudgetExhausted, n)
-        );
-        assert_eq!(c.position(), super::at(end as u64, 0));
-        assert_eq!(c.observe_cpu().time.ticks(), m.observe_cpu().time.ticks());
-        assert_eq!(c.state_digest(), m.state_digest(), "after {end}");
+        let digest = m.state_digest();
+        for cpu in [&mut interpreted, &mut c] {
+            let b = cpu.run(budget(n));
+            assert_eq!(
+                (b.exit, b.retired),
+                (super::ExecutionExit::BudgetExhausted, n)
+            );
+            assert_eq!(cpu.position(), super::at(end as u64, 0));
+            assert_eq!(cpu.observe_cpu().time.ticks(), m.observe_cpu().time.ticks());
+            assert_eq!(cpu.state_digest(), digest, "after {end}");
+        }
         last = end;
     }
     let share = c.cpu_share().unwrap();
     assert_eq!((share.compiled, share.by_word), (compiled, compiled));
+    // Without functions, the same merges must be reference steps.
+    let steps = compiled + share.stepped_inside + share.stepped_outside;
+    super::share(&interpreted, [0, share.interpreted, 0, steps]);
     (c, m)
 }
 
@@ -53,43 +61,48 @@ fn doubleword_merges_match_fast_at_random_addresses() {
     let mut words = vec![0x4080_6000]; // kernel, interrupts off
     let mut plan = String::new();
     let mut cuts = Vec::new();
-    for op in [0x1au32, 0x1b, 0x2c, 0x2d] {
-        let start = random() & 7;
-        for i in 0..8 {
-            let k = (i + start) & 7;
-            let pa = 0x10_0000 + (random() & 0x1f_fff8);
-            let imm = random() & 0xffff;
-            let alias: u32 = if random() & 1 == 0 {
-                0x8000_0000
-            } else {
-                0xa000_0000
-            };
-            let base = (alias | pa | k).wrapping_sub(imm as i16 as u32);
-            let value = random();
-            words.extend([
-                0x3c08_0000 | base >> 16,
-                0x3508_0000 | (base & 0xffff),
-                0x3c0a_8000 | pa >> 16,
-                0x354a_0000 | (pa & 0xffff),
-                0x3c09_0000 | value >> 16,
-                0x3529_0000 | (value & 0xffff),
-                0xfd49_0000, // SD t1,0(t2)
-                0x0120_4827, // NOR t1,t1,zero
-            ]);
-            match random() & 3 {
-                0 => words.push(0xbd41_0000),                  // invalidate D
-                1 => words.extend([0xbd41_0000, 0xdd4b_0000]), // clean hit
-                2 => words.push(0xfd49_2000),                  // dirty conflict
-                _ => {}                                        // dirty hit
+    // Keep the random cache preparations, then repeat every offset with
+    // D invalidated and the merge first on a fresh instruction line.
+    for cold in [false, true] {
+        for op in [0x1au32, 0x1b, 0x2c, 0x2d] {
+            let start = random() & 7;
+            for i in 0..8 {
+                let k = (i + start) & 7;
+                let pa = 0x10_0000 + (random() & 0x1f_fff8);
+                let imm = random() & 0xffff;
+                let alias: u32 = if random() & 1 == 0 {
+                    0x8000_0000
+                } else {
+                    0xa000_0000
+                };
+                let base = (alias | pa | k).wrapping_sub(imm as i16 as u32);
+                let value = random();
+                words.extend([
+                    0x3c08_0000 | base >> 16,
+                    0x3508_0000 | (base & 0xffff),
+                    0x3c0a_8000 | pa >> 16,
+                    0x354a_0000 | (pa & 0xffff),
+                    0x3c09_0000 | value >> 16,
+                    0x3529_0000 | (value & 0xffff),
+                    0xfd49_0000, // SD t1,0(t2)
+                    0x0120_4827, // NOR t1,t1,zero
+                ]);
+                let state = if cold { 0 } else { random() & 3 };
+                match state {
+                    0 => words.push(0xbd41_0000),                  // invalidate D
+                    1 => words.extend([0xbd41_0000, 0xdd4b_0000]), // clean hit
+                    2 => words.push(0xfd49_2000),                  // dirty conflict
+                    _ => {}                                        // dirty hit
+                }
+                if cold || random() & 1 != 0 {
+                    words.resize(words.len().next_multiple_of(8), 0);
+                }
+                let pc = LOAD + 4 * words.len() as u32;
+                let fixed = op << 26 | 0x0109_0000;
+                plan.push_str(&format!("{pc:08x} {fixed:08x}h\n"));
+                words.push(fixed | imm);
+                cuts.push(words.len());
             }
-            if random() & 1 != 0 {
-                words.resize(words.len().next_multiple_of(8), 0);
-            }
-            let pc = LOAD + 4 * words.len() as u32;
-            let fixed = op << 26 | 0x0109_0000;
-            plan.push_str(&format!("{pc:08x} {fixed:08x}h\n"));
-            words.push(fixed | imm);
-            cuts.push(words.len());
         }
     }
     // Consecutive two-request stores, then a load to zero behind them.
@@ -111,7 +124,7 @@ fn doubleword_merges_match_fast_at_random_addresses() {
         cuts.push(words.len());
     }
     words.push(STOP);
-    compare(&words, &plan, &cuts, 40);
+    compare(&words, &plan, &cuts, 2 * 4 * 8 + 8);
 }
 
 #[test]
