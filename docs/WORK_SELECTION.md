@@ -25,7 +25,10 @@ leave children unlabeled unless a real exception is intended. An unlabeled root
 is unranked and needs triage before autonomous selection. Parent pause applies even
 when a child has its own priority or urgency. Urgency belongs to the labeled issue,
 not every descendant of an initiative. These controls do not change acceptance,
-release gates or research/adoption authority.
+release gates or adoption authority. They authorize no research, except that
+[D35](DECISIONS.md#d35-delivery-boundaries)'s standing authority to explore
+holds only under an issue whose effective priority is `now` or `next` and that
+is not paused.
 
 | Desired change | Action in Project #3 |
 | --- | --- |
@@ -149,7 +152,8 @@ considers competing explanations. Parallel investigations share one budget with
 one owner accounting for it. Anything that lands in `main` still follows
 [Specify the change](DEVELOPMENT.md#specify-the-change) and independent review.
 Return to the owner to change the approved objective, scope, budget or an
-explicit boundary, or for a step that cannot be undone.
+explicit boundary, or for a step that cannot be undone. A new question under
+D35 is not such a change; D35's own conditions bound it.
 
 Keep three kinds of work apart, and say which one a result comes from:
 

@@ -51,6 +51,8 @@ below describe the revisions, proposals and evidence at the time.
   conditional adapter investigation.
 - [Agent autonomy, decision authority and experimental development](2026-12-29-agent-autonomy.md)
   reads the stopped execution research and drafted the standing authority to
-  explore that the owner approved as [D35](../DECISIONS.md#d35-delivery-boundaries). [Who decides](../DEVELOPMENT.md#who-decides)
-  and the [research rules](../WORK_SELECTION.md#research-and-effectiveness) hold
-  what was adopted.
+  explore that the owner approved, with a landing rule added the next day, as
+  [D35](../DECISIONS.md#d35-delivery-boundaries).
+  [Who decides](../DEVELOPMENT.md#who-decides) and the
+  [research rules](../WORK_SELECTION.md#research-and-effectiveness) hold what
+  was adopted.

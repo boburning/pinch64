@@ -7174,7 +7174,8 @@ Windows/Linux beta.
 A port-like profile would add replaced library services, a display-list
 renderer, game patches and looser timing to a native build, one game at a time.
 None of it is built or authorized, apart from the one
-[December 29 experiment](DECISIONS.md#december-29-one-replaced-service-experiment). The owner agreed on December 28, 2026 to keep
+[December 29 experiment](DECISIONS.md#december-29-one-replaced-service-experiment) and unmerged
+exploration under [D35](DECISIONS.md#d35-delivery-boundaries). The owner agreed on December 28, 2026 to keep
 the way open ([#2338](https://github.com/boburning/pinch64/issues/2338)), so work
 on native builds follows these rules:
 
