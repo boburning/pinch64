@@ -490,7 +490,7 @@ For authorized updates use `cargo xtask project` with these subcommands.
 
 A GitHub client can append a footer to its comments. Work record checks
 allow one exact [Claude Code footer](../crates/pinch64-project/src/model.rs)
-at the very end, as observed in [#2470](https://github.com/boburning/pinch64/issues/2470).
+after a blank line at the very end, as observed in [#2470](https://github.com/boburning/pinch64/issues/2470).
 Other changes to the recorded text still fail verification. For a guarded
 edit use the digest of the complete stored body, including any footer.
 

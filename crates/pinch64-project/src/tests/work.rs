@@ -501,14 +501,16 @@ fn one_exact_terminal_footer_is_the_only_permitted_change() {
     let (meta, _) = body.split_once("\n\n").unwrap();
     let check = |stored: &str| record(&comment(1, stored), CHECKPOINT);
     let original = check(&body).unwrap();
-    for tail in [
-        FOOTER.to_owned(),
-        format!("{FOOTER}\n"),
-        format!("\n{FOOTER}\n\n"),
-    ] {
-        assert_eq!(check(&format!("{body}{tail}")).unwrap(), original);
-    }
+    assert_eq!(check(&format!("{body}{FOOTER}")).unwrap(), original);
     for edit in [
+        format!("{body}{FOOTER}\n"),
+        format!("{body}{FOOTER} "),
+        format!("{body}{}", &FOOTER[1..]),
+        format!("{body}\n{FOOTER}"),
+        format!("{}  \n{FOOTER}", body.trim_end()),
+        format!("{body}\u{a0}{FOOTER}"),
+        format!("{body}{}", FOOTER.replace('\n', "\r\n")),
+        format!("{meta}\n\n Runner A owns setup.\n{FOOTER}"),
         format!("{body}Extra text\n{FOOTER}"),
         format!("{body}{FOOTER}\nExtra text\n"),
         format!("{body}{}", FOOTER.replace("Code", "code")),
@@ -518,8 +520,16 @@ fn one_exact_terminal_footer_is_the_only_permitted_change() {
         format!("{}{FOOTER}", body.replace("setup.", "")),
         format!("{meta}\n\n{}", FOOTER.trim_start()),
     ] {
-        assert!(check(&edit).is_err());
+        assert!(check(&edit).is_err(), "{edit:?}");
+        assert!(!crate::model::same_body(&json!(edit), &body), "{edit:?}");
     }
+    // Hand-made records can digest the footer as part of their own body.
+    let text = format!("Claim.{FOOTER}");
+    let signed = format!(
+        "{CHECKPOINT}\n{}\n\n{text}",
+        json!({"schema":1, "text_sha256":sha(&text)})
+    );
+    assert!(check(&signed).unwrap().is_some());
     let authored = record_body(
         CHECKPOINT,
         json!({"schema":1}),
