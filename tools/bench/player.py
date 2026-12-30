@@ -10,6 +10,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import runpy
 import sys
 
 GUEST_RATE = 93_750_000
@@ -17,6 +18,7 @@ MAX_CATCH_UP_NS = 267_000_000  # Pacer::MAX_CATCH_UP in pinch64-host
 EEPROM_COUNTS = "writes_accepted writes_busy reads_busy"
 QT = "pinch64-qt-player"
 SLINT = "pinch64-slint-player"
+profile_name = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))["profile_name"]
 
 
 def require(condition, message):
@@ -43,6 +45,40 @@ def counters(section, names):
     return values
 
 
+def slint_timing(session):
+    """Only the fixed guest profiles and a successful restore can appear in this object."""
+    if "timing" not in session:
+        return None  # An older observation cannot establish a version.
+    timing = session["timing"]
+    require(isinstance(timing, dict) and timing.keys() == {"requested", "running", "last_restore"},
+            "invalid timing observation")
+    # The reader can recognize several builds, but the player runs one
+    # version of each engine and refuses other versions before loading.
+    profiles = {}
+
+    def check(profile):
+        name = profile_name(profile)
+        require(profiles.setdefault(name, profile) == profile, "inconsistent timing profile versions")
+        return name
+
+    requested = check(timing["requested"])
+    running = check(timing["running"])
+    restored = timing["last_restore"]
+    reason = session["timing_reason"]
+    require(running == session["timing_contract"]
+            and reason in ("room", "developer", "default", "not_switched")
+            and (reason == "not_switched") == (requested != running)
+            and (reason != "room" or (running == "exact" and restored is None)),
+            "inconsistent timing observation")
+    if restored is not None:
+        require(isinstance(restored, dict) and restored.keys() == {"profile", "matches_request"},
+                "invalid timing of last restore")
+        check(restored["profile"])
+        require(restored["matches_request"] is (restored["profile"] == timing["requested"]),
+                "inconsistent timing of last restore")
+    return timing
+
+
 def slint_setup(backend, session):
     """Only compare observations with an identified native presentation path."""
     renderer, graphics = backend["slint_renderer"], backend["slint_graphics"]
@@ -61,7 +97,7 @@ def slint_setup(backend, session):
     require(picture["mode"] == "fixed" and type(picture["scale"]) is int and picture["scale"] in (1, 2),
             "invalid picture scale")
     # The engine, selected RSP path and effective guest render scale must stay fixed.
-    return {"engine": session.get("timing_contract", "exact"),
+    return {"engine": session.get("timing_contract", "exact"), "timing": slint_timing(session),
             "rsp_engine": session["rsp_engine"], "render_scale": picture["scale"]}
 
 
@@ -137,6 +173,8 @@ def observation(report):
 def sample(report):
     """Separate private matching inputs from the numeric observations we emit."""
     matched, pacing, audio, pulls = observation(report)
+    if matched.get("timing"):
+        require(matched["timing"]["last_restore"] is None, "expected a session without a state restore")
     session = report["session"]
     digest = session.get("input_sha256")
     require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest),
@@ -198,6 +236,7 @@ def compare(paths):
             sys.exit(f"report {number}: {error}")
     toolkit = "Slint" if baseline["scope"] == SLINT else "Qt"
     return {
+        **({"timing": baseline["timing"]} if baseline["scope"] == SLINT else {}),
         "scope": f"{toolkit} worker and queue counters only. Verify game, guest output and playback separately.",
         "requests": baseline["requests"], "guest_audio_batches": baseline["guest_audio_batches"],
         "last_window_guest_ns": baseline["last_window_guest_ns"], "samples": samples,
@@ -326,6 +365,7 @@ def measure(reports, qpc):
     before, after = reports
     a, start, producer_a, pulls_a = observation(before)
     b, end, producer_b, pulls_b = observation(after)
+    require(a.get("timing") == b.get("timing"), "timing differs between paused reports")
     require(a == b and a["phase"] == "Paused" and before["build"] == after["build"],
             "expected paused reports from the same build, backend and setup")
     if a["save_board"] and a["save_board"]["device"] == "eeprom":
@@ -399,6 +439,7 @@ def measure(reports, qpc):
     # Decide on integers. Rounded display ratios can coincide at a boundary.
     scaled = ticks * frequency
     return {
+        **({"timing": a["timing"]} if a["scope"] == SLINT else {}),
         "scope": "Single interval only. Verify route, playback device and audible continuity separately.",
         "guest_ticks": ticks, "guest_seconds": ticks / GUEST_RATE,
         "elapsed_seconds": [inner / frequency, outer / frequency],

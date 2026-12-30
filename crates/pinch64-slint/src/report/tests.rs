@@ -215,6 +215,39 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
 }
 
 #[test]
+fn the_last_restore_names_the_saved_profile_even_after_the_engine_switches() {
+    use pinch64_player::EngineUse;
+
+    let mut view = home();
+    view.phase = Phase::Playing;
+    let exact = json!({"name": "exact", "version": 1, "costs": {}});
+    let fast = json!(Engine::Fast.timing_profile());
+    for (chosen, saved, requested, restored, matches) in [
+        (Engine::Fast, Engine::Exact, &fast, &exact, false),
+        (Engine::Exact, Engine::Fast, &exact, &fast, false),
+        (Engine::Fast, Engine::Fast, &fast, &fast, true),
+    ] {
+        for running in [saved, chosen] {
+            view.engine = Some(EngineUse {
+                chosen: EngineChoice::Forced(chosen),
+                running,
+                last_restore: Some(saved),
+            });
+            let session = &capture(&view)["session"];
+            assert_eq!(session["temporary_state"], "Idle");
+            assert_eq!(
+                session["timing"],
+                json!({
+                    "requested": requested,
+                    "running": if running == Engine::Fast { &fast } else { &exact },
+                    "last_restore": {"profile": restored, "matches_request": matches},
+                })
+            );
+        }
+    }
+}
+
+#[test]
 fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
     let mut view = home();
     view.phase = Phase::Playing;
@@ -250,10 +283,19 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
             "developer",
         ),
     ] {
-        view.engine = engine.map(|(chosen, running)| EngineUse { chosen, running });
+        view.engine = engine.map(|(chosen, running)| EngineUse {
+            chosen,
+            running,
+            last_restore: None,
+        });
         let session = &capture(&view)["session"];
         assert_eq!(session["timing_contract"], contract);
         assert_eq!(session["timing_reason"], reason);
+        let timing = &session["timing"];
+        assert_eq!(timing["running"]["name"], contract);
+        assert_eq!(timing.get("last_restore"), Some(&Value::Null));
+        let chosen = engine.map_or(Engine::Exact, |(choice, _)| choice.engine());
+        assert_eq!(timing["requested"], json!(chosen.timing_profile()));
     }
     view.revision.timeline = 3;
     view.guest_ticks = (1 << 55) + 7;
@@ -420,6 +462,7 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
         "worker_pacing",
         "input_sampling",
         "timing_contract",
+        "timing",
         "timing_reason",
         "cpu_engine",
         "rsp_engine",

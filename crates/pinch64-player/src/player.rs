@@ -967,6 +967,9 @@ impl EngineChoice {
 pub struct EngineUse {
     pub chosen: EngineChoice,
     pub running: Engine,
+    /// Engine in the last state this game successfully loaded, including
+    /// Continue, undo and redo. A new game or restart clears it.
+    pub last_restore: Option<Engine>,
 }
 
 pub struct OpenGame {
@@ -1463,6 +1466,10 @@ impl Output {
             self.problem = Problem::GameStopped;
         }
         if result.moved() {
+            // Keep the restored engine even after play switches to the chosen one.
+            if let Some(engine) = &mut self.engine {
+                engine.last_restore = Some(engine.running);
+            }
             // The restored SI may be at a different point in a transfer.
             self.pak_result = PakResult::Idle;
             self.save_copy = None;
@@ -4236,6 +4243,7 @@ impl Opened {
         output.engine = Some(EngineUse {
             chosen: self.engine,
             running: self.active.session.engine(),
+            last_restore: None,
         });
         output.double_refused = self.double_refused;
         output.changed_boot_code = self.active.session.has_changed_boot_code();
@@ -5980,6 +5988,9 @@ fn run(
                 output.vulkan = VulkanDevice::attached(&active.session);
                 output.undo_load = active.undo_load;
                 output.retire_frame(&active.session);
+                if let Some(engine) = &mut output.engine {
+                    engine.last_restore = None;
+                }
                 output.save_copy = None;
                 output.pak_result = PakResult::Idle;
                 output.inspect_progress(&active.session, None);
@@ -6074,13 +6085,14 @@ fn run(
                     {
                         output.states[slot] = active.state_files.saved(slot);
                     }
-                    output.finish_state_action(result, active.session.halted().is_some());
-                    output.undo_load = active.undo_load;
-                    output.left_off = active.continues_from();
                     if result.moved() {
+                        // Publish the state's engine before recording the load.
                         output.retire_frame(&active.session);
                         output.inspect_progress(&active.session, None);
                     }
+                    output.finish_state_action(result, active.session.halted().is_some());
+                    output.undo_load = active.undo_load;
+                    output.left_off = active.continues_from();
                     output.pending = Pending::None;
                 }
             }
@@ -9000,6 +9012,28 @@ mod tests {
             output.pictures.take(&Exchange::default()),
             FrameUpdate::Replace(_)
         ));
+    }
+
+    #[test]
+    fn a_refused_load_and_renderer_recovery_keep_the_last_successful_restore() {
+        let mut output = Output {
+            engine: Some(EngineUse {
+                chosen: EngineChoice::Forced(Engine::Exact),
+                running: Engine::Fast,
+                last_restore: None,
+            }),
+            ..Output::default()
+        };
+        output.finish_state_action(StateResult::LoadedOtherVersion, false);
+        output.engine.as_mut().unwrap().running = Engine::Exact;
+        for result in [
+            StateResult::LoadFailed,
+            StateResult::Recovered,
+            StateResult::Captured,
+        ] {
+            output.finish_state_action(result, false);
+            assert_eq!(output.engine.unwrap().last_restore, Some(Engine::Fast));
+        }
     }
 
     #[test]
