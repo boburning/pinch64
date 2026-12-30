@@ -7,6 +7,8 @@
 use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
 use super::*;
 
+mod snapshot;
+
 const RAM: usize = 0x40000;
 const CODE: u32 = 0x8001_0000;
 const DATA: u32 = 0x8000_4000;
