@@ -52,9 +52,9 @@ build)
   test "$CARGO_TARGET_DIR" = "$TEST_ROOT/pgo-target"
   test "$CARGO_BUILD_BUILD_DIR" = "$CARGO_TARGET_DIR"
   printf %s "$CARGO_ENCODED_RUSTFLAGS" > "$TEST_ROOT/flags"
-  destination="$CARGO_TARGET_DIR/release/build/pinch64-headless/one/out"
+  destination="$CARGO_TARGET_DIR/release"
   mkdir -p "$destination"
-  cp "$TEST_ROOT/run" "$destination/pinch64" ;;
+  cp "$TEST_ROOT/run" "$destination/pinch64-trainer" ;;
 run)
   test "$2 $3 $4 $5 $6" = "--quiet --frozen -p pinch64-fixtures --"
   test "$7" = "$TEST_ROOT/pgo-images"
