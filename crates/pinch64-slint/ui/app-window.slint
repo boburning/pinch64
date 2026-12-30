@@ -1016,7 +1016,10 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                     badge := Text {
-                        property <bool> compact: full-hold.preferred-height + max(64px, 3rem) + 28px > banner.y;
+                        // Even without warnings, a wrapped result and feedback
+                        // should leave the middle of the held picture clear.
+                        property <bool> compact: full-hold.preferred-height + max(64px, 3rem) + 28px
+                            > min(banner.y, stage.height / 2);
                         font-size: self.compact ? stage.note-size : 1rem;
                         x: 8px;
                         width: parent.width - 16px;
@@ -1069,9 +1072,12 @@ export component AppWindow inherits Window {
                     }
                     reduced := Text {
                         visible: false;
-                        // A held frame can have very little space left for
-                        // feedback. Try the desktop size before going lower.
-                        font-size: root.screen.holding ? max(stage.note-size, min(root.desktop-text(), 1rem))
+                        // In fullscreen fit two lines under a wrapped step
+                        // result. In a window the result is in the header,
+                        // so try the desktop size before going lower.
+                        font-size: root.screen.holding && root.screen.full
+                            ? min(stage.note-size, max(16px, parent.hint-space / 2 / stage.line-height-em))
+                            : root.screen.holding ? max(stage.note-size, min(root.desktop-text(), 1rem))
                             : stage.note-size;
                         width: fitted.width;
                         text: fast.text;
@@ -1198,7 +1204,11 @@ export component AppWindow inherits Window {
                         property <string> short-alert: self.alert == "" ? ""
                             : root.screen.conflict ? @tr("Save conflict. Pause.")
                             : root.screen.save-blocked ? @tr("Check saves. Pause.") : @tr("No sound.");
-                        property <string> short-hardware: root.hardware-hint == "" ? "" : @tr("Check Game setup.");
+                        property <string> short-hardware: root.hardware-hint == "" ? ""
+                            : !root.screen.holding ? @tr("Check Game setup.")
+                            : root.screen.missing-pak == 0 ? @tr("Expansion Pak needed.")
+                            : root.screen.memory-conflict ? @tr("Paks (Expansion, pad {})", root.screen.missing-pak)
+                            : @tr("Pad {} needs a Pak.", root.screen.missing-pak);
                         property <string> short-pad: !root.screen.pad-missing ? ""
                             : pad-menu.preferred-width <= self.width ? pad-menu.text
                             : root.screen.primary-missing ? @tr("Pad 1 lost · Esc") : @tr("Pad lost · Esc");
@@ -1206,8 +1216,13 @@ export component AppWindow inherits Window {
                         // of the game clear when possible, including in fullscreen.
                         property <bool> compact: messages.preferred-height > banner.room;
                         property <bool> brief: self.compact && short-messages.preferred-height > banner.room;
-                        // Keep the selected size until even the short wording won't fit.
-                        property <length> message-size: self.brief ? stage.note-size : 1rem;
+                        // The held header can take half the window. If the short
+                        // wording still doesn't fit, budget the three persistent
+                        // lines below center separately from temporary feedback.
+                        property <length> brief-size: root.screen.holding && self.alert != ""
+                            && self.short-hardware != "" && self.reconnect != ""
+                            ? min(stage.note-size, banner.room / 3 / stage.line-height-em) : stage.note-size;
+                        property <length> message-size: self.brief ? self.brief-size : 1rem;
                         if notices.alert != "" : PlayNotice {
                             font-size: notices.message-size;
                             accessible-label: notices.alert;
@@ -1216,13 +1231,13 @@ export component AppWindow inherits Window {
                                     && recovery.preferred-width > self.width
                                     ? (root.screen.conflict ? @tr("Save conflict.") : @tr("Check saves."))
                                 : notices.short-alert;
-                            recovery := Text { font-size: stage.note-size; visible: false; text: notices.short-alert; }
+                            recovery := Text { font-size: notices.brief-size; visible: false; text: notices.short-alert; }
                         }
                         if root.hardware-hint != "" : PlayNotice {
                             font-size: notices.message-size;
                             accessible-label: root.hardware-hint;
                             text: !notices.compact ? self.accessible-label
-                                : notices.brief && setup.preferred-width > self.width
+                                : notices.brief && !root.screen.holding && setup.preferred-width > self.width
                                     ? @tr("Check setup.") : notices.short-hardware;
                             setup := Text { font-size: stage.note-size; visible: false; text: notices.short-hardware; }
                         }
@@ -1234,7 +1249,7 @@ export component AppWindow inherits Window {
                             text: !notices.compact ? self.accessible-label
                                 : notices.brief && menu-hint.preferred-width <= self.width
                                     ? pad-menu.text : notices.short-pad;
-                            menu-hint := Text { visible: false; font-size: stage.note-size; text: pad-menu.text; }
+                            menu-hint := Text { visible: false; font-size: notices.brief-size; text: pad-menu.text; }
                         }
                     }
                 }

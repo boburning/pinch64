@@ -6879,6 +6879,147 @@ fn a_missing_controller_leaves_the_center_of_the_game_visible() {
 }
 
 #[test]
+fn three_warnings_leave_the_same_held_picture_visible() {
+    let ui = compact();
+    ui.show().unwrap();
+    let blue = slint::Rgba8Pixel::new(28, 120, 210, 255);
+    let mut picture = slint::SharedPixelBuffer::new(320, 240);
+    picture.make_mut_slice().fill(blue);
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+
+    for locale in ["en", "long", "rtl"] {
+        pseudolocale(&ui, locale).unwrap();
+        for (width, height) in [(420., 400.), (640., 480.)] {
+            ui.window().set_size(LogicalSize::new(width, height));
+            for size in [14., 35.] {
+                ui.set_text_size(size);
+                ui.on_desktop_text(move || (size / 2.).max(14.));
+                for full in [false, true] {
+                    let case = format!("held-{locale}-{width}-{size}-full-{full}");
+                    check_held_picture(&ui, full, blue, &case);
+                }
+            }
+        }
+    }
+    ui.hide().unwrap();
+    slint::select_bundled_translation("").unwrap();
+}
+
+fn check_held_picture(ui: &AppWindow, full: bool, blue: slint::Rgba8Pixel, case: &str) {
+    let render = |screen| {
+        ui.set_screen(screen);
+        draw(ui);
+        ui.window().take_snapshot().unwrap()
+    };
+    let bounds = || {
+        let frame = ElementHandle::find_by_element_id(ui, "AppWindow::picture")
+            .next()
+            .unwrap();
+        (frame.absolute_position(), frame.size())
+    };
+    let held = Screen {
+        playing: true,
+        full,
+        holding: true,
+        ..Default::default()
+    };
+    let plain = render(Screen {
+        held_fields: 3,
+        held_blank: true,
+        ..held.clone()
+    });
+    let original = bounds();
+    let (p, s) = original;
+    let x = (p.x + s.width / 2.) as usize;
+    let y = (p.y + s.height / 2.) as usize;
+    let width = plain.width() as usize;
+    let center = y * width + x;
+    assert_eq!(plain.as_slice()[center], blue, "{case}");
+    capture(ui, &format!("{case}-clear"));
+
+    let warnings = Screen {
+        save_blocked: true,
+        conflict: true,
+        memory_conflict: true,
+        missing_pak: 2,
+        pad_missing: true,
+        primary_missing: true,
+        ..held
+    };
+    // The game can send identical pixels. Only the counter and then the
+    // outcome at the same count should tell consecutive requests apart.
+    let mut image = render(warnings.clone());
+    assert_eq!(bounds(), original, "{case}");
+    for (held_fields, held_blank) in [(1, false), (2, false), (3, false), (3, true)] {
+        let next = render(Screen {
+            held_fields,
+            held_blank,
+            ..warnings.clone()
+        });
+        assert_eq!(bounds(), original, "{case} field {held_fields}");
+        assert_eq!(next.as_slice()[center], blue, "{case} field {held_fields}");
+        assert!(
+            image.as_slice() != next.as_slice(),
+            "{case} field {held_fields}"
+        );
+        image = next;
+    }
+    capture(ui, case);
+    let stacked = ui.get_screen();
+    let pixels = image.as_slice();
+    // All three warnings have visible ink and a recovery description.
+    let rows: Vec<_> = ElementHandle::find_by_element_type_name(ui, "PlayNotice").collect();
+    assert_eq!(rows.len(), 3, "{case}");
+    for row in rows {
+        let top = row.absolute_position().y.ceil() as usize;
+        let bottom = (row.absolute_position().y + row.size().height).floor() as usize;
+        assert!(top > y && bottom <= image.height() as usize, "{case}");
+        assert!(row.accessible_label().is_some_and(|s| !s.is_empty()));
+        assert!(has_ink(&image, 0, top, width, bottom - top), "{case}");
+    }
+
+    // Changing just the missing Pak's port must change visible ink.
+    let other = render(Screen {
+        missing_pak: 4,
+        ..stacked.clone()
+    });
+    assert!(pixels != other.as_slice(), "{case} missing Pak port");
+    let text = ui.global::<crate::PlayerMessages>();
+    let refused = render(Screen {
+        notice: text.invoke_state_protected(7),
+        brief_notice: text.invoke_brief_protected(7),
+        ..stacked.clone()
+    });
+    capture(ui, &format!("{case}-refused"));
+    assert!(pixels != refused.as_slice(), "{case} save refusal");
+    assert_eq!(refused.as_slice()[center], blue, "{case} with feedback");
+    // Eliding the last line can leave the slot number but lose the refusal.
+    let change_end = |s: slint::SharedString| format!("{s}!").into();
+    let changed = render(Screen {
+        notice: change_end(text.invoke_state_protected(7)),
+        brief_notice: change_end(text.invoke_brief_protected(7)),
+        ..stacked.clone()
+    });
+    assert!(
+        changed.as_slice() != refused.as_slice(),
+        "{case} refusal clipped"
+    );
+    assert_eq!(bounds(), original);
+    assert!(
+        pixels == render(stacked).as_slice(),
+        "{case} after feedback"
+    );
+    let running = render(Screen {
+        holding: false,
+        ..warnings
+    });
+    capture(ui, &format!("{case}-play"));
+    let (p, s) = bounds();
+    let middle = (p.y + s.height / 2.) as usize * width + x;
+    assert_eq!(running.as_slice()[middle], blue, "{case} resumed");
+}
+
+#[test]
 fn feedback_and_held_status_stay_clear_of_stacked_warnings() {
     let ui = compact();
     ui.show().unwrap();
