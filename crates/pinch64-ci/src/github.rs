@@ -249,19 +249,22 @@ pub fn capture_until(
 #[cfg(unix)]
 #[test]
 fn short_budgets_and_ordinary_clients_never_repeat_a_request() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("gh");
-    std::fs::write(
-        &cli,
-        r#"#!/bin/sh
+    // A child writes the script. If a parallel test forks while this process
+    // has it open for writing, starting it fails (ETXTBSY).
+    let script = r#"#!/bin/sh
 echo "$*" >> "$0.calls"
 printf 'HTTP/2 503\r\n\r\n'
 exit 1
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#;
+    let written = Command::new("sh")
+        .args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(&cli)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(written.success());
     let mut client = GitHub::with_cli(cli);
     assert!(client.get("fresh").is_err());
     assert!(client.get_conditional("status").is_err());
