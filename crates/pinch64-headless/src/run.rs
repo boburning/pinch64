@@ -126,6 +126,8 @@ pub struct RunOptions<'a> {
     pub vi_gamma_dither: bool,
     /// Run the guest on the fast engine.
     pub fast: bool,
+    /// Whether 3D scenes show more from side to side. No state file names it.
+    pub wider_view: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
     pub roundtrip_after: Option<u32>,
@@ -857,6 +859,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         session.set_native_rsp(false);
     }
     session.set_engine(requested_engine);
+    session.set_wider_view(options.wider_view);
     let mut timing = timing::Timing::new(requested_engine);
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -2306,6 +2309,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if session.engine() == pinch64_core::Engine::Fast {
                 json["engine"] = "fast".into();
+            }
+            if options.wider_view {
+                json["wider_view"] = true.into();
             }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;

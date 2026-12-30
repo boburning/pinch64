@@ -835,6 +835,60 @@ fn the_fast_engine_draws_the_same_framebuffer_and_is_reported() {
     assert_eq!(fast["memory"], exact["memory"]);
 }
 
+/// The guest keeps copying a camera's matrix into DMEM and back out to other
+/// RDRAM. The option narrows its horizontal scale from 1.5 to 1.125 on the
+/// way in, still does after a restore, and leaves the guest's own matrix.
+#[test]
+fn a_wider_view_narrows_the_camera_that_the_rsp_loads() {
+    const COPY: u32 = RDP_LIST + 0x100;
+    let matrix = |across: [u32; 2]| {
+        let mut words = [0; 16];
+        words[0] = across[0] << 16;
+        words[2] = 2; // twice as tall as wide
+        words[5] = 0xffff_ffff; // depth and distance grow away from the eye
+        words[7] = 0xffec_0000;
+        words[8] = across[1] << 16;
+        words
+    };
+    let own = matrix([1, 0x8000]);
+    let bytes = |words: [u32; 16]| words.map(u32::to_be_bytes).concat();
+    let mut code = [video(), vec![0x3c08_a404]].concat(); // lui t0, SP registers
+    let start = code.len();
+    for (address, length) in [(RDP_LIST, 0x08), (COPY, 0x0c)] {
+        code.extend(store(0x00, 0));
+        code.extend(store(0x04, address));
+        code.extend(store(length, 63));
+        // wait: lw t1, DMA_BUSY(t0); bne t1, zero, wait
+        code.extend([0x8d09_0018, 0x1520_fffe, 0]);
+    }
+    let back = (start as i32 - code.len() as i32 - 1) as u16;
+    code.extend([0x1000_0000 | u32::from(back), 0]); // beq zero, zero, start
+
+    let scratch = Scratch::new("wider-view");
+    let rom = scratch.file("matrix.z64", &image(&code, &own));
+    let ranges = [RDP_LIST, COPY].map(|at| format!("{at:#x}:64"));
+    let fields = [
+        "--fields",
+        "4",
+        "--roundtrip-after",
+        "1",
+        "--memory",
+        &ranges[0],
+        "--memory",
+        &ranges[1],
+    ];
+    for engine in [&[][..], &["--fast"]] {
+        for (option, copied) in [(&[][..], own), (&["--wider-view"], matrix([1, 0x2000]))] {
+            let (output, json) = run_json(&rom, &[&fields[..], engine, option].concat());
+            assert!(output.status.success(), "{json}");
+            assert_eq!(json["memory"][0]["sha256"], sha256_hex(&bytes(own)));
+            assert_eq!(json["memory"][1]["sha256"], sha256_hex(&bytes(copied)));
+            let reported = json.get("wider_view").and_then(Value::as_bool);
+            assert_eq!(reported, (!option.is_empty()).then_some(true));
+        }
+    }
+}
+
 /// A movie names the timing profile it was recorded for. Its replay repeats
 /// the run on that profile, and refuses any other before the guest runs.
 #[test]

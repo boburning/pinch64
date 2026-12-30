@@ -50,6 +50,7 @@ mod sp_dma;
 mod sp_memory;
 mod tlb;
 mod vi;
+mod wider_view;
 
 pub use boot::{CartridgeCic, DiskDriveCic, Ipl3BootError};
 pub use cartridge::{

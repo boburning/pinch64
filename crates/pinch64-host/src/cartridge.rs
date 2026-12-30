@@ -1120,6 +1120,8 @@ pub struct CartridgeSession {
     native_rsp: bool,
     /// Host policy: what should run the guest.
     engine: pinch64_core::Engine,
+    /// Host policy: whether 3D scenes show more from side to side.
+    wider_view: bool,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1304,6 +1306,7 @@ impl CartridgeSession {
             retired_renderer: None,
             native_rsp: native_rsp_default(),
             engine: pinch64_core::Engine::Exact,
+            wider_view: false,
             #[cfg(feature = "rdp")]
             pictures: true,
             #[cfg(feature = "rdp")]
@@ -1355,6 +1358,14 @@ impl CartridgeSession {
     /// fields, at a place that allows it, so ask [`Self::engine`] after one.
     pub fn set_engine(&mut self, engine: pinch64_core::Engine) {
         self.engine = engine;
+    }
+
+    /// Choose whether 3D scenes in later fields show 4/3 as much from side to
+    /// side, for a picture shown 4/3 as wide. It changes what the guest draws
+    /// and when. Reset and restore keep the choice, and snapshots don't name
+    /// it. See [`Machine::set_wider_view`].
+    pub fn set_wider_view(&mut self, wider: bool) {
+        self.wider_view = wider;
     }
 
     /// The engine asked for with [`Self::set_engine`].
@@ -1932,6 +1943,7 @@ impl CartridgeSession {
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
         self.machine.set_engine(self.engine);
+        self.machine.set_wider_view(self.wider_view);
         loop {
             let report = self
                 .machine

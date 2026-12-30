@@ -3,6 +3,7 @@
 use crate::dp::DmaSpan;
 use crate::rdp_footprint::Access;
 use crate::sp_memory::{BANK_BYTES, SpLocalMemory};
+use crate::wider_view::BYTES as MATRIX_BYTES;
 use sha2::{Digest, Sha256};
 
 const SP_ADDRESS_MASK: u16 = 0x1ff8;
@@ -78,6 +79,10 @@ pub(crate) struct SpDma {
     /// response for the turnaround. An older beat has no effect on
     /// timing, but stays in the state hash as history.
     dmem_beat: Option<u64>,
+    /// Host policy: whether a camera loaded into DMEM is widened
+    /// ([`crate::wider_view`]). No part of the guest's state.
+    #[serde(skip)]
+    pub(crate) wider_view: bool,
 }
 
 impl SpDma {
@@ -402,6 +407,9 @@ impl SpDma {
             self.current.length = (self.current.length - 0x1000) | active.row_length;
             active.ticks_to_beat = Self::next_row_ticks(row_length);
         } else {
+            if self.wider_view {
+                self.widen_view(memory);
+            }
             self.current.length |= LENGTH_MASK;
             self.active = None;
             if let Some(request) = self.queued.take() {
@@ -411,8 +419,29 @@ impl SpDma {
         written
     }
 
+    /// The last beat has landed. If its row is one matrix in DMEM, widen the
+    /// view. Some microcodes load eight bytes more than the matrix. Earlier
+    /// rows and a row that ends with DMEM are not looked at.
+    #[cold]
+    fn widen_view(&self, memory: &mut SpLocalMemory) {
+        let active = self.active.expect("the last beat's transfer");
+        let bytes = active.row_length as usize + BEAT_BYTES as usize;
+        let end = usize::from(self.current.sp);
+        if active.direction == Direction::ToSp
+            && (MATRIX_BYTES..=MATRIX_BYTES + BEAT_BYTES as usize).contains(&bytes)
+            && (bytes..BANK_BYTES).contains(&end)
+        {
+            let block = memory.dma_bytes((end - bytes) as u16, MATRIX_BYTES);
+            crate::wider_view::widen(block.try_into().expect("one matrix"));
+        }
+    }
+
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
-        if *self == Self::default() {
+        let idle = Self {
+            wider_view: self.wider_view,
+            ..Self::default()
+        };
+        if *self == idle {
             return;
         }
         hash.update(b"SPDM\0");
@@ -526,6 +555,67 @@ mod tests {
                 for register in [0x00, 0x04, 0x08, 0x0c] {
                     assert_eq!(other.read(register), dma.read(register));
                 }
+            }
+        }
+    }
+
+    /// A matrix is widened when the last beat of its load lands, whether the
+    /// beats land one by one or at once, and only on its way into DMEM.
+    #[test]
+    fn a_wider_view_changes_only_a_matrix_loaded_into_dmem() {
+        use crate::wider_view::tests::{encode, projection};
+        let layout = crate::ri::RdramMap::Linear(0x1000);
+        let matrix = encode(&projection());
+        let mut widened = matrix;
+        crate::wider_view::widen(&mut widened);
+        assert_ne!(widened, matrix);
+        for (wider, sp, bytes, inbound, expected) in [
+            (true, 0x0100, 64, true, widened),
+            (true, 0x0100, 72, true, widened),
+            (false, 0x0100, 64, true, matrix),
+            (true, 0x0100, 56, true, matrix),
+            (true, 0x0100, 80, true, matrix),
+            (true, 0x1100, 64, true, matrix),
+            (true, 0x0fc0, 64, true, matrix),
+            (true, 0x0fb8, 72, true, matrix),
+            (true, 0x0100, 64, false, matrix),
+        ] {
+            for at_once in [false, true] {
+                let mut dma = SpDma {
+                    wider_view: wider,
+                    ..SpDma::default()
+                };
+                let mut memory = SpLocalMemory::default();
+                let mut dram = vec![0; 0x1000];
+                dram[0x200..0x240].copy_from_slice(&matrix);
+                memory.dma_bytes(0x0100, 64).copy_from_slice(&matrix);
+                assert!(dma.write(0x00, sp));
+                assert!(dma.write(0x04, 0x200));
+                let length = if inbound { 0x08 } else { 0x0c };
+                assert!(dma.write(length, bytes - 1));
+                if at_once {
+                    dma.finish(&mut memory, &mut dram, None, layout, |_, _| ());
+                }
+                for now in 0.. {
+                    if !dma.active() {
+                        break;
+                    }
+                    if dma.current.length & LENGTH_MASK == 0 && inbound {
+                        // All but the last beat have landed.
+                        let landed = bytes as usize - 8;
+                        let loaded = memory.dma_bytes(sp as u16, landed).to_vec();
+                        assert_eq!(loaded[..landed.min(64)], matrix[..landed.min(64)]);
+                    }
+                    dma.advance(now, &mut memory, &mut dram, None, || layout);
+                }
+                let shown = bytes.min(64) as usize;
+                let loaded = memory.dma_bytes(sp as u16, 64).to_vec();
+                assert_eq!(
+                    loaded[..shown],
+                    expected[..shown],
+                    "{wider} {sp:#x} {bytes}"
+                );
+                assert_eq!(dram[0x200..0x240], matrix);
             }
         }
     }
