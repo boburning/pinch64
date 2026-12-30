@@ -103,24 +103,16 @@ impl Revision {
             ),
         ] {
             crate::interrupt::check()?;
-            let result = Command::new("git")
-                .current_dir(&dir)
-                .stderr(Stdio::inherit())
-                .args([
-                    "--no-replace-objects",
-                    "-c",
-                    "core.autocrlf=false",
-                    "archive",
-                    "--format=tar",
-                    rev,
-                ])
-                .output()?;
-            ensure!(
-                result.status.success(),
-                "git archive {rev} failed in {}",
-                dir.display()
-            );
-            let mut tar = tar::Archive::new(result.stdout.as_slice());
+            let result = crate::interrupt::capture(Command::new("git").current_dir(&dir).args([
+                "--no-replace-objects",
+                "-c",
+                "core.autocrlf=false",
+                "archive",
+                "--format=tar",
+                rev,
+            ]))
+            .with_context(|| format!("git archive {rev} failed in {}", dir.display()))?;
+            let mut tar = tar::Archive::new(std::io::BufReader::new(result));
             for entry in tar.entries()? {
                 let mut entry = entry?;
                 let header = entry.header();
@@ -153,18 +145,24 @@ impl Revision {
     pub fn write_archive(&self, env: &mut Command, work: &Path, out: &Path) -> Result<PathBuf> {
         crate::interrupt::check()?;
         let vendor = work.join("vendor");
-        let result = env
-            .current_dir(work.join("src"))
-            .args(["vendor", "--locked", "--offline", "--versioned-dirs"])
-            .arg(&vendor)
-            .stdout(Stdio::null())
-            .output()?;
-        ensure!(
-            result.status.success(),
-            "cargo vendor failed with {}: {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
-        );
+        // Keep Cargo's progress chatter out of successful builds. Preserve
+        // the diagnostics on failure without a blocking output pipe.
+        let mut errors = tempfile::tempfile()?;
+        let status = crate::interrupt::run(
+            env.current_dir(work.join("src"))
+                .args(["vendor", "--locked", "--offline", "--versioned-dirs"])
+                .arg(&vendor)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(errors.try_clone()?),
+        )?;
+        if !status.success() {
+            std::io::Seek::rewind(&mut errors)?;
+            anyhow::bail!(
+                "cargo vendor failed with {status}: {}",
+                std::io::read_to_string(errors)?
+            );
+        }
         let mut entries = BTreeMap::new();
         self.visit_git(|name, mode, data| {
             let mut body = Vec::new();

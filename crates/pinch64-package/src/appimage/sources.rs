@@ -12,31 +12,31 @@ use pinch64_ci::valid_sha;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
-    process::{Command, Stdio},
+    process::Command,
 };
 
 fn retrieve(urls: &str, pin: &str, path: &Path) -> Result<()> {
     let temp =
         tempfile::NamedTempFile::new_in(path.parent().context("expected output directory")?)?;
     for url in urls.split_whitespace() {
-        if Command::new("curl")
-            .args([
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--retry",
-                "2",
-                "--retry-all-errors",
-                "--connect-timeout",
-                "30",
-                "-o",
-            ])
-            .arg(temp.path())
-            .arg(url)
-            .status()?
-            .success()
+        if crate::interrupt::run(
+            Command::new("curl")
+                .args([
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--retry",
+                    "2",
+                    "--retry-all-errors",
+                    "--connect-timeout",
+                    "30",
+                    "-o",
+                ])
+                .arg(temp.path())
+                .arg(url),
+        )?
+        .success()
         {
             ensure!(
                 sha256(temp.path())? == pin,
@@ -71,23 +71,23 @@ fn git_archive(repository: &str, commit: &str, out: &Path, paths: &[&str]) -> Re
         .and_then(|p| p.to_str())
         .and_then(|s| s.strip_suffix(".tar.gz"))
         .context("expected .tar.gz")?;
-    let tar = git()
-        .args([
-            "-c",
-            "tar.umask=0022",
-            "archive",
-            "--format=tar",
-            &format!("--prefix={prefix}/"),
-            commit,
-        ])
-        .args(paths)
-        .stderr(Stdio::inherit())
-        .output()?;
-    ensure!(tar.status.success(), "git archive failed for {commit}");
+    let mut tar = crate::interrupt::capture(
+        git()
+            .args([
+                "-c",
+                "tar.umask=0022",
+                "archive",
+                "--format=tar",
+                &format!("--prefix={prefix}/"),
+                commit,
+            ])
+            .args(paths),
+    )
+    .with_context(|| format!("git archive failed for {commit}"))?;
     let mut gzip = GzBuilder::new()
         .mtime(0)
         .write(fs::File::create_new(out)?, Compression::best());
-    gzip.write_all(&tar.stdout)?;
+    std::io::copy(&mut tar, &mut gzip)?;
     gzip.finish()?;
     Ok(())
 }

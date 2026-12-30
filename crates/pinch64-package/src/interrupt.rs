@@ -68,3 +68,22 @@ pub(crate) fn run(cmd: &mut std::process::Command) -> Result<std::process::ExitS
         }
     }
 }
+
+/// Capture a potentially large stream without waiting on a pipe while the
+/// child can still be running. A private file shares the writer's position
+/// until the child exits. This also lets tar readers avoid a second copy.
+pub(crate) fn capture(cmd: &mut std::process::Command) -> Result<std::fs::File> {
+    use std::{io::Seek, process::Stdio};
+    let mut data = tempfile::tempfile()?;
+    let status = run(cmd
+        .stdin(Stdio::null())
+        .stdout(data.try_clone()?)
+        .stderr(Stdio::inherit()))?;
+    ensure!(
+        status.success(),
+        "{:?} exited with {status}",
+        cmd.get_program()
+    );
+    data.rewind()?;
+    Ok(data)
+}

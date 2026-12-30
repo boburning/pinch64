@@ -270,25 +270,38 @@ fn interrupted_build_stops_only_the_owned_container_and_removes_the_tag() -> Res
         crate::interrupt::listen()?;
         let temp = tempfile::tempdir_in(&test_dir)?;
         let dir = temp.path();
-        let root = Root::import(dir)?;
-        assert!(
-            root.build(&dir.join("script"), dir, &dir.join("build1"))
-                .is_err()
-        );
+        let result = Root::import(dir);
+        if env::var("DURING")? == "import" {
+            assert!(result.is_err());
+        } else {
+            let root = result?;
+            assert!(
+                root.build(&dir.join("script"), dir, &dir.join("build1"))
+                    .is_err()
+            );
+        }
         assert!(crate::interrupt::pending());
         return Ok(());
     }
     // Isolate signal handling from other tests. No Docker installation,
     // registry, privileged action or host container is involved.
-    let dir = tempfile::tempdir()?;
-    let fake = dir.path().join("docker");
-    fs::write(
-        &fake,
-        r#"#!/bin/sh
+    for during in ["import", "run"] {
+        let dir = tempfile::tempdir()?;
+        let fake = dir.path().join("docker");
+        fs::write(
+            &fake,
+            r#"#!/bin/sh
 set -eu
 id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 case "$1" in
-  import) echo "$3" > tag; echo "sha256:$id" ;;
+  import)
+    echo "$3" > tag
+    if test "$DURING" = import; then
+      kill -TERM "$PPID"
+      /bin/sleep 5
+      echo delayed > stalled
+    fi
+    echo "sha256:$id" ;;
   run)
     while [ "$1" != "--cidfile" ]; do shift; done
     echo "$id" > "$2"
@@ -299,20 +312,26 @@ case "$1" in
   *) exit 1 ;;
 esac
 "#,
-    )?;
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
-    let status = Command::new(env::current_exe()?)
+        )?;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
+        let status = Command::new(env::current_exe()?)
         .args(["--exact","appimage::runtime::interrupted_build_stops_only_the_owned_container_and_removes_the_tag"])
-        .env_clear().env("PATH",dir.path()).env(FIXTURE,dir.path())
+        .env_clear().env("PATH",dir.path()).env(FIXTURE,dir.path()).env("DURING",during)
         .current_dir(dir.path()).output()?;
-    ensure!(status.status.success(), "{status:?}");
-    let tag = fs::read_to_string(dir.path().join("tag"))?;
-    assert!(tag.starts_with("pinch64-appimage-runtime:build-"));
-    assert_eq!(tag, fs::read_to_string(dir.path().join("removed"))?);
-    assert_eq!(
-        fs::read_to_string(dir.path().join("stopped"))?.trim(),
-        "a".repeat(64)
-    );
-    assert_eq!(fs::read_dir(dir.path())?.count(), 4);
+        ensure!(status.status.success(), "{status:?}");
+        let tag = fs::read_to_string(dir.path().join("tag"))?;
+        assert!(tag.starts_with("pinch64-appimage-runtime:build-"));
+        assert_eq!(tag, fs::read_to_string(dir.path().join("removed"))?);
+        if during == "run" {
+            assert_eq!(
+                fs::read_to_string(dir.path().join("stopped"))?.trim(),
+                "a".repeat(64)
+            );
+        }
+        assert_eq!(
+            fs::read_dir(dir.path())?.count(),
+            if during == "run" { 4 } else { 3 }
+        );
+    }
     Ok(())
 }
