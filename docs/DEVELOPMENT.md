@@ -1235,15 +1235,15 @@ Whitespace, Python tool checks (including offline hook tests), workflow lint,
 Rust formatting and the dependency ban, license and source policy always run. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
 diff select the full path. A new build or fixture consumer of an allowlisted
-file must remove that input from the allowlist. Scheduled and manual runs
-always run in full. Independent review, release and feature gates still apply.
+file must remove that input from the allowlist. Manual runs
+always run in full, including the advisory lookup below. Independent review, release and feature gates still apply.
 
 **Advisories.** `Required` depends on the tested merge, not on the day a
 RustSec notice is published. The selector adds the advisory lookup when a PR's
 tested merge diff changes a `Cargo.toml`, a `Cargo.lock`, `deny.toml`, Cargo
 configuration or the lookup's own tools, or when it cannot decide. A finding
 or an unfinished lookup then fails `Required`. Other PRs and all `main` pushes
-omit it. The [Advisories workflow](../.github/workflows/advisories.yml) owns
+omit it, while manual CI runs include it. The [Advisories workflow](../.github/workflows/advisories.yml) owns
 the unchanged lock. It runs daily, on manual dispatch and when `main` changes
 one of those inputs, and records a finding in
 [one alert issue](DEPENDENCIES.md#policy-check). Its failure is not a failed
@@ -2030,7 +2030,7 @@ requires the requested title before accepting its result.
   blocker. A green skip alone supplies no package.
 - For `failed` inspect the exact attempt. For cancellation check the
   replacement and current packages first. After a diagnosed infrastructure
-  failure, use a fresh state file for a new plan. A deterministic package
+  failure, such as an advisory lookup that could not finish, use a fresh state file for a new plan. A deterministic package
   failure needs a fix and a new minimum including its merge. Rerunning an
   old job cannot incorporate that fix. Preserve old evidence.
 

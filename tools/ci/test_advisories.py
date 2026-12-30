@@ -192,6 +192,13 @@ class Workflows(unittest.TestCase):
                 self.assertTrue(select_checks.dependency_inputs(diff), path)
         self.assertEqual(len(patterns), 8)
 
+    def test_a_failed_lookup_still_reaches_the_alert_but_only_for_the_main_tip(self):
+        text = (WORKFLOWS / "advisories.yml").read_text(encoding="utf-8")
+        alert = text.split("      - name: Record the result in the alert issue\n")[1]
+        self.assertIn("        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}\n", alert)
+        self.assertIn("advisories.py alert", alert)
+        self.assertIn("          ref: ${{ github.ref }}\n", text)
+
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires bash")
     def test_planning_refuses_a_rejected_commit_or_open_blocker(self):
         plan = script((WORKFLOWS / "release.yml").read_text(encoding="utf-8"),
@@ -205,7 +212,7 @@ class Workflows(unittest.TestCase):
                        ' *"advisories.py check --root $RUNNER_TEMP/candidate"*) exit "$LOOKUP";; *) exit 9;; esac',
         }
         for lookup, blockers, passes in (("0", "", True), ("1", "", False), ("2", "", False),
-                                         ("0", "#5 Advisory", False)):
+                                         ("0", "#5 Advisory", False), ("2", "#5 Advisory", False)):
             with self.subTest(lookup=lookup, blockers=blockers), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 (root / "candidate").mkdir()
@@ -221,14 +228,19 @@ class Workflows(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
                 written = (root / "out").read_text()
                 self.assertEqual("build=true" in written, passes)
-                self.assertEqual("blocked=true" in written, not passes)
+                # An unfinished lookup asks for a retry, not a repair.
+                self.assertEqual("blocked=true" in written, not passes and (lookup != "2" or bool(blockers)))
 
     def test_publication_repeats_the_lookup_before_the_release(self):
         text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
         publish = text.split("\n  publish:\n")[1]
         gate = publish.split("      - name: Refuse to publish while an advisory applies\n")[1]
         step, _, rest = gate.partition("      - name: ")
-        self.assertIn("advisories.py check", step)
+        self.assertIn("python3 -I -B advisory-gate/tools/ci/advisories.py check\n", step)
+        # The release commit is judged, by the workflow revision's own tool.
+        self.assertIn('--root "$GITHUB_WORKSPACE" --report', step)
+        tool = publish.split("      - name: Check out the advisory lookup\n")[1].split("      - name: ")[0]
+        self.assertIn("          ref: ${{ github.sha }}\n          path: advisory-gate\n", tool)
         self.assertNotIn("if:", step)
         self.assertTrue(rest.startswith("Create the release for the tag\n"))
         self.assertNotIn("continue-on-error", text)

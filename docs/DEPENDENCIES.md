@@ -646,7 +646,7 @@ for the native Wayland export lifetime defect (#2261) and registry reuse
 ([#2275](https://github.com/boburning/pinch64/issues/2275)). Only Linux enables
 Wayland. The Windows backend is unchanged. Remove the patch on a compatible
 upstream #2261 fix and recheck #2275 separately. Cargo Deny does not apply
-registry advisories to a local path. After the online check,
+registry advisories to a local path.
 [CI](../tools/ci/local_patches.py) verifies the single resolved source and tree
 hash on every run. The advisory lookup below compares the upstream entries in
 the same RustSec database, including the absence of any rfd notice in the

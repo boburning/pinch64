@@ -176,9 +176,16 @@ jobs:
           # alert issue covers main; this holds without its label too.
           git worktree add --quiet --detach "$RUNNER_TEMP/candidate" "$commit"
           (cd "$RUNNER_TEMP/candidate" && rustup toolchain install --no-self-update)
-          if ! python3 -I -B tools/ci/advisories.py check --root "$RUNNER_TEMP/candidate" \
-            --report "$RUNNER_TEMP/advisories.json"; then
-            fail "The advisory lookup rejects $commit or did not complete. See the log."
+          lookup=0
+          python3 -I -B tools/ci/advisories.py check --root "$RUNNER_TEMP/candidate" \
+            --report "$RUNNER_TEMP/advisories.json" || lookup=$?
+          if [[ $lookup == 1 ]]; then
+            fail "A RustSec advisory applies to $commit. See the log."
+          elif [[ $lookup != 0 && $failed == 0 ]]; then
+            # Not a gate result. Leave it unblocked, so a retry is the next step.
+            echo "::error::The advisory lookup for $commit did not complete. Retry with a fresh plan."
+            echo "No release of $tag: the advisory lookup did not complete." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
           if [[ $failed != 0 ]]; then
             echo "blocked=true" >> "$GITHUB_OUTPUT"
