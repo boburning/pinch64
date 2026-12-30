@@ -4,7 +4,7 @@
 //! A workflow conclusion by itself cannot qualify a revision.
 
 mod github;
-pub use github::GitHub;
+pub use github::{GitHub, capture};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;

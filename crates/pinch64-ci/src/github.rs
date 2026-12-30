@@ -64,7 +64,7 @@ impl GitHub {
             command.arg("-H").arg(format!("If-None-Match: {tag}"));
         }
         self.reads += 1;
-        let (success, output) = capture(&mut command, self.deadline)?;
+        let (success, output) = capture(&mut command, self.deadline, Duration::from_secs(20))?;
         let (value, etag) = response(success, &output, tag.is_some())
             .with_context(|| format!("GitHub read failed for {path}"))?;
         if value.is_none() {
@@ -110,8 +110,12 @@ fn response(
 
 /// Bound every read, including the last check before reporting success. Drain
 /// the pipe while waiting so a page larger than the pipe buffer cannot block.
-fn capture(command: &mut Command, deadline: Option<Instant>) -> Result<(bool, String)> {
-    let mut end = Instant::now() + Duration::from_secs(20);
+pub fn capture(
+    command: &mut Command,
+    deadline: Option<Instant>,
+    limit: Duration,
+) -> Result<(bool, String)> {
+    let mut end = Instant::now() + limit;
     if let Some(deadline) = deadline {
         end = end.min(deadline);
     }
@@ -123,17 +127,20 @@ fn capture(command: &mut Command, deadline: Option<Instant>) -> Result<(bool, St
         .spawn()
         .with_context(|| format!("Could not start {:?}", command.get_program()))?;
     let mut pipe = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || -> std::io::Result<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
-        pipe.read_to_string(&mut text)?;
-        Ok(text)
+        let _ = send.send(pipe.read_to_string(&mut text).map(|_| text));
     });
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let output = reader
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("Failed GitHub reader"))??;
+                let remaining = end
+                    .checked_duration_since(Instant::now())
+                    .context("Command timed out")?;
+                let output = receive
+                    .recv_timeout(remaining)
+                    .context("Command output timed out")??;
                 return Ok((status.success(), output));
             }
             Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
@@ -141,7 +148,7 @@ fn capture(command: &mut Command, deadline: Option<Instant>) -> Result<(bool, St
                 let _ = child.kill();
                 let _ = child.wait();
                 result?;
-                bail!("GitHub read timed out");
+                bail!("Command timed out");
             }
         }
     }
@@ -161,4 +168,27 @@ fn conditional_response_requires_a_validator() {
         assert!(response(false, &ok, true).is_err());
         assert!(response(true, "HTTP/2.0 500\n\n{}", true).is_err());
     }
+}
+
+#[test]
+fn expired_deadline_does_not_launch() {
+    let err = capture(
+        Command::new("not-a-command").arg("never"),
+        Some(Instant::now()),
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("deadline"));
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_and_reap_a_slow_read() {
+    let err = capture(
+        Command::new("sleep").arg("20"),
+        None,
+        Duration::from_millis(30),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("timed out"));
 }
