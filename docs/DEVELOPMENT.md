@@ -132,7 +132,7 @@ the chosen interpreter (`python` on Windows). For example, the full
 
 - The [libretro build](../tools/package/README.md#libretro-core),
   [skill maintenance](SKILLS.md#authoring-and-maintenance),
-  [CI waiter](#wait-for-ci) and [cleanup verifier](#verify-worktree-cleanup)
+  and [CI waiter](#wait-for-ci)
   each support Python 3.9+. Keep the interpreter and native tools required
   by the specific command.
 - For [Linux player boot checks](../tools/package/README.md#verify-the-installed-player)
@@ -1993,14 +1993,14 @@ refs; `git worktree prune` removes stale metadata, not live worktrees.
 
 From a trusted, persistent checkout of the same repository, pass every owned
 disposable checkout root for the completed delivery to the
-[offline verifier](../tools/ci/verify_cleanup.py). Keep separate inventories
+[offline verifier](../crates/pinch64-ci/src/cleanup.rs). Keep separate inventories
 for parallel assignments. Leave active work out of the completed delivery.
 Use a fresh private receipt outside those trees. Omit the comparison argument
-when there is only one checkout. The example uses a POSIX shell and Python 3.9+.
+when there is only one checkout. The example uses a POSIX shell. The paths in the JSON receipt must be valid UTF-8.
 
 ```sh
 receipt=$(mktemp) || exit 1
-python3 -I tools/ci/verify_cleanup.py capture "$delivery" "$comparison" > "$receipt" || exit 1
+cargo xtask ci cleanup capture "$delivery" "$comparison" > "$receipt" || exit 1
 ```
 
 Capture records linked paths and Git administration directory names. It grants
@@ -2009,7 +2009,7 @@ and the owning client's removal procedure. Then run the following command
 with the same unmodified receipt.
 
 ```sh
-python3 -I tools/ci/verify_cleanup.py verify < "$receipt"
+cargo xtask ci cleanup verify < "$receipt"
 ```
 
 Exit 0 confirms the requested operation succeeded. Verification requires

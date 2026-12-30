@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod cleanup;
 mod verify;
 
 use clap::{Parser, Subcommand};
 use pinch64_ci::{GitHub, required_state};
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(bin_name = "cargo xtask ci")]
@@ -14,6 +16,9 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Task {
+    /// Capture and verify disposable worktree receipts. Never removes a path.
+    #[command(subcommand)]
+    Cleanup(cleanup::Cleanup),
     /// Print the status of Required on this exact main push.
     RequiredState { sha: String },
     /// Run one existing workflow step with its pass and negative controls.
@@ -23,12 +28,13 @@ enum Task {
     },
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<ExitCode> {
     match Args::parse().command {
+        Task::Cleanup(action) => return Ok(action.run()),
         Task::RequiredState { sha } => {
             println!("{}", required_state(&mut GitHub::default(), &sha)?);
-            Ok(())
         }
-        Task::Verify { suite } => suite.run(),
+        Task::Verify { suite } => suite.run()?,
     }
+    Ok(ExitCode::SUCCESS)
 }

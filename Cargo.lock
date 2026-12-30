@@ -4066,6 +4066,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dunce",
+ "serde",
  "serde_json",
  "tempfile",
  "time",

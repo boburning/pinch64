@@ -9,7 +9,7 @@ description = "Build, verify and assemble Pinch64 packages and corresponding sou
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-dunce = "1.0.5"
+dunce.workspace = true
 flate2.workspace = true
 libloading = "0.8.9"
 regex.workspace = true

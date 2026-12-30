@@ -53,6 +53,7 @@ windows-sys = "0.101.0"
 # The host uses the upstream unstable ZipIterable API.
 zip = { version = "=9.10.1", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
+dunce = "1.0.5"
 crc32fast = "1.5.6"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
