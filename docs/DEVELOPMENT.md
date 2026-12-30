@@ -838,7 +838,7 @@ comments. The combined issue limit, time budget, search indexing and omitted
 history bound its coverage; access failures and incomplete reads remain unknown.
 A partial read cannot establish consistency. The time budget defaults to 180
 seconds, which fits the hosted job's five minutes. A local run can raise it
-with `--timeout SECONDS`. The report lists the issues it did not read.
+with `--timeout SECONDS`. The report lists the issues that its combined limit or its time budget left unread.
 
 The scheduled report identifies mechanical contradictions and missing evidence
 for inspection: an open issue at Done, a closed issue at an active Status,
@@ -1838,7 +1838,7 @@ recovery leaves workflow attempts, subscriptions and release requests alone.
 If an expected workflow has no run listed 60 seconds into the wait, the waiter
 rechecks the PR and stops with `Missing CI for this PR and head`. GitHub can
 take a moment to list the runs of a fresh push. After that a missing run will
-not appear by waiting, for example when a path filter missed the change. The
+normally not appear by waiting, for example when a path filter missed the change. The
 early stop keeps the rest of the budget. The 60 seconds are a grace value
 from the first waiter and were not measured. Check Actions, then resume the
 printed command if the run is now listed.

@@ -247,10 +247,13 @@ pub fn inspect(api: &mut dyn Api, args: &Options) -> Result<Value> {
     } else if !unread.is_empty() {
         // Claims and decisions can sit behind an unread pointer. Say so in
         // every place a reader looks, never as a complete context.
-        output["comment_discovery"] = json!(format!(
+        let notice = format!(
             "Incomplete. Recent comments and the newest {POINTER_READS} of {} body pointers outside them. Read the rest with --comment ID before relying on claims, decisions or PR links.",
             outside.len()
-        ));
+        );
+        // Standard error survives a pipe that keeps only one field.
+        eprintln!("{notice}");
+        output["comment_discovery"] = json!(notice);
         unknown(
             &mut output,
             "comment_pointers",
@@ -304,10 +307,12 @@ pub fn inspect(api: &mut dyn Api, args: &Options) -> Result<Value> {
         if ordered.len() > PR_READS {
             skipped = ordered.drain(..ordered.len() - PR_READS).collect();
             skipped.sort_unstable();
-            output["pr_discovery"] = json!(format!(
+            let notice = format!(
                 "Incomplete. Read {PR_READS} of {} discovered PRs: open PRs that cite this issue first, then the newest links. Read the rest with --pr NUMBER before relying on ownership.",
                 PR_READS + skipped.len()
-            ));
+            );
+            eprintln!("{notice}");
+            output["pr_discovery"] = json!(notice);
             unknown(
                 &mut output,
                 "pull_requests",

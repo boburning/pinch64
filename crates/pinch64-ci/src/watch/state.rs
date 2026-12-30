@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 /// GitHub can take a moment to list the runs of a fresh push. Past this grace
-/// an expected workflow that is still unlisted will not appear by waiting,
+/// an expected workflow that is still unlisted will normally not appear by waiting,
 /// for example when a path filter missed the change or the PR closed. Stop
 /// then and keep the rest of the job budget. The grace runs from the start of
 /// the wait. The value comes from #1330 and was not measured.

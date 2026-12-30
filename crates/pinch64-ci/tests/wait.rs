@@ -73,7 +73,7 @@ case "$*" in
   *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":false,"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
   *'/ci.yml/runs?event=push&branch=main&per_page=20')
     test "$MODE" != stop || kill -TERM "$PPID"
-    test "$MAIN" || { printf 'HTTP/2 404\r\n\r\n'; exit 1; }
+    test "$MAIN" || exit 1
     body='{"total_count":9,"workflow_runs":[{"id":6,"run_attempt":1,"path":".github/workflows/ci.yml","head_sha":"'"$HEAD"'","head_branch":"main","event":"push",'"$MAIN"'}]}' ;;
   *'/actions/runs?event='*)
     if ! test -f one; then status='"status":"in_progress","conclusion":null'; >one
@@ -237,8 +237,9 @@ fn an_unavailable_or_limited_read_cannot_confirm_a_merge_message() {
         );
         let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
         let reads = calls.lines().count();
-        assert_eq!(reads > 1, repeated, "{mode} {log} {calls}");
+        assert_eq!(reads >= 3, repeated, "{mode} {log} {calls}");
         assert!(reads <= 4, "{mode} {log} {calls}");
+        assert!(repeated || reads == 1, "{mode} {log} {calls}");
         assert!(log.contains(&format!("{reads} API reads")), "{log}");
     }
 }

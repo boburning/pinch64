@@ -2229,7 +2229,7 @@ from the ordinary limits.
 
 The numbers in this section come from [#1567](https://github.com/boburning/pinch64/pull/1567),
 which the owner approved on December 18, 2026. It raised the queue from three
-open PRs and one an hour after two held PRs had filled it. Its evidence was a
+open PRs and one an hour while two held PRs occupied two of its three slots. Its evidence was a
 one-week snapshot of three merged updates, not a measured arrival rate. Treat
 the numbers as starting values that a reviewed change can adjust.
 
