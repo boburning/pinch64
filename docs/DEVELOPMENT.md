@@ -1467,7 +1467,8 @@ native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
 [Windows session](../.github/workflows/windows-session.yml) and
 [Windows service](../.github/workflows/windows-service.yml) run separately
-for the 30-minute limit. Keep their PR paths identical, including both
+so that each stays inside its 30-minute timeout. The same
+[timeout rule](#ci-failures-and-concurrency) applies to them. Keep their PR paths identical, including both
 workflow files. Both must pass when selected, alongside matching package
 workflows. Neither supplies `Required`. For separate diagnosis dispatch
 the relevant workflow on `main`. Verify SHA, toolchain, named passes and
@@ -1506,9 +1507,14 @@ Changed source, dependencies, workflows, or generated inputs require affected
 checks on the repaired head. Investigate repeated failures instead of retrying
 until green. Use existing step timings before adding caches, sharding, or services.
 
-Keep long jobs well below their 20-minute timeout. Rebalance or split
-instead of raising limits. Measure before splitting. At about 16 concurrent jobs
-some [queue for minutes](https://github.com/boburning/pinch64/issues/2506).
+A job timeout ends a job that hangs and bounds how long a PR waits for
+feedback. The [waiter's budget](#what-the-waiter-verifies) is the longest
+selected job timeout plus ten minutes. CI's long jobs have 20 minutes. Keep
+them well below their timeout. When a job comes near it, measure first.
+Rebalance or split the job if its parts can run without queueing. At about
+16 concurrent jobs some [queue for minutes](https://github.com/boburning/pinch64/issues/2506).
+Otherwise raise the timeout. Show the measured need in the PR and write what
+was measured beside the number.
 Use the [shared native setup](../.github/actions/native-setup/action.yml)
 for Linux x86-64 and separate native dependency caches.
 
