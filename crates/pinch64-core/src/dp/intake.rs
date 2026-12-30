@@ -388,6 +388,14 @@ impl Dpc {
             .is_none_or(|intake| intake.tick.saturating_sub(now) <= LATENCY_TICKS)
     }
 
+    /// The ticks after `now` at which DMA_BUSY or CBUF_READY can change first.
+    pub(super) fn intake_edges(&self, now: u64) -> impl Iterator<Item = u64> + use<> {
+        self.pending_intake(now).into_iter().flat_map(|intake| {
+            let begins = intake.tick.saturating_sub(LATENCY_TICKS);
+            [begins, intake.last_arrival()]
+        })
+    }
+
     /// Whether the host budget holds the intakes of a fetch of
     /// `doublewords` that begins `transfers` transfers.
     pub(super) fn intake_room(&self, doublewords: usize, transfers: usize, now: u64) -> bool {
@@ -1036,6 +1044,63 @@ mod tests {
         // Only the late FullSync, in its own END, closes the pipe.
         dpc.advance(GuestTime::from_ticks(second + 4_000));
         assert!(dpc.pipe_busy());
+    }
+
+    #[test]
+    fn status_holds_as_long_as_it_says() {
+        let mut upload = two_upload(1_024, 0x100, 384);
+        let second = (upload.2)(&mut upload.0);
+        // A draw's end, with SyncFull, once running, paused and stalled.
+        let words = [0, 0x3300_0000_070f_f200, 0, 0x2900_0000_0000_0000];
+        let mut ended = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        assert!(write(&mut ended, 0, 0, 10, &words));
+        assert!(write(&mut ended, 4, 32, 10, &words));
+        // As if the host had drawn it.
+        ended.stage = crate::dp::OutputStage::Idle;
+        let mut frozen = ended.clone();
+        assert!(write(&mut frozen, 0x0c, 1 << 3, 100, &words));
+        assert!(frozen.freeze);
+        for (name, dpc, from) in [
+            ("two uploads", upload.0, second),
+            ("a SyncFull", ended, 10),
+            ("frozen", frozen, 100),
+        ] {
+            let read = |dpc: &Dpc, tick| dpc.read(0x0c, GuestTime::from_ticks(tick)).unwrap();
+            // What an RSP that never waits reads, and what one reads whose
+            // DPC then stays as it was at `now`.
+            let mut states = vec![dpc];
+            for tick in from + 1..from + 5_000 {
+                let mut next = states.last().unwrap().clone();
+                next.advance(GuestTime::from_ticks(tick));
+                states.push(next);
+            }
+            let values: Vec<_> = (from..).zip(&states).map(|(t, dpc)| read(dpc, t)).collect();
+            assert_ne!(
+                name != "frozen",
+                values.iter().all(|&value| value == values[0])
+            );
+            for (at, dpc) in states.iter().enumerate() {
+                let steady = dpc.status_steady_through(from + at as u64).unwrap();
+                let through = usize::try_from(steady - from).unwrap_or(usize::MAX);
+                assert!(through >= at);
+                let held = &values[at..=through.min(values.len() - 1)];
+                assert!(held.iter().all(|&value| value == values[at]), "{name} {at}");
+            }
+            // It must not end at every tick either.
+            let mut windows = 0;
+            let mut at = from;
+            while at < from + 5_000 {
+                at = states[(at - from) as usize]
+                    .status_steady_through(at)
+                    .unwrap()
+                    .saturating_add(1);
+                windows += 1;
+            }
+            assert!(windows < 60, "{name} {windows}");
+        }
     }
 
     #[test]

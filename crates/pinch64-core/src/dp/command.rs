@@ -67,6 +67,11 @@ impl Dpc {
             .any(|busy| busy.rise <= now && self.work_pending(busy.fall, now))
     }
 
+    /// The ticks at which CMD_BUSY can change.
+    pub(super) fn cmd_edges(&self) -> impl Iterator<Item = u64> + '_ {
+        self.cmd.iter().flat_map(|busy| [busy.rise, busy.fall])
+    }
+
     /// Whether the host budget holds one more interval.
     pub(super) fn cmd_room(&self) -> bool {
         self.cmd.len() < MAX_INTERVALS

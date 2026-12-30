@@ -2029,6 +2029,35 @@ fn passed_rounds_leave_what_running_them_leaves() {
         ],
         &[i(0x28, 2, 4, 1), i(0x28, 2, 0, 1)],
         &[i(0x29, 2, 4, 2), i(0x29, 2, 0, 2)],
+        // As two functions called in turn save their return addresses, in a
+        // word, a doubleword and in part of one.
+        &[i(0x2b, 2, 4, 4), i(0x2b, 2, 0, 4)],
+        &[i(0x3f, 2, 7, 8), i(0x3f, 2, 0, 8)],
+        &[i(0x2a, 2, 7, 1), i(0x2e, 2, 7, 6), i(0x3f, 2, 0, 0)],
+        // The first store of a word that a count then follows.
+        &[
+            load(10),
+            i(0x2b, 2, 0, 0),
+            i(ADDIU, 10, 10, 1),
+            i(0x2b, 2, 10, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
+        // A count in the second word of a doubleword.
+        &[
+            i(0x37, 2, 10, 8),
+            i(ADDIU, 10, 10, 1),
+            i(0x3f, 2, 10, 8),
+            i(ADDIU, 0, 10, 0),
+        ],
+        // A count after more words have changed than the shortcut remembers.
+        &[
+            i(0x3f, 2, 7, 8),
+            i(0x3f, 2, 0, 8),
+            load(10),
+            i(ADDIU, 10, 10, 1),
+            i(0x2b, 2, 10, 0),
+            i(ADDIU, 0, 10, 0),
+        ],
         // Counts in LO, HI and a floating-point register, and flags in FCSR and
         // Status that change to and fro.
         &[
@@ -2139,6 +2168,16 @@ fn a_wait_that_calls_functions_passes_its_rounds() {
     for (rest, delay) in [
         (&[][..], 0),
         (&[i(14, 10, 10, 1)], 0),
+        (&[i(0x2b, 2, 4, 4), i(0x2b, 2, 0, 4)], 0),
+        (
+            &[
+                i(0x3f, 2, 7, 8),
+                i(0x28, 2, 4, 9),
+                i(0x3f, 2, 0, 8),
+                i(0x28, 2, 0, 9),
+            ],
+            0,
+        ),
         (&[], 100),
         (&long, 0),
     ] {

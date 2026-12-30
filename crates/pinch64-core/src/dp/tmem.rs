@@ -103,6 +103,11 @@ impl Dpc {
             .any(|busy| busy.rise <= now && now < busy.fall)
     }
 
+    /// The ticks at which TMEM_BUSY can change.
+    pub(super) fn tmem_edges(&self) -> impl Iterator<Item = u64> + '_ {
+        self.tmem.iter().flat_map(|busy| [busy.rise, busy.fall])
+    }
+
     /// DPC_TMEM at `now`.
     pub(super) fn tmem_counter(&self, now: u64) -> u32 {
         let running =

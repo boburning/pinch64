@@ -61,8 +61,8 @@
 //!   once.
 //!
 //! The RSP runs the exact engine's compiled blocks (`native-rsp`), built
-//! without the pipeline, where it has them. While DPC_CURRENT holds, whole laps
-//! of an RSP loop that waits for it to change pass without running
+//! without the pipeline, where it has them. While DPC_CURRENT or DPC_STATUS holds,
+//! whole laps of an RSP loop that waits for it to change pass without running
 //! ([`Machine::run_fast_rsp`]). So do whole laps of a short CPU loop that waits
 //! for a word in RDRAM to change, to the end of its burst. All three change
 //! host time only.
@@ -768,7 +768,7 @@ impl Machine {
 
     /// Bring the RSP to the CPU's time.
     ///
-    /// No shape of waiting loop is looked for. After a DPC_CURRENT read, the
+    /// No shape of waiting loop is looked for. After a CURRENT or STATUS read, the
     /// words that follow run ahead for up to one lap. If they lead back to the
     /// read and have set nothing but scalar registers, back to what these held,
     /// each lap that reads the same value would leave everything as it is.
@@ -776,7 +776,7 @@ impl Machine {
         let target = 2 * self.cpu.time.ticks();
         // Whether the RSP's next word follows one that no block holds.
         let mut arrived = false;
-        // The address of the last DPC_CURRENT read and the half tick up to
+        // The address of the last DPC_CURRENT or STATUS read and the half tick up to
         // which it and its passed repeats ran.
         let mut last_read = (u16::MAX, 0);
         let mut current = crate::dp::CurrentView::default();
@@ -801,7 +801,7 @@ impl Machine {
                 self.fast_state().rsp_time += ran * RSP_WORD;
                 continue;
             }
-            let read = rsp.next_current_read();
+            let read = rsp.next_poll();
             let now = crate::GuestTime::from_ticks(reached / 2);
             if rsp.next_moves_dpc()
                 && let Some(dp) = self.dp.as_mut()
@@ -821,15 +821,15 @@ impl Machine {
                 return Ok(());
             }
             let Some(read) = read else { continue };
-            // Graphics code reads CURRENT once for each output it writes and
-            // rarely waits, so look for a lap only when the read has come back
+            // Graphics code reads these once for each output it writes and
+            // often need not wait, so look for a lap only when the read has come back
             // as soon as a lap would.
             let (address, ran) = std::mem::replace(&mut last_read, (read.0, reached));
             let longest = crate::rsp::Rsp::LONGEST_IDLE_LAP * RSP_WORD;
             if address != read.0 || reached - ran > longest {
                 continue;
             }
-            // Only a DPC write changes what CURRENT will report, and a lap
+            // Only a DPC write changes what either will report, and a lap
             // makes none, so the view taken now is what each read would see.
             // Each would also have advanced the RDP to its tick. No later
             // advance shows the difference: a lap reads no other device
@@ -838,9 +838,12 @@ impl Machine {
             let (Some(rsp), Some(dp)) = (self.rsp.as_mut(), self.dp.as_ref()) else {
                 continue;
             };
-            let passed = rsp.idle_poll_laps(read, reached, target, RSP_WORD, || {
+            let passed = rsp.idle_poll_laps(read, reached, target, RSP_WORD, |now| {
+                if crate::rsp::status_read(read.1) {
+                    return dp.status_steady_through(now);
+                }
                 dp.current_view(&mut current, target / 2);
-                &current
+                current.known().then(|| current.steady_through(now))
             });
             self.fast_state().rsp_time += passed;
             last_read.1 += passed;
