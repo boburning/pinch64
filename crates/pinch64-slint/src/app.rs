@@ -1777,7 +1777,7 @@ impl Desktop {
         // The last of these to speak is the one that stays.
         self.finish_screenshot(ui);
         self.warn_unkept(ui);
-        self.warn_unwritable();
+        self.warn_unwritable(ui);
         self.settle_volume(ui, Instant::now());
         self.show_first_keys(ui);
         self.warn_software(ui);
@@ -1866,12 +1866,13 @@ impl Desktop {
             && self.row_saving.is_none()
     }
 
-    fn warn_unwritable(&mut self) {
+    fn warn_unwritable(&mut self, ui: &AppWindow) {
         if self.view.phase == Phase::Playing
             && !self.away.hides_menu()
             && let Some(warning) = self.unwritable.take()
         {
-            self.tell_for(warning, quick::OFFER);
+            let brief = ui.global::<crate::PlayerMessages>().get_brief_portable();
+            self.tell_fitting(warning, brief, quick::OFFER);
         }
     }
 
@@ -1904,7 +1905,13 @@ impl Desktop {
             }
             self.notice = None;
         }
-        let notice = self.away_notice(ui).unwrap_or_else(|| self.notice());
+        let (notice, brief_notice) = if let Some(away) = self.away_notice(ui) {
+            (away, SharedString::default())
+        } else if let Some(current) = self.current_notice() {
+            (current.text.clone(), current.brief.clone())
+        } else {
+            Default::default()
+        };
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);
@@ -2006,6 +2013,7 @@ impl Desktop {
             text_size_editable: self.text_size_editable(),
             appearance_readable: self.appearance_readable,
             notice,
+            brief_notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,
             cheats: view

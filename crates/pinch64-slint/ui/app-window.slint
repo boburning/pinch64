@@ -143,7 +143,7 @@ export global PlayerMessages {
     pure public function several-games(name: string) -> string { return @tr("{} (several games)", name); }
     out property <string> recent-not-saved: @tr("Couldn’t update recent games. Check the profile folder.");
     pure public function portable-unwritable(folder: string) -> string {
-        @tr("Pinch64 can’t write to its portable profile, so nothing would be saved. Move the application to a folder that you can write to. The profile is {}", folder)
+        @tr("Pinch64 can’t write to its portable profile. Saving may fail. Check free space and make sure you can save files in {}", folder)
     }
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     pure public function appearance-unreadable(other-settings: bool) -> string {
@@ -200,6 +200,27 @@ export global PlayerMessages {
     pure public function state-protected(slot: int) -> string {
         return @tr("Not saved: the state in slot {} is protected", slot);
     }
+    // For short-lived feedback above a persistent warning at large text sizes.
+    // The complete notice still supplies the accessible name and announcement.
+    out property <string> brief-software: @tr("Check GPU driver.");
+    out property <string> brief-resolution: @tr("Using original resolution.");
+    out property <string> brief-boot: @tr("Start-up code changed.");
+    out property <string> brief-portable: @tr("Saving may fail. Check the profile folder.");
+    out property <string> brief-buttons: @tr("Menu · Back / Esc");
+    pure public function brief-keys(start: string, a: string) -> string {
+        return @tr("Start = {}\nA = {} · Menu = Esc", Bindings.key-name(start), Bindings.key-name(a));
+    }
+    pure public function brief-compare(code: string) -> string {
+        return @tr("{} · End unless codes match.\nEsc for details", code);
+    }
+    pure public function brief-protected(slot: int) -> string {
+        // Keep the refusal together when the last line wraps.
+        return @tr("Slot {} protected. Not\u{a0}saved.", slot);
+    }
+    out property <string> brief-volume: @tr("Volume not saved.");
+    out property <string> brief-unkept: @tr("State expires at game end.");
+    out property <string> refused-save: @tr("State not saved");
+    out property <string> refused-load: @tr("State not loaded");
     out property <string> state-not-loaded: @tr("Couldn’t load a state now");
     out property <string> screenshot-saved: @tr("Screenshot saved");
     out property <string> screenshot-failed: @tr("Couldn’t save the screenshot");
@@ -574,11 +595,18 @@ export component AppWindow inherits Window {
     pure function no-field-text(count: int) -> string {
         return @tr("Frame advance: {n} field. Last step reached no field." | "Frame advance: {n} fields. Last step reached no field." % count) + " " + root.advance-steps;
     }
+    // At the minimum window size, reserve space for a two-line step
+    // result, short feedback and up to three recovery lines.
+    // Keep the menu text and controls at the requested size.
+    private property <length> play-size: min(1rem, self.width / 12, self.height / 11);
     private property <string> hold-text: root.screen.held-blank
         ? root.no-field-text(root.screen.held-fields)
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields) + " " + root.advance-steps;
+    pure function blank-step(count: int) -> string {
+        return @tr("{n} field. No field this step." | "{n} fields. No field this step." % count);
+    }
     private property <string> compact-hold-text: root.screen.held-blank
-        ? @tr("{n} field. No field this step." | "{n} fields. No field this step." % root.screen.held-fields)
+        ? root.blank-step(root.screen.held-fields)
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields);
     private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
@@ -769,9 +797,28 @@ export component AppWindow inherits Window {
                     width: parent.width - 24px;
                     wrap: word-wrap;
                 }
+                short-reserve := Text {
+                    visible: false;
+                    width: reserve.width;
+                    font-size: root.play-size;
+                    text: status.compact ? root.blank-step(2147483647) : "";
+                    wrap: word-wrap;
+                }
+                step-at-size := Text {
+                    visible: false;
+                    width: reserve.width;
+                    font-size: status.font-size;
+                    text: short-reserve.text;
+                    wrap: word-wrap;
+                }
                 // Use the name slot while the whole notice fits. When space
                 // is tight, give it the full width below the header controls.
                 status := Text {
+                    // A longer count or a step with no field can turn one
+                    // line into two. Fit the longer form in the same space.
+                    font-size: !self.compact ? 1rem
+                        : short-reserve.preferred-height <= self.limit ? root.play-size
+                        : min(root.play-size, self.limit / 2 / stage.line-height-em);
                     property <bool> below: self.visible
                         && max(self.preferred-width, reserve.preferred-width) > title.width;
                     // Reserve at most two 48px lines. A 400px window still
@@ -782,8 +829,8 @@ export component AppWindow inherits Window {
                     x: self.below ? 12px : title.x;
                     y: self.below ? controls.height : (controls.height - self.height) / 2;
                     width: self.below ? parent.width - 24px : title.width;
-                    height: self.below ? max(self.preferred-height, min(reserve.preferred-height, self.limit))
-                        : self.preferred-height;
+                    height: !self.below ? self.preferred-height
+                        : max(self.preferred-height, self.compact ? step-at-size.preferred-height : reserve.preferred-height);
                     horizontal-alignment: Theme.reading;
                     text: self.compact ? root.compact-hold-text : self.accessible-label;
                     color: Theme.text;
@@ -864,6 +911,13 @@ export component AppWindow inherits Window {
                 }
             }
             stage := Rectangle {
+                // Budget 1.5em per line when even the short wording is too tall.
+                // Leave three recovery lines below the center during play.
+                // On a held frame the header can take half the window. Allow
+                // two lines of feedback and three of recovery in what remains.
+                property <float> line-height-em: 1.5;
+                property <length> note-size: min(root.play-size,
+                    self.height / (root.screen.holding ? 5 : 6) / self.line-height-em);
                 vertical-stretch: 1;
                 background: root.screen.home ? Theme.background : Theme.game-background;
                 clip: true;
@@ -938,29 +992,90 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                     badge := Text {
+                        property <bool> compact: full-hold.preferred-height + max(64px, 3rem) + 28px > banner.y;
+                        font-size: self.compact ? stage.note-size : 1rem;
                         x: 8px;
                         width: parent.width - 16px;
-                        text: full-hold.preferred-height + max(64px, 3rem) + 28px > stage.height
-                            ? root.compact-hold-text : root.hold-text;
+                        text: self.compact ? root.compact-hold-text : root.hold-text;
                         wrap: word-wrap;
                         color: Theme.play-text;
                         accessible-role: text;
                         accessible-label: root.hold-text;
                     }
                 }
-                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no || root.screen.notice != "" || root.room.waiting) : feedback-badge := Rectangle {
+                feedback-badge := Rectangle {
+                    visible: (root.screen.playing || root.screen.quick)
+                        && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no
+                            || root.screen.notice != "" || root.room.waiting);
                     x: 8px;
                     // Temporary feedback must not cover the frame status,
                     // including when a step reaches no field and wraps.
                     y: hold-badge.visible ? hold-badge.y + hold-badge.height + 4px : 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
-                    height: fast.preferred-height + 8px;
+                    // Keep temporary text out of a recovery message, even when
+                    // a large desktop font leaves very little room.
+                    property <length> available: max(0px, banner.y - self.y);
+                    // Hints can last ten seconds. Prefer the short version
+                    // to leave a line for "No picture yet", or to keep the
+                    // center of a running game visible.
+                    property <length> hint-space: root.screen.no-picture
+                        ? self.available - stage.line-height-em * stage.note-size
+                        : min(self.available, stage.height / 2 - self.y - 2px);
+                    property <length> inset: clamp((self.hint-space - fast.preferred-height) / 2, 0px, 4px);
+                    height: min(fast.preferred-height + 2 * self.inset, self.available);
+                    clip: true;
                     background: Theme.play-notice;
+                    // Measure both options at the requested size. Losing a
+                    // connection must never read as an ordinary wait.
+                    property <string> short-wait: root.room.cut-off != "" ? @tr("Link lost · Esc")
+                        : root.room.behind ? @tr("Catching up…") : @tr("Waiting…");
+                    property <string> brief: root.screen.brief-notice != ""
+                        ? root.screen.brief-notice : root.screen.notice;
+                    detail := Text {
+                        visible: false;
+                        width: stage.width - 32px;
+                        text: fast.accessible-label;
+                        wrap: word-wrap;
+                    }
+                    fitted := Text {
+                        visible: false;
+                        width: detail.width;
+                        text: fast.text;
+                        wrap: word-wrap;
+                    }
+                    reduced := Text {
+                        visible: false;
+                        // A held frame can have very little space left for
+                        // feedback. Try the desktop size before going lower.
+                        font-size: root.screen.holding ? max(stage.note-size, min(root.desktop-text(), 1rem))
+                            : stage.note-size;
+                        width: fitted.width;
+                        text: fast.text;
+                        wrap: word-wrap;
+                    }
                     fast := Text {
+                        // A longer translation may need a fourth line, for
+                        // example when a room is waiting during a save error.
+                        // Test the shorter text at the intermediate size first.
+                        // Frame advance reserves its own space for feedback.
+                        property <length> four-lines: max(root.desktop-text(),
+                            parent.available / 4 / stage.line-height-em);
+                        font-size: fitted.preferred-height <= parent.hint-space ? 1rem
+                            : reduced.preferred-height <= (root.screen.no-picture ? parent.hint-space : parent.available)
+                                ? reduced.font-size
+                            : root.screen.holding ? stage.note-size
+                            : min(stage.note-size, self.four-lines);
                         x: 8px;
                         width: parent.width - 16px;
+                        y: parent.inset;
+                        height: max(0px, parent.height - 2 * parent.inset);
+                        overflow: elide;
+                        text: detail.preferred-height <= parent.hint-space ? self.accessible-label
+                            : root.room.waiting ? (parent.brief != "" ? parent.brief + "\n" : "") + parent.short-wait
+                            : parent.brief != "" ? parent.brief : self.accessible-label;
                         // Beside a notice, which can be a code to compare.
-                        text: root.room.waiting ? (root.screen.notice != "" ? root.screen.notice + "\n" : "")
+                        accessible-label: !parent.visible ? ""
+                            : root.room.waiting ? (root.screen.notice != "" ? root.screen.notice + "\n" : "")
                                 + RoomMessages.waiting(root.room)
                             : root.screen.notice != "" ? root.screen.notice
                             : root.screen.rewinding != Rewinding.no ? root.rewind-text
@@ -970,29 +1085,46 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                         color: Theme.play-text;
                         accessible-role: text;
-                        accessible-label: self.text;
                     }
                 }
                 if root.screen.playing && root.screen.no-picture : PlayNotice {
+                    font-size: waiting.preferred-height <= self.height ? 1rem : stage.note-size;
                     x: 16px;
-                    y: 0px;
+                    // Between the step result or feedback and any persistent notices.
+                    y: feedback-badge.visible ? feedback-badge.y + feedback-badge.height
+                        : hold-badge.visible ? hold-badge.y + hold-badge.height : 0px;
                     width: stage.width - 32px;
-                    // Center above the windowed warnings. Multiple alerts
-                    // at large text sizes may leave only a single line.
-                    height: root.screen.full ? stage.height : max(0px, banner.y);
+                    height: max(0px, banner.y - self.y);
                     vertical-alignment: center;
                     accessible-label: root.screen.refused
                         ? root.refused-text
                         : @tr("Waiting for a picture from the game.");
-                    // The longer sentence takes up to five lines in the smallest window.
-                    text: root.screen.full || self.height >= (root.screen.refused ? 6.5rem : 3rem) ? self.accessible-label
-                        : root.screen.refused ? @tr("This game can’t start.")
-                        : @tr("No picture yet.");
+                    // Check the actual translated line breaks before choosing the longer text.
+                    waiting := Text {
+                        visible: false;
+                        text: parent.accessible-label;
+                        width: parent.width;
+                        wrap: word-wrap;
+                    }
+                    brief := Text {
+                        font-size: stage.note-size;
+                        visible: false;
+                        text: root.screen.refused ? @tr("Can’t start.") : @tr("No picture yet.");
+                        width: parent.width;
+                        wrap: word-wrap;
+                    }
+                    // When only one line fits, let the temporary feedback
+                    // finish. Keep the accessible status the whole time.
+                    text: waiting.preferred-height <= self.height ? self.accessible-label
+                        : brief.preferred-height <= self.height ? brief.text : "";
                 }
                 banner := Rectangle {
                     visible: root.screen.playing && (root.screen.save-blocked || root.screen.no-audio
                         || root.screen.pad-missing || root.hardware-hint != "");
-                    height: self.visible ? notices.preferred-height + 16px : 0px;
+                    // Trim the padding before letting the banner reach the center.
+                    property <length> room: stage.height / 2 - 2px;
+                    property <length> inset: clamp((self.room - notices.preferred-height) / 2, 0px, 8px);
+                    height: self.visible ? notices.preferred-height + 2 * self.inset : 0px;
                     y: stage.height - self.height;
                     background: Theme.play-notice;
                     // Measure full instructions independently of what is drawn.
@@ -1002,9 +1134,22 @@ export component AppWindow inherits Window {
                         text: notices.lines(notices.lines(notices.alert, root.hardware-hint), notices.reconnect);
                         wrap: word-wrap;
                     }
+                    // Keep the controller hint to one line when possible.
+                    // A temporary message must not move it up or down.
+                    pad-menu := Text {
+                        visible: false;
+                        text: root.screen.primary-missing ? @tr("Pad 1 lost. Esc for menu.")
+                            : @tr("Pad lost. Esc for menu.");
+                    }
+                    short-messages := Text {
+                        visible: false;
+                        width: messages.width;
+                        text: notices.lines(notices.lines(notices.short-alert, notices.short-hardware), notices.short-pad);
+                        wrap: word-wrap;
+                    }
                     notices := VerticalLayout {
                         x: 8px;
-                        y: 8px;
+                        y: banner.inset;
                         width: parent.width - 16px;
                         height: self.preferred-height;
                         pure function lines(first: string, second: string) -> string {
@@ -1016,22 +1161,41 @@ export component AppWindow inherits Window {
                             : @tr("No sound. Check your system’s playback device.");
                         property <string> reconnect: root.screen.pad-missing
                             ? @tr("{} Press Esc for Gamepads.", root.reconnect-hint) : "";
-                        // Leave room for picture above the padded notices.
-                        property <bool> compact: !root.screen.full
-                            && messages.preferred-height + 16px > stage.height - 24px;
+                        property <string> short-alert: self.alert == "" ? ""
+                            : root.screen.conflict ? @tr("Save conflict. Pause.")
+                            : root.screen.save-blocked ? @tr("Check saves. Pause.") : @tr("No sound.");
+                        property <string> short-hardware: root.hardware-hint == "" ? "" : @tr("Check Game setup.");
+                        property <string> short-pad: !root.screen.pad-missing ? ""
+                            : pad-menu.preferred-width <= self.width ? pad-menu.text
+                            : root.screen.primary-missing ? @tr("Pad 1 lost · Esc") : @tr("Pad lost · Esc");
+                        // Any of these can stay for the rest of play. Keep the center
+                        // of the game clear when possible, including in fullscreen.
+                        property <bool> compact: messages.preferred-height > banner.room;
+                        property <bool> brief: self.compact && short-messages.preferred-height > banner.room;
+                        // Keep the selected size until even the short wording won't fit.
+                        property <length> message-size: self.brief ? stage.note-size : 1rem;
                         if notices.alert != "" : PlayNotice {
+                            font-size: notices.message-size;
                             accessible-label: notices.alert;
                             text: !notices.compact ? self.accessible-label
-                                : root.screen.conflict ? @tr("Save conflict. Pause.")
-                                : root.screen.save-blocked ? @tr("Check saves. Pause.") : @tr("No sound.");
+                                : notices.brief && root.screen.save-blocked && root.screen.pad-missing
+                                    && recovery.preferred-width > self.width
+                                    ? (root.screen.conflict ? @tr("Save conflict.") : @tr("Check saves."))
+                                : notices.short-alert;
+                            recovery := Text { font-size: stage.note-size; visible: false; text: notices.short-alert; }
                         }
                         if root.hardware-hint != "" : PlayNotice {
+                            font-size: notices.message-size;
                             accessible-label: root.hardware-hint;
-                            text: notices.compact ? @tr("Check Game setup.") : self.accessible-label;
+                            text: !notices.compact ? self.accessible-label
+                                : notices.brief && setup.preferred-width > self.width
+                                    ? @tr("Check setup.") : notices.short-hardware;
+                            setup := Text { font-size: stage.note-size; visible: false; text: notices.short-hardware; }
                         }
                         if notices.reconnect != "" : PlayNotice {
+                            font-size: notices.message-size;
                             accessible-label: notices.reconnect;
-                            text: notices.compact ? @tr("Gamepad disconnected.") : self.accessible-label;
+                            text: notices.compact ? notices.short-pad : self.accessible-label;
                         }
                     }
                 }

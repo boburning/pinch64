@@ -147,6 +147,15 @@ export global RoomMessages {
             : count == 2 ? @tr("On this computer, you are players {} and {}.", first, second)
             : @tr("On this computer, you are players {}, {} and {}.", first, second, third)
     }
+    // Short messages over a small game. The room menu keeps the full
+    // local player list, game details and save recovery instructions.
+    pure public function brief-players(count: int, first: int, second: int, third: int) -> string {
+        count == 1 ? @tr("Local player {}\nEsc for details", first)
+            : count == 2 ? @tr("Local players {}, {}\nEsc for details", first, second)
+            : @tr("Local players {}, {}, {}\nEsc for details", first, second, third)
+    }
+    out property <string> brief-unkept: @tr("Can’t save progress. Esc for help.");
+    out property <string> brief-solo: @tr("Unavailable in rooms.");
     pure public function waiting(room: RoomPanelView) -> string {
         room.cut-off != "" ? self.both(room.cut-off, room.hosts
                 ? @tr("The game goes on when they are back. In the menu, you can go on without them.")

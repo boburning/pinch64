@@ -317,12 +317,15 @@ fn a_disconnected_gamepad_leaves_room_for_a_save_conflict_while_stepping() {
         let pad = notice(
             "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. Press Esc for Gamepads.",
         );
-        // The warning background extends 8px above its first line.
+        let background = ElementHandle::find_by_element_id(&ui, "AppWindow::banner")
+            .next()
+            .unwrap();
+        assert!(save.absolute_position().y >= background.absolute_position().y);
         assert!(
-            stage.absolute_position().y + 8. < save.absolute_position().y,
+            stage.absolute_position().y + 8. < background.absolute_position().y,
             "stage starts at {} and save warning starts at {} (holding {holding})",
             stage.absolute_position().y,
-            save.absolute_position().y
+            background.absolute_position().y
         );
         assert!(save.absolute_position().y + save.size().height <= pad.absolute_position().y + 1.);
         assert!(pad.absolute_position().y + pad.size().height <= 400.);
@@ -380,9 +383,13 @@ fn a_warning_does_not_cover_the_missing_picture_message() {
             let warning = ElementHandle::find_by_accessible_label(&ui, alert)
                 .next()
                 .unwrap();
-            // Only the waiting message changed. Look for bright text above
-            // the warning background and no trace of text behind it.
-            let top = (warning.absolute_position().y - 8.).round() as usize;
+            // The banner can trim its inset at large sizes. Check every row
+            // from its real edge, including any partially covered pixel.
+            let background = ElementHandle::find_by_element_id(&ui, "AppWindow::banner")
+                .next()
+                .unwrap();
+            assert!(background.absolute_position().y <= warning.absolute_position().y);
+            let top = background.absolute_position().y.floor() as usize;
             let split = top * waiting.width() as usize;
             let (picture, banner) = waiting.as_slice().split_at(split);
             let (before, original) = plain.as_slice().split_at(split);
@@ -6362,4 +6369,206 @@ fn fullscreen_fits_beside_pause_and_keeps_its_name() {
         }
     }
     ui.hide().unwrap();
+}
+
+#[test]
+fn a_missing_controller_leaves_the_center_of_the_game_visible() {
+    let ui = compact();
+    ui.show().unwrap();
+    let bounds = |part| {
+        let area = ElementHandle::find_by_element_id(&ui, part).next().unwrap();
+        (area.absolute_position(), area.size())
+    };
+    // A missing player 1 can pause the game. After deliberately resuming
+    // with the keyboard, the controller may stay missing indefinitely.
+    let reconnect = "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. Press Esc for Gamepads.";
+    for (size, full) in [(28., false), (28., true), (35., false), (35., true)] {
+        ui.set_text_size(size);
+        let color = if full {
+            slint::Rgba8Pixel::new(247, 244, 241, 255)
+        } else {
+            slint::Rgba8Pixel::new(3, 6, 9, 255)
+        };
+        let mut picture = slint::SharedPixelBuffer::new(320, 240);
+        picture.make_mut_slice().fill(color);
+        ui.set_game_image(slint::Image::from_rgba8(picture));
+        let playing = Screen {
+            playing: true,
+            full,
+            ..Default::default()
+        };
+        ui.set_screen(playing.clone());
+        draw(&ui);
+        let original = bounds("AppWindow::picture");
+        let (p, s) = original;
+        let x = (p.x + s.width / 2.) as usize;
+        let y = (p.y + s.height / 2.) as usize;
+        for no_audio in [false, true] {
+            ui.set_screen(Screen {
+                pad_missing: true,
+                primary_missing: true,
+                no_audio,
+                ..playing.clone()
+            });
+            draw(&ui);
+            assert_eq!(bounds("AppWindow::picture"), original);
+            if no_audio && size == 28. {
+                capture(
+                    &ui,
+                    if full {
+                        "game-recovery-fullscreen"
+                    } else {
+                        "game-recovery"
+                    },
+                );
+            }
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&ui, reconnect).count(),
+                1
+            );
+            let image = ui.window().take_snapshot().unwrap();
+            assert_eq!(
+                image.as_slice()[y * image.width() as usize + x],
+                color,
+                "{size}px, fullscreen {full}, no audio {no_audio}"
+            );
+        }
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn feedback_and_held_status_stay_clear_of_stacked_warnings() {
+    let ui = compact();
+    ui.show().unwrap();
+    let edges = |part| {
+        let item = ElementHandle::find_by_element_id(&ui, part).next().unwrap();
+        let y = item.absolute_position().y;
+        (y, y + item.size().height)
+    };
+    for full in [false, true] {
+        ui.set_screen(Screen {
+            playing: true,
+            full,
+            holding: true,
+            held_fields: 3,
+            held_blank: true,
+            save_blocked: true,
+            conflict: true,
+            memory_conflict: true,
+            missing_pak: 2,
+            pad_missing: true,
+            primary_missing: true,
+            notice: "Volume 90%".into(),
+            ..Default::default()
+        });
+        draw(&ui);
+        let stage = edges("AppWindow::stage");
+        let feedback = edges("AppWindow::feedback-badge");
+        let warnings = edges("AppWindow::banner");
+        if full {
+            let status = edges("AppWindow::hold-badge");
+            assert!(status.0 >= stage.0 && status.1 <= feedback.0);
+        }
+        assert!(
+            feedback.0 >= stage.0 && feedback.1 <= warnings.0,
+            "fullscreen {full}, feedback {feedback:?}, warnings {warnings:?}"
+        );
+        assert!(warnings.1 <= stage.1);
+        if full {
+            capture(&ui, "game-step-feedback");
+        }
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_long_portable_path_leaves_the_picture_visible_and_the_warning_readable() {
+    let ui = compact();
+    ui.set_text_size(28.);
+    ui.show().unwrap();
+    let text = ui.global::<crate::PlayerMessages>();
+    let path = format!("/Games/{}Pinch64-profile", "Collection/".repeat(20));
+    let warning = text.invoke_portable_unwritable(path.into());
+    let color = slint::Rgba8Pixel::new(0, 0, 248, 255);
+    let mut picture = slint::SharedPixelBuffer::new(320, 240);
+    picture.make_mut_slice().fill(color);
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+    ui.set_screen(Screen {
+        playing: true,
+        notice: warning.clone(),
+        brief_notice: text.get_brief_portable(),
+        ..Default::default()
+    });
+    draw(&ui);
+    capture(&ui, "game-portable");
+    // Keep the full reason and path for a reader, even when showing
+    // just the risk and the next action above the running game.
+    let label = ElementHandle::find_by_accessible_label(&ui, &warning)
+        .next()
+        .unwrap();
+    let stage = ElementHandle::find_by_element_id(&ui, "AppWindow::stage")
+        .next()
+        .unwrap();
+    let middle = stage.absolute_position().y + stage.size().height / 2.;
+    assert!(label.size().height > 0.);
+    assert!(label.absolute_position().y + label.size().height < middle);
+    let image = ui.window().take_snapshot().unwrap();
+    let width = image.width() as usize;
+    assert_eq!(image.as_slice()[middle as usize * width + width / 2], color);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_long_field_count_and_a_blank_step_keep_the_picture_still() {
+    let ui = compact();
+    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.on_desktop_text(|| 28.);
+    ui.set_text_size(56.);
+    ui.set_game_image(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+        320, 240,
+    )));
+    ui.show().unwrap();
+    let step = |held_fields, held_blank| {
+        ui.set_screen(Screen {
+            playing: true,
+            holding: true,
+            held_fields,
+            held_blank,
+            ..Default::default()
+        });
+        draw(&ui);
+        let part = |id| ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+        let stage = part("AppWindow::stage");
+        let status = part("AppWindow::status");
+        assert!(status.size().height > 0.);
+        assert!(status.absolute_position().y + status.size().height <= stage.absolute_position().y);
+        let picture = part("AppWindow::picture");
+        assert!(picture.size().height > 0.);
+        (
+            stage.absolute_position(),
+            stage.size(),
+            picture.absolute_position(),
+            picture.size(),
+        )
+    };
+    let start = step(0, false);
+    for (count, blank) in [
+        (1, false),
+        (1, true),
+        (99_999, true),
+        (i32::MAX, false),
+        (i32::MAX, true),
+    ] {
+        assert_eq!(step(count, blank), start);
+    }
+    // At this width the expanded singular fit on one line and both
+    // surrounding plurals needed a second, resizing the picture twice.
+    pseudolocale(&ui, "long").unwrap();
+    ui.window().set_size(LogicalSize::new(800., 480.));
+    let zero = step(0, false);
+    assert_eq!(step(1, false), zero);
+    assert_eq!(step(2, false), zero);
+    ui.hide().unwrap();
+    slint::select_bundled_translation("").unwrap();
 }
