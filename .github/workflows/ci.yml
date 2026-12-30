@@ -48,9 +48,10 @@ jobs:
           fetch-depth: 2
       - name: Select native checks
         id: scope
-        # Only an eligible main push looks up its parent's verified CI.
+        # An eligible main push looks up its parent's verified CI. A PR whose
+        # event names an older base looks up whether main has the tested one.
         env:
-          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          GH_TOKEN: ${{ github.event_name != 'workflow_dispatch' && github.token || '' }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
@@ -59,9 +60,17 @@ jobs:
           # toolchain from a PR checkout to decide which checks it may omit.
           expected=$'^native=(true|false)\nadvisories=(true|false)$'
           ref=
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main &&
-                "$(git rev-list -1 --parents HEAD)" == "$GITHUB_SHA $PR_BASE $PR_HEAD" ]]; then
-            ref="$PR_BASE"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]]; then
+            read -r merge base head < <(git rev-list -1 --parents HEAD) || true
+            # The event can name an older main than the merge that GitHub made.
+            if [[ "$merge $head" == "$GITHUB_SHA $PR_HEAD" ]] &&
+               { [[ "$base" == "$PR_BASE" ]] ||
+                 [[ "$(timeout 30 gh api "repos/$GITHUB_REPOSITORY/compare/$base...main?per_page=1" \
+                   --jq .status)" =~ ^(ahead|identical)$ ]]; }; then
+              ref="$base"
+              export PR_BASE="$base"
+            fi
+            unset GH_TOKEN
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
                   "$GITHUB_REPOSITORY" == boburning/pinch64 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
             ref="$GITHUB_SHA"

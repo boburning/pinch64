@@ -446,7 +446,9 @@ fn stop_suggestions_follow_changed_and_untracked_paths_without_exposing_filename
     let source = "crates/pinch64-slint/ui/home.slint";
     let service = "crates/pinch64-player/src/lib.rs";
     let core = "crates/pinch64-core/src/lib.rs";
+    let app = "android/app/build.gradle.kts";
     repo.write(service, "");
+    repo.write(app, "");
     repo.write("README.md", "");
     repo.git(&["add", "."]);
     repo.git(&["commit", "-qm", "fixture"]);
@@ -462,6 +464,10 @@ fn stop_suggestions_follow_changed_and_untracked_paths_without_exposing_filename
     };
     repo.write("README.md", "Player guide");
     assert_eq!(advice(), "Check documentation links and whitespace.");
+    repo.write(app, "// Updated");
+    let message = advice();
+    assert!(message.contains("cargo xtask android check") && !message.contains("documentation"));
+    repo.git(&["checkout", "--", app]);
     repo.write(core, "");
     assert!(advice().contains("conformance"));
     fs::remove_file(repo.root.join(core)).unwrap();
