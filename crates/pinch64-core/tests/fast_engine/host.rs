@@ -390,9 +390,16 @@ fn many_requests_do_not_change_what_the_rsp_reads() {
 /// same whether the host draws at once or when the store needs it.
 #[test]
 fn a_full_list_of_changes_does_not_depend_on_the_host() {
+    std::thread::scope(|scope| {
+        scope.spawn(|| compare_full_lists(|| noting_guest(false), 0));
+        scope.spawn(|| compare_full_lists(|| noting_guest(true), 50));
+    });
+}
+
+fn compare_full_lists(guest: fn() -> Vec<u32>, interrupts: u64) {
     let digests = |defer, request, restore_every| {
         let mut run = Run::new(Host {
-            guest: noting_guest,
+            guest,
             defer,
             request,
             restore_every,
@@ -400,6 +407,7 @@ fn a_full_list_of_changes_does_not_depend_on_the_host() {
         });
         let digests = run.digests();
         assert!(run.pauses > 50, "{} drawing pauses", run.pauses);
+        assert!(run.register(S4) >= interrupts, "{}", run.register(S4));
         digests
     };
     let expected = digests(false, None, None);

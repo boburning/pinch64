@@ -863,11 +863,10 @@ and measures SWL and SWR as
 Partial stores to these targets and the start of LWR are inferred from those
 and the narrow accesses. Pinned ares reads the aligned word for LWL, so it
 differs at offsets 2 and 3. With MI Repeat armed, uncached SWL and SWR
-outside RDRAM still stop. LDL, LDR, SDL and SDR keep the existing unsupported boundary
-outside RAM. Cached merge loads see
-the selected bytes from the data cache. Cached stores merge into the
-selected line and mark it dirty. Uncached RDRAM sees the prior bytes
-until writeback. The
+outside RDRAM still stop. LDL, LDR, SDL and SDR keep the existing
+unsupported boundary outside RAM. Cached merge loads see the selected
+bytes from the data cache. Cached stores merge into the selected line and
+mark it dirty. Uncached RDRAM sees the prior bytes until writeback. The
 [pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)
 uses SW to dirty a line and a conflicting SWL to trigger writeback.
 
