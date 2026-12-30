@@ -157,7 +157,8 @@ class CartridgeRun(unittest.TestCase):
         refuse(json.dumps(receipt | {"contract": contract | {"drawing_percent": 50}}))
         for other in (
             {"name": "exact", "version": 1, "costs": {}},
-            fast | {"name": "unknown"}, fast | {"version": 4}, fast | {"version": True},
+            fast | {"name": "unknown"}, fast | {"version": fast["version"] + 1},
+            fast | {"version": True},
             fast | {"costs": costs | {"line_fill_ticks": 0}},
             fast | {"costs": {k: v for k, v in costs.items() if k != "slice_ticks"}},
             fast | {"costs": costs | {"another_override": 1}},
