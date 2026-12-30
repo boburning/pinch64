@@ -633,7 +633,8 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
   game's cost logged as in the second round. This is headless research under the same privacy
   rules. It does not start the rest of phase B. Until December 30, 2026 they were brought up one
   at a time. No reason was recorded for that count, and the owner
-  [removed it](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979). The
+  [removed it](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979). When the cost log shows the same
+  main cause in two or more games, the
   [repeated-cause rule](#december-28-speed-direction-for-native-builds) still holds the next game
   back until the guide or the tools are improved.
 - **Cost reporting.** Log each game's cost, order, basis of choice and
@@ -713,8 +714,8 @@ ahead of time and to enter a function's compiled form only after enough recent v
 working reading and not an end state.
 
 Not recorded as an owner decision: the project's working rules that take the place of the removed
-one. Ordinary review can tighten them. Review can also loosen a number that an agent wrote, with
-the reason recorded; loosening a limit that the owner set returns to the owner
+one. Ordinary review can tighten them. Review can also loosen a number that only an agent set,
+with the reason recorded; loosening a limit that the owner set or approved returns to the owner
 ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979)).
 
 - **One game.** A game's bring-up has no limit in hours. Its cost is logged on the
@@ -755,11 +756,12 @@ sound and graphics tasks as whole native services, optionally on a second host t
 shared engine a worthwhile speed gain, at what cost in complexity, resources and behavior, and does
 it transfer to other games?
 
-#2394 [closed on December 30, 2026](https://github.com/boburning/pinch64/issues/2394#issuecomment-8229475507):
-the owner deferred the second thread. The boundaries below describe that experiment as it ran.
-They bind no later work, and its budget of hours is spent history.
+#2394 closed on December 30, 2026, after the owner
+[deferred the second thread](https://github.com/boburning/pinch64/issues/2394#issuecomment-8229623186).
+Its budget of hours is spent and binds no later work. The other boundaries stand as written for
+anything that takes the experiment up again.
 
-The boundaries were:
+The boundaries are:
 
 - **Budget.** The approved total of 24 agent session hours, first check and Steam Deck runs included.
 - **Isolation.** Off by default, separate from `main`'s runtime and the
@@ -821,8 +823,9 @@ selector. Libretro offers the accurate machine as a core option. See
 [release conditions](#condition-for-switching-it-on) for what remains
 before beta. This is the D23 and D30 approval for the base runtime only.
 Ordinary review may tighten the working policy. Loosening what the owner
-set returns to the owner. A number that an agent wrote can be loosened
-through review, with the reason recorded
+set or approved, and any condition on what players run, returns to the
+owner. A number that only an agent set, and that is no such condition, can
+be loosened through review with the reason recorded
 ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979)).
 
 After the [headless gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
@@ -933,18 +936,23 @@ slice changed only the default, with the evidence for the previews' conditions i
 3. **The Windows and Linux packages** contain the same runtime, and a game really runs on it from each
    package.
 4. **The diagnostics report names the engine that runs**, and why if it is the exact machine.
-5. **The runtime that ships is not slower than the one it replaces.** On paired rounds over the
-   gate's games, with equal work, the interval of the old runtime's time over the new one's does not
-   lie wholly below 1. That holds for the Rust version against the research version, and for any
-   later rewrite of an interpreter before it replaces the old one. Its speed against the exact
-   machine is reported for each game with its interval. Named actions keep their order and the
-   audio and save checks pass; how far actions and sound drift from the exact machine is reported.
-   Until December 30, 2026 this condition was the
-   [headless gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)'s own marks,
-   among them at least 1.5 times the exact machine in each of six games with the interval's lower
-   end at 1.3. No reason was recorded for those values, and the owner
-   [replaced them](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979). The research version, with C
-   interpreters, met them, and that result stands.
+5. **A rewrite of an interpreter is not slower than the one it replaces.** The research version,
+   with C interpreters, [met the gate's speed limits](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349)
+   then in force, and the Rust version was
+   [measured against the same limits](https://github.com/boburning/pinch64/issues/1896#issuecomment-8158283009).
+   A later rewrite of an interpreter is compared with the one it would replace, before it replaces
+   it, by the [headless gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)'s
+   method: its games, with none excluded, its paired rounds and equal-work rule, and its rules for
+   the sixth game and for reruns. The comparison is declared before its run, with the rounds
+   planned and the smallest difference they can show. For each game the ratio of the old time over
+   the new is read on the estimate with its interval, as the
+   [December 28 direction](#december-28-speed-direction-for-native-builds) describes. A game in
+   which the rewrite reads slower fails the condition. The rewrite's speed against the exact
+   machine is reported for each game. Until December 30, 2026 the speed limits were at least 1.5
+   times the exact machine for each game, with the interval's lower end at 1.3. No reason was
+   recorded for those values, and the owner
+   [replaced them](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979) for later rewrites.
+   The gate's other marks, for named actions and sound, are unchanged.
 
 **The beta** also needs:
 
@@ -1018,9 +1026,10 @@ result and says what is different this time. Statements in D30, D33 and D34 that
 authorized, not reopened or returns to the owner still govern what a player runs, what is adopted
 and what is claimed as verified.
 
-**Continuing.** At every 12 hours, or earlier at a missed target, the agent posts the checkpoint
-that the [research rules](WORK_SELECTION.md#research-and-effectiveness) ask for. A discarded try
-is not a missed target. A fresh agent that took no part reviews it. It extends the line to the
+**Continuing.** At every 12 hours since the last checkpoint, or earlier at a missed target, the
+agent posts the checkpoint that the
+[research rules](WORK_SELECTION.md#research-and-effectiveness) ask for. A discarded try is not a
+missed target. A fresh agent that took no part reviews it. It extends the line to the
 next checkpoint when the last tests changed what is known and the next test names a result that
 could change a decision, and as often as that holds. Otherwise the line is parked with the
 condition for revisiting it.
@@ -1057,7 +1066,7 @@ runtime other than under the landing rule above, anything that a player runs, a 
 timing profile, a production compiler, renderer or runtime, and release support. A stop rule,
 budget or condition that the owner set or approved for a named experiment or for the catalogue,
 D33's working rules among them: D35 extends none of them, and a new line of inquiry runs
-under its own budget. Publication, spending and the limits in [AGENTS.md](../AGENTS.md). A step
+under its own count of hours. Publication, spending and the limits in [AGENTS.md](../AGENTS.md). A step
 that cannot be undone.
 
 **What stays as it is.** A result of exploration ranks what to verify and qualifies nothing. A
