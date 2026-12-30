@@ -223,8 +223,9 @@ impl Function {
         leads[0] = true;
         for (index, &word) in self.words.iter().enumerate() {
             match kind(word) {
-                Kind::Plain => {}
-                Kind::Interpreted => leads[index + 1] = true,
+                // The interpreter has to write Status now and then.
+                Kind::Plain if !moves_status(word) || rs(word) == 0 => {}
+                Kind::Plain | Kind::Interpreted => leads[index + 1] = true,
                 _ => {
                     leads[index + 2] = true;
                     if let Some(target) = self.target(index).and_then(|pc| self.index(pc)) {

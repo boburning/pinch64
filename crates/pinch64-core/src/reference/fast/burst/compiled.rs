@@ -15,11 +15,18 @@ pub(in super::super) struct Use<'a> {
     compiled: Option<(&'a mut Compiled, &'a Code)>,
     /// The physical page of the function that runs, if it is a mapped one.
     page: u32,
+    /// Time that is there beyond `left`, which then only stops blocks from
+    /// beginning.
+    kept: i64,
 }
 
 impl<'a> Use<'a> {
     pub fn new(compiled: Option<(&'a mut Compiled, &'a Code)>) -> Self {
-        Self { compiled, page: 0 }
+        Self {
+            compiled,
+            page: 0,
+            kept: 0,
+        }
     }
 }
 
@@ -82,10 +89,10 @@ impl Burst<'_> {
             let before = self.left;
             // Come back in time to look for a round that repeats.
             let due = self.rounds.due.max(0);
-            let kept = if due < before { due } else { 0 };
-            self.left -= kept;
+            self.compiled.kept = if due < before { due } else { 0 };
+            self.left -= self.compiled.kept;
             let lost = self.run_functions();
-            self.left += kept;
+            self.left += self.compiled.kept;
             if lost {
                 self.reaches_compiled(self.pc, false);
             }
@@ -147,7 +154,7 @@ impl Burst<'_> {
         require(entry & refuse == 0)?;
         let at = entry & !0xfff | address as u32 & 0xfff;
         let held = self.data[(address >> 4) as usize % DATA_LINES] & LINE;
-        require(held == (at >> 4) + 1 || self.left >= i64::from(LINE_FILL))?;
+        require(held == (at >> 4) + 1 || self.left + self.compiled.kept >= i64::from(LINE_FILL))?;
         Ok(at)
     }
 
@@ -317,7 +324,7 @@ impl<'a> Host<'a> for Burst<'a> {
 
     fn line(&mut self, pc: u32) -> bool {
         self.fetched(sign(pc), self.code_at(pc));
-        self.left >= 0
+        self.left + self.compiled.kept >= 0
     }
 
     fn float(&mut self, word: u32) -> bool {
