@@ -1737,15 +1737,16 @@ rules apply to Codex as to any runner.
 codex exec --cloud --json --env ENV_ID - <BRIEF >LOG
 codex exec resume --cloud --json UUID - <FOLLOW_UP >>LOG
 # Local, in an owned worktree.
-codex exec --json --approve-for-me -C WORKTREE -o RESULT - <BRIEF >LOG
-codex exec resume --json UUID - <FOLLOW_UP >>LOG
+codex exec --json --ignore-user-config --approve-for-me -C WORKTREE -o RESULT - <BRIEF >LOG
+codex exec resume --json --ignore-user-config UUID - <FOLLOW_UP >>LOG
 ```
 
 - **Brief it fully.** Codex does not inherit the caller's memory. Name the
   issue, base commit, limits and where the task ends, and tell it to read
-  `AGENTS.md`. A Cloud checkout can be behind `main`. Leave the model at its
-  default. Leave out private inputs and secrets, and keep the brief, log and
-  result outside the checkout.
+  `AGENTS.md`. A Cloud checkout can be behind `main`. Leave the model at
+  OpenAI's default. Local runs need `--ignore-user-config` for that, since the
+  machine's own settings may name another. Leave out private inputs and
+  secrets, and keep the brief, log and result outside the checkout.
 - **Let it finish.** A Cloud task can run from the claim to the merge. Tell it
   to give the [independent review](#independent-review) to its own subagent,
   started without its history (`fork_turns` set to `none`) and with the effort
