@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 type Headings = BTreeSet<String>;
@@ -99,6 +99,41 @@ fn outside_fences(source: &str) -> Result<String> {
     Ok(kept)
 }
 
+/// Resolve a link against the folder of its source, one segment at a time.
+/// The root and the source are canonical. On Windows such a path is verbatim
+/// (`\\?\C:\…`), where `/` is not a separator and `..` is not the parent, so
+/// the link is never joined whole. `None` means the link is absolute or
+/// climbs above the root.
+fn resolve(root: &Path, source: &Path, path: &str) -> Option<PathBuf> {
+    if path.starts_with('/') {
+        return None;
+    }
+    let mut target = source.parent()?.to_owned();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if !target.pop() || !target.starts_with(root) {
+                    return None;
+                }
+            }
+            name => {
+                // On Windows a segment can hold `\` or a drive. Pushed whole
+                // it would add several folders or replace the target.
+                let mut parts = Path::new(name).components();
+                let Some(Component::Normal(_)) = parts.next() else {
+                    return None;
+                };
+                if parts.next().is_some() {
+                    return None;
+                }
+                target.push(name);
+            }
+        }
+    }
+    Some(target)
+}
+
 /// Skills may link only to files. Guides may also name a folder.
 pub(super) fn check(
     root: &Path,
@@ -124,8 +159,10 @@ pub(super) fn check(
         let target = if path.is_empty() {
             source.to_owned()
         } else {
-            source.parent().unwrap().join(path)
+            resolve(root, source, path)
+                .with_context(|| format!("Missing or external local reference {link}"))?
         };
+        // Follow symlinks only now, so that one cannot lead out of the root.
         let target = target
             .canonicalize()
             .with_context(|| format!("Missing local reference {link}"))?;

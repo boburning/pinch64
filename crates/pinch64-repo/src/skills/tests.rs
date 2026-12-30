@@ -230,3 +230,72 @@ fn guides_need_every_local_file_folder_heading_and_anchor() -> Result<()> {
     assert!(maintain(root, true).is_err());
     Ok(())
 }
+
+/// A checkout inside a canonical folder, with one guide and a file outside.
+fn checkout() -> Result<(TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?.join("checkout");
+    fs::create_dir_all(root.join("docs").join("audits"))?;
+    fs::write(root.join("docs").join("GUIDE.md"), "# Guide\n")?;
+    fs::write(root.with_file_name("outside.md"), "# Outside\n")?;
+    Ok((dir, root))
+}
+
+fn link(root: &Path, link: &str) -> Result<()> {
+    let source = root.join("docs").join("audits").join("note.md");
+    let body = format!("[text]({link})\n");
+    links::check(root, &source, &body, &mut BTreeMap::new(), true)
+}
+
+#[test]
+fn a_link_resolves_segment_by_segment_and_cannot_climb_above_the_root() -> Result<()> {
+    let (_dir, root) = checkout()?;
+    for inside in [
+        "../GUIDE.md",
+        "./.././GUIDE.md#guide",
+        "../audits/..//GUIDE.md",
+        "..",
+        "../../docs/",
+    ] {
+        link(&root, inside)?;
+    }
+    assert!(link(&root, "../MISSING.md").is_err());
+    assert!(link(&root, "../GUIDE.md#missing").is_err());
+    // The last two name the guide itself, by leaving the root and by an
+    // absolute path. Neither works in another checkout.
+    let absolute = root.join("docs").join("GUIDE.md").display().to_string();
+    for outside in [
+        "../../../outside.md",
+        "../../../checkout/docs/GUIDE.md",
+        "/docs/GUIDE.md",
+        absolute.as_str(),
+    ] {
+        let error = format!("{:#}", link(&root, outside).unwrap_err());
+        assert!(
+            error.contains(&format!("external local reference {outside}")),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_inside_the_root_cannot_lead_a_link_out_of_it() -> Result<()> {
+    let (_dir, root) = checkout()?;
+    std::os::unix::fs::symlink(root.parent().unwrap(), root.join("docs").join("out"))?;
+    assert!(root.join("docs/out/outside.md").is_file());
+    assert!(link(&root, "../out/outside.md").is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_link_with_forward_slashes_resolves_from_a_verbatim_source_path() -> Result<()> {
+    let (_dir, root) = checkout()?;
+    assert!(root.to_str().unwrap().starts_with(r"\\?\"));
+    link(&root, "../GUIDE.md#guide")?;
+    link(&root, "./../../docs/audits/../GUIDE.md")?;
+    assert!(link(&root, "../../../outside.md").is_err());
+    Ok(())
+}
