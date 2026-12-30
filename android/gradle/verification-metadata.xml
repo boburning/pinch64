@@ -5,20 +5,12 @@
       <verify-signatures>false</verify-signatures>
    </configuration>
    <components>
-      <component group="androidx.activity" name="activity" version="1.13.0">
-         <artifact name="activity-1.13.0.aar">
-            <sha256 value="bd4f19a5f00effed0eecad0a310b1f2169b9fc66236a3ba743a222eb77747ee1" origin="Google Maven published SHA256"/>
+      <component group="androidx.activity" name="activity" version="1.13.1">
+         <artifact name="activity-1.13.1.aar">
+            <sha256 value="b54d282c7e9a8ea2d4af398113f024aa3d21ff56fa6b3ce7dbc51af49126eb4c" origin="Google Maven published SHA256"/>
          </artifact>
-         <artifact name="activity-1.13.0.module">
-            <sha256 value="ab8d1e8159df971570558abb84e2a93ce82ec4f2871983f0ec32078eef08b299" origin="Google Maven published SHA256"/>
-         </artifact>
-      </component>
-      <component group="androidx.activity" name="activity-ktx" version="1.13.0">
-         <artifact name="activity-ktx-1.13.0.aar">
-            <sha256 value="b5541dc5f74e35389f1e9fdca8b5770c49d2c1360de16f398ce5c1e07a003244" origin="Google Maven published SHA256"/>
-         </artifact>
-         <artifact name="activity-ktx-1.13.0.module">
-            <sha256 value="f34b5f8747deb0a2a5bdb1359666d914cf32708596249659ee168e8ca6102f13" origin="Google Maven published SHA256"/>
+         <artifact name="activity-1.13.1.module">
+            <sha256 value="c6254955d64d97afb4862d6d1fa489c69b63e83b7163f297bf2ffadf6d8a75c0" origin="Google Maven published SHA256"/>
          </artifact>
       </component>
       <component group="androidx.annotation" name="annotation" version="1.8.1">
@@ -276,19 +268,6 @@
          </artifact>
          <artifact name="savedstate.aar">
             <sha256 value="1656ce62cd233d488bdbbd42e533b80b22435b7a690acae6dbe7302392512c14" origin="Google Maven published Gradle module SHA-256"/>
-         </artifact>
-      </component>
-      <component group="androidx.savedstate" name="savedstate-ktx" version="1.2.1">
-         <artifact name="savedstate-ktx-1.2.1.module">
-            <sha256 value="94359184b2ba51c0f498a2b9055d37b372231ef9bcc54a4972ac99f0303afff1" origin="Google Maven published SHA256"/>
-         </artifact>
-      </component>
-      <component group="androidx.savedstate" name="savedstate-ktx" version="1.4.0">
-         <artifact name="savedstate-ktx-1.4.0.aar">
-            <sha256 value="23593939446bc5a154a1e35fddd87b82f19e2adf072207f115bf29a8b431c1d3" origin="Google Maven published SHA256"/>
-         </artifact>
-         <artifact name="savedstate-ktx-1.4.0.module">
-            <sha256 value="7cf86881220aa594c4ad1685ebd0f295e3d97b9c0fdc31b28300f4318a5045a8" origin="Google Maven published SHA256"/>
          </artifact>
       </component>
       <component group="androidx.startup" name="startup-runtime" version="1.1.1">
