@@ -4,6 +4,7 @@ members = [
     "crates/pinch64-ci",
     "crates/pinch64-core",
     "crates/pinch64-desktop",
+    "crates/pinch64-fixtures",
     "crates/pinch64-headless",
     "crates/pinch64-host",
     "crates/pinch64-libretro",

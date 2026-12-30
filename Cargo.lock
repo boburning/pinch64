@@ -4102,6 +4102,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-fixtures"
+version = "0.1.0"
+
+[[package]]
 name = "pinch64-headless"
 version = "0.1.0"
 dependencies = [

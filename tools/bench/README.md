@@ -7,7 +7,7 @@ at 48,681,818 Hz). Other VI configurations can produce different rates.
 
 ## Cartridges
 
-`roms.py OUT_DIR` writes the images below. Each is the repository's libdragon
+`cargo xtask roms OUT_DIR` writes the images below. Each is the repository's libdragon
 compatibility IPL3 fixture
 ([Unlicense](../../crates/pinch64-core/tests/fixtures/README.md)) followed
 by a small original guest that programs the VI before its main loop, so
@@ -84,7 +84,7 @@ Create a fresh directory for the fixture, binaries and results. Set
 
 ```sh
 comparison=$(mktemp -d)
-python3 -I tools/bench/roms.py "$comparison"
+cargo xtask roms "$comparison"
 ```
 
 Run this block from the root of each clean checkout. Set `label=base`
@@ -3011,7 +3011,7 @@ per three clips. On x86-64 and little-endian AArch64 require positive
 
 `rsp-logic` repeats a vector loop 4,096 times. The CPU copies ten
 vectors in order to `0x300000`. Check them against the inputs in
-[`rsp_logic`](roms.py) and the [vector logic and move cases](../../crates/pinch64-core/tests/rsp_reference.rs).
+[`rsp_logic`](../../crates/pinch64-fixtures/src/rsp.rs) and the [vector logic and move cases](../../crates/pinch64-core/tests/rsp_reference.rs).
 
 | Vector | Expected lanes |
 | --- | --- |
@@ -4591,7 +4591,7 @@ Build-PgoArm 'stock'
 Build-PgoArm 'instrumented' @("-Cprofile-generate=$raw")
 $stock = Join-Path $work "stock\$target\release\pinch64.exe"
 $instrumented = Join-Path $work "instrumented\$target\release\pinch64.exe"
-python -I tools/bench/roms.py (Join-Path $work 'roms')
+cargo xtask roms (Join-Path $work 'roms')
 foreach ($name in 'compute', 'mapped', 'tone', 'idle') {
     $env:LLVM_PROFILE_FILE = Join-Path $raw "$name-%m-%p.profraw"
     $rom = Join-Path $work "roms\$name.z64"

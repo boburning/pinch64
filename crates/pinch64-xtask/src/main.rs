@@ -9,6 +9,7 @@ use std::{env, ffi::OsString, process::Command};
 const HELP: &str = "Usage: cargo xtask <command> [arguments...]
 
   ci           Check workflow results and run repository checks
+  roms         Write the public benchmark cartridges
 
 Run a command with --help for its options.";
 
@@ -18,6 +19,7 @@ fn main() {
     let package = match task.to_str() {
         Some("-h" | "--help" | "help") => return println!("{HELP}"),
         Some("ci") => "pinch64-ci",
+        Some("roms") => "pinch64-fixtures",
         _ => {
             eprintln!("Unknown task {task:?}\n{HELP}");
             std::process::exit(2)
