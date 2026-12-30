@@ -1377,6 +1377,7 @@ export component AppWindow inherits Window {
                         request(intent) => { root.request(intent); }
                         confirm(token) => { root.confirm(token); }
                         copy-saves(intent, key) => { root.copy-saves(intent, key); }
+                        move-focus(forward) => { root.move-focus(forward); }
                         naming <=> root.naming;
                         rename(name) => { root.rename-state(name); }
                     }

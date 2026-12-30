@@ -87,13 +87,16 @@ export component ActionList inherits ScrollView {
             self.content-y + (forward ? -step : step)));
     }
 
-    // Pages can also accept arrows for otherwise unreachable text.
-    // Handle the event after the button has canceled any held press.
-    public function read-key(event: KeyEvent, arrows: bool) -> EventResult {
+    // After the button has canceled any held press, read skipped rows
+    // up to the edge. Let the next arrow leave for another command
+    // unless the page uses the arrows exclusively for reading.
+    public function read-key(event: KeyEvent, arrows: bool, skipped: bool) -> EventResult {
         if (event.modifiers.control || event.modifiers.alt || event.modifiers.shift
                 || event.modifiers.meta) { return reject; }
         if (event.text == Key.PageUp || event.text == Key.PageDown
-                || (arrows && (event.text == Key.UpArrow || event.text == Key.DownArrow))) {
+                || (event.text == Key.UpArrow && (arrows || (skipped && self.content-y < -1px)))
+                || (event.text == Key.DownArrow && (arrows || (skipped
+                    && self.content-y + self.content-height > self.visible-height + 1px)))) {
             self.read-page(event.text == Key.PageDown || event.text == Key.DownArrow);
             return accept;
         }

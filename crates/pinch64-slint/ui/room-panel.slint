@@ -1290,7 +1290,8 @@ export component RoomPicture inherits FocusScope {
     focus-on-click: false;
     key-pressed(event) => {
         if (!root.enabled) { return reject; }
-        return scroll.read-key(event, picture.unavailable != "");
+        // An unreadable shared file can leave the scope and Back enabled.
+        return scroll.read-key(event, picture.unavailable != "", !root.screen.display-editable);
     }
     PanelSurface { }
     page := VerticalLayout {
@@ -1343,7 +1344,7 @@ export component RoomPicture inherits FocusScope {
             padding-right: 16px;
             MenuButton {
                 caption: @tr("Back to pause menu");
-                short-label: self.width < 14rem ? @tr("Back") : "";
+                short-label: root.width - parent.padding-left - parent.padding-right < 14rem ? @tr("Back") : "";
                 enabled: root.enabled;
                 preferred: root.preferred == Intent.back;
                 description: picture.unavailable;

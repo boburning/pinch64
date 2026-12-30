@@ -4839,7 +4839,9 @@ In `room-picture-recovery.png`, look for the active settings and Back
 before pressing a key. Read down to the end of the flashing warning
 and back up to the cause and the remedy. Back should stay in view.
 Try the same page with usable settings. Page Down should leave the
-focused setting alone. Check the first press after scrolling with
+focused setting alone. When only the scope still works, read all
+the way to Soften flashing with the D-pad. Check the first press
+after scrolling with
 `surface_tests::visibility_tests::a_paged_away_room_setting_needs_a_new_press`.
 
 For Game progress, try
@@ -4850,6 +4852,9 @@ past the disabled Replace action. Check the same explanation on State
 slot in the accessibility tree, including while the text is off screen.
 A writable slot should have no protection warning. On both pages the
 first press on a focused action outside the view should reveal it.
+At ordinary size, check that Up from Load goes straight to the slot
+after visiting lower commands. Leave a name unfinished and verify
+that a D-pad can leave and return to the field without saving it.
 
 In Home Settings and in Picture, check the warning above Soften flashing.
 If it and the setting are taller than the list, read from Television lines
