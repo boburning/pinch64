@@ -275,15 +275,11 @@ export component SessionPanel inherits FocusScope {
             || (root.speed-page && !root.screen.speed-editable)
             || (root.picture-page && !root.screen.display-editable
                 && root.screen.picture-scope == PictureScope.unreadable);
-        if (root.idle && (scroll.has-notice || root.settings-page) && !event.modifiers.control
-                && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
-                && (event.text == Key.PageUp || event.text == Key.PageDown
-                    || (scroll.notice-overflow && (event.text == Key.UpArrow || event.text == Key.DownArrow))
-                    || (skipped && event.text == Key.UpArrow && scroll.content-y < -1px)
-                    || (skipped && event.text == Key.DownArrow
-                        && scroll.content-y + scroll.content-height > scroll.visible-height + 1px))) {
-            scroll.read-page(event.text == Key.PageDown || event.text == Key.DownArrow);
-            return accept;
+        if (root.idle && (scroll.has-notice || root.settings-page)) {
+            let more = (event.text == Key.UpArrow && scroll.content-y < -1px)
+                || (event.text == Key.DownArrow
+                    && scroll.content-y + scroll.content-height > scroll.visible-height + 1px);
+            return scroll.read-key(event, scroll.notice-overflow || (skipped && more));
         }
         return reject;
     }

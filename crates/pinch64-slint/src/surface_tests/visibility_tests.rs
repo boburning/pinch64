@@ -6674,3 +6674,158 @@ fn a_long_field_count_and_a_blank_step_keep_the_picture_still() {
     ui.hide().unwrap();
     slint::select_bundled_translation("").unwrap();
 }
+
+fn room_picture(scope: crate::PictureScope) -> (AppWindow, Rc<RefCell<Vec<Intent>>>) {
+    use crate::{PictureScope, RoomPanelView, SettingsPage};
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(35.);
+    let editable = scope == PictureScope::EveryGame;
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        picture_scope: scope,
+        display_editable: editable,
+        ..Default::default()
+    });
+    ui.set_room(RoomPanelView {
+        playing: true,
+        menu: true,
+        paused: true,
+        hosts: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        settings: SettingsPage::Picture,
+        focus: if editable {
+            Intent::PictureScope
+        } else {
+            Intent::Back
+        },
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.show().unwrap();
+    draw(&ui);
+    (ui, requests)
+}
+
+#[test]
+fn room_picture_can_read_why_only_back_is_enabled() {
+    use crate::PictureScope;
+    testing_backend();
+    for (scope, why) in [
+        (PictureScope::Newer, "A newer version"),
+        (PictureScope::Damaged, "are damaged"),
+        (PictureScope::Unreadable, "Check the profile folder"),
+    ] {
+        let (ui, requests) = room_picture(scope);
+        let back = "Back to pause menu";
+        let list = ElementHandle::find_by_element_id(&ui, "RoomPicture::scroll")
+            .next()
+            .unwrap();
+        let row = button(&ui, back);
+        inside(&ui, back);
+        assert!(row.absolute_position().y >= list.absolute_position().y + list.size().height);
+        let explanation = row.accessible_description().unwrap();
+        assert!(explanation.starts_with("This computer is using the settings for every game."));
+        assert!(explanation.contains(why));
+        let note = ElementHandle::find_by_accessible_label(&ui, &explanation)
+            .next()
+            .unwrap();
+        let offset = || note.absolute_position().y - list.absolute_position().y;
+        let start = offset();
+        assert!(start >= 0. && start < list.size().height);
+        if scope == PictureScope::Newer {
+            capture(&ui, "room-picture-recovery");
+        }
+        let route = |command| {
+            app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+            draw(&ui);
+        };
+
+        // Overlap every step from the explanation to the last disabled row.
+        let mut found = false;
+        let last = "Soften flashing · Off";
+        for _ in 0..48 {
+            if let Some(first) =
+                ElementHandle::find_by_accessible_label(&ui, "Picture settings · Every game").next()
+            {
+                assert_eq!(first.accessible_enabled(), Some(false));
+                assert_eq!(first.accessible_description(), Some(explanation.clone()));
+                found = true;
+            }
+            if ElementHandle::find_by_accessible_label(&ui, last).any(|item| {
+                item.absolute_position().y + item.size().height
+                    <= list.absolute_position().y + list.size().height + 1.
+            }) {
+                break;
+            }
+            let previous = offset();
+            route(MenuCommand::ScrollDown);
+            let moved = previous - offset();
+            assert!(moved > 0. && moved < list.size().height);
+        }
+        assert!(found);
+        within_list(&ui, "RoomPicture::scroll", last);
+        assert_eq!(button(&ui, last).accessible_enabled(), Some(false));
+        inside(&ui, back);
+
+        // Paging after pressing Back cancels the press even though Back stays visible.
+        let end = offset();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        keystroke(&ui, Key::PageUp);
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert!(offset() > end);
+        for _ in 0..48 {
+            if offset() >= start - 1. {
+                break;
+            }
+            route(MenuCommand::ScrollUp);
+        }
+        assert!((offset() - start).abs() <= 1.);
+        assert!(requests.borrow().is_empty());
+        route(MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::Back]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn a_paged_away_room_setting_needs_a_new_press() {
+    testing_backend();
+    let (ui, requests) = room_picture(crate::PictureScope::EveryGame);
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    let first = "Picture settings · Every game";
+    let list = "RoomPicture::scroll";
+    within_list(&ui, list, first);
+    let setting = button(&ui, first);
+    let viewport = ElementHandle::find_by_element_id(&ui, list).next().unwrap();
+    for _ in 0..4 {
+        keystroke(&ui, Key::PageDown);
+    }
+    assert!(setting.absolute_position().y + setting.size().height < viewport.absolute_position().y);
+    route(MenuCommand::Activate);
+    assert!(requests.borrow().is_empty());
+    within_list(&ui, list, first);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::PictureScope]);
+    route(MenuCommand::ScrollDown);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::PictureSize]);
+    route(MenuCommand::TogglePause);
+    assert_eq!(requests.take(), [Intent::Back]);
+    ui.hide().unwrap();
+}

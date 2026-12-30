@@ -1278,53 +1278,75 @@ export component RoomMenu inherits PanelSurface {
 }
 
 // The picture of a paused game together, in place of its menu.
-export component RoomPicture inherits PanelSurface {
+export component RoomPicture inherits FocusScope {
     in property <Screen> screen;
     in property <Intent> preferred;
-    in property <bool> enabled;
     callback request(Intent);
-    out property <length> content-height: rows.preferred-height;
+    out property <length> content-height: page.preferred-height;
 
-    scroll := ActionList {
-        read-tall-rows: true;
-        edge-padding: rows.padding;
-        content-height: rows.preferred-height;
-        rows := VerticalLayout {
-            width: scroll.visible-width;
-            alignment: start;
-            padding: 16px;
-            spacing: 10px;
-            Line {
-                text: @tr("Picture");
-                font-size: clamp(1.2rem, 20px, 30px);
-                font-weight: 700;
+    // A room can't repair a game's picture settings. When only Back
+    // works, let the D-pad read why and how to repair them in solo play.
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (!root.enabled) { return reject; }
+        return scroll.read-key(event, picture.unavailable != "");
+    }
+    PanelSurface { }
+    page := VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 16px;
+        spacing: 10px;
+        scroll := ActionList {
+            min-height: 0px;
+            preferred-height: rows.preferred-height;
+            follow: rows.preferred-height;
+            read-tall-rows: true;
+            edge-padding: rows.padding;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: scroll.visible-width;
+                alignment: start;
+                padding: 4px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                Line {
+                    text: @tr("Picture");
+                    font-size: clamp(1.2rem, 20px, 30px);
+                    font-weight: 700;
+                }
+                Line {
+                    text: picture.unavailable != "" ? picture.unavailable : @tr("Only on this computer.");
+                    color: picture.unavailable != "" ? Theme.error : Theme.secondary;
+                }
+                if root.screen.status != "" : Line {
+                    text: root.screen.status;
+                    color: Theme.error;
+                }
+                picture := PictureRows {
+                    screen: root.screen;
+                    preferred: root.preferred;
+                    enabled: root.enabled;
+                    // A game together always runs at the original one.
+                    resolution: false;
+                    // Its menu asks no questions.
+                    repairs: false;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    request(intent) => { root.request(intent); }
+                }
             }
-            Line {
-                text: @tr("Only on this computer.");
-                color: Theme.secondary;
-            }
-            if root.screen.status != "" : Line {
-                text: root.screen.status;
-                color: Theme.error;
-            }
-            PictureRows {
-                screen: root.screen;
-                preferred: root.preferred;
-                enabled: root.enabled;
-                // A game together always runs at the original one.
-                resolution: false;
-                // Its menu asks no questions.
-                repairs: false;
-                viewport: scroll.bounds;
-                reveal(position, size) => { scroll.reveal(position, size); }
-                request(intent) => { root.request(intent); }
-            }
+        }
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
             MenuButton {
                 caption: @tr("Back to pause menu");
+                short-label: self.width < 14rem ? @tr("Back") : "";
                 enabled: root.enabled;
                 preferred: root.preferred == Intent.back;
-                viewport: scroll.bounds;
-                reveal(position, size) => { scroll.reveal(position, size); }
+                description: picture.unavailable;
                 clicked => { root.request(Intent.back); }
             }
         }
