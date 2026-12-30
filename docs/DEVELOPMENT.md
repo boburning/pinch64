@@ -1234,6 +1234,15 @@ For agent-authored or materially agent-modified PRs, use a fresh reviewer sessio
 The reviewer reports the assessment. The implementation owner handles repairs,
 integration, CI, issue status, delivery, and cleanup.
 
+**Start the review before the PR.** Once the candidate is committed and its
+focused checks pass, give the reviewer that exact commit while the wider local
+checks run. Repair the findings, then push and open the PR, so its first CI run
+tests the repaired candidate. Open the PR earlier when the review needs hosted
+or platform results, when others need the work, or when a session could end with
+work unpushed. A repair after opening restarts CI, so collect the findings into
+one push. The depth, the reassessment of material changes and the PR record
+below stay the same.
+
 The implementation owner chooses review depth from the actual consequences and
 uncertainty. File paths, diff size, and change categories alone do not decide it.
 Favor deeper review when uncertainty is material. Reviewers must flag unexpected
@@ -1366,7 +1375,7 @@ long job well under its 20-minute timeout: when one grows near it, move steps
 or split it rather than raising the limit. Together the jobs check
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.rs)
-can omit native package setup and emulator lint/build/test execution only for two
+can omit native package setup and emulator lint/build/test execution only for three
 kinds of complete tested merge diff.
 
 - Only additions or edits to regular Markdown under `docs/` or the root
@@ -1375,20 +1384,30 @@ kinds of complete tested merge diff.
   The [site tests](../crates/pinch64-site/tests/publication.rs) validate and
   render the live inventory. Mixing an inventory edit with any other change
   runs full CI.
+- Only additions or edits to regular files under `android/`, alone or with the
+  Markdown above. The emulator jobs never read them, and the repository checks
+  test the developer tools that do. A [test](../crates/pinch64-ci/tests/selection.rs)
+  fails when other code names a path there. No workflow builds or tests the
+  Android app, so `Required` says nothing about it. Run the
+  [local Android check](../android/README.md#check-a-revision-on-linux) and
+  record its result in the PR.
 
-For PRs to `main`, the selection step checks the tested merge and both parents
-against the event, extracts the base commit's single Rust source with Git and
+For PRs to `main`, the selection step checks the tested merge and its head
+against the event. The event can name an older `main` than the merge that
+GitHub made. The step then asks GitHub whether `main` contains the merge's own
+base. It extracts that base commit's single Rust source with Git and
 compiles it in `RUNNER_TEMP` using the runner's existing `rustc`. This step runs
 before project toolchain setup, outside the PR checkout with rustup downloads
 disabled. No Cargo command or PR-provided selector decides omissions. An older
-base without the helper, a different base, compilation failure or ambiguous
+base without the helper, a base not shown to be on `main`, compilation failure or ambiguous
 output selects the full PR checks. CI changes need independent review against
 the accepted base contract.
 
 Site presentation and tooling changes run full CI. Keep the
 [site checks](../tools/site/README.md#local-verification) for affected edits.
 
-On a `main` push only the Markdown case qualifies. The checked-out commit
+On a `main` push only the Markdown case qualifies, so `main` still runs every
+emulator check after an Android change. The checked-out commit
 must match the push and have the previous tip as its only parent. The
 selector checks the event with `jq`. Only an eligible push on trusted `main`
 can invoke `cargo xtask ci required-state <parent>` with read-only Actions
