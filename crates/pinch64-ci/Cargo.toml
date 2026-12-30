@@ -10,5 +10,4 @@ description = "Verify Pinch64 workflow runs and their exact attempts"
 anyhow.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["parsing", "macros"] }
-
 tempfile.workspace = true

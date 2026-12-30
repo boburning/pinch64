@@ -84,9 +84,13 @@ jobs:
           fetch-depth: 2
           # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
           submodules: true
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
       - name: Check repository whitespace
         shell: bash
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
+      - name: Check contributor setup and public cartridges
+        run: cargo test --locked --profile dev -p pinch64-repo -p pinch64-xtask -p pinch64-fixtures
       - name: Check the conformance result parser
         run: python3 -I -B -m unittest discover -s conformance/nemu64-test
       - name: Check offline development hooks
@@ -115,22 +119,15 @@ jobs:
         run: python3 -I -B -m unittest discover -s tools/desktop-control
       - name: Check the catalog reproducers
         run: python3 -I -B -m unittest discover -s tools/catalog
+      - name: Install the pinned repository tools
+        run: |
+          cargo xtask setup ci --bin-dir "$RUNNER_TEMP/dependency-checks"
+          echo "$RUNNER_TEMP/dependency-checks" >> "$GITHUB_PATH"
       - name: Lint the GitHub Actions workflows
-        shell: bash
-        env:
-          # renovate: release-asset=rhysd/actionlint
-          ACTIONLINT_VERSION: "v1.7.12"
-          ACTIONLINT_LINUX_X64_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           # actionlint skips its shell checks when ShellCheck is missing.
-          command -v shellcheck
-          archive="$RUNNER_TEMP/actionlint.tar.gz"
-          curl --fail --silent --show-error --location --retry 2 --retry-all-errors \
-            "https://github.com/rhysd/actionlint/releases/download/${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION#v}_linux_amd64.tar.gz" \
-            --output "$archive"
-          printf '%s  %s\n' "$ACTIONLINT_LINUX_X64_SHA256" "$archive" | sha256sum --check --status
-          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" -color
+          cargo xtask doctor ci
+          actionlint -color
       - name: Select the Renovate validation
         id: renovate
         shell: bash
@@ -156,16 +153,12 @@ jobs:
           npm_config_ignore_scripts: "true"
         # --no-global validates it as repository, not self-hosted, configuration.
         run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator --strict --no-global renovate.json
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
       - name: Check Rust formatting
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path research/pinch64-hybrid/Cargo.toml --all -- --check
           # Their parent modules are generated inside the research build.
           rustfmt --edition 2024 --check research/pinch64-hybrid/machine/src/{cartridge.rs,bus/execute.rs,bus/reference.rs,checkpoint/dp.rs,checkpoint/tlb.rs,rsp/*.rs}
-      - name: Install the pinned cargo-deny
-        uses: ./.github/actions/cargo-deny
       - name: Check Cargo dependency policy
         # The tested merge alone decides these results.
         run: |

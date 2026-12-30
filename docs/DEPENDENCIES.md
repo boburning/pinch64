@@ -64,10 +64,13 @@ the gap a new entry point fills in the usual PR rationale.
   in the owning Rust crate. Expose what observers need through an existing
   command. Preserve [independent expectations](TESTING.md#evidence-and-independent-expectations)
   that can detect a faulty producer.
-- Use Python where it simplifies host coordination, independent checks,
-  analysis or access to specialist libraries. Keep bootstrap lightweight
-  and platform wrappers small. Document runtime and optional dependencies
-  with the command.
+- Default to Rust for durable first-party logic. Put reusable behavior in
+  focused libraries and expose ordinary developer operations through
+  [Cargo tasks](DEVELOPMENT.md#developer-commands). Keep the diagnostic
+  independent of developer tools. Use direct, separately trusted helpers
+  for early selection and installed hooks. Keep framework adapters small.
+  Document specialist libraries, upstream generators and any independent
+  references that need another runtime with the command.
 - Keep disposable work in owned scratch space. When another contributor,
   workflow or published result will rely on it, record the command, inputs,
   assumptions, supported hosts and a failure case in its guide or study.
@@ -647,8 +650,10 @@ Add a new crate of the release family by name. Do not add a versioned entry
 beside a version-free one: cargo-deny uses only the first matching exception.
 Notices and corresponding source for the shipped versions are checked by the
 package notice work (M5-05), not by this exception list.
-Install the tool with
-`cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
+Install cargo-deny (MIT OR Apache-2.0) with `cargo xtask setup deny`.
+On Linux x86-64 it installs into `.local/bin`, as in
+[repository setup](DEVELOPMENT.md#developer-commands). Other hosts use
+`cargo install --locked`. Put the installation directory on PATH and run
 
 ```sh
 cargo deny --locked check
@@ -746,7 +751,7 @@ pinned SHA-256 before execution.
 | GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | The Windows Slint checks in `Required` and the path-selected Windows workflows, with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. The Windows player ships that toolset's Visual C++ runtime DLLs app-locally (the newest `Microsoft.VC143.CRT` redistributable beside the developer shell's `VCToolsRedistDir`, which on the VS 2026 image holds only v145): each release copies them from the runner image's current v143 redistributable, and Windows Update does not service app-local copies. |
 | LLVM (`clang-cl`, `lld-link`) | Installed tools on Windows, compiler and linker versions recorded in the archive | Windows runner image or local LLVM installation | Map build paths in native code, link the MSVC-target DLL with a reproducible timestamp. No LLVM tools are shipped. |
 | Git and ShellCheck | Runner packages | Runner image | Checkout and shell checks inside actionlint |
-| actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
+| actionlint | [Tag and CI SHA-256](../tools/ci/aux-tools.toml) | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
 | Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in the repository checks that `Required` gates, when a PR changes `renovate.json` or `ci.yml` |
 | Linux player build and checks | Runner packages from Ubuntu, including Fontconfig, Xvfb, Xauth, Python Xlib, XKB, Mesa Vulkan drivers, SquashFS tools, FUSE 3, desktop-file-utils and GLib’s `gio` | [Linux player workflow](../.github/workflows/player.yml) | Build the UI and the native libraries, run the Slint controls and check guest pixels and progress under X11. Candidate builds produce the archive and AppImage. |
 | Windows player build and checks | Pinned Rust toolchain, MSVC and Windows SDK on `windows-2025` | [Windows player workflow](../.github/workflows/windows-player.yml) | Test the controls, build the package and open and close the extracted player outside the source tree. A candidate is also profile-guided, rebuilds from offline source and supplies the player ZIP. |
@@ -766,8 +771,8 @@ pinned SHA-256 before execution.
 | Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
 | Android Skia binaries | [0.157.0](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0), [two SHA-256 pins](../android/skia.sha256), Skia BSD-3-Clause and binding MIT notices | GitHub Releases, rust-skia/skia-binaries | Optional debug game launcher only, checked from local files before `cargo ndk` |
-| cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
-| cargo-deny | 0.22.3, CI archive SHA-256 in `.github/actions/cargo-deny/action.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
+| cargo-ndk | [Cargo install version](../tools/ci/aux-tools.toml) (Apache-2.0 OR MIT), `cargo xtask setup android` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
+| cargo-deny | [Version and CI SHA-256](../tools/ci/aux-tools.toml) | GitHub Releases on Linux x86-64, crates.io on other platforms | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `2084333` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
 | `llvm-profdata` | LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Required to merge the public training profile for [player](../tools/package/README.md) candidates and preview releases (`player.py --pgo`) |
 | `llvm-readobj` | Optional LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
@@ -2168,7 +2173,8 @@ the paraLLEl-RDP gitlink, the Android Gradle plugin and Maven dependencies in
 Kotlin build files, and the Gradle wrapper. The existing workflow version preset
 tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate's
 GitHub release attachments datasource to propose the actionlint tag and matching
-Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
+Linux x86-64 archive SHA-256 in [the CI tool pins](../tools/ci/aux-tools.toml).
+Update cargo-deny's version and checksum together
 by hand while Renovate cannot associate its filename-free checksum with the
 release archive. CI verifies both archives before executing them.
 Confirm coverage and artifact updates in the live dashboard and actual diffs when

@@ -4239,6 +4239,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-repo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "serde",
+ "sha2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "pinch64-room"
 version = "0.1.0"
 dependencies = [

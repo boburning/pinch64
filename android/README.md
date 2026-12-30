@@ -68,7 +68,7 @@ Requirements:
 - JDK 17 or later;
 - the Rust toolchain from `rust-toolchain.toml` with the `aarch64-linux-android`
   and `x86_64-linux-android` targets;
-- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4.1.2;
+- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) at the [pinned version](../tools/ci/aux-tools.toml);
 - an Android SDK with platform 37 and NDK `30.0.16248370`.
 
 Installing the SDK components requires accepting the Android SDK License
@@ -76,8 +76,8 @@ Agreement. [DEPENDENCIES.md](../docs/DEPENDENCIES.md#toolchain-and-inputs-outsid
 lists the exact inputs and download hosts.
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-cargo install --locked cargo-ndk@4.1.2
+cargo xtask setup android
+cargo xtask doctor android
 cd android
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew assembleDebug

@@ -40,9 +40,9 @@
     {
       "customType": "regex",
       "description": "Update the pinned actionlint release tag and archive SHA-256 together.",
-      "managerFilePatterns": [".github/workflows/ci.yml"],
+      "managerFilePatterns": ["tools/ci/aux-tools.toml"],
       "matchStrings": [
-        "# renovate: release-asset=(?<depName>[^\\s]+)\\s+[A-Z_]+_VERSION: \"(?<currentValue>[^\\s\"]+)\"\\s+[A-Z_]+_LINUX_X64_SHA256: (?<currentDigest>[a-f0-9]{64})\\b"
+        "# renovate: release-asset=(?<depName>[^\\s]+)\\s+version = \"(?<currentValue>[^\\s\"]+)\"\\s+linux_x64_sha256 = \"(?<currentDigest>[a-f0-9]{64})\""
       ],
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "semver-coerced"

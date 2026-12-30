@@ -13,6 +13,7 @@ members = [
     "crates/pinch64-player",
     "crates/pinch64-slint",
     "crates/pinch64-rdp",
+    "crates/pinch64-repo",
     "crates/pinch64-room",
     "crates/pinch64-sdl",
     "crates/pinch64-xtask",
@@ -40,6 +41,7 @@ publish = false
 anyhow = "1.0.105"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4.4"
+hex = "0.4.3"
 regex = "1.13.2"
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }

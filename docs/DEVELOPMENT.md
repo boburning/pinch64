@@ -4,7 +4,7 @@ This guide owns setup and delivery. Start at the step you need.
 
 | Task | Start here |
 | --- | --- |
-| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [Python tools](#python-for-contributors), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
+| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [developer commands](#developer-commands), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
 | Deliver a PR | [Titles and messages](#pr-titles-and-commit-messages), [independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
@@ -88,6 +88,38 @@ replacement, including removal of obsolete paths, when compatibility permits.
 Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification)
 for dependency triage, research, and evidence, and the delivery rules below for
 review, CI, and guarded merge.
+
+### Developer commands
+
+From the repository root, `cargo xtask --help` lists the supported commands.
+Cargo builds just the selected tool and its dependencies using the workspace
+lock. Use the same commands on a cloud host, Linux, WSL and native Windows.
+Individual jobs can have platform requirements.
+
+- `cargo xtask doctor` checks the selected Rust compiler and Cargo against
+  `rust-toolchain.toml`. If they differ, check `rustup show active-toolchain`,
+  `RUSTUP_TOOLCHAIN`, directory overrides, and `RUSTC`. Run `rustup toolchain
+  install --no-self-update` with overrides cleared to provision the project
+  selection. The doctor itself needs a working compiler.
+- `cargo xtask doctor native` adds Clang and GNU readelf for the opt-in
+  Linux x86-64 compiler. `cargo xtask doctor desktop` adds CMake, the
+  renderer submodule and Linux pkg-config. Still run the relevant builds,
+  fixtures and driver checks.
+- For the repository checks on Linux x86-64 (including WSL), install
+  ShellCheck, curl and tar through your OS. Run `cargo xtask setup ci`,
+  then `export PATH="$PWD/.local/bin:$PATH"` in that shell and
+  `cargo xtask doctor ci`. Setup replaces the two verified executables in
+  `.local/bin`. Choose `--bin-dir DIR` to put them elsewhere. Repeat on
+  [pin changes](../tools/ci/aux-tools.toml). Only put tools from a trusted
+  checkout on your path.
+- `cargo xtask setup android` installs the two Rust targets and cargo-ndk.
+  `cargo xtask doctor android` checks those inputs, a JDK and the platform
+  and NDK under `ANDROID_HOME`. The [Android build](../android/README.md#building)
+  uses its own Gradle wrapper. SDK installation and licenses are separate.
+
+No task manager, global shell hook or container is required. See the
+[setup comparison](audits/2026-12-30-rust-first.md#provisioning-decision)
+for tool ownership, timings and limits.
 
 ### Python for contributors
 

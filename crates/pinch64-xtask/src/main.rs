@@ -9,7 +9,9 @@ use std::{env, ffi::OsString, process::Command};
 const HELP: &str = "Usage: cargo xtask <command> [arguments...]
 
   ci           Check workflow results and run repository checks
+  doctor       Check prerequisites for a chosen workflow
   roms         Write the public benchmark cartridges
+  setup        Install the pinned tools for a chosen workflow
 
 Run a command with --help for its options.";
 
@@ -19,6 +21,7 @@ fn main() {
     let package = match task.to_str() {
         Some("-h" | "--help" | "help") => return println!("{HELP}"),
         Some("ci") => "pinch64-ci",
+        Some("setup" | "doctor") => "pinch64-repo",
         Some("roms") => "pinch64-fixtures",
         _ => {
             eprintln!("Unknown task {task:?}\n{HELP}");
@@ -30,6 +33,7 @@ fn main() {
     let mut command = Command::new(cargo);
     command
         .args(["run", "--locked", "--quiet", "-p", package, "--"])
+        .args((package == "pinch64-repo").then_some(task))
         .args(args);
     #[cfg(unix)]
     let error = {
