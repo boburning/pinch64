@@ -781,6 +781,11 @@ extern "C" void p64_rdp_release_image(p64_rdp_retained_image *held)
 	delete held;
 }
 
+extern "C" int p64_rdp_test_drawing_unwaited(const p64_rdp *rdp)
+{
+	return rdp->processor->has_unretired_operations();
+}
+
 extern "C" int p64_rdp_test_read_retained_image(p64_rdp_retained_image *held, uint8_t *out, size_t capacity)
 {
 	if (!held || !out)

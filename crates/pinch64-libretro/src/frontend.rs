@@ -1746,6 +1746,8 @@ impl Cartridge {
     /// Bring `RETRO_MEMORY_SYSTEM_RAM` up to date, if the frontend uses it.
     fn refresh_system_memory(&mut self) {
         if let Some(memory) = self.system_memory.as_mut() {
+            #[cfg(feature = "rdp")]
+            self.session.finish_drawing();
             memory.refresh(self.session.machine());
         }
     }
@@ -4451,7 +4453,11 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
                 ..
             } = &mut **cartridge;
             system_memory
-                .get_or_insert_with(|| SystemMemory::new(session.machine()))
+                .get_or_insert_with(|| {
+                    #[cfg(feature = "rdp")]
+                    session.finish_drawing();
+                    SystemMemory::new(session.machine())
+                })
                 .0
                 .as_ptr()
                 .cast()

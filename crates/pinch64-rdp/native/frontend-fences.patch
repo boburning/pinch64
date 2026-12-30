@@ -1,0 +1,149 @@
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -54,7 +54,7 @@
+ 	  timeline_worker(Granite::Global::create_thread_context(), FenceExecutor{&device, &thread_timeline_value, &renderer})
+ #else
+ 	  timeline_worker(FenceExecutor{&device, &thread_timeline_value, &renderer},
+-	                  (flags_ & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT) != 0)
++	                  (flags_ & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT) == 0)
+ #endif
+ {
+ 	BufferCreateInfo info = {};
+@@ -980,7 +980,7 @@
+ 		uint64_t val = words[1] | (uint64_t(words[2]) << 32);
+ 		CoherencyOperation signal_op;
+ 		signal_op.timeline_value = val;
+-		timeline_worker.push(std::move(signal_op));
++		enqueue_coherency_operation(std::move(signal_op));
+ 		break;
+ 	}
+ 
+@@ -1140,9 +1140,17 @@
+ 	Vulkan::QueryPoolHandle start_ts, end_ts;
+ 	if (measure_stall_time)
+ 		start_ts = device.write_calibrated_timestamp();
+-	timeline_worker.wait([this, index]() -> bool {
+-		return thread_timeline_value >= index;
+-	});
++	if (timeline_worker.has_worker())
++	{
++		timeline_worker.wait([this, index]() -> bool {
++			return thread_timeline_value >= index;
++		});
++	}
++	else
++	{
++		while (thread_timeline_value < index && !unretired_operations.empty())
++			retire_operation();
++	}
+ 	if (measure_stall_time)
+ 	{
+ 		end_ts = device.write_calibrated_timestamp();
+@@ -1384,6 +1392,38 @@
+ 
+ void CommandProcessor::enqueue_coherency_operation(CoherencyOperation &&op)
+ {
+-	timeline_worker.push(std::move(op));
++	if (timeline_worker.has_worker())
++	{
++		timeline_worker.push(std::move(op));
++		return;
++	}
++
++	retire_completed_operations();
++	// A copy from the device mirror reads a small ring that later submissions
++	// reuse, so finish it at once.
++	const bool reads_mirror = op.src != nullptr;
++	unretired_operations.push(std::move(op));
++	while (reads_mirror && !unretired_operations.empty())
++		retire_operation();
++}
++
++void CommandProcessor::retire_operation()
++{
++	CoherencyOperation op = std::move(unretired_operations.front());
++	unretired_operations.pop();
++	FenceExecutor executor{&device, &thread_timeline_value, &renderer};
++	executor.perform_work(op);
++	executor.notify_work_locked(op);
++}
++
++void CommandProcessor::retire_completed_operations()
++{
++	while (!unretired_operations.empty())
++	{
++		auto &fence = unretired_operations.front().fence;
++		if (fence && !fence->wait_timeout(0))
++			break;
++		retire_operation();
++	}
+ }
+ }
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -146,6 +146,11 @@
+ 	{
+ 		return ring.has_worker() || timeline_worker.has_worker();
+ 	}
++	// Whether submitted drawing has not been waited for. Without a worker only.
++	bool has_unretired_operations() const
++	{
++		return !unretired_operations.empty();
++	}
+ 
+ 	// Synchronization.
+ 	void flush();
+@@ -346,6 +351,11 @@
+ 		void notify_work_locked(const CoherencyOperation &work);
+ 	};
+ 	WorkerThread<CoherencyOperation, FenceExecutor> timeline_worker;
++	// On a frontend's device, which has no such worker: what it would do, in
++	// order. The calling thread does it once the GPU is done or it must wait.
++	std::queue<CoherencyOperation> unretired_operations;
++	void retire_operation();
++	void retire_completed_operations();
+ 
+ 	uint8_t *host_rdram = nullptr;
+ 	bool measure_stall_time = false;
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2653,6 +2653,7 @@
+ 	// If we get 2 full render passes of ~256 primitives, that's also a good indication we should flush since we're getting spammed.
+ 	// If we have no pending submissions, the GPU is idle and there is no reason not to submit.
+ 	// If we haven't submitted anything in a while (1.0 ms), it's probably fine to submit again.
++	processor.retire_completed_operations();
+ 	if (pending_render_passes >= ImplementationConstants::MaxPendingRenderPassesBeforeFlush ||
+ 	    (caps.super_sample_readback && pending_render_passes_upscaled >= ImplementationConstants::MaxPendingRenderPassesBeforeFlush) ||
+ 	    pending_primitives >= Limits::MaxPrimitives ||
+--- a/worker_thread.hpp
++++ b/worker_thread.hpp
+@@ -43,13 +43,13 @@
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ 			Granite::Global::GlobalManagersHandle globals,
+ #endif
+-			Executor exec, bool run_inline = false)
++			Executor exec, bool start = true)
+ 		: executor(std::move(exec))
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ 		, handles(std::move(globals))
+ #endif
+ 	{
+-		if (!run_inline)
++		if (start)
+ 			thr = std::thread(&WorkerThread::main_loop, this);
+ 	}
+ 
+@@ -84,13 +84,6 @@
+ 
+ 	void push(T &&t)
+ 	{
+-		if (!has_worker())
+-		{
+-			// Inline mode is only used with synchronous command processing.
+-			executor.perform_work(t);
+-			executor.notify_work_locked(t);
+-			return;
+-		}
+ 		std::lock_guard<std::mutex> holder{to_thread_mutex};
+ 		work_queue.push(std::move(t));
+ 		to_thread_cond.notify_one();

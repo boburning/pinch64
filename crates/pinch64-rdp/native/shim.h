@@ -223,6 +223,9 @@ typedef struct p64_rdp_test_instance p64_rdp_test_instance;
 int p64_rdp_test_instance_create(p64_rdp_test_instance **out, void **instance, void **get_instance_proc_addr);
 void p64_rdp_test_instance_destroy_device(p64_rdp_test_instance *owner, void *device);
 void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner);
+// Test support: whether a renderer on a frontend's device submitted drawing
+// and has not waited for it.
+int p64_rdp_test_drawing_unwaited(const p64_rdp *rdp);
 // Test support: copies the delivered image's texels (4 bytes each, rows
 // packed) to `out`.
 int p64_rdp_test_read_retained_image(p64_rdp_retained_image *held, uint8_t *out, size_t capacity);

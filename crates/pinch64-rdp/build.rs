@@ -121,6 +121,7 @@ fn main() {
             "native/instance-reuse.patch",
             "native/queued-mirror-upload.patch",
             "native/prepared-pipelines.patch",
+            "native/frontend-fences.patch",
         ],
     );
 
