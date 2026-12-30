@@ -670,10 +670,11 @@ for the native Wayland export lifetime defect (#2261) and registry reuse
 ([#2275](https://github.com/boburning/pinch64/issues/2275)). Only Linux enables
 Wayland. The Windows backend is unchanged. Remove the patch on a compatible
 upstream #2261 fix and recheck #2275 separately. Cargo Deny does not apply
-registry advisories to a local path. After the online check,
-[CI](../tools/ci/local_patches.py) verifies the single resolved source, tree hash
-and the upstream entries in the same RustSec database, including the absence
-of any rfd notice in the reviewed revision. Reassess any changed or new notice
+registry advisories to a local path.
+[CI](../tools/ci/local_patches.py) verifies the single resolved source and tree
+hash on every run. The advisory lookup below compares the upstream entries in
+the same RustSec database, including the absence of any rfd notice in the
+reviewed revision. Reassess any changed or new notice
 before updating those hashes. Track removal in
 [#2261](https://github.com/boburning/pinch64/issues/2261).
 
@@ -709,11 +710,29 @@ No vulnerability, unsoundness or yanked release is exempted.
 | [0441](https://rustsec.org/advisories/RUSTSEC-2026-0441) | `pin-utils` 0.1.1 | Slint tools depend on spin_on. Check for a move to standard pinning. |
 | [0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) | `chrono` 0.4.46 | Slint calendar controls use host dates. Follow the toolkit's time dependency separately from guest time. |
 
-The advisory check downloads the database, so its result depends on the date.
-`Required` runs it on each PR and main integration. The same workflow runs
-weekly to reassess advisories when `Cargo.lock` is unchanged. CI downloads the
-upstream Linux x86-64 cargo-deny release and checks its pinned SHA-256 before
-execution.
+The advisory check, which includes yanked crates, downloads the database, so
+its result depends on the date. It runs apart from the ban, license and source
+checks, which `Required` runs on every PR and `main` push.
+[`advisories.py`](../tools/ci/advisories.py) looks up both Cargo graphs in
+three places.
+
+- **Dependency changes.** `Required` runs it on a PR that changes a
+  [dependency input](DEVELOPMENT.md#ci-and-merge-contract). Such a PR cannot
+  pass with a known advisory, even one that `main` already has.
+- **The unchanged lock.** The [Advisories workflow](../.github/workflows/advisories.yml)
+  runs it daily, on manual dispatch and when `main` changes a dependency input.
+- **Publication.** The [release gates](DEVELOPMENT.md#preview-releases) run it
+  on the exact commit before building and again before publishing.
+
+A finding in the Advisories workflow fails that run and opens one issue with
+the `dependencies` and `release-blocker` labels. The issue names the advisory
+IDs and affected packages. Later runs update that issue, comment when the
+findings change and close it when the lookup passes. The workflow never sets
+priority or urgency. A lookup that cannot finish fails the run without
+changing the issue, so read the log of a failed run without an alert.
+
+CI downloads the upstream Linux x86-64 cargo-deny release and checks its
+pinned SHA-256 before execution.
 
 ### Toolchain and inputs outside Cargo
 
@@ -730,11 +749,13 @@ execution.
 | actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
 | Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in the repository checks that `Required` gates, when a PR changes `renovate.json` or `ci.yml` |
 | Linux player build and checks | Runner packages from Ubuntu, including Fontconfig, Xvfb, Xauth, Python Xlib, XKB, Mesa Vulkan drivers, SquashFS tools, FUSE 3, desktop-file-utils and GLib’s `gio` | [Linux player workflow](../.github/workflows/player.yml) | Build the UI and the native libraries, run the Slint controls and check guest pixels and progress under X11. Candidate builds produce the archive and AppImage. |
-| Windows player build and checks | Pinned Rust toolchain, MSVC and Windows SDK on `windows-2025` | [Windows player workflow](../.github/workflows/windows-player.yml) | Test the controls, rebuild from offline source and open and close the extracted player outside the source tree. A candidate supplies the player ZIP. |
+| Windows player build and checks | Pinned Rust toolchain, MSVC and Windows SDK on `windows-2025` | [Windows player workflow](../.github/workflows/windows-player.yml) | Test the controls, build the package and open and close the extracted player outside the source tree. A candidate is also profile-guided, rebuilds from offline source and supplies the player ZIP. |
 | AppImage runtime and its build root | AppImage type2-runtime commit `fedfad5` (MIT), built in CI by [`appimage.py`](../tools/package/appimage.py) from libfuse 3.15.0 (LGPL-2.1, with the runtime's patch), squashfuse 0.5.2 and zstd 1.5.7 release archives, in the Alpine 3.21.10 minirootfs. It links Alpine's `musl-dev` 1.2.5-r12 (musl 1.2.5 with the patches of aports `5245849`) and the GCC startup objects and libgcc of Alpine's `gcc`. The commits, the minirootfs, every archive and the `musl-dev` revision are pinned in `appimage.py`. The AppImage records the versions of the remaining Alpine packages | GitHub (runtime, libfuse, squashfuse, zstd, the aports mirror), `dl-cdn.alpinelinux.org`, `distfiles.alpinelinux.org` or `musl.libc.org`, Docker on the runner | The Linux AppImage in [Slint candidate and release runs](../.github/workflows/player.yml). Two runtime builds and two packs must match byte for byte. A release must offer every source archive. To update, change the pins together and rerun a candidate. A new `musl-dev` revision in Alpine stops the build until its pin and the aports commit move together. Other Alpine packages can change the runtime's bytes between runs, never within one. |
 | CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `.github/actions/native-setup/action.yml`, also installed by [the Linux player workflow](../.github/workflows/player.yml) | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
-| Python, GNU tar, binutils (`objdump`, `ld`) | Python 3.9 or later; host packages | OS distribution | [`tools/package`](../tools/package/README.md) libretro package build and its CI unit tests |
+| Python standard library | Python 3.11 or later | Host Python distribution | [Contributor tools and test discovery](DEVELOPMENT.md#python-for-contributors), including the full package tests on Linux and Windows |
+| Python and native archive tools | Python 3.9 or later, GNU tar and binutils on Linux, Windows tar and the Windows toolchain above on Windows | Host packages | [Libretro package build](../tools/package/README.md#libretro-core) |
+| Pillow with LittleCMS | Linux host packages for Python 3.10 or later | Host Python or OS distribution | Optional [Android USB check](../android/README.md#optional-usb-smoke-check) and its offline tests |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
 | C++17 compiler (`g++`/`c++`; NDK `clang++` for Android cross-builds) | Host packages (`build-essential`); the Android NDK below | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
@@ -746,7 +767,7 @@ execution.
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
 | Android Skia binaries | [0.157.0](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0), [two SHA-256 pins](../android/skia.sha256), Skia BSD-3-Clause and binding MIT notices | GitHub Releases, rust-skia/skia-binaries | Optional debug game launcher only, checked from local files before `cargo ndk` |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
-| cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
+| cargo-deny | 0.22.3, CI archive SHA-256 in `.github/actions/cargo-deny/action.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `2084333` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
 | `llvm-profdata` | LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Required to merge the public training profile for [player](../tools/package/README.md) candidates and preview releases (`player.py --pgo`) |
 | `llvm-readobj` | Optional LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
@@ -2076,6 +2097,11 @@ Record the claim in the existing PR when it is not already evident, and use the
 [runner coordination rules](DEVELOPMENT.md#continuous-runner-lifecycle) to avoid
 duplicate work on shared manifests, workflows, or lockfiles.
 
+Claim an advisory repair on the open alert issue from the
+[Advisories workflow](#policy-check), and check its comments and open PRs before
+starting one. When a dependency PR fails the lookup and no alert is open yet,
+search for an existing repair, then dispatch the workflow on `main` to open it.
+
 Prioritize applicable security fixes, then updates with material correctness,
 reliability, performance, maintenance, or development benefits. Keep routine PRs
 moving between substantial feature slices. Handle them in the existing PR without
@@ -2206,7 +2232,7 @@ or fails to resolve. Reject regressions. Keep the fixed lock and defer routine
 regeneration until the fix is eligible. Preserve required safe version bounds.
 
 Keep Dependabot vulnerability and malware alerts on, Dependabot update PRs off
-and Renovate automerge off. The weekly Cargo policy check also covers unchanged
+and Renovate automerge off. The daily Advisories workflow covers unchanged
 locks. Renovate's vulnerability path bypasses ordinary schedules, age and rate
 limits. Inspect the whole repair, including companion updates. A security PR title is
 not proof that the fixed version resolved; compare the actual lock and affected

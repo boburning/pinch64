@@ -4,7 +4,7 @@ This guide owns setup and delivery. Start at the step you need.
 
 | Task | Start here |
 | --- | --- |
-| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
+| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [Python tools](#python-for-contributors), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
 | Deliver a PR | [Titles and messages](#pr-titles-and-commit-messages), [independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
@@ -88,6 +88,37 @@ replacement, including removal of obsolete paths, when compatibility permits.
 Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification)
 for dependency triage, research, and evidence, and the delivery rules below for
 review, CI, and guarded merge.
+
+### Python for contributors
+
+Use a supported Python **3.11 or newer** for broad test discovery. The
+package and map tools import `tomllib`, and CI tests use `contextlib.chdir`.
+Both are in the standard library from 3.11. Run from the checkout root with
+the chosen interpreter (`python` on Windows). For example, the full
+[package tests](../tools/package/README.md#what-the-libretro-command-does) run with
+`python3 -I -B -m unittest discover -s tools/package`.
+
+- The [libretro build](../tools/package/README.md#libretro-core),
+  [local hooks](../tools/hooks/README.md#setup),
+  [skill maintenance](SKILLS.md#authoring-and-maintenance),
+  [CI waiter](#wait-for-ci) and [cleanup verifier](#verify-worktree-cleanup)
+  each support Python 3.9+. Keep the interpreter and native tools required
+  by the specific command.
+- For [Linux player boot checks](../tools/package/README.md#verify-the-installed-player)
+  under X11, use an interpreter that can import Xlib in isolation. Ubuntu CI
+  uses `python3-xlib`. Check with `/usr/bin/python3 -I -B -c "from Xlib import display"`.
+- The [Android build check](../android/README.md#check-a-revision-on-linux)
+  uses Python 3.10+ on Linux. The optional [USB picture check](../android/README.md#optional-usb-smoke-check)
+  also needs Pillow with LittleCMS support.
+
+Before running `tools/bench` tests, check where Python creates temporary
+directories with `python3 -I -B -c "import tempfile; print(tempfile.gettempdir())"`.
+Some synthetic replay tests exercise the same privacy checks as private
+inputs. A directory under any Git checkout, even an ignored directory in
+a linked worktree, can fail those checks. If needed, set `TMPDIR`, `TEMP`
+and `TMP` for the test process to the same fresh, private, absolute directory
+outside all checkouts. Verify the path again and remove only your own
+temporary directory after the tests finish.
 
 ## Portable local and cloud development
 
@@ -817,7 +848,8 @@ concurrent edits are kept.
 - **`release-blocker`.** An open issue that must be fixed before the next
   release. While any open issue carries it, [preview releases](#preview-releases)
   publish nothing. Add it to a regression that a new preview would ship, and
-  remove it once the fix is on `main` or the owner decides otherwise.
+  remove it once the fix is on `main` or the owner decides otherwise. The
+  Advisories workflow adds it to the alert issue it opens.
 
 Pull requests need no labels, except `dependencies` on manual dependency
 updates. Close duplicate, invalid or rejected issues with the native duplicate or
@@ -1225,9 +1257,8 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
-commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
-advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
-runners: check selection, repository checks, lint (with the core and libretro
+commands, inputs and check selection. It runs for PRs, `main` pushes and
+manual dispatch, as parallel jobs on standard hosted runners: check selection, repository checks, lint (with the core and libretro
 checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 The Linux x86-64 native jobs run the shared [native
@@ -1274,11 +1305,23 @@ native coverage. Each commit still needs its own repository checks and
 `Required` result. Record reused coverage accurately in the PR handoff.
 
 Whitespace, Python tool checks (including offline hook tests), workflow lint,
-Rust formatting and dependency/advisory policy always run. Unknown inputs,
+Rust formatting and the dependency ban, license and source policy always run. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
 diff select the full path. A new build or fixture consumer of an allowlisted
-file must remove that input from the allowlist. Scheduled and manual runs
-always run in full. Independent review, release and feature gates still apply.
+file must remove that input from the allowlist. Manual runs
+always run in full, including the advisory lookup below. Independent review, release and feature gates still apply.
+
+**Advisories.** `Required` depends on the tested merge, not on the day a
+RustSec notice is published. The selector adds the advisory lookup when a PR's
+tested merge diff changes a `Cargo.toml`, a `Cargo.lock`, `deny.toml`, Cargo
+configuration or the lookup's own tools, or when it cannot decide. A finding
+or an unfinished lookup then fails `Required`. Other PRs and all `main` pushes
+omit it, while manual CI runs include it. The [Advisories workflow](../.github/workflows/advisories.yml) owns
+the unchanged lock. It runs daily, on manual dispatch and when `main` changes
+one of those inputs, and records a finding in
+[one alert issue](DEPENDENCIES.md#policy-check). Its failure is not a failed
+integration: unrelated work can merge while `main` has a known advisory.
+[Preview releases](#preview-releases) cannot publish until it is resolved.
 
 The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
@@ -1390,8 +1433,12 @@ on a private X server with only an abstract socket. It then boots a public guest
 on X11 with the software UI and a Vulkan guest renderer,
 on each engine. It runs on relevant PRs and pushes to main.
 The [Windows player workflow](../.github/workflows/windows-player.yml)
-builds and tests a native candidate for packaging changes. Both workflows
+builds and tests the native package for packaging changes. Both workflows
 gate [preview releases](#preview-releases). Neither supplies `Required`.
+On PRs neither builds the profile-guided player that a release ships or
+rebuilds it from the source archive. Before merging a change to the profile
+steps, their inputs, the source archive or the toolchain, dispatch the
+candidate workflows on the branch. See [what each run proves](../tools/package/README.md#candidate-and-release-scope).
 For changes to `check_player.py` or `check_libretro.py`, dispatch the
 Linux candidate workflow to exercise the extracted package. Verify the
 tested SHA and investigate and record failures in the PR. Keep physical
@@ -1733,7 +1780,9 @@ A separate manual run never becomes an automatic PR result.
 
 The five platform workflows each have a single job. The waiter requires that
 job and its named, unconditional commands to pass, including the Linux
-player's PR development commands. Each workflow owns verification inside
+player's PR development commands. On a PR the Windows player skips the profile
+tools, the release upload and the candidate's failure notice. Each workflow
+owns verification inside
 conditional routes. A renamed step or a change in job layout needs explicit
 reconciliation against the accepted check before delivery.
 
@@ -2060,7 +2109,7 @@ requires the requested title before accepting its result.
   blocker. A green skip alone supplies no package.
 - For `failed` inspect the exact attempt. For cancellation check the
   replacement and current packages first. After a diagnosed infrastructure
-  failure, use a fresh state file for a new plan. A deterministic package
+  failure, such as an advisory lookup that could not finish, use a fresh state file for a new plan. A deterministic package
   failure needs a fix and a new minimum including its merge. Rerunning an
   old job cannot incorporate that fix. Preserve old evidence.
 
@@ -2087,6 +2136,9 @@ exact commit:
   tagged commit whose run was canceled may first need its CI run again.
 - No open issue carries `release-blocker`. While one does, a plan to build
   fails before packaging. Publication checks again immediately before upload.
+- The [advisory lookup](DEPENDENCIES.md#policy-check) passes on the commit, both
+  when planning and again just before publication. A finding or an unfinished
+  lookup refuses the release even if the alert issue is closed or unlabeled.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
   `player.py --source --verify --tests --pgo`, so each player is
@@ -2189,8 +2241,10 @@ with interpolated P90 from ten observations and P95 from twenty.
   on cancellation alone. Use `inspect` to check the job and step. A failed
   step does not establish the cause of cancellation.
 - The report separates successful first attempts by observed job scope and
-  Windows player step. Check `inspect` for reduced runs, failures, reruns
-  and incomplete results. A reduced run shows which jobs skipped. Verify
+  Windows player step. PR runs of the Windows player count as `package check`
+  since they stopped using a profile and rebuilding, and as `candidate` before.
+  Check `inspect` for reduced runs, failures, reruns and incomplete results.
+  A reduced run shows which jobs skipped. Verify
   the actual selection against the tested diff before relying on that scope.
   For integrated pushes, the report reads expected CI jobs and unconditional
   commands from the workflow at that main revision. PRs use the trusted

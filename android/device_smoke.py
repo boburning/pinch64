@@ -15,8 +15,6 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from PIL import Image, ImageCms
-
 ANDROID = Path(__file__).resolve().parent
 APK = ANDROID / "app/build/outputs/apk/debug/app-debug.apk"
 PROGRAM = ANDROID.parent / "cases/m1-input-video-audio/program.bin"
@@ -51,8 +49,23 @@ def bounds(node):
     return tuple(map(int, re.findall(r"-?\d+", node["bounds"])))
 
 
+def check_imaging():
+    reason = "USB check requires Pillow with LittleCMS support"
+    try:
+        from PIL import ImageCms
+    except ImportError:
+        raise Unavailable(reason) from None
+    # Pillow can defer a missing LittleCMS error until the first conversion.
+    try:
+        ImageCms.createProfile("sRGB")
+    except (ImportError, ImageCms.PyCMSError) as error:
+        raise Unavailable(reason) from error
+
+
 def colors(png, surface):
     """Sample the centers of the README quadrants in the 4:3 letterbox."""
+    from PIL import Image, ImageCms
+
     image = Image.open(io.BytesIO(png))
     x, y, right, bottom = surface
     require(0 <= x < right <= image.width and 0 <= y < bottom <= image.height,
@@ -63,8 +76,11 @@ def colors(png, surface):
     patch.putdata([image.getpixel((int(cx + dx * scale), int(cy + dy * scale * .75)))[:3]
                    for dy in (-1, 1) for dx in (-1, 1)])
     if "icc_profile" in image.info:
-        profile = ImageCms.ImageCmsProfile(io.BytesIO(image.info["icc_profile"]))
-        patch = ImageCms.profileToProfile(patch, profile, ImageCms.createProfile("sRGB"))
+        try:
+            profile = ImageCms.ImageCmsProfile(io.BytesIO(image.info["icc_profile"]))
+            patch = ImageCms.profileToProfile(patch, profile, ImageCms.createProfile("sRGB"))
+        except ImageCms.PyCMSError as error:
+            raise Unavailable(type(error).__name__) from error
     return [patch.getpixel((i, 0)) for i in range(4)]
 
 
@@ -226,6 +242,7 @@ def main(revision, port, reinstall=False):
     with (state / "android-device.lock").open("a") as lease:
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check_imaging()
             check_revision(revision)
             phone = Phone(port)
             phone.inspect(result)
@@ -237,8 +254,7 @@ def main(revision, port, reinstall=False):
             result.update(apk_sha256=digest(APK), program_sha256=digest(PROGRAM))
             phone.inspect(result)
             phone.exercise(result, output, reinstall)
-        except (Unavailable, OSError, ValueError, ET.ParseError, subprocess.SubprocessError,
-                ImageCms.PyCMSError) as error:
+        except (Unavailable, OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
             # Never publish command lines, UI dumps, device identifiers or local paths.
             result["reason"] = str(error) if isinstance(error, Unavailable) else type(error).__name__
         finally:

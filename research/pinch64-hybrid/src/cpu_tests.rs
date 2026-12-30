@@ -44,6 +44,8 @@ fn machine(
         clear,
         fetched: &mut [0; 512],
         data: &mut [0; 512],
+        unwritten: &mut [[0; 16]; 512],
+        cached_segment: 4,
         fill_cost: 44,
         data_fill_cost: 44,
         budget: 1,
@@ -561,6 +563,54 @@ fn data_cache_operations_take_the_time_of_the_line_they_find() {
                 assert_eq!(found, (1, stalls, left), "{op:#x} on {held:#x}");
                 assert!(crate::compile::max_stalls(cache) >= stalls as usize);
             }
+        }
+    });
+}
+
+/// The rule of the core's fast engine: a store through cached KSEG0 keeps what
+/// RDRAM holds until its line is written back or replaced, or a store through
+/// another segment shows it.
+#[test]
+fn a_cached_store_keeps_the_old_line_until_it_is_written_back() {
+    const CHANGED: u32 = 1 << 30;
+    const KEPT: u32 = CHANGED | 1 << 29;
+    const STORE: u32 = 0xac22_0800; // SW r2, 0x800(r1)
+    let line = 0x81; // Physical 0x800.
+    machine(&mut direct, &|_, _| true, |cpu, b| {
+        b.single = true;
+        b.gpr[2] = 0x2222_2222;
+        for (cached_segment, word_after, base, left) in [
+            (4, None, START, line | KEPT),
+            (8, None, START, line | CHANGED),
+            (4, Some(STORE), START, line | KEPT),
+            (4, Some(STORE), START + 0x2000_0000, line | CHANGED),
+            (4, Some(0x8c23_0800), START + 0x2000, 0x281), // LW, 8 KiB away
+            (4, Some(0xbc21_0800), START, 0),
+            (4, Some(0xbc2d_0800), START, line | KEPT),
+            (4, Some(0xbc31_0800), START, 0),
+            (4, Some(0xbc35_0800), START, 0),
+            (4, Some(0xbc39_0800), START, line),
+        ] {
+            b.cached_segment = cached_segment;
+            b.data[0x80] = 0;
+            b.unwritten[0x80] = [0; 16];
+            word(b, 0x800, 0x1111_1111);
+            word(b, 0, STORE);
+            (b.pc, b.gpr[1]) = (START, START);
+            assert_eq!(cpu.run(b).retired, 1);
+            if let Some(after) = word_after {
+                word(b, 4, after);
+                b.gpr[1] = base;
+                assert_eq!(cpu.run(b).retired, 1);
+            }
+            assert_eq!(b.data[0x80], left, "{word_after:x?}");
+            assert_eq!(b.ram[0x800..0x804], [0x22; 4]);
+            let old = if cached_segment == 4 {
+                [0x11; 4]
+            } else {
+                [0; 4]
+            };
+            assert_eq!(b.unwritten[0x80][..4], old);
         }
     });
 }

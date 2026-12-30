@@ -1,6 +1,6 @@
 # Advisory, license, source and ban policy for the Cargo graph (cargo-deny 0.22).
 # Rationale and the recorded results live in docs/DEPENDENCIES.md.
-# Run: cargo deny --locked check
+# Run: cargo deny --locked check (CI runs its advisories part separately)
 
 [graph]
 # No target filter: assess platform-specific dependencies, including paths

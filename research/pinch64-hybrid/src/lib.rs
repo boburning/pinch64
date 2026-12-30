@@ -94,6 +94,10 @@ pub struct Burst<'a> {
     /// Instruction and data cache line records, indexed by virtual address.
     pub fetched: &'a mut [u32; 512],
     pub data: &'a mut [u32; 512],
+    /// What RDRAM would hold of the data lines whose stores were not written
+    /// back, and the top three bits of the addresses whose stores wait.
+    pub unwritten: &'a mut [[u8; 16]; 512],
+    pub cached_segment: u32,
     pub fill_cost: u32,
     pub data_fill_cost: u32,
     /// Time in instruction units. A fill, stall or final slot may pass zero.

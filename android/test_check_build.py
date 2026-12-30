@@ -47,7 +47,7 @@ class Reports(unittest.TestCase):
             check.reports(self.build, True)
         for suite in ("DocumentChoiceTest", "AudioFocusTest", "FileShortcutTest"):
             self.suite(suite, check.REQUIRED_TESTS[suite])
-        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 55)
+        self.assertEqual(check.reports(self.build, True)["jvm_passed"], 58)
         with self.assertRaisesRegex(ValueError, "AudioFocus"):
             check.reports(self.build, False)
 

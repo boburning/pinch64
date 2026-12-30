@@ -1,0 +1,60 @@
+name: Advisories
+
+# RustSec can publish a notice for an unchanged lock on any day, so this
+# lookup is separate from Required. A finding fails the run and is recorded
+# in one issue. See docs/DEPENDENCIES.md#policy-check.
+on:
+  schedule:
+    # Before the nightly preview at 06:30 UTC.
+    - cron: "47 5 * * *"
+  workflow_dispatch:
+  push:
+    # Reassess promptly after a repair or another dependency change.
+    # Keep in step with dependency_inputs in tools/ci/select_checks.py.
+    branches: [main]
+    paths:
+      - "**/Cargo.lock"
+      - "**/Cargo.toml"
+      - "deny.toml"
+      - ".cargo/**"
+      - ".github/actions/cargo-deny/**"
+      - ".github/workflows/advisories.yml"
+      - "tools/ci/advisories.py"
+      - "tools/ci/local_patches.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run at a time, so two runs cannot both open the alert.
+  group: advisories-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lookup:
+    name: Look up advisories for the current lock
+    if: github.repository == 'boburning/pinch64'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the branch tip
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A rerun must not report on the commit of an older run.
+          ref: ${{ github.ref }}
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install the pinned cargo-deny
+        uses: ./.github/actions/cargo-deny
+      - name: Look up RustSec advisories
+        run: python3 -I -B tools/ci/advisories.py check --report "$RUNNER_TEMP/advisories.json"
+      - name: Record the result in the alert issue
+        # Also after a failed lookup, which still fails the run.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+        run: python3 -I -B tools/ci/advisories.py alert --report "$RUNNER_TEMP/advisories.json"

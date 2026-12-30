@@ -437,7 +437,8 @@ review when the native build is unchanged.
 | Full rendered CI | Use the rendered job's public fixtures, import and mirror observations, dispatch lifetime, refusal, synchronization, host, desktop and headless sessions and real write failures. Check the actual RDRAM mode. Software Vulkan does not qualify a vendor driver. |
 | Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, the Windows player service without Slint, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend` on Linux too. Opening Home cannot prove gameplay or audible output. |
 | A superseded main push | The delivery owner follows a successful covering push and proves containment for every squash. A canceled push supplies no baseline. Inspect failed attempts immediately, contain dependent work and verify the repair or revert on combined source. |
-| Weekly and manual CI | Both run in full. The repository maintainer triages an advisory under [dependency policy](DEPENDENCIES.md#triage-and-ownership) or routes a behavioral failure to its affected owner with the attempt and reproducer. Extra seeds, compatible sanitizer or Miri runs and device cells need a specific risk or support claim. They cannot replace an affected blocking check. |
+| Advisories workflow | It looks up the unchanged lock daily, apart from `Required`. Whoever claims its alert issue repairs the advisory under [dependency policy](DEPENDENCIES.md#triage-and-ownership). A failed run without an alert is an unfinished lookup, so inspect its log. |
+| Manual CI | It runs in full, including the advisory lookup. The repository maintainer routes a behavioral failure to its affected owner with the attempt and reproducer. Extra seeds, compatible sanitizer or Miri runs and device cells need a specific risk or support claim. They cannot replace an affected blocking check. |
 | Candidate or release | The release owner checks [exact source eligibility](DEVELOPMENT.md#preview-releases), blockers and tags. Keep both core packages, both player builds, PGO, offline source, reproducibility, Linux AppImage and installed checks, artifact identities and receipts. Stop on missing evidence. Inspect the release plan, build logs and final publication checks before retrying. |
 | Asynchronous maintenance | For Pages, the site or release owner checks release routing to main, the generated inventory and the deployed artifact. For Project sync, audit or snapshot failures, the task owner follows [Project reconciliation](DEVELOPMENT.md#project-state-reconciliation) and verifies the live card and receipt before repair. These results do not certify a merge. |
 
@@ -1046,6 +1047,12 @@ boot declaration requires timed writes. A hardware mismatch in either
 direction refuses replay before the first request. A declared start
 still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor` and `--snap-station`. Scripts without a start line use the requested
 launch hardware.
+
+The script alone does not identify the timing of its recording. A run
+with `--input` reports `script_timing: null` and unknown script timing in
+text unless you supply [the recording's timing](#routes) separately with
+`--input-timing FILE`. The script bytes and `input.script_sha256` stay the
+same across engines.
 
 For a recording with controller accessories, supply the same starting media.
 Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
@@ -1673,7 +1680,7 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. A run with `--fast` adds line 5, `timing fast 1`,
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 2`,
 the name and version of the [timing profile](#headless-cartridge-field-runs) it
 asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
@@ -2116,7 +2123,8 @@ Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
 `--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out`, `--state-out` or `--route-script-out` file, a `--state-out` or `--shots` directory that does not exist, and another output inside the `--shots` directory), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script or movie loading or validation, a movie whose request
+(including image or save rejection), `input` (script, `--input-timing` or movie
+loading or validation, a movie whose request
 count differs from `--fields`, a roundtrip boundary outside the request budget,
 a `--state-out` request given twice, a `--state-out` or
 `--roundtrip-after` request outside the requests the run performs,
@@ -2228,7 +2236,7 @@ two fixed profiles in the product core are:
 | Name | Version | Costs set by the profile |
 | --- | --- | --- |
 | `exact` (default) | 1 | `{}` uses the machine's device, pipeline and cache timing. |
-| `fast` (`--fast`) | 1 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+| `fast` (`--fast`) | 2 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
 
 Each entry in `effective` gives an `event`, zero-based `request`, guest
 `ticks` and the `profile` in effect from that point. The first request
@@ -2581,9 +2589,10 @@ the same state on the same machine:
 
 ```sh
 pinch64 cartridge run --fields 9000 --route play.route --render \
-  --route-script-out play.script --format json IMAGE.z64
+  --route-script-out play.script --format json IMAGE.z64 > play.json
+jq -c '{timing, script_out: .route.script_out}' play.json > play.timing
 pinch64 cartridge run --fields 4312 --input play.script --render \
-  --format json IMAGE.z64
+  --input-timing play.timing --format json IMAGE.z64
 ```
 
 where 4312 is the first run's `route.script_out.requests`. JSON
@@ -2592,6 +2601,26 @@ text prints `Route script written N requests SHA-256 …` or `Route script
 not written`. Because the script declares its start, the option is
 refused with what a declared start excludes, such as `--is-viewer` and
 `--sd-card`.
+
+`--input-timing` requires `--input`. Use a trusted route report and keep
+the extracted file private with the script. It must be a JSON object
+of at most 16 KiB with just the two members shown above. Before the first
+request the command checks the script's SHA-256, declared program, boot
+and end, the successful write and request count, and the [timing record](#headless-cartridge-field-runs)
+including the rule versions and costs. A different script, duplicate key
+or unknown profile fails. The digest checks the pairing. It cannot
+authenticate a report or distinguish two recordings of identical inputs.
+
+You can deliberately try another engine. A timing difference is reported
+and the run continues. JSON `script_timing.recorded` gives the original
+`timing` object. `requested_match` compares the requested profiles.
+`effective_match` compares the profile entering the first request that
+ran and every switch through the last, including the request number and
+guest tick. A later switch in the recording does not affect a prefix.
+On `--state`, earlier switches determine the expected profile on entry.
+With no requests performed, `effective_match` is null. Text reports both
+comparisons. Equal timing alone says nothing about matching guest state.
+Use `--verify-trace` or a movie for request-by-request verification.
 
 `--route` excludes what fixes the input or the request count before the
 run: `--input`, `--poll-input`, `--movie`, `--movie-out`,
@@ -4559,6 +4588,34 @@ variation and withhold the affected speed claim. Similar task counts cannot
 establish equal output or correct console timing. Keep default player
 journeys separate.
 
+### Choose the number of runs
+
+Use the fewest runs that settle the question. The numbers below come from
+[past records](https://github.com/boburning/pinch64/issues/15#issuecomment-8205135034).
+A plan already posted keeps its own number of runs.
+
+- **Equal results.** Run each side once with the same input. Repeat only when
+  the results differ, or when repeatability is itself the question.
+- **Limits for speed or sound.** Run twice, and check that both runs reached
+  the same scene. If either misses, the limit was not held every time. More
+  runs then only show how often. If both pass, the check passed. Before a
+  release claims that the limit is held, or when a pass was close, run a third
+  time. Say how many runs passed. Even three can miss a rare sound gap.
+- **Speed differences.** Take two alternating rounds. If both favor the same
+  side and the average difference is over 10% and clearly larger than between
+  unchanged copies, that settles which side is faster, but not by how much. If not, stop there unless the answer would
+  change a decision. To claim a smaller difference, a size or a pass mark, use
+  about seven or more rounds and report an interval. Keep the controls with
+  unchanged copies of one binary.
+
+Every change keeps its automatic tests and cloud game comparisons. For a
+change, use the owner's PC or Steam Deck only when it could affect real speed,
+sound or graphics, or when native work needs a measurement there. Make the full
+check of an installed preview once, on the build meant to become the beta. If
+that build changes, rerun the affected parts. Nightly previews need no device
+check. This removes no [beta criterion](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria),
+announcement condition or approved device measurement.
+
 ### Player experience measurement and release budgets
 
 M4-04 establishes the measurement points and yields paced baselines. M5-03
@@ -4585,8 +4642,8 @@ Use two Pinch64 comparisons when changing execution defaults.
   by up to about ±10% in emulation-thread CPU. Repeats with fixed stack and code addresses still
   varied by about ±3%, and a layout that ran fast once did not stay fast
   ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7888321333)).
-  Use about seven or more alternating runs per arm there and report an
-  interval. Keep overlapping waits separate. Fewer host instructions,
+  [Choose the number of runs](#choose-the-number-of-runs) by the size of the
+  difference. Keep overlapping waits separate. Fewer host instructions,
   more native work or a smaller queue alone cannot establish a speedup.
   Controller pressure thresholds cannot certify 1×.
 - **Delivered experience.** Let the real player pick up input naturally.

@@ -140,16 +140,81 @@ class DocumentChoiceTest {
     }
 
     @Test
-    fun rejectedLaunchAndObsoleteResultsCannotReplaceTheNextDocument() {
+    fun aResultBeforeThePickerLaunchesCannotStartARead() {
+        val choices = foregroundChoices()
+        val request = choices.begin()!!
+        assertFalse(choices.accept(request))
+        assertNull(choices.take())
+        assertNull(choices.begin())
+        assertTrue(choices.dispatch(request, ready = true, shortcut = false))
+        assertTrue(choices.accept(request))
+    }
+
+    @Test
+    fun anInterruptedLaunchStaysCanceledAcrossReturnAndRetry() {
+        for (shortcut in listOf(false, true)) {
+            val choices = foregroundChoices()
+            val first = choices.begin()!!
+            choices.setForeground(false)
+            choices.setForeground(true)
+            assertFalse(choices.dispatch(first, ready = true, shortcut = shortcut))
+            assertFalse(choices.accept(first))
+            val canceled = choices.take()!!
+            assertNull(canceled.bytes)
+            assertEquals("Open canceled.", canceled.message)
+            assertNull(choices.take())
+
+            val retry = choices.begin()!!
+            assertFalse(choices.dispatch(first, ready = false, shortcut = shortcut))
+            assertTrue(choices.dispatch(retry, ready = true, shortcut = shortcut))
+            assertFalse(choices.dispatch(retry, ready = true, shortcut = shortcut))
+            choices.setForeground(false) // The picker or shortcut dialog takes focus.
+            assertEquals(!shortcut, choices.accept(retry))
+            choices.setForeground(true)
+            val ok = Selection(byteArrayOf(42), "")
+            choices.finish(retry, ok)
+            assertSame(ok, choices.take())
+        }
+    }
+
+    @Test
+    fun aBackgroundClickOrAnUnavailableWindowCannotLaunch() {
         val choices = DocumentChoice()
-        val first = choices.begin()!!
+        val background = choices.begin()!!
+        choices.setForeground(true)
+        assertFalse(choices.dispatch(background, ready = true, shortcut = false))
+        assertEquals("Open canceled.", choices.take()!!.message)
+
+        val queued = choices.begin()!!
+        assertFalse(choices.dispatch(queued, ready = false, shortcut = false))
+        assertFalse(choices.dispatch(queued, ready = true, shortcut = false))
+        assertEquals("Open canceled.", choices.take()!!.message)
+
+        val last = choices.begin()!!
+        choices.close()
+        assertFalse(choices.dispatch(last, ready = true, shortcut = false))
+        assertNull(choices.take())
+    }
+
+    private fun foregroundChoices() = DocumentChoice().apply { setForeground(true) }
+
+    private fun DocumentChoice.launch(): Int {
+        val request = begin()!!
+        assertTrue(dispatch(request, ready = true, shortcut = false))
+        return request
+    }
+
+    @Test
+    fun rejectedLaunchAndObsoleteResultsCannotReplaceTheNextDocument() {
+        val choices = foregroundChoices()
+        val first = choices.launch()
         val failed = Selection(null, "No picker")
         choices.finish(first, failed)
         assertNull(choices.begin())
         assertSame(failed, choices.take())
         assertNull(choices.take())
 
-        val second = choices.begin()!!
+        val second = choices.launch()
         assertFalse(choices.accept(first))
         assertTrue(choices.accept(second))
         assertFalse(choices.accept(second))
@@ -163,12 +228,12 @@ class DocumentChoiceTest {
 
     @Test
     fun onlyTheWorkerClosingAPlayedGameCanOfferItsFile() {
-        val choices = DocumentChoice()
+        val choices = foregroundChoices()
         val bytes = byteArrayOf(1, 2, 3)
         val file = GameFile("content://example/document/1", bytes)
         val other = GameFile("content://example/document/2", bytes)
         fun choose(): Int {
-            val request = choices.begin()!!
+            val request = choices.launch()
             assertTrue(choices.accept(request))
             choices.finish(request, Selection(bytes, ""), file)
             return request
@@ -194,7 +259,8 @@ class DocumentChoiceTest {
         choose()
         choices.take()
         choices.gameClosed(true)
-        val temporary = choices.begin()!!
+        val temporary = choices.launch()
+        assertTrue(choices.accept(temporary))
         choices.finish(temporary, Selection(bytes, ""))
         choices.take()
         choices.gameClosed(true)
@@ -209,8 +275,8 @@ class DocumentChoiceTest {
     @Test
     fun destroyedActivityCannotPublishAReadOrKeepAnUnreadResult() {
         for (alreadyRead in listOf(true, false)) {
-            val choices = DocumentChoice()
-            val request = choices.begin()!!
+            val choices = foregroundChoices()
+            val request = choices.launch()
             assertTrue(choices.accept(request))
             val document = Selection(byteArrayOf(1), "")
             if (alreadyRead) choices.finish(request, document)

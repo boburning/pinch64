@@ -53,6 +53,12 @@ enum Cartridge {
         /// Create this directory for bus.log and its separate identity.json.
         #[arg(long)]
         record: Option<PathBuf>,
+        /// Complete drawing commands without drawing, in their guest time.
+        /// A commercial game stops at its first one otherwise. The game
+        /// reads memory without the pictures, so compare only runs that agree
+        /// on this option.
+        #[arg(long)]
+        discard_draws: bool,
         #[command(flatten)]
         fallback: Fallback,
         rom: PathBuf,

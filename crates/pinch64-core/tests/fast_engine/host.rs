@@ -783,3 +783,237 @@ fn unsupported_cache_stays_at_the_faulting_word_on_both_engines() {
         }
     }
 }
+
+/// Words that start each guest below: T0 is a line through KSEG0, T2 the same
+/// through KSEG1, T3 its physical address and T4 the SP registers.
+fn bases() -> Vec<u32> {
+    vec![
+        immediate(LUI, ZERO, T0, 0x8030),
+        immediate(LUI, ZERO, T2, 0xa030),
+        immediate(LUI, ZERO, T3, 0x0030),
+        immediate(LUI, ZERO, T4, 0xa404),
+    ]
+}
+
+fn store(base: u32, offset: u32, value: u32) -> [u32; 2] {
+    [
+        immediate(ORI, ZERO, T1, value),
+        immediate(SW, base, T1, offset),
+    ]
+}
+
+const FROM_RDRAM: u32 = 8;
+const TO_RDRAM: u32 = 0x0c;
+
+/// SP DMA between T3 and an offset in DMEM, and a wait for its end.
+fn copy(direction: u32, dmem: u32, length: u32) -> [u32; 9] {
+    [
+        immediate(ORI, ZERO, T1, dmem),
+        immediate(SW, T4, T1, 0),
+        immediate(SW, T4, T3, 4),
+        immediate(LUI, ZERO, T1, length >> 16),
+        immediate(ORI, T1, T1, length),
+        immediate(SW, T4, T1, direction),
+        immediate(LW, T4, T1, 0x18),
+        immediate(BNE, T1, ZERO, 0xfffe),
+        0,
+    ]
+}
+
+/// Start a transfer of 64 bytes at T3 with the register block at `high`, and
+/// wait until its status has none of `busy`.
+fn device_copy(high: u32, words: &[(u32, u32, u32)], status: u32, busy: u32) -> Vec<u32> {
+    let mut code = vec![immediate(LUI, ZERO, T5, high), immediate(SW, T5, T3, 0)];
+    for &(offset, upper, lower) in words {
+        code.extend([
+            immediate(LUI, ZERO, T1, upper),
+            immediate(ORI, T1, T1, lower),
+            immediate(SW, T5, T1, offset),
+        ]);
+    }
+    code.extend([
+        immediate(LW, T5, T1, status),
+        immediate(ANDI, T1, T1, busy),
+        immediate(BNE, T1, ZERO, 0xfffd),
+        0,
+    ]);
+    code
+}
+
+/// The VR4300's data cache is not coherent with the devices. A game can
+/// rebuild a buffer while the RSP reads it, and the new words must not arrive
+/// early. The expected words follow from the write-back rules in the VR4300
+/// manual's chapter 11.
+#[test]
+fn sp_dma_reads_what_the_data_cache_has_not_written_back() {
+    const CACHE: u32 = 0x2f;
+    const HIT_INVALIDATE: u32 = 0x11;
+    const HIT_WRITEBACK: u32 = 0x19;
+    let new = || store(T0, 0, 0x222).to_vec();
+    // What the guest does after an uncached store of 0x111, the offset in DMEM
+    // that it reads after a copy from RDRAM, and the word there.
+    let cases: Vec<(&str, Vec<u32>, u32, u32)> = vec![
+        ("an uncached store", vec![], 0, 0x111),
+        ("a cached store", new(), 0, 0x111),
+        (
+            "a write-back",
+            [new(), vec![immediate(CACHE, T0, HIT_WRITEBACK, 0)]].concat(),
+            0,
+            0x222,
+        ),
+        (
+            "a load 8 KiB away",
+            [new(), vec![immediate(LW, T0, T1, 0x2000)]].concat(),
+            0,
+            0x222,
+        ),
+        (
+            "an uncached store over the line",
+            [new(), store(T2, 0, 0x333).to_vec()].concat(),
+            0,
+            0x333,
+        ),
+        (
+            "SP DMA over the line",
+            [
+                vec![immediate(LUI, ZERO, T5, 0xa400)],
+                store(T5, 0x20, 0x444).to_vec(),
+                new(),
+                copy(TO_RDRAM, 0x20, 7).to_vec(),
+            ]
+            .concat(),
+            0,
+            0x444,
+        ),
+        (
+            "PI DMA over the line",
+            // The boot code's first word.
+            [
+                new(),
+                device_copy(0xa460, &[(4, 0x1000, 0), (0x0c, 0, 63)], 0x10, 3),
+            ]
+            .concat(),
+            0,
+            0x8037_1240,
+        ),
+        (
+            "SI DMA over the line",
+            // PIF RAM gives back what it was sent.
+            [
+                store(T2, 0, 0x999).to_vec(),
+                device_copy(0xa480, &[(0x10, 0x1fc0, 0x7c0)], 0x18, 3),
+                store(T2, 0, 0x111).to_vec(),
+                new(),
+                device_copy(0xa480, &[(4, 0x1fc0, 0x7c0)], 0x18, 3),
+            ]
+            .concat(),
+            0,
+            0x999,
+        ),
+        (
+            "MI Repeat over the line",
+            [
+                new(),
+                vec![immediate(LUI, ZERO, T5, 0xa430)],
+                // Repeat 16 bytes.
+                store(T5, 0, 0x10f).to_vec(),
+                store(T2, 0, 0x555).to_vec(),
+            ]
+            .concat(),
+            0,
+            0x555,
+        ),
+        (
+            "a row 8 KiB away",
+            [
+                store(T2, 0x2000, 0x666).to_vec(),
+                store(T0, 0x2000, 0x777).to_vec(),
+                // Rows of 8 bytes, 4 KiB apart.
+                copy(FROM_RDRAM, 0, 0xff80_2007).to_vec(),
+            ]
+            .concat(),
+            0x10,
+            0x666,
+        ),
+        (
+            "a store through KSEG0 without the cache",
+            [
+                vec![
+                    mfc0(T5, 16),
+                    immediate(ORI, ZERO, T1, 7),
+                    T5 << 21 | T1 << 16 | T5 << 11 | 0x25,
+                ],
+                vec![immediate(14, T5, T5, 5), mtc0(T5, 16), 0, 0, 0, 0],
+                new(),
+            ]
+            .concat(),
+            0,
+            0x222,
+        ),
+    ];
+    let run = |machine: &mut Machine, instruction_budget| {
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    };
+    for (name, before, offset, expected) in cases {
+        let mut words = bases();
+        words.extend(store(T2, 0, 0x111));
+        words.extend(before);
+        if offset == 0 {
+            words.extend(copy(FROM_RDRAM, 0, 7));
+        }
+        words.extend([
+            immediate(LUI, ZERO, T1, 0xa400),
+            immediate(LW, T1, S0, offset),
+            0x1000_ffff,
+            0,
+        ]);
+        let read = |machine: &Machine| machine.observe_cpu().register(S0 as u8).unwrap() as u32;
+        let mut exact = exact_machine(&words);
+        run(&mut exact, 20_000);
+        assert_eq!(read(&exact), expected, "{name}, exact");
+        let mut fast = fast_machine(&words);
+        run(&mut fast, 20_000);
+        assert_eq!(fast.engine(), Engine::Fast);
+        assert_eq!(read(&fast), expected, "{name}, fast");
+        // The kept words are part of a snapshot.
+        let [stayed, moved] = [false, true].map(|moves| {
+            let mut machine = fast_machine(&words);
+            for _ in 0..60 {
+                run(&mut machine, 1);
+                if moves {
+                    let snapshot = machine.snapshot();
+                    machine = fast_machine(&words);
+                    machine.restore(&snapshot);
+                }
+            }
+            run(&mut machine, 20_000);
+            assert_eq!(read(&machine), expected, "{name}, by steps");
+            machine.state_digest()
+        });
+        assert_eq!(stayed, moved, "{name}");
+    }
+    // Without a write-back, the VR4300 loses the store. This engine doesn't.
+    let words = [
+        bases(),
+        store(T2, 0, 0x111).to_vec(),
+        new(),
+        vec![
+            immediate(CACHE, T0, HIT_INVALIDATE, 0),
+            immediate(LW, T0, S0, 0),
+            0x1000_ffff,
+            0,
+        ],
+    ]
+    .concat();
+    for (engine, expected) in [(Engine::Exact, 0x111), (Engine::Fast, 0x222)] {
+        let mut machine = exact_machine(&words);
+        machine.set_engine(engine);
+        run(&mut machine, 20_000);
+        assert_eq!(machine.observe_cpu().register(S0 as u8), Some(expected));
+    }
+}

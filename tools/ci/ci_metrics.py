@@ -22,6 +22,7 @@ UTC = "%Y-%m-%dT%H:%M:%SZ"
 # presumption that the faster job exercised the same package.
 WINDOWS_STEPS = {
     "Test the controls and rebuild the profile-guided Windows player from offline source": "candidate",
+    "Test the controls and build the Windows player": "package check",
     "Build and test the Windows development player": "development",
     "No Windows player changes": "no player work",
 }

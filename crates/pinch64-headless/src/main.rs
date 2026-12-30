@@ -153,6 +153,12 @@ struct InputArgs {
     /// at 2000-01-01 unless the boot names one.
     #[arg(long, value_name = "SCRIPT")]
     input: Option<PathBuf>,
+    /// Compare the timing of --input with its route recording. Use the
+    /// JSON object {timing, script_out: .route.script_out} extracted from
+    /// the route report. A different timing profile is reported and
+    /// allowed. A record for a different script is refused.
+    #[arg(long, value_name = "FILE", requires = "input", conflicts_with_all = ["movie", "poll_input", "route"])]
+    input_timing: Option<PathBuf>,
     /// Replay a poll-input-v1 script on port one. Advance only on observed
     /// reads. Implies --controller-polls and --input-digest. Refuse
     /// unobservable reads or input changes inside one field request.
@@ -1074,6 +1080,7 @@ fn main() -> ExitCode {
                     until_output: until_output.as_deref(),
                     symbols: symbols.as_deref(),
                     input: inputs.input.as_deref(),
+                    input_timing: inputs.input_timing.as_deref(),
                     poll_input: inputs.poll_input.as_deref(),
                     input_digest: inputs.input_digest || inputs.poll_input.is_some(),
                     verify_trace: inputs.verify_trace.as_deref(),

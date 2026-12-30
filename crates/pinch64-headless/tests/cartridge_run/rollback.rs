@@ -274,10 +274,10 @@ fn peers_and_recoveries_need_the_same_timing() {
         rollback_json(&rom, &common)
     };
     let modes = [
-        (&[][..], "exact", "reference"),
-        (&["--fast"][..], "fast", "fast"),
+        (&[][..], "exact", 1, "reference"),
+        (&["--fast"][..], "fast", 2, "fast"),
     ];
-    for (options, name, engine) in modes {
+    for (options, name, version, engine) in modes {
         let (contract, state) = (path(name), path(&format!("{name}.state")));
         let outputs = [
             "--interrupt",
@@ -291,11 +291,14 @@ fn peers_and_recoveries_need_the_same_timing() {
         assert_eq!(report["engine"], engine);
         assert_eq!(report["timing"]["requested"]["name"], name);
         let text = std::fs::read_to_string(&contract).unwrap();
-        assert_eq!(text.lines().nth(5), Some(&*format!("timing {name} 1")));
+        assert_eq!(
+            text.lines().nth(5),
+            Some(&*format!("timing {name} {version}"))
+        );
     }
-    for (ours, name, _) in modes {
+    for (ours, name, version, _) in modes {
         let (_, whole) = session("8", ours);
-        for (_, peer, _) in modes {
+        for (_, peer, peer_version, _) in modes {
             for (flag, file, stage) in [
                 ("--join", path(peer), "contract"),
                 ("--resume", path(&format!("{peer}.state")), "resume"),
@@ -311,7 +314,7 @@ fn peers_and_recoveries_need_the_same_timing() {
                 assert_eq!(report["stage"], stage);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let reason = format!(
-                    "another guest timing: here `timing {name} 1`, the peer `timing {peer} 1`"
+                    "another guest timing: here `timing {name} {version}`, the peer `timing {peer} {peer_version}`"
                 );
                 assert!(stderr.contains(&reason), "{stderr}");
                 assert_eq!(stderr.matches("\n- ").count(), 1, "{stderr}");

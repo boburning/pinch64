@@ -1119,7 +1119,7 @@ several entries. Two variants count separately in the input totals but share
 an entry when the entire part has the same address, words and relocation masks.
 
 The version subdirectory identifies the generator, flags, headers, timing
-profile and Clang version output. Its `profile` records `fast 1`, the same
+profile and Clang version output. Its `profile` records `fast 2`, the same
 name and version as the interpreted machine. The `index` lists the SHA-256
 of the complete plan and then the library names without extensions. Each
 `.functions` file records the version, the words for each exported function in order
@@ -1231,7 +1231,7 @@ remove it and every unlisted selector must leave it in place.
 | ExactStep | 4 | Leave a division untouched for the exact CPU to complete. |
 | Exception | 3 | Refuse before overflow, reserved instruction or enabled Inexact delivery. |
 | Unsupported | 20 | Refuse the unresolved division and 19 unlisted CACHE selectors that the exact CPU refuses. |
-| InexactOmitted | 2 | C2 and fast v1 omit newly raised disabled Inexact on ADD.S. Preserve an earlier sticky flag and match the rounded result. |
+| InexactOmitted | 2 | C2 and the fast engine omit newly raised disabled Inexact on ADD.S. Preserve an earlier sticky flag and match the rounded result. |
 
 The [test process](../../research/pinch64-hybrid/src/kernel_tests/word_probe.c)
 links only a fresh library of authored one-word functions. As a negative
@@ -1503,14 +1503,14 @@ uneven stops, independently computed answers and the complete recording.
 
 A shallow plan can leave functions out. The
 [omitted callee](../../research/pinch64-hybrid/src/cartridge_tests/functions/fallback.rs)
-runs in the same Fast v1 machine. Its arithmetic runs in the interpreter
+runs in the same Fast v2 machine. Its arithmetic runs in the interpreter
 and a device read takes a reference step. A timer armed by the caller
 can fire in the callee. The guest handler changes the MI masks before
 the read, then the callee returns to generated code. Check the actual
 retirement paths on both sides, the ordered recording, device-free
 replay and continuation from a checkpoint with the timer armed.
 
-Fast v1 sees a guest store to code immediately. If the callee changes
+Fast v2 sees a guest store to code immediately. If the callee changes
 the next target, the old part must fail its word check even after a
 successful earlier call. An unsupported word still stops at that word.
 This fallback neither changes timing profiles nor transfers state to
@@ -1790,7 +1790,7 @@ Call `CartridgeCpu::start_bus_log` with a private writer. The first
 segment starts at takeover or immediately on an active CPU. It contains
 CPU state and all installed RDRAM. **Treat the entire stream as private
 guest data.** Keep it, the identity and any traces outside Git. Use
-trusted inputs from the same build. Recording covers the Fast v1
+trusted inputs from the same build. Recording covers the Fast v2
 profile after takeover. Use `Engine::Fast.timing_profile()` for its costs.
 The stream omits the exact boot interval.
 
@@ -1914,20 +1914,29 @@ a plan [builds fresh functions](#run-prepared-cpu-functions-on-a-cartridge).
 There is no command to load an existing module. Both live modes use
 the same fast timing, full drawing cost and RSP. Between CPU requests
 the runner prepares Cranelift code for a newly observed running IMEM
-image. Short tasks can finish entirely in the RSP interpreter. There is
-no renderer. An unsupported operation stops the command. A failed
-recording can leave partial files. Trust only a successful run and its
-own separate identity with the same build.
+image. Short tasks can finish entirely in the RSP interpreter. An
+unsupported operation stops the command. A failed recording can leave
+partial files. Trust only a successful run and its own separate identity
+with the same build.
+
+There is no renderer, so a commercial game stops at its first drawing.
+Add `--discard-draws` to every run of the comparison to complete drawing
+in its guest time without changing memory. The report then has
+`draws_discarded`. A game that reads its own pictures can take another
+path than it does with a renderer.
 
 Compare the complete `report` objects, including the final machine
-digest. Each entry in `fields` is one bounded request. It records the
-position since takeover, current guest tick and VI event tick. A null
-`event_tick` means the request budget expired. The CPU `share` counts
-actual retirements, excluding skipped idle laps. `by_word` is a subset
-of `compiled`. The separate `thread_cpu_ns` reading, when available,
-covers the field loop including RSP preparation and intermediate
-checkpoints. It excludes CPU compilation, the final checkpoint, close
-and final digest. Keep it out of the equality check.
+digest. Each entry in `fields` is one bounded request. A commercial boot
+can pass VI fields before takeover, and `--fields` doesn't count those.
+The command stops after 600 requests without a takeover. An entry
+records the position since takeover, current guest tick and VI event
+tick. A null `event_tick` means the request budget expired. The CPU
+`share` counts actual retirements, excluding skipped idle laps.
+`by_word` is a subset of `compiled`. The separate `thread_cpu_ns`
+reading, when available, covers the field loop including RSP preparation
+and intermediate checkpoints. It starts with the request in which the
+engine takes over. It excludes CPU compilation, the final checkpoint,
+close and final digest. Keep it out of the equality check.
 
 Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
 and prints its five counters as JSON. The command requires a named JSON
@@ -2023,7 +2032,7 @@ byte order or repeat `--derived-image` with the original derived bytes.
 ```
 
 The builder checks the bytes against the separate report, including the
-runtime source identity. It requires Fast v1 with the recorded costs and
+runtime source identity. It requires Fast v2 with the recorded costs and
 100% drawing. It rebuilds the original map, regenerates the plan and
 compares both byte digests. Keep the seed recipe yourself. Different
 recipes can produce identical bytes. These checks cannot authenticate
@@ -2068,7 +2077,7 @@ same runtime. A partial file from an interrupted write fails validation.
 
 For the public check on Linux x86-64, use a one-field exact recording
 to build the seed and a two-field exact recording as a fixed route. On
-the same cartridge the Fast v1 research run reaches a new indirect call.
+the same cartridge the Fast v2 research run reaches a new indirect call.
 The check isolates its new function, executes it live and in replay, and
 changes one word to check stale-code refusal.
 
@@ -2116,7 +2125,7 @@ Keep the JSON, inputs and work directory private. The tool removes
 `PINCH64*` settings from child environments and invokes `native_plan.py`
 once. It records the interpreter, runs the same workload with fresh CPU
 functions and replays the recording with a fresh build of that plan.
-Each live report must declare Fast v1 with full drawing cost, 3 half
+Each live report must declare Fast v2 with full drawing cost, 3 half
 ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
 quarter ticks) per burst instruction. The receipt must name this same
 contract. Successful replay must report untimed execution and return

@@ -4,7 +4,7 @@
 //! the hardware suite in `conformance/nemu64-test`. Expected values in the
 //! tests of times and cache lines are written by hand.
 
-use super::burst::{CHANGED, has_fast_fp};
+use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
 use super::*;
 
 const RAM: usize = 0x40000;
@@ -353,6 +353,7 @@ struct Bench {
     map: Box<[u32; PAGES]>,
     fetched: [u32; FETCH_LINES],
     data: [u32; DATA_LINES],
+    unwritten: [[u8; 16]; DATA_LINES],
 }
 
 impl Bench {
@@ -367,6 +368,7 @@ impl Bench {
             map: map.try_into().unwrap(),
             fetched: [0; FETCH_LINES],
             data: [0; DATA_LINES],
+            unwritten: [[0; 16]; DATA_LINES],
         }
     }
 
@@ -396,6 +398,8 @@ impl Bench {
             left,
             fetched: &mut self.fetched,
             data: &mut self.data,
+            unwritten: &mut self.unwritten,
+            cached_segment: 4,
             fills: 0,
             data_fills: 0,
             stalls: 0,
@@ -469,7 +473,7 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
         bench.data[line as usize % DATA_LINES] =
             rng.pick(&[0, line + 1, line + 1 + DATA_LINES as u32]);
     }
-    let before = (bench.fetched, bench.data);
+    let before = (bench.fetched, bench.data, bench.unwritten);
     let mut bursts = Vec::new();
     let finished = loop {
         let longest = rng.pick(&[40, 400]);
@@ -644,14 +648,24 @@ fn next_wait(word: u32, next: u32) -> i64 {
 /// Follow the program one instruction at a time through the exact step and
 /// two written-out direct-mapped caches of 512 lines, of 32 bytes for code and
 /// 16 for data. Each burst must end where, and with the time and lines that,
-/// this gives.
+/// this gives. A data line keeps what RDRAM held before its first store until
+/// it is written back or loses its place.
 fn check_time(
     bench: &Bench,
     first: &Probe,
     words: &[u32],
-    (mut lines, mut data): ([u32; FETCH_LINES], [u32; DATA_LINES]),
+    (mut lines, mut data, unwritten): (
+        [u32; FETCH_LINES],
+        [u32; DATA_LINES],
+        [[u8; 16]; DATA_LINES],
+    ),
     bursts: &[Record],
 ) {
+    let mut kept: [Option<[u8; 16]>; DATA_LINES] = std::array::from_fn(|index| {
+        let held = data[index] & UNWRITTEN != 0;
+        data[index] &= !UNWRITTEN;
+        held.then_some(unwritten[index])
+    });
     let mut probe = first.clone();
     write(&mut probe.ram, first.pc as u32, &without_cache(words));
     for burst in bursts {
@@ -677,10 +691,14 @@ fn check_time(
                     let held = &mut data[line as usize % 512];
                     if *held & !CHANGED != line + 1 {
                         *held = line + 1;
+                        kept[line as usize % 512] = None;
                         left -= FILL;
                     }
                     if word >> 26 >= 0x28 && !matches!(word >> 26, 0x31 | 0x35 | 0x37) {
                         *held |= CHANGED;
+                        let start = line as usize * 16;
+                        kept[line as usize % 512]
+                            .get_or_insert(probe.ram[start..start + 16].try_into().unwrap());
                     }
                 }
                 Some((Some(operation), at)) => {
@@ -688,6 +706,12 @@ fn check_time(
                     let data = &mut data[at as usize / 16 % 512];
                     let changed = *data & CHANGED != 0;
                     let hit = *data & !CHANGED == at / 16 + 1;
+                    if matches!(operation, 0x01 | 0x09)
+                        || matches!(operation, 0x11 | 0x15 | 0x19) && hit
+                        || operation == 0x0d && !hit
+                    {
+                        kept[at as usize / 16 % 512] = None;
+                    }
                     match operation {
                         // Index Invalidate and Index Store Tag.
                         0x00 | 0x08 => {
@@ -742,7 +766,14 @@ fn check_time(
         }
     }
     assert_eq!(lines, bench.fetched);
-    assert_eq!(data, bench.data);
+    for (index, kept) in kept.iter().enumerate() {
+        let held = bench.data[index];
+        assert_eq!(held & !UNWRITTEN, data[index]);
+        assert_eq!(
+            (held & UNWRITTEN != 0).then_some(bench.unwritten[index]),
+            *kept
+        );
+    }
 }
 
 fn against_the_exact_step(floats: bool, programs: u32, runs: u32) {
@@ -1431,6 +1462,11 @@ fn a_state_of_another_profile_is_refused_before_it_changes_anything() {
             data: vec![0; DATA_LINES - 1],
             ..state.clone()
         },
+        // A kept line belongs at another index.
+        FastState {
+            data: vec![UNWRITTEN | 1; DATA_LINES],
+            ..state.clone()
+        },
         // The slice would never end.
         FastState {
             slice_end: u64::MAX,
@@ -1995,4 +2031,72 @@ fn a_loop_across_pages_runs_the_words_mapped_there() {
         assert_eq!(end, End::Time);
         assert!(probe.gpr[6] > 200, "{} passes", probe.gpr[6]);
     }
+}
+
+/// What CACHE does to a kept line when a burst left it to the exact step.
+#[test]
+fn an_exact_cache_step_shows_the_line_it_writes_back_or_drops() {
+    let line = 0x30_0000 >> 4;
+    let index = line as usize % DATA_LINES;
+    let kept = (line + 1) | CHANGED | UNWRITTEN;
+    let (hit, other) = (0x30_0000, 0x30_2000);
+    for (operation, physical, shown) in [
+        (0x01, other, true),
+        (0x05, hit, false),
+        (0x09, other, true),
+        (0x0d, hit, false),
+        (0x10, hit, false),
+        (0x11, hit, true),
+        (0x11, other, false),
+        (0x15, hit, true),
+        (0x19, hit, true),
+        (0x19, other, false),
+    ] {
+        let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+        fast.data[index] = kept;
+        fast.cache_step(
+            0xffff_ffff_8000_0000 | u64::from(physical),
+            physical,
+            operation,
+        );
+        let left = if shown { kept & !UNWRITTEN } else { kept };
+        assert_eq!(fast.data[index], left, "{operation:#x} at {physical:#x}");
+    }
+}
+
+/// A digest covers the kept bytes, and only those a transfer could read.
+#[test]
+fn a_digest_tells_kept_lines_apart() {
+    let digest = |record, byte| {
+        let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+        fast.data[3] = record;
+        fast.unwritten[3][5] = byte;
+        let mut hash = sha2::Sha256::default();
+        fast.hash_state(crate::GuestTime::from_ticks(0), &mut hash);
+        sha2::Digest::finalize(hash)
+    };
+    assert_ne!(digest(4 | UNWRITTEN, 1), digest(4 | UNWRITTEN, 2));
+    assert_eq!(digest(4, 1), digest(4, 2));
+}
+
+/// A cheat's store and an exact CACHE step must reach the kept lines.
+#[test]
+fn a_host_store_and_an_exact_cache_step_show_a_kept_line() {
+    let at = crate::PhysicalAddress(0x2000);
+    let address = VirtualAddress(0xffff_ffff_8000_2000);
+    let mut machine = Machine::load_kernel_test_program(at, address, &[0; 4]).unwrap();
+    let kept = ((0x2000 >> 4) + 1) | CHANGED | UNWRITTEN;
+    let mut fast = FastState::new(machine.cpu.time);
+    fast.data[0] = kept;
+    machine.fast = Some(Box::new(fast));
+    let held = |machine: &Machine| machine.fast.as_ref().unwrap().data[0];
+    machine.store_for_host(at, &[1; 4], true).unwrap();
+    assert_eq!(held(&machine), kept);
+    machine.store_for_host(at, &[2; 4], false).unwrap();
+    assert_eq!(held(&machine), kept & !UNWRITTEN);
+    machine.fast_state().data[0] = kept;
+    machine
+        .execute_cache(address, 0x19, ExecutionExit::BudgetExhausted)
+        .unwrap();
+    assert_eq!(held(&machine), kept & !UNWRITTEN);
 }

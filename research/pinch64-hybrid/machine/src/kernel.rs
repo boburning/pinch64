@@ -291,6 +291,9 @@ impl Kernel {
             clear: &|_, _| true,
             fetched: &mut self.fetched,
             data: &mut self.data,
+            // No SP DMA runs here.
+            unwritten: &mut [[0; 16]; 512],
+            cached_segment: 8,
             fill_cost: 0,
             data_fill_cost: 0,
             budget: 0,
