@@ -3,11 +3,14 @@
 
 import base64
 import copy
+import io
 import json
 import unittest
 from unittest.mock import patch
 
 import project_work as work
+import test_project_next as selection
+import test_project_status as controller
 
 
 BODY = "## Acceptance\nAnswer the bounded question and retain its evidence.\n"
@@ -816,6 +819,157 @@ class TaskContext(unittest.TestCase):
         self.assertEqual(api.writes, 0)
 
 
+class ClientGitHub(controller.MemoryGitHub):
+    """Use the controller's in-memory board with both client label operations."""
+
+    def paginate(self, path, **kwargs):
+        return super().paginate(path.split("?")[0], **kwargs)
+
+    def rest(self, path, method="GET", payload=None):
+        if method == "POST" and path == work.issue_path(controller.ISSUE) + "/labels":
+            self.calls.append((method, path, copy.deepcopy(payload)))
+            self.writes += 1
+            self.append("labeled", payload["labels"][0])
+            return self.issue()["labels"]
+        return super().rest(path, method, payload)
+
+
+class PendingStatus(unittest.TestCase):
+    def lost_reply(self):
+        def interrupted(_current):
+            raise work.status.GitHubError("lost response")
+
+        api = ClientGitHub()
+        api.on_status_write = interrupted
+        with self.assertRaisesRegex(work.status.GitHubError, "lost response"):
+            controller.apply(api, run_url=work.WEB + "/actions/runs/17")
+        api.on_status_write = None
+        self.assertEqual(api.phase, "Review")
+        self.assertEqual(len(api.mutations()), 1)
+        return api
+
+    def unconfirmed(self, api, phase):
+        argv = ["project_work.py", "request-status", str(controller.ISSUE), phase, "--wait", "0"]
+        with (patch.object(work.status, "GitHub", return_value=api),
+              patch("sys.argv", argv), patch("sys.stdout", new_callable=io.StringIO) as out):
+            self.assertEqual(work.main(), 1)
+        return json.loads(out.getvalue())
+
+    def test_retries_preserve_the_original_request_and_unrelated_work(self):
+        for phase in ("review", "verification"):
+            with self.subTest(phase=phase):
+                api = self.lost_reply()
+                before = api.writes
+                result = self.unconfirmed(api, phase)
+                self.assertEqual(api.writes, before)
+                self.assertEqual((result["result"], result["event_id"]), ("unconfirmed", 1))
+                self.assertEqual(result["receipt"]["state"], "pending")
+                self.assertEqual(result["receipt"]["comment_id"], 70)
+                self.assertEqual(result["receipt"]["run_url"], work.WEB + "/actions/runs/17")
+                self.assertNotIn("comment_body", result["receipt"])
+                self.assertIn("original", result["next"])
+                self.assertEqual(api.labels, {"status:review"})
+                listing = selection.ReadOnlyAPI([selection.issue(1000, "now"),
+                                                 selection.issue(controller.ISSUE, "next", labels=api.labels)])
+                ranked = work.next_work.candidates(listing)
+                self.assertTrue(ranked["complete"])
+                self.assertIn(1000, selection.selected(ranked))
+                self.assertEqual(listing.writes, 0)
+                confirmed = controller.apply(api)
+                self.assertEqual((confirmed["result"], confirmed["request_event_id"]), ("confirmed_pending", 1))
+                self.assertEqual(len(api.mutations()), 1)
+                self.assertEqual(api.writes, before + 1)  # Only the final receipt.
+                saved = work.status.read_receipt(api, work.REPO, controller.ISSUE)
+                self.assertEqual((saved["event_id"], saved["state"]), (1, "applied"))
+
+    def test_changed_or_unprovable_attempts_never_authorize_fresh_writes(self):
+        for case in ("changed", "archive", "competing", "closed", "reopened", "missing"):
+            with self.subTest(case=case):
+                api = self.lost_reply()
+                if case == "changed":
+                    api.phase = "Verification"
+                if case == "archive":
+                    api.archived = True
+                if case == "competing":
+                    api.append("labeled", "status:ready")
+                if case in ("closed", "reopened"):
+                    api.append("closed")
+                if case == "reopened":
+                    api.append("reopened")
+                if case == "missing":
+                    api.history.clear()
+                before = api.writes
+                blocked = self.unconfirmed(api, "verification")
+                self.assertEqual((blocked["result"], blocked["event_id"]), ("unconfirmed", 1))
+                self.assertEqual(blocked["receipt"]["comment_id"], 70)
+                self.assertEqual(blocked["receipt"]["run_url"], work.WEB + "/actions/runs/17")
+                if case in ("competing", "reopened", "missing", "closed"):
+                    self.assertIn("source", blocked["next"])
+                if case == "closed":
+                    self.assertIn("closed", blocked["next"])
+                with self.assertRaises(work.status.StateChanged):
+                    controller.apply(api)
+                self.assertEqual(api.writes, before)
+
+    def test_ambiguous_or_wrong_project_receipts_are_not_recovery_evidence(self):
+        for ambiguous in (True, False):
+            api = self.lost_reply()
+            if ambiguous:
+                api.comments.append(dict(api.comments[0], id=71))
+            else:
+                api.comments = [controller.comment(dict(controller.receipt(), state="pending", project_number=4))]
+            before = api.writes
+            with self.assertRaisesRegex((ValueError, RuntimeError), "Multiple|another Project"):
+                work.request_status(api, controller.ISSUE, "review", 0)
+            self.assertEqual(api.writes, before)
+
+    def test_interrupted_manual_repair_is_identified_without_an_issue_event(self):
+        api = ClientGitHub()
+        api.on_status_write = lambda _: (_ for _ in ()).throw(work.status.GitHubError("lost"))
+        with self.assertRaises(work.status.GitHubError):
+            controller.apply(api, {}, repair_status="Review", expected_status="Ready",
+                             run_url=work.WEB + "/actions/runs/23")
+        before = api.writes
+        result = self.unconfirmed(api, "verification")
+        self.assertEqual((result["result"], result["event_id"]), ("unconfirmed", None))
+        self.assertEqual(result["receipt"]["run_url"], work.WEB + "/actions/runs/23")
+        self.assertIn("manual repair", result["next"])
+        self.assertEqual(api.writes, before)
+
+    def test_applied_and_legacy_labels_still_allow_an_intended_fresh_event(self):
+        for applied in (True, False):
+            with self.subTest(applied=applied):
+                api = ClientGitHub()
+                if applied:
+                    controller.apply(api)
+                before = api.writes
+                result = work.request_status(api, controller.ISSUE, "review", 0)
+                self.assertEqual((result["result"], result["event_id"]), ("unconfirmed", 3))
+                self.assertEqual(api.writes, before + 2)
+                self.assertEqual([e["event"] for e in api.history], ["labeled", "unlabeled", "labeled"])
+                controller.apply(api)
+                saved = work.status.read_receipt(api, work.REPO, controller.ISSUE)
+                self.assertEqual((saved["state"], saved["event_id"]), ("applied", 3))
+
+    def test_change_between_label_removal_and_replacement_stops_the_post(self):
+        for pending in (True, False):
+            with self.subTest(pending=pending):
+                api = ClientGitHub()
+                if pending:
+                    original = self.lost_reply()
+                    api.after_delete = lambda current: current.comments.extend(original.comments)
+                    result = work.request_status(api, controller.ISSUE, "review", 0)
+                    self.assertEqual(result["result"], "unconfirmed")
+                    self.assertEqual(result["receipt"]["event_id"], 1)
+                    self.assertIn("repair", result["next"])
+                else:
+                    api.after_delete = lambda current: current.append("labeled", "status:verification")
+                    with self.assertRaises(work.status.StateChanged):
+                        work.request_status(api, controller.ISSUE, "review", 0)
+                self.assertEqual(api.writes, 1)
+                self.assertNotIn("status:review", api.labels)
+
+
 class ContextAndClaims(unittest.TestCase):
     def test_replayed_checkpoint_and_lost_post_response_reuse_one_comment(self):
         for lost in (False, True):
@@ -850,7 +1004,9 @@ class ContextAndClaims(unittest.TestCase):
     def test_pending_receipt_is_never_accepted_despite_later_cleanup_watermark(self):
         api = API()
         api.on_label = lambda target: target.comments.append(bot_receipt(state="pending"))
-        self.assertEqual(work.request_status(api, 1, "review", wait_seconds=0)["result"], "unconfirmed")
+        result = work.request_status(api, 1, "review", wait_seconds=0)
+        self.assertEqual(result["result"], "unconfirmed")
+        self.assertEqual(result["receipt"]["run_url"], work.WEB + "/actions/runs/1")
 
     def test_missing_receipt_history_blocks_writes_and_confirmation(self):
         api = API()

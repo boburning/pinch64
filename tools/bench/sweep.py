@@ -22,6 +22,7 @@ import tempfile
 
 
 CHECKER = Path(__file__).with_name("bench.py")
+MAX_ROM_BYTES = 252 * 1024 * 1024
 
 
 def fingerprint(path):
@@ -36,22 +37,38 @@ def fingerprint(path):
 
 def cartridge(path):
     """Key the raw dump but verify the reported canonical cartridge."""
-    raw = fingerprint(path)
+    if not path.is_file():
+        raise ValueError("expected a regular input file")
     with path.open("rb") as image:
+        before = os.fstat(image.fileno())
+        if not 0x1000 <= before.st_size <= MAX_ROM_BYTES:
+            raise ValueError("invalid cartridge length")
+        header = image.read(4)
         width = {b"\x80\x37\x12\x40": 1, b"\x37\x80\x40\x12": 2,
-                 b"\x40\x12\x37\x80": 4}.get(image.read(4))
-        if not width or image.seek(0, os.SEEK_END) % width:
+                 b"\x40\x12\x37\x80": 4}.get(header)
+        if not width or before.st_size % width:
             raise ValueError("invalid cartridge byte order or length")
-        if width == 1:
-            return raw, raw
-        image.seek(0)
-        canonical = hashlib.sha256()
-        for block in iter(lambda: image.read(1024 * 1024), b""):
-            swapped = bytearray(len(block))
-            for index in range(width):
-                swapped[index::width] = block[width - 1 - index::width]
-            canonical.update(swapped)
-    return raw, canonical.hexdigest()
+        # Feed both identities from the same bounded read. The header and
+        # each block end on a whole swap unit, including the final block.
+        raw = hashlib.sha256(header)
+        canonical = raw if width == 1 else hashlib.sha256(b"\x80\x37\x12\x40")
+        remaining = before.st_size - len(header)
+        while remaining:
+            size = min(remaining, 1024 * 1024)
+            block = image.read(size)
+            if len(block) != size:
+                raise ValueError("cartridge length changed during read")
+            raw.update(block)
+            if width != 1:
+                swapped = bytearray(size)
+                for index in range(width):
+                    swapped[index::width] = block[width - 1 - index::width]
+                canonical.update(swapped)
+            remaining -= size
+        after = os.fstat(image.fileno())
+        if image.read(1) or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns:
+            raise ValueError("cartridge changed during read")
+    return raw.hexdigest(), canonical.hexdigest()
 
 
 def check_poll(poll, start, end):
@@ -247,7 +264,11 @@ def main(argv=None):
             # Timing text is neither a receipt nor an input to later runs.
             with contextlib.redirect_stdout(io.StringIO()):
                 compare([*options, str(rom.absolute()), *map(str, builds)], check_report=check)
-            if fingerprint(rom) != raw or [fingerprint(p) for p in sources] != hashes:
+            try:
+                current, _ = cartridge(rom)
+            except ValueError as error:
+                raise ValueError("an input changed during comparison") from error
+            if current != raw or [fingerprint(p) for p in sources] != hashes:
                 raise ValueError("an input changed during comparison")
             publish(path, marker)
             fresh += 1

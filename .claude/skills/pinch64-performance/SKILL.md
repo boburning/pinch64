@@ -30,6 +30,13 @@ fallback for JIT claims. Keep headless rates separate from gameplay FPS.
 - To isolate cost, profile separately from timing. Target the suspected work
   or wait. Match instrumentation, pacing, cold/warm state and workload order.
   Repeat a same-binary control if host noise could explain the difference.
+- Report the [paired interval](../../../tools/bench/README.md#read-paired-rounds-with-their-interval)
+  beside the declared measure. The declared rule decides what a reading means;
+  an interval that contains the threshold does not by itself show a miss. A
+  screen on another host ranks what to run on the device the question names.
+- Before proposing execution research, read the [recorded outcomes](../../../docs/IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research).
+  When stopping, say [what the evidence shows](../../../docs/WORK_SELECTION.md#research-and-effectiveness)
+  and what was not tried.
 
 Compare against the fastest qualified complete baseline, including existing
 idle shortcuts, and the affected player workload where available. Report samples,

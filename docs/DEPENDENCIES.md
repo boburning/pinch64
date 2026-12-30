@@ -54,6 +54,30 @@ new owner-approval ceremony. Routine choices within accepted scope proceed
 autonomously; existing architecture, spending, privacy, and authorization limits
 still apply.
 
+### Choose an engineering tool
+
+Start with the [task index](README.md), the command's callers and its
+tests. Extend the smallest existing owner or use a supported tool. Explain
+the gap a new entry point fills in the usual PR rationale.
+
+- Keep machine behavior, save and state formats, and shared emulator facts
+  in the owning Rust crate. Expose what observers need through an existing
+  command. Preserve [independent expectations](TESTING.md#evidence-and-independent-expectations)
+  that can detect a faulty producer.
+- Use Python where it simplifies host coordination, independent checks,
+  analysis or access to specialist libraries. Keep bootstrap lightweight
+  and platform wrappers small. Document runtime and optional dependencies
+  with the command.
+- Keep disposable work in owned scratch space. When another contributor,
+  workflow or published result will rely on it, record the command, inputs,
+  assumptions, supported hosts and a failure case in its guide or study.
+  Reconsider the implementation when shared domain logic, repeated drift,
+  missing host capabilities or measured cost justify the change.
+
+When replacing or retiring a tool, check its callers, recovery steps,
+historical evidence, independent controls and source obligations before
+removing the old path.
+
 ## Ownership and supported integration
 
 Add a dependency at its first actual use, in the package that owns the work. Keep
@@ -256,7 +280,7 @@ source availability and the complete set of notices before distribution.
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers | No defaults; `xdg-portal`, `wayland` on Linux | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
-| `zbus` 5.19.1 | `pinch64-slint` | Linux desktop contrast preference and change notifications, and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.1/zbus/) |
+| `zbus` 5.19.2 | `pinch64-slint` | Linux desktop contrast preference and change notifications, failure notifications and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.2/zbus/) |
 | `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
 | `async-io` 2.7.0, `x11rb` 0.14.0, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad | Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
 | `windows` and `windows-core` 0.101.0 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_SystemServices`, `Win32_System_Threading`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
@@ -633,9 +657,13 @@ cargo tree --locked -d --target all
 RUSTFLAGS="-W unused-crate-dependencies" cargo check --locked --workspace --all-targets
 ```
 
-The Linux player, Slint, AccessKit Unix and both AT-SPI callers still
-require zbus 5. They share 5.19.1, the first 5.x release with the fix for
-[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+The Linux player, Slint, AccessKit Unix and both AT-SPI callers share
+zbus 5.19.2. Keep that floor for the D-Bus message handling fixes in
+[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html)
+and [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html).
+It also requires zvariant 5.15.2, which fixes
+[RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html)
+and requires zvariant_utils 4.2.1 for the generated conversions.
 Track the move to zbus 6 in [#2200](https://github.com/boburning/pinch64/pull/2200).
 The desktop player also carries the [rfd 0.18.0 cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
 for the native Wayland export lifetime defect (#2261) and registry reuse

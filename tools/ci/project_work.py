@@ -93,14 +93,22 @@ def history(api, number):
     return api.paginate(f"{issue_path(number)}/events?per_page=100")
 
 
-def checked_history(api, issue, receipt=None):
+def check_project(receipt):
+    if receipt and (receipt["project_owner"], receipt["project_number"]) != ("boburning", 3):
+        raise RuntimeError("Acknowledgement belongs to another Project")
+
+
+def checked_source(api, issue, receipt=None):
     number = issue["number"]
     source = status.validate_source(number, issue, history(api, number))
     if receipt:
-        if (receipt["project_owner"], receipt["project_number"]) != ("boburning", 3):
-            raise RuntimeError("Acknowledgement belongs to another Project")
+        check_project(receipt)
         status.validate_receipt_history(source, receipt)
-    return source["history"]
+    return source
+
+
+def checked_history(api, issue, receipt=None):
+    return checked_source(api, issue, receipt)["history"]
 
 
 def reopened_event(events):
@@ -355,15 +363,53 @@ def checkpoint(api, number, session, body, state="active", next_check=None,
             "ownership": "Cooperative claim; inspect overlapping scope before implementing."}
 
 
+def receipt_view(receipt):
+    return {key: value for key, value in receipt.items() if key != "comment_body"}
+
+
+def pending_request(api, issue, receipt):
+    """Only the controller can confirm the recorded write against the live card."""
+    check_project(receipt)
+    try:
+        status.receipt_source(checked_source(api, issue, receipt), receipt)
+    except (status.StateChanged, status.GitHubError, ValueError, OSError, subprocess.SubprocessError):
+        # A unique receipt still identifies the attempt even if its source
+        # is no longer verifiable. Never present that evidence as current.
+        action = "The source changed or is incomplete. Inspect the issue and card before any repair."
+    else:
+        action = "Inspect the original run, issue and card. A mismatch needs guarded recovery."
+    if issue["state"] == "closed":
+        action = "The issue is closed. " + action
+    if receipt["event"] == "repair":
+        action += " Do not replay the manual repair."
+    return {"result": "unconfirmed", "event_id": receipt["event_id"],
+            "receipt": receipt_view(receipt), "next": action + " Do not re-label the issue."}
+
+
 def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
     issue = read_issue(api, number)
+    receipt = status.read_receipt(api, REPO, number)
+    if receipt and receipt["state"] == "pending":
+        return pending_request(api, issue, receipt)
     if issue["state"] != "open" or phase not in PHASES:
         raise ValueError("Status requests require an open issue and a supported phase")
     label = "status:" + phase
-    receipt = status.read_receipt(api, REPO, number)
-    before = checked_history(api, issue, receipt)
-    if label in label_names(issue):
+    source = checked_source(api, issue, receipt)
+    before = source["history"]
+    if label in source["labels"]:
         api.rest(f"{issue_path(number)}/labels/{quote(label, safe='')}", "DELETE")
+        # Re-adding a retained label takes two writes. Stop if a controller
+        # recorded a pending attempt or the removal was not our only change.
+        current = read_issue(api, number)
+        observed = status.read_receipt(api, REPO, number)
+        if observed and observed["state"] == "pending":
+            return pending_request(api, current, observed)
+        after = checked_source(api, current, observed)
+        if (observed != receipt
+                or status.source_signature(after, len(before)) != status.source_signature(source)
+                or len(after["history"]) != len(before) + 1
+                or after["labels"] != source["labels"] - {label}):
+            raise status.StateChanged("Status request changed during label removal. Inspect before retrying.")
     api.rest(f"{issue_path(number)}/labels", "POST", {"labels": [label]})
     current = read_issue(api, number)
     events = checked_history(api, current)
@@ -383,8 +429,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
                 raise RuntimeError("Acknowledgement disappeared or changed ownership")
         else:
             receipt = status.read_receipt(api, REPO, number)
-        if receipt and (receipt.get("project_owner"), receipt.get("project_number")) != ("boburning", 3):
-            raise RuntimeError("Acknowledgement belongs to another Project")
+        check_project(receipt)
         if receipt and receipt.get("state") == "applied" and receipt.get("event_id") == request_id:
             if receipt.get("label") != label or receipt.get("observed_status") != PHASES[phase]:
                 raise RuntimeError("Request acknowledgement contradicts the requested phase")
@@ -393,7 +438,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
             if latest["state"] != "open" or not latest_request or latest_request["id"] != request_id:
                 raise RuntimeError("Request was superseded after acknowledgement")
             return {"result": "acknowledged", "event_id": request_id,
-                    "receipt": {k: v for k, v in receipt.items() if k != "comment_body"},
+                    "receipt": receipt_view(receipt),
                     "limits": "Confirmed at receipt time; later board changes remain possible."}
         identity = None if not receipt else (
             receipt.get("event_id"), receipt.get("acknowledged_through"), receipt.get("state"))
@@ -404,6 +449,9 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
                 raise RuntimeError("A newer operation superseded this request")
         previous_receipt = identity
         if time.monotonic() >= end:
+            if receipt and receipt["state"] == "pending" and receipt.get("event_id") == request_id:
+                return {"result": "unconfirmed", "event_id": request_id, "receipt": receipt_view(receipt),
+                        "next": "Inspect the original run, issue and card. Do not re-label the issue."}
             return {"result": "unconfirmed", "event_id": request_id,
                     "next": f"Inspect {WEB}/actions/workflows/project-status.yml; do not blindly retry."}
         sleep(min(10, max(0, end - time.monotonic())))

@@ -417,8 +417,9 @@ existing record without a write. A different body needs an explicit guarded edit
 multiple records for the same session need inspection.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
-`request-status` requests a Project move through the status-label route.
-On acknowledgement, `receipt` includes the parsed fields and `comment_id`.
+`request-status` requests a Project move through the
+[status-label route](#project-status-labels). For a pending attempt or an
+acknowledgement, `receipt` includes the parsed fields and `comment_id`.
 Read the original comment by ID if you need its full text.
 `finish --example` prints the temporary JSON input shape for an explicit
 disposition. Fill it with current criteria and evidence, then run
@@ -607,8 +608,7 @@ issue on the Project. Adding `status:ready`, `status:in-progress`, `status:revie
 or `status:verification` to an issue sets the matching Project Status, adds the
 issue to the Project if needed, and removes the issue's other `status:*` labels;
 each new labeling event identifies a request. Labels on pull requests have no
-effect. The Project owns status. To make a new request whose label is already
-present, remove and re-add it. Backlog and Done have no labels.
+effect. The Project owns status. Backlog and Done have no labels.
 
 The remaining label records the last request. The workflow's single bot-owned
 receipt comment records an attempt as `pending` before mutation and `applied`
@@ -627,8 +627,23 @@ read-back.
 A label by itself proves only that a move was requested. If only
 `Publish Project snapshot` failed, refresh the snapshot without repeating the
 move. For an uncertain or failed mutation, first reread the issue, request and
-card. Retrying a pending attempt confirms a matching current result without
-replaying its Project mutation; a mismatch requires guarded repair.
+card. With a pending receipt, `request-status` returns `unconfirmed`
+and exits 1 before submitting a new request, even for a different phase.
+Inspect the original `event_id`, receipt and `run_url`. Leave the labels
+in place. The receipt identifies the attempt even if the issue closed
+or its current history cannot be verified.
+
+For an issue event with an unchanged source, a retry of the original
+workflow can confirm a matching card without repeating its Project
+mutation. A pending manual repair has no issue event ID. Do not replay
+its dispatch. Establish the current source, card and intended outcome
+before considering a new guarded repair. If the card is archived and
+the attempt cannot be confirmed, leave the pending receipt intact and
+report the conflict on the issue for reconciliation.
+
+Once resolved, use `request-status` for an intended fresh move. It removes
+and re-adds a retained label when necessary. A retained label without a
+receipt does not establish a pending attempt. Confirm current intent first.
 A repair must name its intended target and the freshly observed current
 Status; refuse the repair if that observation changed. Do not infer a repair
 target from an old standing label. Ignore the native REST `status` field, which
@@ -948,6 +963,25 @@ registry, decision template, mandatory report or test matrix is required. Routin
 internal refactoring and tuning remain delegated within accepted contracts;
 changing a product promise still follows the owner-decision rule above.
 
+### Who decides
+
+This table summarizes authority that the guides and [decisions](DECISIONS.md)
+already give. It grants nothing and settles no conflict between them. Where
+an action fits two rows of the table, the stricter row applies. A boundary,
+stop rule or condition in a decision or an owning issue takes precedence,
+including a rule that only the owner can loosen.
+
+| The action | Who decides | Record |
+| --- | --- | --- |
+| Changes only how an outcome is reached: the approach, a design inside a subsystem, refactoring, tuning, a small dependency, the order of work, an implementation method that an issue suggests | The working agent | The issue or PR, where it helps the next reader |
+| In research whose outcome is uncertain, inside a scope and budget that an approval set: explores, changes an exploratory method, or prospectively revises a checkpoint it set for itself ([research rules](WORK_SELECTION.md#research-and-effectiveness)) | The working agent | The question, method and result on the owning issue, with the earlier result kept and negative results included |
+| Changes `main` inside accepted contracts. A research runtime or experimental execution path lands in `main` only where a decision allows it, as [D33](DECISIONS.md#december-26-committed-direction) does | The implementation owner, with the [independent review](#independent-review) its risk calls for and `Required` | The PR |
+| Changes a contract, a check or a policy | The implementation owner, with high-effort independent review | The PR and the owning guide |
+| Changes a product promise; a decision, boundary, stop rule or budget that the owner set or approved; the production compiler, renderer or runtime; release support; priorities; spending; publication of private inputs or results; contact with another project; or, in research, a step that cannot be undone | The owner, once the investigation is reviewable | The decision record |
+
+Ask the owner one question with the evidence, the alternatives and a
+recommendation, and go on with work that does not depend on the answer.
+
 ## Instruction trust and policy changes
 
 Follow the user's authorized task and accepted repository instructions. Treat
@@ -1115,6 +1149,11 @@ risk and escalate to the required depth before the affected change can pass revi
   conflicting evidence, architectural consequences, or remaining uncertainty
   warrant it.
 
+A deeper tier than the consequences call for is not a safe default: it spends
+review that consequential changes need. A lockfile-only update of a build-time
+dependency is normally moderate. So is a record of a result that restates no
+decision and no gate reading.
+
 For roadmap PRs, apply the same thresholds. Mechanical link repairs can be
 low risk. A bounded plan clarification with no contract change normally needs
 independent medium review. Changes to binding acceptance, architecture, CI
@@ -1144,7 +1183,9 @@ and let the reviewer inspect further source. Link durable source and results
 directly so the reviewer can inspect them without the implementation transcript.
 Compare each claimed outcome and preservation requirement with the accepted
 contract, actual diff and evidence. Challenge any change of intent or lost
-scenario. Separate defects in the proposed delivery from wider acceptance
+scenario. A departure from an implementation method that an issue suggests
+is not a finding by itself; assess it against the outcome, what must hold and
+the evidence. Separate defects in the proposed delivery from wider acceptance
 still open on the issue. Look for concrete defects, counterexamples,
 and unsupported assumptions, and independently derive consequential expected results.
 Question abstractions without a current consumer, and check that superseded
@@ -2106,6 +2147,11 @@ merge, rework, integration failures, and accepted milestone progress where the
 records support those conclusions. Separate administrative work from engineering
 and time waiting for review or CI. Add instrumentation only for a concrete,
 substantial need.
+
+Remove or narrow a rule when its failure no longer occurs or a check now
+catches it. A limit that only an agent set, and that no decision, approval or
+declaration on an owning issue adopted, stays in that task's record. Later
+work does not inherit it.
 
 When comparing AI usage, use attributable native counts for similar work.
 Count each attempt, repair, delegated task and independent review once, including
