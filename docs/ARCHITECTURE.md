@@ -5405,7 +5405,11 @@ and a zero byte precede its used doublewords (one byte). Snapshots retire
 that count when the group drains. A nonzero TMEM counter or outstanding
 TMEM intervals add `DPTM`, a zero byte, the counter (BE u32) and those
 intervals. Both interval lists use BE u64 pairs of rise (at least now)
-and fall, excluding intervals already over.
+and fall, excluding intervals already over. For CMD intervals, both the
+digest and snapshot determine what is over only through the first queued
+SyncFull if it is due. The digest also clamps the rise to that earlier
+tick. Traffic can still move later edges when the DPC settles the sync,
+including traffic from a DMA retried after an RSP pause.
 When any RDP state command has been framed, `RDPS` and a zero byte precede
 the BE u32 mask of recorded slots and each recorded command doubleword
 (BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte

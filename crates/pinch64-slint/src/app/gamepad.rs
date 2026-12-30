@@ -668,6 +668,9 @@ impl Editor {
                             add(Action::Bind, source);
                         }
                     }
+                    if shortcut(self.binding) == Some(Shortcut::FrameAdvance) {
+                        add(Action::Bind, usize::from(Shortcut::UNASSIGNED));
+                    }
                     ui.used_by = ModelRc::new(VecModel::from(used));
                 }
             }

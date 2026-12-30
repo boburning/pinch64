@@ -31,9 +31,8 @@ import kotlinx.coroutines.withContext
  */
 class CartridgeActivity : NativeActivity() {
     private val scope = CoroutineScope(Dispatchers.Main)
-    private val choices = DocumentChoice()
+    private lateinit var choices: DocumentChoice
     private val shortcut by lazy {
-        Native.loadLibrary()
         FileShortcut(noBackupFilesDir.toPath().resolve("game.shortcut"), AndroidFileGrants(contentResolver))
     }
     private var opening: CancellationSignal? = null
@@ -41,17 +40,25 @@ class CartridgeActivity : NativeActivity() {
         GameAudio(checkNotNull(getSystemService(AudioManager::class.java))) { resumed }
     }
     @Volatile private var resumed = false
+    @Volatile private var resumeFocus = false
     private var dialog: AlertDialog? = null
     @Volatile private var decision = 0
 
     override fun onResume() {
         resumed = true
-        choices.setForeground(hasWindowFocus())
+        // A replacement can inherit an already focused window and see no
+        // focus change. Sample it here on Android's UI thread, before the
+        // native Resume event. Later changes have their own ordered events.
+        resumeFocus = hasWindowFocus()
+        choices.setForeground(resumeFocus)
         super.onResume()
     }
 
+    fun focusedOnResume(): Boolean = resumeFocus
+
     override fun onPause() = traceControl("Pinch64.onPause") {
         resumed = false
+        resumeFocus = false
         choices.setForeground(false)
         dialog?.dismiss()
         sound.stop()
@@ -108,7 +115,32 @@ class CartridgeActivity : NativeActivity() {
     fun playSound(samples: ShortArray): Int = sound.write(samples)
     fun stopSound() = sound.stop()
 
+    // Only Android's immediate successor gets this object. Never put it
+    // in saved state or an intent, or retain a window or Activity here.
+    private class Replacement {
+        lateinit var choices: DocumentChoice
+
+        // Exclusively for jni's set_rust_field / take_rust_field pair.
+        @Suppress("unused")
+        private var worker: Long = 0
+    }
+
+    @Volatile private var previous: Replacement? = null
+    @Volatile private var successor: Replacement? = null
+
+    fun previousPlayer(): Any? = previous
+    fun nextPlayer(): Any? = successor
+    private external fun retireUnclaimed(slot: Replacement)
+
+    override fun onRetainNonConfigurationInstance(): Any =
+        Replacement().also { successor = it }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Pin the library to the app class loader across NativeActivity
+        // teardown. super.onCreate starts the native event loop.
+        Native.loadLibrary()
+        previous = lastNonConfigurationInstance as? Replacement
+        choices = previous?.choices ?: DocumentChoice()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -244,8 +276,7 @@ class CartridgeActivity : NativeActivity() {
                     Selection(null, "File shortcut saved.")
                 }
                 Action.Forget -> {
-                    shortcut.forget(file) { ensureActive() }
-                    choices.forget(file)
+                    shortcut.forget(file, choices::forget) { ensureActive() }
                     Selection(null, "File shortcut removed. Game saves kept.")
                 }
             }
@@ -255,10 +286,16 @@ class CartridgeActivity : NativeActivity() {
     fun takeSelection(): Selection? = choices.take()
 
     override fun onDestroy() {
-        choices.close()
+        choices.stopPicker()
         scope.cancel()
         opening?.cancel()
         sound.stop()
         super.onDestroy()
+        // NativeActivity waited for android_main. Only now is the End
+        // decision final. An incoming worker still in its slot means the
+        // native loop failed to start. Never retire the outgoing slot here.
+        val next = successor
+        if (next == null) choices.close() else next.choices = choices.replacement()
+        previous?.let { retireUnclaimed(it) }
     }
 }

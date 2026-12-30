@@ -8,6 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.IOException
 import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicReference
 
 class Selection(val bytes: ByteArray?, val message: String)
 
@@ -100,7 +101,10 @@ internal class CartridgeExtent(
 /** One request per activity, from the worker's Open through result consumption.
  * Late or duplicate Android callbacks must not replace a more recent choice.
  */
-internal class DocumentChoice {
+internal class DocumentChoice(
+    // A confirmed Forget can complete on the IO thread after replacement.
+    private val played: AtomicReference<GameFile?> = AtomicReference(),
+) {
     private enum class Phase { Queued, Picker, Reading }
 
     private var next = 1
@@ -109,7 +113,7 @@ internal class DocumentChoice {
     private var inForeground = false
     private var result: Selection? = null
     private var candidate: GameFile? = null
-    private var played: GameFile? = null
+    private var accepting = true
     private var closed = false
 
     // Losing focus can cancel a touch that Slint reports as Open. Once
@@ -124,7 +128,7 @@ internal class DocumentChoice {
 
     @Synchronized
     fun begin(): Int? {
-        if (closed || pending != 0) return null
+        if (!accepting || pending != 0) return null
         candidate = null
         pending = next
         next = next % 65535 + 1
@@ -173,25 +177,44 @@ internal class DocumentChoice {
     @Synchronized
     fun gameClosed(eligible: Boolean) {
         if (closed || pending != 0) return
-        played = if (eligible) candidate else null
+        played.set(if (eligible) candidate else null)
         candidate = null
     }
 
     @Synchronized
-    fun lastPlayed(): GameFile? = played
+    fun lastPlayed(): GameFile? = if (closed) null else played.get()
 
-    @Synchronized
     fun forget(file: GameFile) {
-        if (played == file) played = null
+        played.updateAndGet { if (it == file) null else it }
+    }
+
+    // Stop new opens and discard unconsumed choices before waiting for
+    // NativeActivity. The worker can still finish an End already in flight.
+    @Synchronized
+    fun stopPicker() {
+        accepting = false
+        if (pending != 0) candidate = null
+        phase = null
+        pending = 0
+        result = null
+    }
+
+    // Only after the old native loop exits. A replacement may still
+    // receive an old picker result, so continue the request sequence.
+    @Synchronized
+    fun replacement(): DocumentChoice {
+        stopPicker()
+        val fresh = DocumentChoice(played)
+        fresh.next = next
+        fresh.candidate = candidate
+        close()
+        return fresh
     }
 
     @Synchronized
     fun close() {
+        stopPicker()
         closed = true
-        phase = null
-        result = null
         candidate = null
-        played = null
-        pending = 0
     }
 }

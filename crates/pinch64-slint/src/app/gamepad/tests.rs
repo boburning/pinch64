@@ -618,13 +618,35 @@ fn controller_1_lists_its_back_shortcuts() {
         &view,
         command(&seats, Action::Edit, 0),
     );
-    // The nine shortcuts follow the game controls, with their sources.
-    assert_eq!(controls.sources.row_count(), 23);
+    // The ten shortcuts follow the game controls, with their sources.
+    assert_eq!(controls.sources.row_count(), 24);
     assert_eq!(
-        (14..23)
+        (14..24)
             .map(|row| controls.sources.row_data(row).unwrap())
             .collect::<Vec<_>>(),
         Shortcut::DEFAULTS.map(i32::from)
+    );
+    let advance = press(
+        &mut editor,
+        &mut player,
+        &view,
+        command(&controls, Action::Choose, 23),
+    );
+    let focused = advance
+        .commands
+        .row_data(advance.focus_row as usize)
+        .unwrap();
+    assert_eq!((focused.action, focused.index), (Action::Bind, 255));
+    assert_eq!(advance.commands.row_count(), 14);
+    let controls = press(
+        &mut editor,
+        &mut player,
+        &view,
+        GamepadCommand {
+            key: advance.key,
+            action: Action::Back,
+            index: 0,
+        },
     );
     // Fast-forward offers buttons and triggers, but not the right stick,
     // and shows which shortcut uses each source.

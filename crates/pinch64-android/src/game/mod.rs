@@ -6,12 +6,14 @@
 #[cfg(target_os = "android")]
 mod android;
 mod confirmation;
+mod lifecycle;
 mod pictures;
 #[cfg(target_os = "android")]
 mod platform;
 mod progress;
 #[cfg(all(test, not(target_os = "android")))]
 mod window_tests;
+mod worker;
 
 use pictures::{Pictures, Ready};
 use pinch64_core::{CartridgeImage, ControllerState};

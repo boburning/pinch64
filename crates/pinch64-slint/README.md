@@ -568,8 +568,10 @@ right bumper to quick save, the left bumper to quick load, the left face button
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
 button, or left on the D-pad to rewind. Hold Back and press up on the D-pad to
 [switch to the previous game](#manage-progress). **Gamepads…** ›
-**Controller 1 controls** can move these nine shortcuts to other buttons or triggers, but not the right stick; choosing
-one that another shortcut uses swaps them. During play Back pauses when you
+**Controller 1 controls** lets you move these nine shortcuts and assign
+**Frame advance**, which starts **Unassigned**. Choose a button or trigger.
+Choosing one another shortcut uses swaps them, so the other shortcut can
+become unassigned. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
 were already holding, such as Z, stays in the game, so you can still pause
 while holding Z. A shortcut's button or trigger stays out of the game until you
@@ -636,9 +638,11 @@ corner counts them. A field is one N64 video field, and
 the game may not draw a new picture in every field. When the video is
 blank, a step can end without a field, and the notice says so. Stepping
 is silent and rumble stays off. Saves are written as in play. Press
-Escape to pause, and choose **Resume** to return to normal play. F9 has
-no gamepad button and can't be assigned to a game control. While the game
-runs on toward a Pak change, F9 is unavailable.
+Escape to pause, and choose **Resume** to return to normal play.
+On gamepad 1, hold Back and press your frame advance button to hold the
+game. Release and press the button again for each field. Holding it
+doesn’t repeat. Release both, tap Back to pause, then choose **Resume**.
+Frame advance is unavailable in rooms and while running toward a Pak change.
 
 Hold Tab during play to run the game as fast as this computer allows, as
 in many other emulators. Releasing it returns to normal speed at once.

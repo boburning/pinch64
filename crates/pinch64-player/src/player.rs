@@ -353,6 +353,8 @@ pub enum MenuCommand {
     NextSlot,
     /// Back with the previous game shortcut, by default up on the D-pad.
     PreviousGame,
+    /// Optional Back shortcut for holding or advancing one field.
+    FrameAdvance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2713,6 +2715,8 @@ impl Player {
         }
         self.request += 1;
         if starts_session {
+            #[cfg(test)]
+            output.room_trace.clear();
             self.session += 1;
         }
         output.pending = pending;
@@ -3539,6 +3543,7 @@ impl Chords {
             Shortcut::Screenshot => Some(MenuCommand::Screenshot),
             Shortcut::NextSlot => Some(MenuCommand::NextSlot),
             Shortcut::PreviousGame => Some(MenuCommand::PreviousGame),
+            Shortcut::FrameAdvance => Some(MenuCommand::FrameAdvance),
         })
     }
 
@@ -5785,7 +5790,11 @@ fn run(
                         let game = (image, patch_digest);
                         let ended =
                             room::play(exchange, requests, wake, game, add_on.as_ref(), *request);
-                        *exchange.output.lock().unwrap() = Output {
+                        let mut output = exchange.output.lock().unwrap();
+                        *output = Output {
+                            // Keep the final requests for replay until the next game.
+                            #[cfg(test)]
+                            room_trace: std::mem::take(&mut output.room_trace),
                             problem: ended.err().unwrap_or_default(),
                             ..Output::default()
                         };
@@ -6438,7 +6447,12 @@ fn content_problem(error: content::Error) -> Problem {
 // Even a storage request can initialize the process-wide SDL event pump
 // for navigating its confirmation. Keep all such tests mutually exclusive.
 #[cfg(test)]
-pub(crate) static DESKTOP_IO_TEST: Mutex<()> = Mutex::new(());
+pub(crate) fn desktop_io_test() -> std::sync::MutexGuard<'static, ()> {
+    // The lock only serializes tests. A failed test leaves no data in it.
+    static SLOT: Mutex<()> = Mutex::new(());
+    SLOT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[cfg(test)]
 mod center_tests;
@@ -6881,7 +6895,7 @@ mod tests {
     #[test]
     fn a_transfer_pak_lasts_for_the_window_and_keeps_the_saved_accessory() {
         // `open` prepares desktop input, which initializes SDL on this thread.
-        let _devices = DESKTOP_IO_TEST.lock().unwrap();
+        let _devices = desktop_io_test();
         let mut player = Player::new(|| {}).unwrap();
         player.saved_setup = Some(Setup {
             paks: [2, 1, Setup::AUTO_PAK, 0],
@@ -7564,7 +7578,7 @@ mod tests {
         // Rebound shortcuts follow their sources: the top face button saves,
         // the right bumper takes a screenshot and the left bumper holds
         // fast-forward until released.
-        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6, 4]);
+        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6, 4, 255]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_button(Y, true).unwrap();
@@ -7589,7 +7603,7 @@ mod tests {
 
         // The GameShark button is held like a speed, here on the top face
         // button, and lets go with its own button or with Back.
-        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6, 4]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6, 4, 255]);
         let gameshark = PadHolds {
             gameshark: true,
             ..PadHolds::default()
@@ -7610,7 +7624,7 @@ mod tests {
             assert_eq!(play(io), (0, vec![]));
         }
         // So is rewind, here on the same button.
-        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15, 4]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15, 4, 255]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         for held in [true, false] {
@@ -7624,11 +7638,15 @@ mod tests {
         }
         pad.set_virtual_button(BACK, false).unwrap();
         assert_eq!(play(io), (0, vec![]));
-        // The state slot and previous game shortcuts give their command
+        // The state slot, previous game and frame advance shortcuts give their command
         // once for each press.
         for (shortcuts, command) in [
-            ([16, 2, 9, 8, 14, 1, 15, 6, 4], MenuCommand::NextSlot),
-            ([16, 2, 9, 8, 14, 1, 4, 6, 15], MenuCommand::PreviousGame),
+            ([16, 2, 9, 8, 14, 1, 4, 6, 5, 15], MenuCommand::FrameAdvance),
+            ([16, 2, 9, 8, 14, 1, 15, 6, 4, 255], MenuCommand::NextSlot),
+            (
+                [16, 2, 9, 8, 14, 1, 4, 6, 15, 255],
+                MenuCommand::PreviousGame,
+            ),
         ] {
             io.set_shortcuts(shortcuts);
             pad.set_virtual_button(BACK, true).unwrap();
@@ -8242,7 +8260,7 @@ mod tests {
         // Rebound to commands and to the other trigger, triggers act once
         // per press: a held trigger that moves does not repeat, and one
         // held before Back, even if it moves, stays a game control.
-        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6, 4]);
+        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6, 4, 255]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
@@ -8936,7 +8954,7 @@ mod tests {
 
     #[test]
     fn desktop_io_recovers_pad_assignment_and_playback_ownership() {
-        let _devices = DESKTOP_IO_TEST.lock().unwrap();
+        let _devices = desktop_io_test();
         // These checks share SDL's thread-owned initializer and event pump.
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
