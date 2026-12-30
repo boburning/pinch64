@@ -339,6 +339,16 @@ class SourceArchive(unittest.TestCase):
         self.assertIn("c" * 40, source)
         self.assertIn("d" * 40, source)
 
+    def test_offline_configuration_keeps_the_checkout_command(self):
+        alias = b'[alias]\nxtask = "run --locked --quiet -p pinch64-xtask --"\n'
+        entries = self.entries({".cargo/config.toml": alias})
+        config = entries[".cargo/config.toml"][1]
+        self.assertTrue(config.startswith(alias))
+        self.assertIn(b'[source.crates-io]', config)
+        self.assertIn(b'directory = "vendor"', config)
+        with self.assertRaises(libretro.Failure):
+            self.entries({".cargo/config.toml": alias + b'[source.crates-io]\n'})
+
     def test_refuses_a_path_twice(self):
         for name in ("SOURCE.md", ".cargo/config.toml", "vendor/log-0.4.29/lib.rs"):
             with self.subTest(name), self.assertRaises(libretro.Failure):

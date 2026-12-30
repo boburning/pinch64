@@ -557,7 +557,15 @@ def source_entries(repo, commit, module_commit, vendor_dir):
             raise Failure(f"{name}: not a regular file")
         if path.is_file():
             add(name, path.stat().st_mode & 0o111, path)
-    add(".cargo/config.toml", False, VENDOR_CONFIG.encode())
+    # Keep the checkout's command aliases in corresponding source. A second
+    # registry/source declaration (or an unknown file) still needs review.
+    config = ".cargo/config.toml"
+    _, aliases = entries.pop(config, (0, b""))
+    if aliases and not re.fullmatch(
+        rb'\s*\[alias\]\s*xtask\s*=\s*"[^"\r\n]+"\s*', aliases
+    ):
+        raise Failure(f"{config}: review the source archive's Cargo configuration")
+    add(config, False, aliases + (b"\n" if aliases else b"") + VENDOR_CONFIG.encode())
     add("SOURCE.md", False, source_note(commit, module_commit))
     return entries
 
