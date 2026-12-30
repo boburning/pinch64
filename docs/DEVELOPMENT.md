@@ -42,7 +42,7 @@ includes the negative control and defines its nonzero exit.
 The workspace [test profile](../Cargo.toml) uses `opt-level = 1`, the level
 `Required` runs, because tests step the guest for many fields. Debug
 assertions and overflow checks stay on. A plain `cargo test` therefore runs
-what CI runs:
+at the level of `Required`:
 
 ```sh
 cargo test --locked -p pinch64-host --test cartridge \
@@ -51,7 +51,8 @@ cargo test --locked -p pinch64-host --test cartridge \
 
 To inspect variables in a debugger, add `--config profile.test.opt-level=0`
 after `cargo`. On the December 30 cloud host the core's unit tests took 989
-seconds that way and 58 with the default.
+seconds that way and 52 with the default. `cargo build` and `cargo test` no
+longer share the builds of their dependencies.
 
 - Desktop builds compile SDL from source and need CMake and a native build
   toolchain. See the [desktop guide](../crates/pinch64-desktop/README.md) and the
@@ -419,8 +420,9 @@ Use the [documentation index](README.md) to find the owner of changed behavior.
 Update that document when a public command, architectural contract, support
 claim or required check changes. When a change invalidates a repository
 [skill](SKILLS.md#authoring-and-maintenance), correct the affected workflow
-alongside its source. `Required` checks that local links and headings in
-the guides resolve. Check affected examples during
+alongside its source. `Required` checks local links and heading references
+in the [guides that `cargo xtask skills` covers](SKILLS.md#authoring-and-maintenance).
+Check other affected links and all affected examples during
 review, and record runtime evidence in the owning PR or issue with its host,
 workload and limits. Keep historical evidence tied to its original inputs.
 

@@ -67,6 +67,33 @@ fn ids(source: &str) -> Headings {
     seen
 }
 
+/// The text outside fenced code, where a link is a reference and not an
+/// example. The fence rule is the one `ids` applies to headings.
+fn outside_fences(source: &str) -> String {
+    let mut kept = String::with_capacity(source.len());
+    let mut fence = None;
+    for line in source.lines() {
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        let text = &line[indent..];
+        let first = text.as_bytes().first().copied().unwrap_or(0);
+        let length = text.bytes().take_while(|&b| b == first).count();
+        if let Some((marker, width)) = fence {
+            if indent <= 3 && first == marker && length >= width && text[length..].trim().is_empty()
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if indent <= 3 && matches!(first, b'`' | b'~') && length >= 3 {
+            fence = Some((first, length));
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    kept
+}
+
 /// Skills may link only to files. Guides may also name a folder.
 pub(super) fn check(
     root: &Path,
@@ -75,7 +102,8 @@ pub(super) fn check(
     headings: &mut BTreeMap<PathBuf, Headings>,
     folders: bool,
 ) -> Result<()> {
-    for rest in body.split("](").skip(1) {
+    let prose = outside_fences(body);
+    for rest in prose.split("](").skip(1) {
         let Some((link, _)) = rest.split_once(')') else {
             continue;
         };
@@ -83,6 +111,7 @@ pub(super) fn check(
             || link.contains(char::is_whitespace)
             || link.starts_with("https://")
             || link.starts_with("http://")
+            || link.starts_with("mailto:")
         {
             continue;
         }

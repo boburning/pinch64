@@ -203,7 +203,8 @@ fn guides_need_every_local_file_folder_heading_and_anchor() -> Result<()> {
     )?;
     let entry = "[guide](docs/GUIDE.md#renamed-later) [anchor](docs/GUIDE.md#kept-name) \
                  [folder](crates/example/src) [readme](crates/example/README.md#example) \
-                 [external](https://example.org/#other)\n";
+                 [external](https://example.org/#other) [mail](mailto:someone@example.org)\n\
+                 ```md\n[example only](docs/NOWHERE.md#nothing)\n```\n";
     fs::write(root.join("AGENTS.md"), entry)?;
     assert_eq!(guides(root)?, 3);
     for (good, bad) in [
@@ -212,6 +213,8 @@ fn guides_need_every_local_file_folder_heading_and_anchor() -> Result<()> {
         ("crates/example/src)", "crates/example/missing)"),
         ("crates/example/src)", "crates/example/src#example)"),
         ("docs/GUIDE.md#kept", "docs/MOVED.md#kept"),
+        // Outside the fence the example is a reference like any other.
+        ("```md\n", "\n"),
     ] {
         fs::write(root.join("AGENTS.md"), entry.replace(good, bad))?;
         assert!(guides(root).is_err(), "{bad}");
