@@ -494,6 +494,8 @@ export component AppWindow inherits Window {
         : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
         : "";
     in property <image> game-image;
+    // The game drew it with a wider view, for 16:9 instead of 4:3.
+    in property <bool> game-wider;
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
     in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
     in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
@@ -930,9 +932,10 @@ export component AppWindow inherits Window {
                     source-clip-y: self.cut-lines * self.fields;
                     source-clip-width: self.source.width - 2 * self.source-clip-x;
                     source-clip-height: self.source.height - 2 * self.source-clip-y;
-                    // Whole pixels are cut, so the rest is not quite 4:3.
-                    property <float> aspect: root.screen.crop == 0 || self.source.width == 0 || self.source.height == 0 ? 4 / 3
-                        : 4 / 3 * (self.source-clip-width / self.source.width) / (self.source-clip-height / self.source.height);
+                    property <float> shape: root.game-wider ? 16 / 9 : 4 / 3;
+                    // Whole pixels are cut, so the rest is not quite that.
+                    property <float> aspect: root.screen.crop == 0 || self.source.width == 0 || self.source.height == 0 ? self.shape
+                        : self.shape * (self.source-clip-width / self.source.width) / (self.source-clip-height / self.source.height);
                     property <length> fit: min(stage.width / self.aspect, stage.height);
                     property <length> lines: 1phx * self.source-clip-height / self.fields;
                     // Display scales such as 180% turn an exact multiple into

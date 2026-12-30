@@ -34,6 +34,17 @@ impl StatePicture {
             .map(Self)
     }
 
+    /// A picture shown at 16:9, between black bars that make it 4:3.
+    #[must_use]
+    pub fn letterboxed(self) -> Self {
+        let (width, height) = self.size();
+        let bar = height.div_ceil(6);
+        let black = image::Rgba([0, 0, 0, 255]);
+        let mut framed = RgbaImage::from_pixel(width, height + 2 * bar, black);
+        image::imageops::replace(&mut framed, &self.0, 0, i64::from(bar));
+        Self(framed)
+    }
+
     pub fn size(&self) -> (u32, u32) {
         self.0.dimensions()
     }
@@ -176,4 +187,27 @@ pub(crate) fn load(state: &Path) -> io::Result<Option<StatePicture>> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Some(StatePicture(picture)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wider_picture_keeps_its_shape_between_black_bars() {
+        let white = StatePicture::new(640, 240, vec![255; 640 * 240 * 4]).unwrap();
+        let framed = white.letterboxed();
+        // 240 of 320 lines leave 16:9 of a 4:3 picture.
+        assert_eq!(framed.size(), (640, 320));
+        let line = |y: usize| framed.rgba()[y * 640 * 4];
+        assert_eq!([39, 40, 279, 280].map(line), [0, 255, 255, 0]);
+        assert!(
+            framed
+                .rgba()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        );
+    }
 }

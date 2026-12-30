@@ -6,7 +6,7 @@ import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { PanelSurface, Theme } from "theme.slint";
 import { SearchField } from "search-field.slint";
-import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText, WiderView } from "screen.slint";
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -277,7 +277,8 @@ export component SessionPanel inherits FocusScope {
                 && root.screen.game-start == GameStart.unreadable)
             || (root.speed-page && !root.screen.speed-editable)
             || (root.picture-page && !root.screen.display-editable
-                && root.screen.picture-scope == PictureScope.unreadable);
+                && (root.screen.picture-scope == PictureScope.unreadable
+                    || root.screen.wider-view == WiderView.unreadable));
         if (root.idle && (scroll.has-notice || root.reading-rows)) {
             return scroll.read-key(event, scroll.notice-overflow, skipped);
         }
@@ -381,7 +382,10 @@ export component SessionPanel inherits FocusScope {
             read-tall-rows: root.reading-rows;
             // Saving can insert a result and wrap the slot date above the
             // focused button without changing focus.
-            follow: root.progress.showing && !root.asking ? items.preferred-height : 0px;
+            // The last row of a page can get the focus as the page opens,
+            // before the texts above it have wrapped.
+            follow: (root.progress.showing && !root.asking)
+                || (root.picture-page && root.progress.focus == Intent.picture-wider) ? items.preferred-height : 0px;
             // A failed save can return from a page that was scrolled.
             // Show its reason too, as far as the new focus allows.
             function show-first(top: length, size: length) {

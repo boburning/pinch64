@@ -6,7 +6,7 @@ use pinch64_host::WriteStateError;
 use pinch64_sdl::{
     Unusable, appearance::Appearance, display, game_ports::GamePorts, keyboard, launch,
     layouts::Layouts, pad_bindings, pad_order::Order, setup::Setup, speed, stick_settings,
-    text_size::TextSize, toggles, volume::Volume,
+    text_size::TextSize, toggles, volume::Volume, wider_view::WiderView,
 };
 
 use crate::{Action, Player};
@@ -142,6 +142,15 @@ pub(crate) enum Change {
         reason: Unusable,
         digest: [u8; 32],
     },
+    WiderView {
+        old: WiderView,
+        next: WiderView,
+        digest: [u8; 32],
+    },
+    RepairWiderView {
+        reason: Unusable,
+        digest: [u8; 32],
+    },
 }
 
 impl SettingsWrite {
@@ -205,6 +214,10 @@ impl SettingsWrite {
             }
             Change::RepairStart { reason, digest } => {
                 launch::GameStart::set_aside(&self.profile, *digest, *reason)
+            }
+            Change::WiderView { old, next, digest } => next.save(&self.profile, *digest, *old),
+            Change::RepairWiderView { reason, digest } => {
+                WiderView::set_aside(&self.profile, *digest, *reason)
             }
         };
         (EditResult::from_write(result), self.change)
@@ -531,6 +544,28 @@ impl Player {
                 digest,
             },
             (None, Some(reason)) => Change::RepairStart { reason, digest },
+            (None, None) => return false,
+        };
+        self.queue_settings(profile, change)
+    }
+
+    /// Turn the wider view of the paused game on or off. It holds from the
+    /// next field. If the game's choice can't be used, turn it off and keep the
+    /// file under another name. A room has no wider view, so nothing can change
+    /// there. On acceptance, wait for Observation::edit_result before another
+    /// edit.
+    pub fn change_wider_view(&mut self, profile: &Path) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let (view, digest) = self.wider_view();
+        let change = match (view.saved, repairable(view.problem)) {
+            (Some(old), _) => Change::WiderView {
+                old,
+                next: old.toggle(),
+                digest,
+            },
+            (None, Some(reason)) => Change::RepairWiderView { reason, digest },
             (None, None) => return false,
         };
         self.queue_settings(profile, change)

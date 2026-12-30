@@ -4638,6 +4638,7 @@ fn repeated_setting_changes_stay_on_their_row() {
         display_editable: true,
         launch_editable: true,
         game_start_editable: true,
+        wider_view_editable: true,
         picture_scope: crate::PictureScope::ThisGame,
         ..Default::default()
     };
@@ -4685,6 +4686,7 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Intent::PictureLines,
                 Intent::PictureFlashing,
                 Intent::PictureResolution,
+                Intent::PictureWider,
             ],
         ),
         (
@@ -5036,7 +5038,59 @@ fn repeated_setting_changes_stay_on_their_row() {
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         assert_eq!(row.unwrap().accessible_enabled(), Some(usable), "{label}");
     }
+    // The wider view is a choice for the open game, whatever the others are.
+    use crate::WiderView;
+    for (wider_view, editable, value, cause) in [
+        (WiderView::Off, true, "Off", "look stretched"),
+        (WiderView::On, true, "On", "look stretched"),
+        (
+            WiderView::Damaged,
+            true,
+            "Reset its damaged setting",
+            "is damaged",
+        ),
+        (
+            WiderView::Newer,
+            true,
+            "Reset the setting of a newer version",
+            "A newer version",
+        ),
+        (
+            WiderView::Unreadable,
+            false,
+            "Couldn’t use its setting",
+            "couldn’t open",
+        ),
+    ] {
+        ui.set_screen(paused.clone());
+        show(Page::None, Intent::Picture);
+        show(Page::Picture, Intent::PictureWider);
+        // The page opens with the row in view: a press on a hidden row would
+        // only scroll to it.
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::PictureWider]);
+        ui.set_screen(Screen {
+            wider_view,
+            wider_view_editable: editable,
+            display_editable: false,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("Wider 3D view · {value}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap_or_else(|| panic!("{label}"));
+        assert_eq!(row.accessible_enabled(), Some(editable));
+        let told = row.accessible_description().unwrap();
+        assert!(told.contains(cause), "{told}");
+        row.invoke_accessible_default_action();
+        assert_eq!(
+            requests.take(),
+            [Intent::PictureWider][..usize::from(editable)]
+        );
+    }
     ui.set_screen(paused.clone());
+    show(Page::None, Intent::Picture);
+    show(Page::Picture, Intent::PictureScope);
     draw(&ui);
     // A failed save returns to the first page and explains itself at the top
     // of the list, in view, even from a page that was scrolled to its end.
@@ -5576,6 +5630,57 @@ fn a_crop_leaves_out_exactly_the_edges() {
                 let expected = if exact { edge } else { cut };
                 assert_eq!(pixels[corner], expected, "{crop}% {fields} {corner}");
             }
+        }
+    }
+}
+
+/// The columns and lines of the window that show something of a white picture.
+fn shown_size(ui: &AppWindow) -> (usize, usize) {
+    draw(ui);
+    let shown = ui.window().take_snapshot().unwrap();
+    let row = shown.width() as usize;
+    let lit = |at: &usize| shown.as_slice()[*at].r > 128;
+    let middle = shown.height() as usize / 2 * row;
+    let across = (middle..middle + row).filter(lit).count();
+    let down = (row / 2..shown.as_slice().len()).step_by(row);
+    (across, down.filter(lit).count())
+}
+
+#[test]
+fn a_wider_view_is_shown_at_16_by_9() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let mut picture = slint::SharedPixelBuffer::new(640, 240);
+    picture
+        .make_mut_slice()
+        .fill(slint::Rgba8Pixel::new(255, 255, 255, 255));
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+    use crate::PictureSize::{Fit, Stretch, Whole};
+    for (window, size, crop, plain, wider) in [
+        ((1000., 480.), Fit, 0, (640, 480), (853, 480)),
+        ((1000., 480.), Fit, 10, (640, 480), (853, 480)),
+        ((640., 700.), Fit, 0, (640, 480), (640, 360)),
+        ((1000., 600.), Whole, 0, (640, 480), (853, 480)),
+        // The crop leaves 192 lines, for three or two times as many.
+        ((1000., 600.), Whole, 10, (768, 576), (683, 384)),
+        ((700., 500.), Stretch, 0, (700, 500), (700, 500)),
+    ] {
+        ui.window().set_size(LogicalSize::new(window.0, window.1));
+        ui.set_screen(Screen {
+            playing: true,
+            full: true,
+            picture_size: size,
+            crop,
+            ..Default::default()
+        });
+        for (wide, expected) in [(false, plain), (true, wider)] {
+            ui.set_game_wider(wide);
+            let shown = shown_size(&ui);
+            assert!(
+                shown.0.abs_diff(expected.0) <= 1 && shown.1.abs_diff(expected.1) <= 1,
+                "{window:?} {size:?} {crop}% {wide}: {shown:?}"
+            );
         }
     }
 }

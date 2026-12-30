@@ -4038,7 +4038,7 @@ gate this serves is the window alone:
   save makes another machine of it, and the comparison goes on and says
   so. The execution engine and the host are not settings here. Values
   are compared and never printed.
-  The [wider-view trial](../../docs/TESTING.md#headless-cartridge-field-runs)
+  The [wider view](../../docs/TESTING.md#headless-cartridge-field-runs)
   changes what the guest draws and when. The optional `wider_view` must
   be `true` if present. Audio comparisons and all five runs of a save
   check need the same view. Sweeps, cold starts, poll replays and surveys

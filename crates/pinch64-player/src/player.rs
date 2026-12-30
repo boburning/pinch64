@@ -43,6 +43,7 @@ use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::text_size::TextSize;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::volume::Volume;
+use pinch64_sdl::wider_view::WiderView;
 use pinch64_sdl::{
     Unusable, gamepad, input,
     pad_bindings::{Bindings as PadBindings, GameBindings},
@@ -580,6 +581,12 @@ pub struct Observation {
     pub game_start: Option<GameStart>,
     /// Why the game's own choice for that can't be used.
     pub game_start_problem: Option<Unusable>,
+    /// Whether the open game shows more of its 3D scenes at both sides. None
+    /// without a game, in a room, or if the game's file can't be used, and then
+    /// it doesn't.
+    pub wider_view: Option<WiderView>,
+    /// Why the game's own choice for that can't be used.
+    pub wider_view_problem: Option<Unusable>,
     /// What runs the open game. None without one, or in a room on the exact
     /// engine that every room uses unless a developer forces one.
     pub engine: Option<EngineUse>,
@@ -1138,6 +1145,9 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<[u8; 4]>,
+    /// The game had a wider view in that field, for a picture of 16:9 instead
+    /// of 4:3. It can have drawn this one a few fields before.
+    pub wider: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1300,6 +1310,7 @@ struct Output {
     pub(crate) game_display: GameDisplay,
     game_start: Option<GameStart>,
     game_start_problem: Option<Unusable>,
+    wider_view: GameView,
     engine: Option<EngineUse>,
     double_refused: bool,
     game_buttons: GameButtons,
@@ -2029,6 +2040,12 @@ impl Player {
             output.game_start_problem,
             output.save_digest,
         )
+    }
+
+    /// The open game's choice of a wider view, and its digest.
+    pub(crate) fn wider_view(&self) -> (GameView, [u8; 32]) {
+        let output = self.exchange.observation();
+        (output.wider_view, output.save_digest)
     }
 
     /// How the open game overrides the display settings, and its digest.
@@ -3075,6 +3092,13 @@ impl Player {
                             output.game_start = Some(GameStart::default());
                             output.game_start_problem = None;
                         }
+                        Change::WiderView { next, .. } => output.wider_view.saved = Some(next),
+                        Change::RepairWiderView { .. } => {
+                            output.wider_view = GameView {
+                                saved: Some(WiderView::default()),
+                                problem: None,
+                            }
+                        }
                         Change::Display { next, .. } => self.display = next,
                         Change::GameDisplay { next, .. } => output.game_display.saved = Some(next),
                         Change::DeleteButtons { .. } => output.game_buttons.saved = None,
@@ -3165,6 +3189,8 @@ impl Player {
                     display_problem: output.game_display.problem,
                     game_start: output.game_start,
                     game_start_problem: output.game_start_problem,
+                    wider_view: output.wider_view.saved,
+                    wider_view_problem: output.wider_view.problem,
                     engine: output.engine,
                     double_refused: output.double_refused,
                     own_buttons: output
@@ -4201,6 +4227,7 @@ struct Opened {
     game_display: GameDisplay,
     game_start: Option<GameStart>,
     game_start_problem: Option<Unusable>,
+    wider_view: GameView,
     engine: EngineChoice,
     double_refused: bool,
     game_buttons: GameButtons,
@@ -4271,6 +4298,7 @@ impl Opened {
         output.game_display = self.game_display;
         output.game_start = self.game_start;
         output.game_start_problem = self.game_start_problem;
+        output.wider_view = self.wider_view;
         output.engine = Some(EngineUse {
             chosen: self.engine,
             running: self.active.session.engine(),
@@ -4350,6 +4378,37 @@ fn load_game_start(profile: &Path, digest: [u8; 32]) -> (Option<GameStart>, Opti
             report_error!("read where the game starts: {error}");
             (None, Some(GameStart::unusable(profile, digest)))
         }
+    }
+}
+
+/// Whether the open game has a wider view.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GameView {
+    /// None without a game, or if its file can't be used.
+    pub(crate) saved: Option<WiderView>,
+    /// Why its file can't be used.
+    pub(crate) problem: Option<Unusable>,
+}
+
+impl GameView {
+    fn load(profile: &Path, digest: [u8; 32]) -> Self {
+        match WiderView::load(profile, digest) {
+            Ok(view) => Self {
+                saved: Some(view),
+                problem: None,
+            },
+            Err(error) => {
+                report_error!("read whether the game has a wider view: {error}");
+                Self {
+                    saved: None,
+                    problem: Some(WiderView::unusable(profile, digest)),
+                }
+            }
+        }
+    }
+
+    fn wider(self) -> bool {
+        self.saved.is_some_and(|WiderView(wider)| wider)
     }
 }
 
@@ -4523,6 +4582,7 @@ impl Active {
         let game_display = GameDisplay::load(&request.profile, image.sha256());
         let game_buttons = GameButtons::load(&request.profile, image.sha256());
         let (game_start, game_start_problem) = load_game_start(&request.profile, image.sha256());
+        let wider_view = GameView::load(&request.profile, image.sha256());
         let ports = LaunchPorts::resolve(
             request.presence,
             request.session_ports,
@@ -4630,6 +4690,7 @@ impl Active {
             game_display,
             game_start,
             game_start_problem,
+            wider_view,
             engine,
             double_refused,
             game_buttons,
@@ -5207,6 +5268,8 @@ impl Active {
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
         self.session.set_gameshark_button(gameshark);
         self.session.apply_cheats();
+        let wider = exchange.output.lock().unwrap().wider_view.wider();
+        self.session.set_wider_view(wider);
         let outcome = self.session.run_field_with_ports(ports);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.settle(ticks);
@@ -5276,7 +5339,7 @@ impl Active {
                 output.pictured = true;
                 if delivered_field {
                     let field = output.fields;
-                    output.pictures.submit(exchange, field, frame);
+                    output.pictures.submit(exchange, field, frame, wider);
                 }
             }
             CartridgeField::NoField => {
@@ -9017,6 +9080,7 @@ mod tests {
                 height: 1,
                 rgba: vec![[0; 4]],
             },
+            false,
         );
         for _ in 0..3 {
             output

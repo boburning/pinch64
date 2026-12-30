@@ -211,6 +211,15 @@ impl Progress {
             Intent::Picture if display_readable && view.display_problem.is_none() => {
                 (Page::Picture, Intent::PictureSize)
             }
+            Intent::Picture
+                if view.wider_view.is_some()
+                    || matches!(
+                        view.wider_view_problem,
+                        Some(Unusable::Damaged | Unusable::Newer)
+                    ) =>
+            {
+                (Page::Picture, Intent::PictureWider)
+            }
             Intent::Picture => (Page::Picture, Intent::Back),
             Intent::Speed if speed_readable => (Page::Speed, Intent::FastLimit),
             Intent::Speed => (Page::Speed, Intent::Back),
@@ -245,6 +254,7 @@ impl Progress {
             | Intent::PictureLines
             | Intent::PictureFlashing
             | Intent::PictureResolution
+            | Intent::PictureWider
             | Intent::PictureDelete => Page::Picture,
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed
@@ -898,6 +908,26 @@ mod tests {
             let mut progress = Progress::default();
             assert!(!progress.open_settings(&view, display, speed, row));
             assert_eq!(progress.page, Page::Menu);
+        }
+    }
+
+    #[test]
+    fn the_picture_page_opens_on_the_wider_view_when_nothing_else_can_change() {
+        for (saved, problem, first) in [
+            (Some(false), None, Intent::PictureWider),
+            (Some(true), None, Intent::PictureWider),
+            (None, Some(Unusable::Damaged), Intent::PictureWider),
+            (None, Some(Unusable::Newer), Intent::PictureWider),
+            (None, Some(Unusable::Unread), Intent::Back),
+        ] {
+            let mut view = paused();
+            view.own_display = None;
+            view.display_problem = Some(Unusable::Unread);
+            view.wider_view = saved.map(pinch64_player::WiderView);
+            view.wider_view_problem = problem;
+            let mut progress = Progress::default();
+            assert!(progress.open_settings(&view, true, true, Intent::Picture));
+            assert_eq!((progress.page, progress.focus), (Page::Picture, first));
         }
     }
 

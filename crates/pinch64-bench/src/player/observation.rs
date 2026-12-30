@@ -119,6 +119,13 @@ fn slint(identity: &mut Value, session: &Value, backend: &Value) -> Result<()> {
     identity["timing"] = timing(session)?;
     identity["rsp_engine"] = session["rsp_engine"].clone();
     identity["render_scale"] = quality["scale"].clone();
+    // Reports from before the setting have none.
+    let wider = session.get("wider_view").unwrap_or(&Value::Null);
+    ensure!(
+        wider.is_null() || wider.is_boolean(),
+        "invalid wider view evidence"
+    );
+    identity["wider_view"] = json!(wider == true);
     Ok(())
 }
 

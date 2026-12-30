@@ -38,10 +38,10 @@ const CROPS: [u8; 5] = [0, 2, 4, 6, 8];
 /// How the window sizes the game picture.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Size {
-    /// The largest 4:3 picture that fits.
+    /// The largest 4:3 picture that fits, or 16:9 with a wider view.
     #[default]
     Fit,
-    /// The largest 4:3 picture whose height is a whole multiple of the
+    /// The largest such picture whose height is a whole multiple of the
     /// game's lines.
     Whole,
     /// Fill the window, which changes the proportions.
