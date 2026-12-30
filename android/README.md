@@ -300,9 +300,11 @@ join. Divide their total tick delta by 93,750,000 and by the sum of
 `wall_ms` in seconds. The intervals include pacing. They exclude boot
 setup, suspension and save confirmation. Report VI fields, scanouts, Slint
 submissions, actual presentations and distinct game frames separately.
-A newer scanout can replace a waiting one. Several fields may contain the
-same picture. Check `AudioTrack` routes, playback-head movement, short
-writes and underrun deltas within a single uninterrupted track. Record
+`scanouts` counts completed nonempty images accepted by the window slot.
+`submitted` counts Slint image updates, including clears. Both can cross
+report boundaries. A newer image can replace a waiting one. Several fields
+may contain the same picture. Check `AudioTrack` routes, playback-head
+movement, short writes and underrun deltas within one track. Record
 capture and input overhead, power, thermal status and process memory.
 
 ### Tracing game controls
@@ -341,7 +343,10 @@ events. Trace capture has a cost.
   handoff including scheduling. It excludes touch delivery before Slint
   and does not show when the guest polls a button.
 * Compare overlapping `Pinch64.request` sections. `field` includes synchronous
-  rendering. `save` covers the save check and any commit. `play` includes
+  work and drawing submission. `readPicture` on the reader includes waiting
+  for pixels and copying them. It can overlap the next request. On the
+  worker, `handOffPicture` can wait for the previous read to finish.
+  `save` covers the save check and any commit. `play` includes
   JNI and the audio write. For each `audio.*` operation, the gap to the
   nested `audio.locked` includes monitor acquisition and scheduling.
 * Check `onPause` on the Android thread independently of the Slint

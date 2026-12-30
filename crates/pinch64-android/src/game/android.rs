@@ -3,19 +3,18 @@
 use super::{
     End, Game,
     confirmation::{Confirmation, Decision, Wake},
+    pictures::{Picture, Pictures, Ready},
     platform::Platform,
 };
 use crate::window::GameWindow;
 use ndk::trace::{Section, is_trace_enabled};
-use pinch64_host::{Pacer, Scanout, pace_for};
+use pinch64_host::{Pacer, pace_for};
 use slint::android::AndroidApp;
 use slint::android::android_activity::{MainEvent, PollEvent};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 enum Command {
@@ -146,33 +145,27 @@ fn status(view: &Weak<GameWindow>, playing: bool, message: String) {
     });
 }
 
-// At most one queued wake and one owned image. Never let Slint or a
-// replaced Android surface borrow renderer state or pace emulation.
-#[derive(Default)]
-struct Pictures {
-    slot: Arc<Mutex<Option<Scanout>>>,
-    submitted: Arc<AtomicU64>,
-}
-
-impl Pictures {
-    fn present(&self, view: &Weak<GameWindow>, frame: Scanout) {
-        if self.slot.lock().unwrap().replace(frame).is_some() {
+// Take only owned pixels. A queued wake for a closed game finds an empty
+// slot, even if another game is already playing in the same window.
+fn present(view: &Weak<GameWindow>, ready: Ready) -> bool {
+    view.upgrade_in_event_loop(move |ui| {
+        let Some(picture) = ready.take() else {
             return;
-        }
-        let slot = self.slot.clone();
-        let submitted = self.submitted.clone();
-        let _ = view.upgrade_in_event_loop(move |ui| {
-            let Some(frame) = slot.lock().unwrap().take() else {
-                return;
-            };
-            let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(frame.width, frame.height);
-            for (out, [r, g, b, _]) in buffer.make_mut_slice().iter_mut().zip(frame.rgba) {
-                *out = Rgba8Pixel::new(r, g, b, 255);
+        };
+        let image = match picture {
+            Picture::Clear => Image::default(),
+            Picture::Pixels(frame) => {
+                let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(frame.width, frame.height);
+                for (out, [r, g, b, _]) in buffer.make_mut_slice().iter_mut().zip(frame.rgba) {
+                    *out = Rgba8Pixel::new(r, g, b, 255);
+                }
+                Image::from_rgba8(buffer)
             }
-            ui.set_frame(Image::from_rgba8(buffer));
-            submitted.fetch_add(1, Ordering::Relaxed);
-        });
-    }
+        };
+        ui.set_frame(image);
+        ready.submitted();
+    })
+    .is_ok()
 }
 
 // Debug evidence for an uninterrupted foreground interval. Setting an
@@ -182,7 +175,6 @@ struct Interval {
     ticks: u64,
     requests: u64,
     fields: u64,
-    scanouts: u64,
     pcm: usize,
     queued: usize,
     work: Duration,
@@ -196,7 +188,6 @@ impl Interval {
             ticks,
             requests: 0,
             fields: 0,
-            scanouts: 0,
             pcm: 0,
             queued: 0,
             work: Duration::ZERO,
@@ -210,6 +201,7 @@ impl Interval {
         self.longest = self.longest.max(cost);
         let elapsed = now.duration_since(self.since);
         if elapsed >= Duration::from_secs(3) {
+            let (scanouts, submitted) = pictures.take_counts();
             eprintln!(
                 concat!(
                     "Pinch64: wall_ms={} ticks={}..{} requests={} fields={} scanouts={} ",
@@ -220,8 +212,8 @@ impl Interval {
                 end,
                 self.requests,
                 self.fields,
-                self.scanouts,
-                pictures.submitted.swap(0, Ordering::Relaxed),
+                scanouts,
+                submitted,
                 self.pcm,
                 self.queued,
                 self.work.as_micros(),
@@ -239,7 +231,6 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
     let mut active = false;
     let mut stopped = false;
     let mut sound = false;
-    let mut pictures = Pictures::default();
     let mut pacer = Pacer::new(60.0);
     let mut deadline = Instant::now();
     let mut interval = None;
@@ -353,7 +344,10 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 };
                 choosing = false;
                 let _open = trace("Pinch64.open");
-                match choice.and_then(|bytes| Game::open(&root, bytes)) {
+                let window = view.clone();
+                match choice.and_then(|bytes| {
+                    Game::open_with(&root, bytes, move |ready| present(&window, ready))
+                }) {
                     Err(error) => {
                         eprintln!("Pinch64: {error}");
                         status(&view, false, error);
@@ -377,8 +371,8 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 let game = game.as_mut().unwrap();
                 let start = game.ticks();
                 let began = Instant::now();
-                let (field, frame) = match game.run() {
-                    Ok(frame) => frame,
+                let field = match game.run() {
+                    Ok(field) => field,
                     Err(error) => {
                         stopped = true;
                         game.pause();
@@ -391,10 +385,6 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 let stats = interval.get_or_insert_with(|| Interval::new(began, start));
                 stats.requests += 1;
                 stats.fields += u64::from(field);
-                if let Some(frame) = frame {
-                    stats.scanouts += 1;
-                    pictures.present(&view, frame);
-                }
                 stats.pcm += game.pcm.len();
                 if sound && !game.pcm.is_empty() {
                     let _play = trace("Pinch64.play");
@@ -413,7 +403,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
                 let end = game.ticks();
                 let now = Instant::now();
-                stats.finish(began, now, end, &pictures);
+                stats.finish(began, now, end, &game.pictures);
                 deadline = now + pacer.advance_at(pace_for(end - start), now).delay;
                 continue;
             }
@@ -436,11 +426,10 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     eprintln!("Pinch64: closed ticks={}", current.ticks());
                     let eligible = requested == End::Ready
                         && current.saw_field
-                        && current.session.halted().is_none();
+                        && current.session.halted().is_none()
+                        && !current.pictures.failed();
                     let _ = platform.game_closed(eligible);
                     game = None;
-                    pictures.slot.lock().unwrap().take();
-                    pictures = Pictures::default();
                     status(&view, false, "Game closed.".into());
                     continue;
                 }
@@ -459,9 +448,10 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
         );
         pacer = Pacer::new(60.0);
         deadline = Instant::now();
-        let ticks = game.as_ref().unwrap().ticks();
+        let current = game.as_ref().unwrap();
+        let ticks = current.ticks();
         eprintln!("Pinch64: playing={active} ticks={ticks} audio={sound}");
-        pictures.submitted.store(0, Ordering::Relaxed);
+        current.pictures.take_counts();
         interval = Some(Interval::new(deadline, ticks));
     }
     let _ = platform.stop_sound();
