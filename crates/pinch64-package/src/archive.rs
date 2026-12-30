@@ -113,6 +113,10 @@ pub(crate) fn zip_options(stamp: DateTime, mode: u32) -> SimpleFileOptions {
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(9))
         .last_modified_time(stamp)
+        // The default on Windows identifies entries as DOS, which makes
+        // readers infer 0664 even for a 0755 executable. The recipe owns
+        // every entry's Unix mode, including in corresponding source.
+        .system(zip::System::Unix)
         .unix_permissions(mode)
 }
 
@@ -219,6 +223,7 @@ mod tests {
                 [b"a.so".as_slice(), b"b", b"licenses/x.txt"]
             );
             let so = zip.by_index_data(0)?;
+            assert_eq!(so.system(), zip::System::Unix);
             assert_eq!(so.unix_mode(), Some(0o100755));
             assert_eq!(zip.by_index_data(1)?.unix_mode(), Some(0o100644));
             assert_eq!(
