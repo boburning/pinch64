@@ -119,7 +119,7 @@ impl Learner {
             .into_iter()
             .filter_map(|region| {
                 let versions = self.known.get(&region.start).map_or(0, Vec::len);
-                if versions == VERSIONS || self.knows(&region) {
+                if versions >= VERSIONS || self.knows(&region) {
                     return None;
                 }
                 let ran = seeds.range(region.start..region.end());
