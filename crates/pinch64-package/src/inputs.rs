@@ -108,6 +108,15 @@ pub(crate) fn regular_files(directory: &Path) -> Result<Vec<(String, PathBuf)>> 
     let mut files = Vec::new();
     for entry in walkdir::WalkDir::new(directory).follow_root_links(false) {
         let entry = entry?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            ensure!(
+                entry.metadata()?.file_attributes() & 0x400 == 0,
+                "reparse point {}",
+                entry.path().display()
+            );
+        }
         if entry.file_type().is_dir() {
             continue;
         }

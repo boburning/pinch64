@@ -7,11 +7,20 @@ publish.workspace = true
 description = "Build, verify and assemble Pinch64 packages and corresponding source"
 
 [dependencies]
-clap.workspace = true
-pinch64-ci = { path = "../pinch64-ci" }
 anyhow.workspace = true
+clap.workspace = true
+dunce = "1.0.5"
+flate2.workspace = true
+libloading = "0.8.9"
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar = { version = "0.4.47", default-features = false }
 tempfile.workspace = true
+time = { workspace = true, features = ["formatting"] }
+toml.workspace = true
+uuid = { version = "1.29.3", default-features = false, features = ["v8"] }
 walkdir = "2.5.0"
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+pinch64-ci = { path = "../pinch64-ci" }

@@ -4219,12 +4219,21 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dunce",
+ "flate2",
+ "libloading",
  "pinch64-ci",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
+ "time",
+ "toml",
+ "uuid",
  "walkdir",
+ "zip",
 ]
 
 [[package]]

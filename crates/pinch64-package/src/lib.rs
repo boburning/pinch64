@@ -5,7 +5,23 @@ use anyhow::{Context, Result, ensure};
 use std::process::{Command, Stdio};
 
 pub mod advisories;
+mod archive;
+mod build;
+mod core;
+mod guest;
+mod notices;
+mod runtime;
+mod stage;
+pub mod verify;
+pub use build::BuildArgs;
 pub mod inputs;
+mod platform;
+mod source;
+
+const LINUX: &str = "x86_64-unknown-linux-gnu";
+const WINDOWS: &str = "x86_64-pc-windows-msvc";
+const SUBMODULE: &str = "third_party/parallel-rdp-standalone";
+const EXPORT: &str = "https://github.com/Themaister/parallel-rdp-standalone";
 
 // Never print a build environment (Command's Debug representation includes it).
 fn output(command: &mut Command) -> Result<String> {
@@ -20,4 +36,24 @@ fn output(command: &mut Command) -> Result<String> {
         result.status
     );
     String::from_utf8(result.stdout).with_context(|| format!("expected UTF-8 from {program:?}"))
+}
+
+fn check(command: &mut Command) -> Result<()> {
+    let status = command
+        .status()
+        .with_context(|| format!("running {:?}", command.get_program()))?;
+    ensure!(
+        status.success(),
+        "{:?} exited with {status}",
+        command.get_program()
+    );
+    Ok(())
+}
+
+fn json_bytes(value: &serde_json::Value) -> Result<Vec<u8>> {
+    let mut object = value.clone();
+    object.sort_all_objects();
+    let mut bytes = serde_json::to_vec_pretty(&object)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
