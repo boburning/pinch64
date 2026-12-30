@@ -2020,8 +2020,12 @@ successful run paired with its own complete report.
 A game that keeps its code compressed runs words that the cartridge image
 lacks. Add `--fallback-memory "$private/memory.bin"` to write all of RDRAM
 after the last request to another new private file, by the same rules. The
-receipt then has a `memory_sha256`. The file holds what is in memory at
-that moment, with the [limits of any dump](#derive-an-image-from-guest-memory).
+receipt then has a `memory_sha256`. The file starts with what is in memory
+at that moment, with the [limits of any dump](#derive-an-image-from-guest-memory).
+Copies of up to 1,024 pages of 4 KiB can follow: the surroundings of
+observed code at KSEG0 and KSEG1 addresses that RDRAM no longer holds, such
+as a title screen's. Each was copied within 16,384 instructions of the
+first time that the run fetched a word there outside the compiled code.
 
 **Format.** `pinch64-native-fallback` version 1 is a bounded JSON
 observation from [CPU takeover](#count-cpu-fallback-words). The source of

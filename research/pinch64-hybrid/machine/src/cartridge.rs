@@ -597,6 +597,14 @@ impl CartridgeCpu {
         true
     }
 
+    /// Pairs that the record first saw since the last call, in that order.
+    pub fn take_new_fallback_pairs(&mut self) -> Vec<(u32, u32)> {
+        let fallback = &mut self.cpu_mut().fallback;
+        fallback
+            .as_mut()
+            .map_or_else(Vec::new, |capture| std::mem::take(&mut capture.fresh))
+    }
+
     /// Finish the record for the current position without removing code.
     /// No result before takeover or if any path count fails to reconcile.
     pub fn finish_fallback_record(&mut self) -> Option<FallbackRecord> {
