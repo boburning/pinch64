@@ -4836,12 +4836,18 @@ Tab and the horizontal D-pad still change rows directly.
 Check the separate Picture page in a paused room with
 `surface_tests::visibility_tests::room_picture_can_read_why_only_back_is_enabled`.
 In `room-picture-recovery.png`, look for the active settings and Back
-before pressing a key. Read down to the end of the flashing warning
-and back up to the cause and the remedy. Back should stay in view.
-Try the same page with usable settings. Page Down should leave the
-focused setting alone. When only the scope still works, read all
-the way to Soften flashing with the D-pad. Check the first press
-after scrolling with
+before pressing a key. The scroll hint beside Picture should leave
+the explanation in place and disappear when the whole list fits.
+Read down to the end of the flashing warning and back up to the
+cause and the remedy. Back should stay in view.
+
+With usable settings, open Picture from the pause menu at a text
+size where the first setting is taller than the list. Its label should
+start in view, and the first press should work. See
+`surface_tests::visibility_tests::opening_room_picture_reveals_the_start_of_a_tall_action`.
+Page Down should leave the focused setting alone. When only the scope
+still works, read all the way to Soften flashing with the D-pad.
+Check the first press after scrolling with
 `surface_tests::visibility_tests::a_paged_away_room_setting_needs_a_new_press`.
 
 For Game progress, try

@@ -1284,6 +1284,9 @@ export component RoomPicture inherits FocusScope {
     callback request(Intent);
     out property <length> content-height: page.preferred-height;
 
+    private property <bool> only-back: picture.unavailable != "";
+    private property <string> back-label: @tr("Back to pause menu");
+
     // A room can't repair a game's picture settings. When only Back
     // works, let the D-pad read why and how to repair them in solo play.
     focus-on-tab-navigation: false;
@@ -1291,12 +1294,12 @@ export component RoomPicture inherits FocusScope {
     key-pressed(event) => {
         if (!root.enabled) { return reject; }
         // An unreadable shared file can leave the scope and Back enabled.
-        return scroll.read-key(event, picture.unavailable != "", !root.screen.display-editable);
+        return scroll.read-key(event, root.only-back, !root.screen.display-editable);
     }
     PanelSurface { }
     page := VerticalLayout {
-        padding-top: 12px;
-        padding-bottom: 16px;
+        padding-top: root.only-back ? 12px : 0px;
+        padding-bottom: root.only-back ? 16px : 0px;
         spacing: 10px;
         scroll := ActionList {
             min-height: 0px;
@@ -1308,18 +1311,33 @@ export component RoomPicture inherits FocusScope {
             rows := VerticalLayout {
                 width: scroll.visible-width;
                 alignment: start;
-                padding: 4px;
+                padding: root.only-back ? 4px : 16px;
                 padding-left: 16px;
                 padding-right: 16px;
                 spacing: 10px;
-                Line {
+                title := Line {
                     text: @tr("Picture");
                     font-size: clamp(1.2rem, 20px, 30px);
                     font-weight: 700;
+
+                    // Back stays selected while the arrows read the list.
+                    // Give the hint no space that the title or values need.
+                    Line {
+                        visible: root.only-back && scroll.more-below
+                            && title.preferred-width + 16px + self.preferred-width <= title.width;
+                        x: Theme.rtl ? 0px : title.width - self.width;
+                        width: self.preferred-width;
+                        height: title.height;
+                        vertical-alignment: center;
+                        text: @tr("↓ Scroll");
+                        font-size: min(1rem, title.font-size);
+                        font-weight: 400;
+                        color: Theme.secondary;
+                    }
                 }
                 Line {
-                    text: picture.unavailable != "" ? picture.unavailable : @tr("Only on this computer.");
-                    color: picture.unavailable != "" ? Theme.error : Theme.secondary;
+                    text: root.only-back ? picture.unavailable : @tr("Only on this computer.");
+                    color: root.only-back ? Theme.error : Theme.secondary;
                 }
                 if root.screen.status != "" : Line {
                     text: root.screen.status;
@@ -1337,16 +1355,26 @@ export component RoomPicture inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     request(intent) => { root.request(intent); }
                 }
+                // Keep the full list height for editable values, especially
+                // when a single setting fills the window.
+                if !root.only-back : MenuButton {
+                    caption: root.back-label;
+                    enabled: root.enabled;
+                    preferred: root.preferred == Intent.back;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.back); }
+                }
             }
         }
-        HorizontalLayout {
+        if root.only-back : HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
             MenuButton {
-                caption: @tr("Back to pause menu");
+                caption: root.back-label;
                 short-label: root.width - parent.padding-left - parent.padding-right < 14rem ? @tr("Back") : "";
                 enabled: root.enabled;
-                preferred: root.preferred == Intent.back;
+                preferred: true;
                 description: picture.unavailable;
                 clicked => { root.request(Intent.back); }
             }

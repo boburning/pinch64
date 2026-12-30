@@ -6691,11 +6691,7 @@ fn pause_command(ui: &AppWindow, command: MenuCommand) {
     draw(ui);
 }
 
-fn room_picture(
-    scope: crate::PictureScope,
-    editable: bool,
-) -> (AppWindow, Rc<RefCell<Vec<Intent>>>) {
-    use crate::{PictureScope, RoomPanelView, SettingsPage};
+fn room_menu(scope: crate::PictureScope, editable: bool) -> AppWindow {
     let ui = AppWindow::new().unwrap();
     ui.window().set_size(LogicalSize::new(420., 400.));
     ui.set_text_size(35.);
@@ -6706,13 +6702,22 @@ fn room_picture(
         display_editable: editable,
         ..Default::default()
     });
-    ui.set_room(RoomPanelView {
+    ui.set_room(crate::RoomPanelView {
         playing: true,
         menu: true,
         paused: true,
         hosts: true,
         ..Default::default()
     });
+    ui
+}
+
+fn room_picture(
+    scope: crate::PictureScope,
+    editable: bool,
+) -> (AppWindow, Rc<RefCell<Vec<Intent>>>) {
+    use crate::{PictureScope, SettingsPage};
+    let ui = room_menu(scope, editable);
     ui.set_progress(ProgressView {
         settings: SettingsPage::Picture,
         focus: if matches!(scope, PictureScope::EveryGame | PictureScope::OwnKept) {
@@ -6754,6 +6759,10 @@ fn room_picture_can_read_why_only_back_is_enabled() {
         let start = offset();
         assert!(start >= 0. && start < list.size().height);
         if scope == PictureScope::Newer {
+            let hint = ElementHandle::find_by_accessible_label(&ui, "↓ Scroll")
+                .next()
+                .unwrap();
+            assert!(hint.absolute_position().y + hint.size().height <= note.absolute_position().y);
             capture(&ui, "room-picture-recovery");
         }
 
@@ -6804,8 +6813,70 @@ fn room_picture_can_read_why_only_back_is_enabled() {
         assert!(requests.borrow().is_empty());
         pause_command(&ui, MenuCommand::Activate);
         assert_eq!(requests.take(), [Intent::Back]);
+        if scope == PictureScope::Newer {
+            ui.set_text_size(14.);
+            ui.window().set_size(LogicalSize::new(1060., 690.));
+            draw(&ui);
+            assert!(
+                ElementHandle::find_by_accessible_label(&ui, "↓ Scroll")
+                    .next()
+                    .is_none()
+            );
+            within_list(&ui, "RoomPicture::scroll", last);
+        }
         ui.hide().unwrap();
     }
+}
+
+#[test]
+fn opening_room_picture_reveals_the_start_of_a_tall_action() {
+    use crate::{PictureScope, SettingsPage};
+
+    testing_backend();
+    for (expanded, label) in [
+        (false, "Picture settings · Every game"),
+        (true, "⟦⟦Pîçtüré··· šéttîñgš···⟧ · ⟦Évérý·· gåmé··⟧⟧"),
+    ] {
+        let ui = room_menu(PictureScope::EveryGame, true);
+        if expanded {
+            pseudolocale(&ui, "long").unwrap();
+        }
+        ui.set_text_size(56.);
+        ui.set_progress(ProgressView {
+            focus: Intent::Picture,
+            ready: true,
+            ..Default::default()
+        });
+        let requests = show_paused_menu(&ui);
+
+        // Switch pages after the pause menu is on screen.
+        ui.set_progress(ProgressView {
+            settings: SettingsPage::Picture,
+            focus: Intent::PictureScope,
+            ready: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "RoomPicture::scroll")
+            .next()
+            .unwrap();
+        let row = button(&ui, label);
+        let y = row.absolute_position().y - list.absolute_position().y;
+        let height = list.size().height;
+        // Leave up to the list's 4 px reveal margin for a row too
+        // tall to fit. If it fits, include the value at the bottom.
+        let visible = if row.size().height > height {
+            height - 4.
+        } else {
+            row.size().height
+        };
+        assert!(y >= -1. && y + visible <= height + 1., "{label} at {y}");
+        assert!(requests.borrow().is_empty());
+        pause_command(&ui, MenuCommand::Activate);
+        assert_eq!(requests.take(), [Intent::PictureScope]);
+        ui.hide().unwrap();
+    }
+    slint::select_bundled_translation("").unwrap();
 }
 
 #[test]

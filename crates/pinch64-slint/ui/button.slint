@@ -49,6 +49,8 @@ export component ActionList inherits ScrollView {
     // These children scroll with the content. Cancel that displacement
     // to keep each cue at the end of the viewport it describes.
     private property <bool> room-for-cues: root.visible-height >= 24px;
+    out property <bool> more-below: root.room-for-cues
+        && root.content-y + root.content-height > root.visible-height + root.edge-padding + 1px;
     ScrollCue {
         visible: root.room-for-cues && root.content-y < -root.edge-padding - 1px;
         x: root.visible-width - 1px - self.width;
@@ -56,7 +58,7 @@ export component ActionList inherits ScrollView {
         commands: "M0 3.5 L5 0 L10 3.5 V6 L5 2.5 L0 6 Z";
     }
     ScrollCue {
-        visible: root.room-for-cues && root.content-y + root.content-height > root.visible-height + root.edge-padding + 1px;
+        visible: root.more-below;
         x: root.visible-width - 1px - self.width;
         y: root.visible-height - 5px - self.height - root.content-y;
         commands: "M0 2.5 L5 6 L10 2.5 V0 L5 3.5 L0 0 Z";
@@ -151,8 +153,14 @@ export component ReleaseScope inherits FocusScope {
     focus-gained(reason) => {
         root.restore = false;
         if ((reason == FocusReason.tab-navigation || reason == FocusReason.programmatic)
-            && root.viewport.scrollable && root.height <= root.viewport.height) {
-            self.ensure-visible(ScrollBehavior.instant);
+            && root.viewport.scrollable) {
+            if (root.height <= root.viewport.height) {
+                self.ensure-visible(ScrollBehavior.instant);
+            } else if (root.viewport.height > 0px) {
+                // A new page can open with focus already on a tall row.
+                // Then there's no change to oversized-focus to reveal it.
+                root.request-view();
+            }
         }
     }
     // For a row too tall to fit, show the start of its label.
