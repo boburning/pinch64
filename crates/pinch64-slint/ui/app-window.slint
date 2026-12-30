@@ -839,13 +839,17 @@ export component AppWindow inherits Window {
                     visible: false;
                     width: reserve.width;
                     font-size: root.play-size;
-                    text: status.compact ? root.blank-step(2147483647) + (root.advance-chord == "" ? "" : "\n" + root.advance-chord) : "";
+                    text: status.compact ? root.blank-step(2147483647) : "";
                     wrap: word-wrap;
                 }
                 step-at-size := Text {
                     visible: false;
                     width: reserve.width;
-                    font-size: status.font-size;
+                    // Keep the same space for the picture and warnings when
+                    // fitting the chord requires a smaller caption. A taller
+                    // stage can enlarge and wrap the warnings over its center.
+                    font-size: short-reserve.preferred-height <= status.limit ? root.play-size
+                        : min(root.play-size, status.limit / 2 / stage.line-height-em);
                     text: short-reserve.text;
                     wrap: word-wrap;
                 }
@@ -856,8 +860,7 @@ export component AppWindow inherits Window {
                     // line into two. Fit the longer form in the same space.
                     font-size: !self.compact ? 1rem
                         : root.advance-chord != "" ? min(root.pad-size, self.limit / 2 / stage.line-height-em)
-                        : short-reserve.preferred-height <= self.limit ? root.play-size
-                        : min(root.play-size, self.limit / 2 / stage.line-height-em);
+                        : step-at-size.font-size;
                     property <bool> below: self.visible
                         && max(self.preferred-width, reserve.preferred-width) > title.width;
                     // Reserve at most two 48px lines. A 400px window still
