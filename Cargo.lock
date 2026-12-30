@@ -4248,6 +4248,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-conformance"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "pinch64-artifacts",
+ "pinch64-ci",
+ "regex",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "tempfile",
+ "toml",
+ "windows-version",
+]
+
+[[package]]
+name = "pinch64-control"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dunce",
+ "hex",
+ "libc",
+ "pinch64-artifacts",
+ "pinch64-ci",
+ "rustix 1.1.7",
+ "serde_json",
+ "sha2",
+ "shlex",
+ "signal-hook",
+ "tempfile",
+]
+
+[[package]]
 name = "pinch64-core"
 version = "0.1.0"
 dependencies = [

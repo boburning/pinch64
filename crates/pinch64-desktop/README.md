@@ -284,14 +284,14 @@ records SDL's force-feedback requests.
 
 ### Reproduce a four-port input failure
 
-From the repository root with Python 3.11+ and the desktop build prerequisites,
-run either case after one build. No external ROM, controller, save or GPU is
-required.
+Build the desktop once from the repository root with the
+[desktop prerequisites](#building), then run either case. No external ROM,
+controller, save or GPU is required.
 
 ```sh
 cargo build --locked --release -p pinch64-desktop --bin pinch64-desktop --example four-port-probe
-python3 -B tools/desktop-control/four_ports.py
-python3 -B tools/desktop-control/four_ports.py --mismatch
+cargo xtask four-ports
+cargo xtask four-ports --mismatch
 ```
 
 The first case should pass (exit 0). The second should fail (exit 1) with
@@ -331,6 +331,12 @@ Cancellation between replies allows an orderly quit. An interrupted exchange
 leaves its result unknown, so the runner closes the connection without another
 request. It kills and reaps a stalled or unfinished desktop and removes its
 private directory. Check `quit_completed` separately from the exit status.
+A matched quit failure with final files leaves `quit_completed` false.
+The runner keeps the error and files under `quit_failure` and waits for
+the desktop to exit within its original deadline. Forced cleanup has a
+separate five-second grace period. If exit cannot be confirmed, the report
+includes `cleanup_error` and only reports a status for a confirmed exit.
+Check those files for local paths before sharing a report.
 
 ### Reproduce a save across cold launches
 
@@ -339,8 +345,8 @@ commands from the repository root. Each invocation owns a new temporary
 directory. It takes no game or save as input.
 
 ```sh
-python3 -B tools/desktop-control/four_ports.py --cold-return
-python3 -B tools/desktop-control/four_ports.py --cold-return --mismatch
+cargo xtask four-ports --cold-return
+cargo xtask four-ports --cold-return --mismatch
 ```
 
 The first command should pass (exit 0). The second should fail (exit 1)
@@ -523,16 +529,27 @@ adapters without these fields provide no backend observation.
 **Advance once across reconnects**
 
 When `hello.step_at` is true, use `step_at` for input or save work that
-must not run twice. With the Python client connected as `s`:
+must not run twice. The examples below use the
+[Rust client](../pinch64-control/src/lib.rs) with a mutable session `s`.
+Each uses `?` in a function returning `anyhow::Result<()>`.
 
-```python
-state = s.call("observe")
-last = state["last_step"]
-batch = dict(session=state["session"], timeline=state["timeline"],
-             field=state["field"], request=0 if last is None else last["request"] + 1,
-             fields=2)
-reply = s.call("step_at", **batch)
-assert reply["step"] == s.call("observe")["last_step"]
+```rust
+use pinch64_control::Session;
+use serde_json::json;
+use std::{path::Path, time::Duration};
+
+let mut s = Session::connect(Path::new("session"), Duration::from_secs(60))?;
+let state = s.send(json!({"op":"observe"}))?;
+let request = match state["last_step"]["request"].as_u64() {
+    Some(n) => n.checked_add(1).expect("request IDs exhausted"),
+    None => 0,
+};
+let batch = json!({
+    "op":"step_at", "session":state["session"], "timeline":state["timeline"],
+    "field":state["field"], "request":request, "fields":2,
+});
+let reply = s.send(batch.clone())?;
+assert_eq!(reply["step"], s.send(json!({"op":"observe"}))?["last_step"]);
 ```
 
 Keep the entire batch before sending it. All five keys are required.
@@ -566,13 +583,15 @@ presentation, durable writes or a lost process's outcome from the count.
 `hello` and `observe` include a public `session` identifier that stays the
 same across connections to this run. To restart the same cartridge as with
 F1, send the session and timeline you observed and a caller-chosen unsigned
-64-bit request number. For example, with the Python client connected as `s`:
+64-bit request number. Here the client uses request 42.
 
-```python
-state = s.call("observe")
-restart = dict(session=state["session"], timeline=state["timeline"], request=42)
-receipt = s.call("reset", **restart)["reset"]
-assert receipt["halted"] is None
+```rust
+let state = s.send(json!({"op":"observe"}))?;
+let restart = json!({
+    "op":"reset", "session":state["session"], "timeline":state["timeline"], "request":42,
+});
+let reply = s.send(restart.clone())?;
+assert!(reply["reset"]["halted"].is_null());
 ```
 
 A different session or stale timeline is refused without changing the guest.
@@ -603,28 +622,30 @@ The comparison below requires `hello.state_digest` and unchanged input.
 A successful capture from a session without a renderer does not establish
 rendered continuation.
 
-```python
-def boundary(s, request):
-    state = s.call("observe")
-    slot = state["checkpoint"]
-    return dict(session=state["session"], timeline=state["timeline"],
-                field=state["field"], revision=slot["revision"] if slot else 0,
-                request=request)
+```rust
+fn boundary(s: &mut Session, op: &str, request: u64) -> anyhow::Result<serde_json::Value> {
+    let state = s.send(json!({"op":"observe"}))?;
+    let revision = state["checkpoint"]["revision"].as_u64().unwrap_or(0);
+    Ok(json!({
+        "op":op, "session":state["session"], "timeline":state["timeline"],
+        "field":state["field"], "revision":revision, "request":request,
+    }))
+}
 
-capture = boundary(s, 11)
-saved = s.call("checkpoint", **capture)["checkpoint"]
-first = s.step(4)
-assert first["stop"] == "fields" and first["ran"] == 4
-expected = s.call("observe", state_digest=True)
-load = boundary(s, 12)
-assert load["revision"] == saved["revision"]
-restored = s.call("restore", **load)["restore"]
-assert restored["guest_ticks"] == saved["guest_ticks"]
-again = s.step(4)
-assert again["stop"] == "fields" and again["ran"] == 4
-actual = s.call("observe", state_digest=True)
-assert actual["guest_ticks"] == expected["guest_ticks"]
-assert actual["state_digest"] == expected["state_digest"]
+let capture = boundary(&mut s, "checkpoint", 11)?;
+let saved = s.send(capture.clone())?;
+let first = s.send(json!({"op":"step","fields":4}))?;
+assert!(first["stop"] == "fields" && first["ran"] == 4);
+let expected = s.send(json!({"op":"observe","state_digest":true}))?;
+let load = boundary(&mut s, "restore", 12)?;
+assert_eq!(load["revision"], saved["checkpoint"]["revision"]);
+let restored = s.send(load.clone())?;
+assert_eq!(restored["restore"]["guest_ticks"], saved["checkpoint"]["guest_ticks"]);
+let again = s.send(json!({"op":"step","fields":4}))?;
+assert!(again["stop"] == "fields" && again["ran"] == 4);
+let actual = s.send(json!({"op":"observe","state_digest":true}))?;
+assert_eq!(actual["guest_ticks"], expected["guest_ticks"]);
+assert_eq!(actual["state_digest"], expected["state_digest"]);
 ```
 
 Both operations require the current session, timeline, next field and
@@ -809,13 +830,13 @@ and control file cleanup attempt. Playback drain is best effort and skipped
 on unbounded quit. The reply includes final `files` even on failure.
 If a write or flush fails, the reply
 has `"ok": false` and an `error` describing the failures. The run has ended
-and the Python scenario client prints that completed reply before exiting
-with an error. In Python, catch `ControlError` and check `error.reply` for
-the matching failure reply. It is `None` without a matched response.
-Allow time for storage
-in the client timeout. A lost reply leaves the outcome unknown. Supervisors
-should still wait for the process and check its exit status. Older adapters
-without this flag acknowledge only receipt of `quit`.
+and `cargo xtask control` prints that completed reply before exiting with
+an error. In Rust, `err.downcast_ref::<pinch64_control::Refused>()`
+returns a matching failure with its `reply`. If `s.pending()` is true, drop
+the session without sending further requests, including `quit`. Allow time
+for storage in the client timeout. A lost reply leaves the outcome unknown.
+Supervisors should still wait for the process and check its exit status.
+Older adapters without this flag acknowledge only receipt of `quit`.
 
 When the client disconnects, sends `quit`, or the run ends, its pads are
 released, their vibration is stopped and their virtual devices are detached.
@@ -878,7 +899,7 @@ four controllers and leaves the motor off until reboot. With no
 `--rumble-port` the example still emits the original no-motor cartridge.
 
 ```sh
-python3 -B tools/desktop-control/pinch64_control.py target/rumble-session run - <<'EOF'
+cargo xtask control target/rumble-session run - <<'EOF'
 {"op":"attach","pad":"p1","port":1}
 {"op":"attach","pad":"p2","port":2}
 {"op":"attach","pad":"p3","port":3}
@@ -891,11 +912,18 @@ python3 -B tools/desktop-control/pinch64_control.py target/rumble-session run - 
 EOF
 ```
 
-[`tools/desktop-control/pinch64_control.py`](../../tools/desktop-control/pinch64_control.py)
-is a Python client that needs only the standard library. It has a `Session`
-class, and a `run` command that sends a file of JSON request lines (`-` for
-stdin), prints the replies and fails on the first refusal. For example, with
-`scenario.jsonl`:
+`cargo xtask control FILE run SCENARIO` reads one JSON request per
+line from a file or from stdin (`-`), skipping blank lines and `#` comments.
+It supplies request IDs, prints the `hello` reply and each following reply,
+and stops at `quit` or the first refusal. Closing the session releases its
+pads. The [client](../pinch64-control/src/lib.rs) needs no SDL build.
+Use `cargo xtask control FILE --timeout 90 run SCENARIO` to change the
+60-second limit for connection and for each complete request and reply.
+The endpoint must be a regular file of at most 64 KiB.
+`cargo xtask control FILE wait` only waits for the endpoint and prints
+its contents, **including the private token**. Keep that output local.
+
+For example, save this scenario as `scenario.jsonl`.
 
 ```text
 {"op":"attach","pad":"p1","port":1}
@@ -909,7 +937,7 @@ stdin), prints the replies and fails on the first refusal. For example, with
 
 ```bash
 SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy cargo run --locked -p pinch64-desktop -- --cartridge --no-pacing --control "${TMPDIR:-/tmp}/p64.control" --record "${TMPDIR:-/tmp}/p64.script" game.z64 &
-python3 tools/desktop-control/pinch64_control.py "${TMPDIR:-/tmp}/p64.control" run scenario.jsonl
+cargo xtask control "${TMPDIR:-/tmp}/p64.control" run scenario.jsonl
 ```
 
 `tests/control.rs` drives the binary over this protocol. Its guest reads all

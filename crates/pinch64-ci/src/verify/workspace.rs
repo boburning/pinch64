@@ -21,6 +21,8 @@ const TOOLS: &[&str] = &[
     "pinch64-bench",
     "pinch64-catalog",
     "pinch64-catalog-check",
+    "pinch64-conformance",
+    "pinch64-control",
     "pinch64-program",
     "pinch64-route",
     "pinch64-site",

@@ -55,7 +55,13 @@ case "$*" in
      echo 'com.github.pull_request.check_suite.status.changed.v1'
      exit 0 ;;
 esac
-if test "$MODE" = interrupt; then kill -TERM "$PPID"; exit 0; fi
+case "$MODE" in
+  interrupt) kill -TERM "$PPID"; exit 0 ;;
+  busy) printf 'HTTP/2.0 503 Service Unavailable\r\n\r\n'; exit 1 ;;
+  later) printf 'HTTP/2 503\r\nrEtRy-AfTeR: 120\r\n\r\n'; exit 1 ;;
+  limited) printf 'HTTP/2 503\r\nX-RateLimit-Remaining: 0\r\n\r\n'; exit 1 ;;
+  denied) printf 'HTTP/2 403\r\n\r\n'; exit 1 ;;
+esac
 case "$*" in
   *'/pulls/7/files?'*) body='[{"status":"added","filename":"x"}]' ;;
   *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":false,"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
@@ -63,6 +69,11 @@ case "$*" in
     if ! test -f one; then status='"status":"in_progress","conclusion":null'; >one
     elif ! test -f two; then
       test "$7" = 'If-None-Match: tag' || exit 1
+      if test "$MODE" = once && ! test -f busy; then
+        >busy
+        printf 'HTTP/2.0 503 Service Unavailable\r\nETag: wrong\r\n\r\n'
+        exit 1
+      fi
       >two
       printf 'HTTP/2 304 Unchanged\r\n\r\n'; exit 1
     else status='"status":"completed","conclusion":"success"'
@@ -109,6 +120,58 @@ fn events_reconcile_against_the_api_and_retire_only_new_subscriptions() {
         let body: Value =
             serde_json::from_slice(&fs::read(dir.path().join("merge.json")).unwrap()).unwrap();
         assert_eq!(body["commit_title"], "Work (#7)");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn transient_unavailability_keeps_the_validator_and_rechecks_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = fixture(dir.path())
+        .env("MODE", "once")
+        .env("CODE", "201")
+        .args(["--merge-message", "message"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert!(result.status.success(), "{log}");
+    assert!(
+        log.contains("1 unchanged") && dir.path().join("message").is_file(),
+        "{log}"
+    );
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let busy = calls
+        .lines()
+        .find(|l| l.contains("runs?event=") && l.contains("If-None-Match"))
+        .unwrap();
+    assert!(dir.path().join("busy").is_file());
+    assert!(calls.contains(&format!("{busy}\n{busy}\n")), "{calls}");
+    assert_eq!(calls.matches("event-subscriptions -X POST").count(), 1);
+    assert_eq!(
+        calls.matches("event-subscriptions/sub-1 -X DELETE").count(),
+        1
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn an_unavailable_or_limited_read_cannot_confirm_a_merge_message() {
+    for (mode, reads) in [("busy", 2), ("later", 1), ("limited", 1), ("denied", 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let result = fixture(dir.path())
+            .env("MODE", mode)
+            .args(["--merge-message", "message"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{mode} {log}");
+        assert!(
+            log.contains("Unverified") && !dir.path().join("message").exists(),
+            "{log}"
+        );
+        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), reads, "{mode} {log} {calls}");
+        assert!(log.contains(&format!("{reads} API reads")), "{log}");
     }
 }
 

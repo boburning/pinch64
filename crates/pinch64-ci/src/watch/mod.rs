@@ -40,11 +40,7 @@ trait Api {
 
 impl Api for GitHub {
     fn fetch(&mut self, path: &str, conditional: bool) -> Result<Option<Value>> {
-        if conditional {
-            self.get_conditional(path)
-        } else {
-            self.get(path).map(Some)
-        }
+        self.watch_read(path, conditional)
     }
     fn reset(&mut self) {
         self.clear_cache();

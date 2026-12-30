@@ -96,6 +96,15 @@ Document the safety obligations of interfaces still present.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
+[Offline program preparation](../crates/pinch64-program/src/lib.rs) consumes
+records from the machine. It validates maps, attributes code and emits
+[candidate plans](../tools/bench/README.md#write-a-native-function-plan).
+A map describes observations and inferences. The native runner checks live
+instruction words before using a translation. Headless tests and the
+[program command](DEVELOPMENT.md#program-and-evidence-tools) share the
+library. It has no emulator or compiler dependency, and ordinary builds
+do not link the developer commands.
+
 The opt-in research library owns the C boundaries for the
 [CPU](../research/pinch64-hybrid/src/ffi.rs) and
 [RSP](../research/pinch64-hybrid/src/rsp/ffi.rs). Each request borrows one

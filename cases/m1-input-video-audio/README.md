@@ -266,13 +266,15 @@ The 153,600-byte framebuffer at `done` (sample 2 colour) has SHA-256
 `e96a077b5e7b7dedf2d371a5466f1ddba1f01f7c7283761756c75e2b70af0acd`. With
 sample 1's colour it is
 `9e326959ae9fa641ca16464729dab800717f12c58de7c4353a0207c2572a5df4`. Both
-digests come from the region table above, not from any execution:
+digests follow from the region table alone. For each 120-row band, repeat
+each colour 160 times in big-endian order to form one scanline and hash the
+120 identical scanlines in sequence. The
+[original independent calculation](https://github.com/boburning/pinch64/blob/b9ee4dff1c5ad963d82145a48764ead99ed5f8c6/cases/m1-input-video-audio/README.md#L266-L276)
+supplied these values. The [fixture test](../../crates/pinch64-headless/tests/m1_case.rs)
+now checks both calculations without running the machine.
 
-```python
-import hashlib, struct
-def fb(tl):
-    return b"".join(struct.pack(">320H", *(([tl] * 160 + [0xF801] * 160) if y < 120 else ([0x07C1] * 160 + [0x003F] * 160))) for y in range(240))
-print(hashlib.sha256(fb(0x4021)).hexdigest(), hashlib.sha256(fb(0x8801)).hexdigest())
+```sh
+cargo test --locked -p pinch64-headless --test m1_case framebuffer_digests
 ```
 
 The 8-bit expansion is the usual bit-replication convention for a host

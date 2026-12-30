@@ -500,13 +500,15 @@ checks. In `a_frozen_session_times_out_without_disturbing_its_peer`
 the desktop control test stops one of two sessions and acts as supervisor.
 Its deadline expires, killing the stopped process ends that connection and
 keeps its log, and its stale endpoint names its pid until removed. The peer
-keeps stepping throughout. `tools/desktop-control/test_four_ports.py` runs
-the four-port runner against a stand-in that hangs before or after
-readiness, or answers out of turn. A hung run is `timed_out` and keeps its
+keeps stepping throughout. The
+[four-port runner tests](../crates/pinch64-control/tests/protocol/four_ports.rs)
+use a stand-in that hangs before readiness, mid-session or after acknowledging
+quit, or answers out of turn. A hung run is `timed_out` and keeps its
 startup report and last acknowledgment. Either way the runner kills and
 reaps only its own child. Run
-`python3 -I -B -m unittest discover -s tools/desktop-control` to check
-supervision and the four-port caller's response to missing capabilities.
+`cargo test --locked -p pinch64-control` to check supervision, response
+to missing capabilities, cold-return evidence and the Linux gamepad
+comparisons without opening a device.
 Pair these caller checks with the [real SDL runs](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
 for integration evidence. Unavailable required capabilities cannot pass.
 Qualified cold-start replay remains useful without

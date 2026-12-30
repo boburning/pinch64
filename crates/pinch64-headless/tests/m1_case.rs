@@ -17,6 +17,39 @@ fn manifest() -> Value {
     serde_json::from_str(&std::fs::read_to_string(case_dir().join("case.json")).unwrap()).unwrap()
 }
 
+// Hash the documented big-endian regions independently of guest execution,
+// the renderer and the manifest. Check both colour changes.
+#[test]
+fn framebuffer_digests_follow_the_region_table() {
+    use sha2::{Digest, Sha256};
+
+    for (top_left, expected) in [
+        (
+            0x8801_u16,
+            "9e326959ae9fa641ca16464729dab800717f12c58de7c4353a0207c2572a5df4",
+        ),
+        (
+            0x4021,
+            "e96a077b5e7b7dedf2d371a5466f1ddba1f01f7c7283761756c75e2b70af0acd",
+        ),
+    ] {
+        let mut hash = Sha256::new();
+        for [left, right] in [[top_left, 0xf801], [0x07c1, 0x003f]] {
+            let mut row = left.to_be_bytes().repeat(160);
+            row.extend(right.to_be_bytes().repeat(160));
+            for _ in 0..120 {
+                hash.update(&row);
+            }
+        }
+        let actual: String = hash
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
 #[test]
 fn manifest_preserves_the_reviewed_expectations() {
     let manifest = manifest();

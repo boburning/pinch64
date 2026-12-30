@@ -65,7 +65,8 @@ enum Task {
         /// Bind fallback words to their trusted run report. Repeat in order.
         #[arg(long,num_args=2,value_names=["WORDS","RUN"])]
         fallback_record: Vec<PathBuf>,
-        /// Score a fixed whole retire record without using it for placement.
+        /// Compare a fixed record before and after a --fallback-record rebuild.
+        /// Use map-share to score a single map.
         #[arg(long, requires = "fallback_record")]
         holdout: Option<PathBuf>,
         image: PathBuf,

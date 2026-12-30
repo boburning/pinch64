@@ -1,11 +1,12 @@
 # Virtual gamepad
 
-[`vpad.py`](vpad.py) checks `pinch64-desktop`'s gamepad input and Rumble Pak
-vibration without a physical pad. It creates a gamepad at OS level through
+[`cargo xtask vpad`](../../crates/pinch64-control/src/vpad) checks
+`pinch64-desktop`'s gamepad input and Rumble Pak vibration without a
+physical pad. It creates a gamepad at OS level through
 Linux uinput, so SDL opens it through its ordinary evdev path, the same way it
 opens a USB pad. CI's SDL virtual joystick bypasses that path and has no motors.
-The tool needs only the Python 3 standard library. It uses no ROM and no
-private file.
+The Rust tool uses the workspace toolchain and the public diagnostic
+inputs below. It needs no private files.
 
 The kernel sees the pad with the identity that the `xpad` driver gives a wired
 Xbox 360 pad: USB `045e:028e`, version `0x0114`, the same buttons and axes
@@ -37,7 +38,8 @@ cover these inputs:
 - three unmapped inputs (Xbox Y, Back and the right trigger) and a left trigger
   below half travel.
 
-The checks:
+Each run must write a fresh recording and trace, even when reusing
+`--out`. The tool checks both files after shutdown.
 - The recording's controller states, with consecutive repeats collapsed, equal
   the expected sequence. The tool derives that sequence from the [desktop
   gamepad table](../../crates/pinch64-desktop/README.md#gamepads) ("the high
@@ -55,8 +57,10 @@ motor, with `--cartridge --rumble-pak` for `--rumble-frames` fields (120 by
 default). The checks:
 - stderr names controller 1, the run exits cleanly, and stderr contains neither
   "cannot vibrate" nor "has no gamepad to vibrate";
-- SDL uploads a `FF_RUMBLE` effect with both magnitudes at `0xffff`, plays it,
-  and the pad vibrates while the guest runs;
+- SDL uploads an accepted `FF_RUMBLE` effect with both magnitudes at
+  `0xffff` and plays that same effect at full strength. A replacement
+  upload or erasure invalidates the earlier upload. The tool must observe
+  full-strength vibration while the guest runs.
 - the pad is stopped through SDL before its event node closes: SDL uploads
   an accepted zero-magnitude update for each played effect after its last
   non-zero play and before that effect is erased. This rules out a pad left to the kernel, which stops and erases
@@ -66,6 +70,11 @@ default). The checks:
 - no non-zero effect plays after the desktop exits, and the tool's
   force-feedback thread did not fail. A failed thread would leave SDL's next
   upload waiting for the kernel's timeout.
+
+The tool waits up to 10 seconds for a readable and writable event node.
+`--timeout` bounds each wait for SDL controller discovery and process
+exit (default 30 seconds). Increase it when checking a slow build or
+many `--rumble-frames`. The hold interval is separate.
 
 `report.json` in `--out` (default `target/virtual-gamepad`) holds each check
 and its outcome, the commands that ran, the desktop's stderr, the recorded and
@@ -78,8 +87,8 @@ prints a hint. Use a release build or a longer `--hold`.
 ## Setup
 
 The tool needs read and write access to `/dev/uinput`, and the `evdev` module
-for the `/dev/input/event*` node that SDL opens. `vpad.py check` reports which
-one is missing. This is one-time root setup for a Linux or WSL 2 development
+for the `/dev/input/event*` node that SDL opens. `cargo xtask vpad check` reports
+which one is missing. This is one-time root setup for a Linux or WSL 2 development
 machine:
 
 ```bash
@@ -107,7 +116,7 @@ package list in the CI [native setup](../../.github/actions/native-setup/action.
 cargo build --locked --release -p pinch64-desktop --bin pinch64-desktop --example four-port-probe
 target/release/examples/four-port-probe --rumble-port 1 > target/rumble1.z64
 target/release/examples/four-port-probe > target/still.z64
-python3 -I tools/virtual-gamepad/vpad.py verify \
+cargo xtask vpad verify \
     --desktop target/release/pinch64-desktop \
     --rumble-image target/rumble1.z64
 ```
@@ -123,15 +132,16 @@ must fail.
 
 ## Four pads: `ports`
 
-`vpad.py ports` checks controllers 1–4 through the OS device path. It needs no
-timing assumptions: it drives a paused
+`cargo xtask vpad ports` checks controllers 1–4 through the OS device path.
+It drives a paused
 [`--control`](../../crates/pinch64-desktop/README.md#agent-control) session and
 waits, with a bounded `--timeout` (30 s by default), for the session's own
-observations before each step. It imports the control client from
-[`tools/desktop-control`](../desktop-control/pinch64_control.py).
+observations before each step. It uses the same
+[Rust control client](../../crates/pinch64-control/src/lib.rs) as
+`cargo xtask control`.
 
 ```bash
-python3 -I tools/virtual-gamepad/vpad.py ports \
+cargo xtask vpad ports \
     --desktop target/release/pinch64-desktop \
     --image target/rumble1.z64
 ```
@@ -143,7 +153,7 @@ and the adapter. Keep separate reports for each run.
 ```bash
 for port in 2 3 4; do
     target/release/examples/four-port-probe --rumble-port "$port" > "target/rumble$port.z64" || exit 1
-    python3 -I tools/virtual-gamepad/vpad.py ports \
+    cargo xtask vpad ports \
         --desktop target/release/pinch64-desktop --rumble-port "$port" \
         --image "target/rumble$port.z64" \
         --out "target/virtual-gamepad/port-$port" || exit 1
@@ -177,17 +187,28 @@ The checks:
 every round's received and expected states, the selected rumble port, the
 last available motor check reply, each pad's feedback log, the desktop's stderr and any
 error. The tool writes it whatever stops the run, a single Ctrl+C included, and
-closes every pad it created. On the owner's PC (WSL 2,
-kernel 6.18.58.1, Ubuntu 24.04) every check passed in two runs at 6675803.
+closes every pad it created. Keep reports local because stderr can include
+paths. The earlier Python runner passed every check in two runs at 6675803
+on the owner's PC (WSL 2, kernel 6.18.58.1, Ubuntu 24.04).
 
-`vpad.py serve` keeps a pad connected and prints each rumble request until
-Ctrl+C. Use it for manual sessions, for example a game with `--rumble-pak` in a
-window.
+`cargo xtask vpad serve` keeps a pad connected and prints each rumble
+request until Ctrl+C. Use it for manual sessions, for example a game
+with `--rumble-pak` in a window.
 
 ## Scope
 
-This qualifies SDL's Linux evdev joystick and force-feedback path with an
-xpad-style pad, on the host where it runs. It does not show that a particular
+`cargo test --locked -p pinch64-control` on Linux checks synthetic pad
+events, discovery order, hotplug, signed stick values, trace windows and
+feedback including effect ID reuse. These checks require neither SDL nor
+device access. Use `verify` and `ports` above for OS routing evidence.
+If the initial uinput or evdev check fails, `check` exits 1 and `verify`,
+`ports` and `serve` exit 2. The `ports` command also exits 2 if it cannot
+rule out conflicting devices. After these checks, failures such as an
+unreadable event node or expired discovery deadline exit 1.
+
+A successful run through Linux uinput qualifies SDL's evdev joystick and
+force-feedback path with an xpad-style pad on the host where it runs.
+It does not show that a particular
 physical pad or a Windows or macOS input stack works. On Windows the
 equivalent would be a virtual XInput pad through the ViGEmBus driver, for
 example with the `vgamepad` package. That needs an administrator driver

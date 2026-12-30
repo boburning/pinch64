@@ -101,12 +101,8 @@ jobs:
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Test developer tools, hooks and trusted selection
         run: cargo xtask ci verify tools
-      - name: Check the conformance result parser
-        run: python3 -I -B -m unittest discover -s conformance/nemu64-test
       - name: Check repository skills and generated discovery files
         run: cargo xtask skills
-      - name: Check the desktop control runner's process deadline
-        run: python3 -I -B -m unittest discover -s tools/desktop-control
       - name: Install the pinned repository tools
         run: |
           cargo xtask setup ci --bin-dir "$RUNNER_TEMP/dependency-checks"

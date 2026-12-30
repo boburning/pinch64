@@ -13,7 +13,7 @@ to continue past a guest stop.
 | File | Contents |
 | --- | --- |
 | [`baseline.json`](baseline.json) | `pinch64-nemu64-baseline` v2: the input identity, final-round observations, ROM summary and `tests[]` in ROM order. |
-| [`walk.py`](walk.py) | The runner (Python 3 standard library only). |
+| [`cargo xtask conformance walk`](../../crates/pinch64-conformance/src/walk) | The host-side runner. Cargo builds it independently of the emulator and the renderer. |
 | [`skip.patch`](skip.patch) | Optional progress and filtering hook for diagnosing guest stops. |
 
 The ROM is not committed. Each `tests[]` entry has a `name` and a `status`.
@@ -32,15 +32,19 @@ a skipped test instead of inside a running one.
 
 ## Reproduce
 
-Check the parser, identity, round handling and host deadlines with Python
-3.11+ without building the ROM.
+From the Pinch64 root, check the parser, identity, round handling and host
+deadlines with authored fixtures. This check needs Git and the workspace
+toolchain. Building the guest is separate.
 
 ```sh
-python3 -I -B -m unittest discover -s conformance/nemu64-test
+cargo test --locked -p pinch64-conformance
 ```
 
-Install the nightly pinned in nemu64-test's `rust-toolchain.toml` with
-`rust-src`. Put `nust64` 0.4.1 on `PATH` (`cargo +stable install nust64
+Clone nemu64-test outside the Pinch64 Cargo workspace. In the pinned guest
+checkout, `rustup toolchain install --no-self-update` reads its own
+`rust-toolchain.toml` and installs the guest nightly and `rust-src`. The walk
+uses `rustup run` with that channel and the guest checkout's `target`
+directory, even under a host toolchain override. Put `nust64` 0.4.1 on `PATH` (`cargo +stable install nust64
 --version 0.4.1 --locked`). You also need a Vulkan device such as lavapipe
 and the [renderer build inputs](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures).
 Start with the unmodified pin. The runner builds the ROM and runs it once
@@ -50,8 +54,9 @@ output and paraLLEl-RDP.
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
 git -C /tmp/nemu64-test checkout 2084333b19399632d9f33a734b3c053392d60b65
+(cd /tmp/nemu64-test && rustup toolchain install --no-self-update)
 cargo build --locked --release -p pinch64-headless --features rdp
-python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-walk \
+cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-walk \
     --pinch64-source "$(git rev-parse HEAD)"
 ```
 
@@ -78,7 +83,7 @@ checkout and output directory. Keep the original report for comparison.
 ```sh
 git -C /tmp/nemu64-test worktree add --detach /tmp/nemu64-diagnostic 2084333b19399632d9f33a734b3c053392d60b65
 git -C /tmp/nemu64-diagnostic apply "$PWD/conformance/nemu64-test/skip.patch"
-python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-diagnostic target/release/pinch64 /tmp/nemu64-stops \
+cargo xtask conformance walk /tmp/nemu64-diagnostic target/release/pinch64 /tmp/nemu64-stops \
     --pinch64-source "$(git rev-parse HEAD)"
 ```
 
@@ -98,8 +103,10 @@ Existing walk outputs are refused unless `--resume` is explicit; a failed
 fresh run cannot leave an older baseline looking like its result. Each readable report updates
 `output.txt` with the ROM's IS-Viewer text before checking the outcome.
 A failed rebuild or host timeout leaves that last report available.
-`report.json` retains the last validated, unchanged-input production report,
-including the exact ROM digest and any actual execution counters. Its scope is
+`report.json` retains the last validated production report, including the
+exact ROM digest and any actual execution counters. The runner rejects
+duplicate JSON members and checks the ROM hash before and after execution
+against `cartridge_sha256`. Its scope is
 that round. `skips.json` records the run identity even for an empty skip set.
 Running a test already in the skip set ends the walk with a
 no-progress error. Build failures, malformed reports, renderer errors and
@@ -118,7 +125,7 @@ descendants remain unqualified.
 `--resume` starts from a versioned `skips.json`, so an interrupted walk can
 continue, and a finished one can be parsed again in one round. The record binds
 skips to executable content, the pinned revision and actual tracked/nonignored
-ROM source files, hook state, walker content, guest field/render/engine
+ROM source files, hook state, the built walker's SHA-256, guest field/render/engine
 options, host OS/architecture/release and hashed compiler/renderer overrides.
 When `src/tests/mod.rs` matches the pinned Git blob, `skip_patch_sha256` is
 `null` and nonempty skip records are refused. For a changed runner the
@@ -130,9 +137,10 @@ is excluded. Use a clean, unmodified pin for ordinary baseline refreshes.
 A changed binary, source, applied patch, relevant override or option refuses resume
 before executing the ROM or changing existing output. Inputs are checked again
 around each round before publishing skips or a baseline. Host deadlines may
-change because host timeouts never become guest skips. Legacy bare skip maps
-cannot establish identity and are refused; preserve them and start a fresh
-directory. Do not copy their skips into a new run. Resume records are replaced
+change because host timeouts never become guest skips. Legacy bare skip maps and runs from earlier walker implementations have
+incompatible identities. Preserve those records and start a fresh directory.
+Do not copy their skips into a new run. The diagnostic build receives the
+skip names in sorted order on every round. Resume records are replaced
 atomically so an interrupted write cannot truncate the previous record.
 
 New baseline v2 records contain `identity` and `observed`. Executable SHA-256
@@ -168,7 +176,7 @@ on Linux with Rust's `llvm-tools` component installed, use a fresh walk.
 ```sh
 reader="$(rustc --print target-libdir)/../bin/llvm-readobj"
 "$reader" --version
-python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-explained \
+cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-explained \
     --explain-stops "$reader"
 ```
 
@@ -221,7 +229,8 @@ modifies that source and is offered under the same MIT terms.
 the diagnostic hook. Retire the corresponding part when upstream supplies
 reliable progress synchronization or per-test filtering. Verify a forced
 early stop and the ordered results after recovery before removing either.
-`walk.py` is original Pinch64 code (GPL-3.0-or-later).
+The [Rust walker](../../crates/pinch64-conformance/src/walk) is original
+Pinch64 code (GPL-3.0-or-later).
 `baseline.json` holds test names and
 failure messages that the ROM printed, and is compared against Pinch64's
 behavior. Its expectations come from nemu64-test, not from Pinch64.

@@ -12,7 +12,10 @@ const HELP: &str = "Usage: cargo xtask <command> [arguments...]
   bench        Measure and verify headless benchmarks
   catalog      Check cartridge identities, hardware and pinned upstream tables
   ci           Check workflow results and run repository checks
+  conformance  Run the nemu64 walk or verify guest layouts and shader banks
+  control      Drive a local SDL diagnostic session with JSON requests
   doctor       Check prerequisites for a chosen workflow
+  four-ports   Check SDL input or save progress across cold launches
   hooks        Manage the optional per-clone Codex and Git hooks
   package      Build, check and assemble release artifacts
   program      Prepare program maps, explore inputs and check native execution
@@ -21,6 +24,7 @@ const HELP: &str = "Usage: cargo xtask <command> [arguments...]
   setup        Install the pinned tools for a chosen workflow
   site         Build and check the public static site offline
   skills       Validate agent skills and refresh generated mirrors
+  vpad         Check Linux gamepad routing and rumble through uinput
 
 Run a command with --help for its options.";
 
@@ -33,6 +37,8 @@ fn main() {
         Some("bench") => "pinch64-bench",
         Some("catalog") => "pinch64-catalog-check",
         Some("ci") => "pinch64-ci",
+        Some("conformance") => "pinch64-conformance",
+        Some("control" | "four-ports" | "vpad") => "pinch64-control",
         Some("setup" | "doctor" | "skills") => "pinch64-repo",
         Some("roms") => "pinch64-fixtures",
         Some("hooks") => "pinch64-hooks",
@@ -50,7 +56,7 @@ fn main() {
     let mut command = Command::new(cargo);
     command
         .args(["run", "--locked", "--quiet", "-p", package, "--"])
-        .args((package == "pinch64-repo").then_some(task))
+        .args(matches!(package, "pinch64-repo" | "pinch64-control").then_some(task))
         .args(args);
     #[cfg(unix)]
     let error = {
