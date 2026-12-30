@@ -10,7 +10,12 @@
 //!
 //! The timing differs from the exact engine's and is part of the guest's
 //! state, as [`PROFILE`]:
-//! * no guest cache holds data, so memory is coherent;
+//! * no guest cache holds data, so memory is coherent, except that SP DMA
+//!   reads what RDRAM would hold: the bytes from before a store through KSEG0
+//!   last until the store's line leaves the data line record below or is
+//!   written back. A write by SP DMA, PI, SI, an exact step or a store through
+//!   another segment shows the whole line. The CPU always reads its own
+//!   stores, also after an invalidation without a write-back;
 //! * an instruction in a burst takes one tick. One whose line is not among
 //!   those that the VR4300's instruction cache would hold also takes
 //!   [`LINE_FILL`], and so does a load or store for the data cache. Uncached
@@ -74,7 +79,7 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number.
-const PROFILE: u8 = 1;
+const PROFILE: u8 = 2;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
 /// More ticks than a slice, the instruction at its end and what that owes can
@@ -141,6 +146,9 @@ pub(crate) struct FastState {
     fetched: Vec<u32>,
     /// The same for the data cache.
     data: Vec<u32>,
+    /// What RDRAM would still hold of each line that the CPU has changed and
+    /// not written back, for the devices.
+    unwritten: Vec<[u8; 16]>,
     /// What line fills will take from the RDP's work, in ticks. Counted at the
     /// next [`Machine::sync_fast`], whose time is the same for every host.
     traffic: u32,
@@ -154,6 +162,7 @@ impl FastState {
             rsp_time: 2 * now.ticks(),
             fetched: vec![0; FETCH_LINES],
             data: vec![0; DATA_LINES],
+            unwritten: vec![[0; 16]; DATA_LINES],
             traffic: 0,
         }
     }
@@ -168,6 +177,7 @@ impl FastState {
         let now = now.ticks();
         self.fetched.len() == FETCH_LINES
             && self.data.len() == DATA_LINES
+            && self.unwritten.len() == DATA_LINES
             && now < u64::MAX / 4
             && self.slice_end <= now + SLICE
             && self.rsp_time <= 2 * now
@@ -193,6 +203,55 @@ impl FastState {
         for line in self.fetched.iter().chain(&self.data) {
             hash.update(line.to_be_bytes());
         }
+        for (line, bytes) in self.data.iter().zip(&self.unwritten) {
+            if line & burst::UNWRITTEN != 0 {
+                hash.update(bytes);
+            }
+        }
+    }
+
+    /// Call `each` with the record of every line in a span of RDRAM that a
+    /// store changed and nothing wrote back, the bytes kept for it and its
+    /// offset. Only stores through KSEG0 leave such a line, so its physical
+    /// address gives its index.
+    fn for_unwritten(
+        &mut self,
+        span: std::ops::Range<usize>,
+        mut each: impl FnMut(&mut u32, &mut [u8; 16], usize),
+    ) {
+        let lines = span.start >> 4..span.end.div_ceil(16);
+        for line in lines.clone().take(DATA_LINES) {
+            let index = line % DATA_LINES;
+            let held = &mut self.data[index];
+            let start = (*held & burst::LINE) as usize;
+            if *held & burst::UNWRITTEN != 0 && lines.contains(&(start - 1)) {
+                each(held, &mut self.unwritten[index], (start - 1) << 4);
+            }
+        }
+    }
+
+    /// Swap what RDRAM would hold in this span with what the CPU stored. A
+    /// second call swaps them back.
+    fn swap_unwritten(&mut self, ram: &mut [u8], span: std::ops::Range<usize>) {
+        self.for_unwritten(span, |_, kept, start| {
+            if let Some(line) = ram.get_mut(start..start + 16) {
+                line.swap_with_slice(kept);
+            }
+        });
+    }
+
+    /// A device transfer is about to copy.
+    pub(super) fn device_writes(&mut self, (start, bytes, access): crate::dp::DmaSpan) {
+        if access == crate::rdp_footprint::Access::Write {
+            let start = start as usize;
+            self.show_unwritten(start..start + bytes as usize);
+        }
+    }
+
+    /// RDRAM in this span is written by a device or an exact step, and shows
+    /// all that the CPU stored there before.
+    pub(super) fn show_unwritten(&mut self, span: std::ops::Range<usize>) {
+        self.for_unwritten(span, |held, _, _| *held &= !burst::UNWRITTEN);
     }
 }
 
@@ -529,12 +588,29 @@ impl Machine {
         }
         let layout = self.rdram_map();
         let rsp = self.rsp.as_mut().expect("checked");
+        // It copies at once, so nothing waits behind it.
+        let span = rsp.dma_spans()[0].map(|(start, bytes, access)| {
+            let start = start as usize;
+            (start..start + bytes as usize, access)
+        });
+        let mut read = None;
+        if let (Some(fast), Some((span, access))) = (self.fast.as_mut(), span) {
+            if access == crate::rdp_footprint::Access::Write {
+                fast.show_unwritten(span);
+            } else {
+                fast.swap_unwritten(&mut self.ram, span.clone());
+                read = Some(span);
+            }
+        }
         rsp.finish_dma(
             &mut self.ram,
             self.hidden_rdram.as_mut(),
             layout,
             self.ai_observer.as_deref_mut(),
         );
+        if let (Some(fast), Some(span)) = (self.fast.as_mut(), read) {
+            fast.swap_unwritten(&mut self.ram, span);
+        }
         if let Some(ri) = self.ri.as_mut() {
             ri.forget_read_rows();
         }
@@ -942,6 +1018,7 @@ impl Machine {
             left,
             fetched: fast.fetched.as_mut_slice().try_into().expect("valid"),
             data: fast.data.as_mut_slice().try_into().expect("valid"),
+            unwritten: fast.unwritten.as_mut_slice().try_into().expect("valid"),
             fills: 0,
             data_fills: 0,
             stalls: 0,

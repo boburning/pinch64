@@ -783,3 +783,69 @@ fn unsupported_cache_stays_at_the_faulting_word_on_both_engines() {
         }
     }
 }
+
+/// The VR4300's data cache is not coherent with SP DMA. A game can rebuild a
+/// buffer while the RSP reads it, and the new words must not arrive early.
+/// The expected words follow from the write-back rules in the VR4300 manual's
+/// chapter 11.
+#[test]
+fn sp_dma_reads_what_the_data_cache_has_not_written_back() {
+    const CACHE: u32 = 0x2f;
+    const HIT_WRITEBACK: u32 = 0x19;
+    let store = |words: &mut Vec<u32>, base: u32, value: u32| {
+        words.push(immediate(ORI, ZERO, T1, value));
+        words.push(immediate(SW, base, T1, 0));
+    };
+    // Copy a doubleword between RDRAM at T3 and DMEM at 0, and wait.
+    let copy = |words: &mut Vec<u32>, length: u32| {
+        words.extend([
+            immediate(SW, T4, ZERO, 0),
+            immediate(SW, T4, T3, 4),
+            immediate(ORI, ZERO, T1, 7),
+            immediate(SW, T4, T1, length),
+            immediate(LW, T4, T1, 0x18),
+            immediate(BNE, T1, ZERO, 0xfffe),
+            0,
+        ]);
+    };
+    let read = |words: &mut Vec<u32>, to: u32| {
+        copy(words, 8);
+        words.extend([immediate(LUI, ZERO, T1, 0xa400), immediate(LW, T1, to, 0)]);
+    };
+    let mut words = vec![
+        immediate(LUI, ZERO, T0, 0x8030),
+        immediate(LUI, ZERO, T2, 0xa030),
+        immediate(LUI, ZERO, T3, 0x0030),
+        immediate(LUI, ZERO, T4, 0xa404),
+    ];
+    // An uncached store is there at once, a cached one after its write-back.
+    store(&mut words, T2, 0x111);
+    read(&mut words, S0);
+    store(&mut words, T0, 0x222);
+    read(&mut words, S1);
+    words.push(immediate(CACHE, T0, HIT_WRITEBACK, 0));
+    read(&mut words, S2);
+    // A load 8 KiB away takes the line's place.
+    store(&mut words, T0, 0x333);
+    words.push(immediate(LW, T0, T1, 0x2000));
+    read(&mut words, S3);
+    // DMEM still holds 0x333. The other direction writes under the line.
+    store(&mut words, T0, 0x444);
+    copy(&mut words, 0x0c);
+    read(&mut words, S4);
+    words.extend([0x1000_ffff, 0]);
+    for engine in [Engine::Exact, Engine::Fast] {
+        let mut machine = exact_machine(&words);
+        machine.set_engine(engine);
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 20_000,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(machine.engine(), engine);
+        let cpu = machine.observe_cpu();
+        let read = [S0, S1, S2, S3, S4].map(|register| cpu.register(register as u8).unwrap());
+        assert_eq!(read, [0x111, 0x111, 0x222, 0x333, 0x333], "{engine:?}");
+    }
+}

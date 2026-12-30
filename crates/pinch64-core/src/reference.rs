@@ -915,6 +915,9 @@ impl Machine {
         }
         if let Some(si) = self.cartridge_si.as_mut().filter(|si| si.due(time)) {
             dma |= si.rdram_span().is_some();
+            if let (Some(fast), Some(span)) = (self.fast.as_mut(), si.rdram_span()) {
+                fast.device_writes(span);
+            }
             si.advance(time, &mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
@@ -934,6 +937,9 @@ impl Machine {
             && pi.due(time, self.cartridge_save.as_ref())
         {
             dma |= !pi.dma_idle();
+            if let (Some(fast), Some(span)) = (self.fast.as_mut(), pi.rdram_span()) {
+                fast.device_writes(span);
+            }
             let cartridge = self.cartridge.as_deref();
             let from_rom = pi.advance(
                 time,
@@ -4541,6 +4547,9 @@ impl Machine {
     /// 4 KiB page. The caller accounts for each store buffer admission.
     fn finish_uncached_store(&mut self, range: Range<usize>) {
         debug_assert_eq!(range.start >> 12, (range.end - 1) >> 12);
+        if let Some(fast) = &mut self.fast {
+            fast.show_unwritten(range.clone());
+        }
         if let Some(ri) = &mut self.ri {
             ri.forget_read_row(range.start);
         }

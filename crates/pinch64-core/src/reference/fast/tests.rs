@@ -4,7 +4,7 @@
 //! the hardware suite in `conformance/nemu64-test`. Expected values in the
 //! tests of times and cache lines are written by hand.
 
-use super::burst::{CHANGED, has_fast_fp};
+use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
 use super::*;
 
 const RAM: usize = 0x40000;
@@ -353,6 +353,7 @@ struct Bench {
     map: Box<[u32; PAGES]>,
     fetched: [u32; FETCH_LINES],
     data: [u32; DATA_LINES],
+    unwritten: [[u8; 16]; DATA_LINES],
 }
 
 impl Bench {
@@ -367,6 +368,7 @@ impl Bench {
             map: map.try_into().unwrap(),
             fetched: [0; FETCH_LINES],
             data: [0; DATA_LINES],
+            unwritten: [[0; 16]; DATA_LINES],
         }
     }
 
@@ -396,6 +398,7 @@ impl Bench {
             left,
             fetched: &mut self.fetched,
             data: &mut self.data,
+            unwritten: &mut self.unwritten,
             fills: 0,
             data_fills: 0,
             stalls: 0,
@@ -469,7 +472,7 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bo
         bench.data[line as usize % DATA_LINES] =
             rng.pick(&[0, line + 1, line + 1 + DATA_LINES as u32]);
     }
-    let before = (bench.fetched, bench.data);
+    let before = (bench.fetched, bench.data, bench.unwritten);
     let mut bursts = Vec::new();
     let finished = loop {
         let longest = rng.pick(&[40, 400]);
@@ -644,14 +647,24 @@ fn next_wait(word: u32, next: u32) -> i64 {
 /// Follow the program one instruction at a time through the exact step and
 /// two written-out direct-mapped caches of 512 lines, of 32 bytes for code and
 /// 16 for data. Each burst must end where, and with the time and lines that,
-/// this gives.
+/// this gives. A data line keeps what RDRAM held before its first store until
+/// it is written back or loses its place.
 fn check_time(
     bench: &Bench,
     first: &Probe,
     words: &[u32],
-    (mut lines, mut data): ([u32; FETCH_LINES], [u32; DATA_LINES]),
+    (mut lines, mut data, unwritten): (
+        [u32; FETCH_LINES],
+        [u32; DATA_LINES],
+        [[u8; 16]; DATA_LINES],
+    ),
     bursts: &[Record],
 ) {
+    let mut kept: [Option<[u8; 16]>; DATA_LINES] = std::array::from_fn(|index| {
+        let held = data[index] & UNWRITTEN != 0;
+        data[index] &= !UNWRITTEN;
+        held.then_some(unwritten[index])
+    });
     let mut probe = first.clone();
     write(&mut probe.ram, first.pc as u32, &without_cache(words));
     for burst in bursts {
@@ -677,10 +690,14 @@ fn check_time(
                     let held = &mut data[line as usize % 512];
                     if *held & !CHANGED != line + 1 {
                         *held = line + 1;
+                        kept[line as usize % 512] = None;
                         left -= FILL;
                     }
                     if word >> 26 >= 0x28 && !matches!(word >> 26, 0x31 | 0x35 | 0x37) {
                         *held |= CHANGED;
+                        let start = line as usize * 16;
+                        kept[line as usize % 512]
+                            .get_or_insert(probe.ram[start..start + 16].try_into().unwrap());
                     }
                 }
                 Some((Some(operation), at)) => {
@@ -688,6 +705,12 @@ fn check_time(
                     let data = &mut data[at as usize / 16 % 512];
                     let changed = *data & CHANGED != 0;
                     let hit = *data & !CHANGED == at / 16 + 1;
+                    if matches!(operation, 0x01 | 0x09)
+                        || matches!(operation, 0x11 | 0x15 | 0x19) && hit
+                        || operation == 0x0d && !hit
+                    {
+                        kept[at as usize / 16 % 512] = None;
+                    }
                     match operation {
                         // Index Invalidate and Index Store Tag.
                         0x00 | 0x08 => {
@@ -742,7 +765,14 @@ fn check_time(
         }
     }
     assert_eq!(lines, bench.fetched);
-    assert_eq!(data, bench.data);
+    for (index, kept) in kept.iter().enumerate() {
+        let held = bench.data[index];
+        assert_eq!(held & !UNWRITTEN, data[index]);
+        assert_eq!(
+            (held & UNWRITTEN != 0).then_some(bench.unwritten[index]),
+            *kept
+        );
+    }
 }
 
 fn against_the_exact_step(floats: bool, programs: u32, runs: u32) {

@@ -6960,8 +6960,9 @@ otherwise
 ([D34](DECISIONS.md#d34-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states
-the whole timing. In short, memory is coherent, an instruction and a line fill
-have fixed costs, and the RSP and the devices catch up with the CPU at the end
+the whole timing. In short, memory is coherent apart from SP DMA, which reads
+what the data cache would not have written back yet, an instruction and a line
+fill have fixed costs, and the RSP and the devices catch up with the CPU at the end
 of slices of up to 3,072 ticks, or before any instruction that they could
 notice.
 
