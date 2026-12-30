@@ -91,6 +91,17 @@ impl Function {
         start.is_multiple_of(4).then_some(Self { start, words })
     }
 
+    /// Live learning records exact words only, never relocation masks.
+    pub(crate) fn into_exact(self) -> Option<(u32, Vec<u32>)> {
+        if self.words.iter().any(|word| word.free != 0) {
+            return None;
+        }
+        Some((
+            self.start,
+            self.words.into_iter().map(|word| word.bits).collect(),
+        ))
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.words.len()
     }
