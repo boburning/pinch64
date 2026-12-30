@@ -438,18 +438,28 @@ for checkpoints, status requests and closure.
   Check the live Project independently. Never substitute a null reopening ID,
   infer a receipt or replay a label. Status and finish check history again
   before acting. Agreement cannot rule out missing pairs of events.
-- By default, more than 20 distinct same-issue comment pointers stop the read
-  before history. For a first look, `context 11 --recent-comments` keeps the
-  issue body and latest ten comments without following comment pointers.
-  `unread_comment_pointers` counts distinct body pointers outside that window.
-  Earlier claims, decisions and PR links can be missing. Follow relevant sources
-  before acting. Repeat `--comment ID` instead to add selected evidence to the
-  recent window, replacing automatic comment discovery.
+- By default the read follows the newest 20 same-issue comment pointers outside
+  the latest ten comments. With more pointers it still returns the context and
+  marks it incomplete. `comment_discovery` then starts with `Incomplete.`,
+  `unread_comment_pointers` counts the pointers it did not read,
+  `unread_comment_pointer_ids` lists them and `unknown` names `comment_pointers`.
+  Earlier claims, decisions and PR links can be missing. An incomplete context
+  never shows that an issue is unclaimed. Read the listed comments before acting.
+  Repeat `--comment ID` to add selected evidence to the recent window. It
+  replaces automatic comment discovery and reads every selection.
+- For a first look, `context 11 --recent-comments` keeps the issue body and
+  latest ten comments without following comment pointers. It reports the same
+  count and list for the distinct body pointers outside that window.
 - Automatic PR discovery checks links in the issue and included comments, and
   looks for `#NUMBER` or a canonical Pinch64 issue URL in open PR bodies.
-  A citation alone establishes no ownership. The 20-PR limit still applies.
-  Repeat `--pr NUMBER` to replace PR discovery. Check claims and open PRs
-  separately when narrowing the selection.
+  A citation alone establishes no ownership. Discovery reads 20 PRs at most,
+  open PRs that cite the issue first and then the newest links. It lists the
+  others in `pull_requests_not_read`, starts `pr_discovery` with `Incomplete.`
+  and names `pull_requests` in `unknown`. Repeat `--pr NUMBER` to replace PR
+  discovery and read every selection. Check claims and open PRs separately
+  when narrowing the selection.
+- The two bounds limit what one automatic read spends: one request for each
+  pointer and two for each PR. No measurement set the value 20.
 - `older_comments_before_expansion` counts comments outside the recent window.
   `older_comments_omitted` counts those still absent after pointer reads against
   the observed total. A zero does not prove stable history or ownership.
