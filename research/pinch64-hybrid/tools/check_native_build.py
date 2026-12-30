@@ -56,7 +56,7 @@ class NativeBuild(unittest.TestCase):
 
         version, = self.output.iterdir()
         self.assertRegex(version.name, r"^[0-9a-f]{64}$")
-        self.assertEqual((version / "profile").read_bytes(), b"fast 3\n")
+        self.assertEqual((version / "profile").read_bytes(), b"fast 4\n")
         plan_hash, stem = (version / "index").read_text().splitlines()
         self.assertEqual(plan_hash, digest(original))
         manifest = version.name.encode() + b"\n" + original

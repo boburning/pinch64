@@ -5,6 +5,8 @@
 
 use pinch64_hybrid::{Access, Burst, Exit, Interpreter, Page, Report};
 
+#[path = "../../../crates/pinch64-core/src/reference/fast/cache_times.rs"]
+mod cache_times;
 mod dispatch;
 mod timing;
 
@@ -526,47 +528,49 @@ fn cache_accepts_only_the_reference_operations() {
     });
 }
 
+/// Physical line 1 is at the operand's index, where 0x201 can be too. Each
+/// operation takes what it takes in the core's burst and leaves these records.
+/// Create Dirty Exclusive records a changed line, where the exact engine leaves
+/// a new line clean until a store.
 #[test]
-fn data_cache_operations_take_the_time_of_the_line_they_find() {
+fn cache_operations_take_the_time_of_the_line_they_find() {
     const CHANGED: u32 = 1 << 30;
-    // Line held at the operand's index, then the clocks and the line left by
-    // each operation on physical line 1. Create Dirty Exclusive records a
-    // changed line, where the core leaves a new line clean until a store.
-    let cases = [
-        (0, [(1, 4, 0), (0x0d, 6, 1 | CHANGED), (0x11, 4, 0)]),
-        (1, [(1, 6, 0), (0x0d, 6, 1 | CHANGED), (0x11, 6, 0)]),
-        (0x201, [(1, 6, 0), (0x0d, 6, 1 | CHANGED), (0x11, 4, 0x201)]),
-        (
-            1 | CHANGED,
-            [(1, 17, 0), (0x0d, 4, 1 | CHANGED), (0x11, 6, 0)],
-        ),
-        (
-            0x201 | CHANGED,
-            [
-                (1, 17, 0),
-                (0x0d, 10, 1 | CHANGED),
-                (0x11, 4, 0x201 | CHANGED),
-            ],
-        ),
-        (1, [(0x15, 6, 0), (0x19, 4, 1), (0x18, 5, 1)]),
-        (
-            1 | CHANGED,
-            [(0x15, 10, 0), (0x19, 17, 1), (0x18, 5, 1 | CHANGED)],
-        ),
-    ];
+    let lines = [0, 1, 0x201, 1 | CHANGED, 0x201 | CHANGED];
+    let left = |op, held| match op {
+        0x01 | 0x09 => 0,
+        0x0d => 1 | CHANGED,
+        0x11 | 0x15 if held & !CHANGED == 1 => 0,
+        0x19 if held & !CHANGED == 1 => 1,
+        _ => held,
+    };
     machine(&mut direct, &|_, _| true, |cpu, b| {
         b.gpr[1] = START;
         b.single = true;
-        for (held, operations) in cases {
-            for (op, stalls, left) in operations {
-                let cache = 0xbc20_0000 | op << 16; // CACHE op, 0(r1)
-                word(b, 4, cache);
-                b.pc = START + 4;
-                b.data[0] = held;
-                let result = cpu.run(b);
-                let found = (result.retired, result.stalls, b.data[0]);
-                assert_eq!(found, (1, stalls, left), "{op:#x} on {held:#x}");
-                assert!(crate::compile::max_stalls(cache) >= stalls as usize);
+        let mut run = |op: u32, fetched, held| {
+            let cache = 0xbc20_0000 | op << 16; // CACHE op, 0(r1)
+            // Another code line than the one that the operand names.
+            word(b, 0x44, cache);
+            b.pc = START + 0x44;
+            b.fetched[2] = 3;
+            b.fetched[0] = fetched;
+            b.data[0] = held;
+            let result = cpu.run(b);
+            assert_eq!(result.retired, 1, "{op:#x}");
+            assert!(crate::compile::max_stalls(cache) >= result.stalls as usize);
+            (result.stalls as u32, b.data[0])
+        };
+        for (op, clocks) in cache_times::DATA {
+            for (held, stalls) in lines.into_iter().zip(clocks) {
+                assert_eq!(
+                    run(op, 1, held),
+                    (stalls, left(op, held)),
+                    "{op:#x} on {held:#x}"
+                );
+            }
+        }
+        for (op, clocks) in cache_times::CODE {
+            for (fetched, stalls) in lines.into_iter().zip(clocks) {
+                assert_eq!(run(op, fetched, 0), (stalls, 0), "{op:#x} on {fetched:#x}");
             }
         }
     });

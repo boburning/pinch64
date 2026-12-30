@@ -771,31 +771,29 @@ fn check_time(bench: &Bench, first: &Probe, words: &[u32], before: Caches, burst
                         }
                         assert!(posted.len() <= POSTED, "a full list refuses CACHE");
                     }
+                    let place = match (*data & !CHANGED, hit) {
+                        (0, _) => 0,
+                        (_, true) => 1,
+                        (_, false) => 2,
+                    } + 2 * usize::from(changed);
+                    let own = *code == at / 32 + 1;
+                    let clocks = (cache_times::DATA.iter())
+                        .find(|(listed, _)| *listed == operation)
+                        .map(|(_, clocks)| clocks[place])
+                        .or_else(|| {
+                            (cache_times::CODE.iter())
+                                .find(|(listed, _)| *listed == operation)
+                                .map(|(_, clocks)| clocks[usize::from(own)])
+                        });
+                    left -= i64::from(clocks.expect("an operation of a burst"));
                     match operation {
                         // Index Invalidate and Index Store Tag.
-                        0x00 | 0x08 => {
-                            *code = 0;
-                            left -= if operation == 0 { 5 } else { 0 };
-                        }
-                        0x01 | 0x09 => {
-                            *data = 0;
-                            left -= match (operation, changed) {
-                                (1, true) => 17,
-                                (1, false) => 6,
-                                _ => 0,
-                            };
-                        }
+                        0x00 | 0x08 => *code = 0,
+                        0x01 | 0x09 => *data = 0,
                         // Hit Invalidate, for data also with Writeback.
-                        0x10 if *code == at / 32 + 1 => *code = 0,
-                        0x11 if hit => *data = 0,
-                        0x15 if hit => {
-                            *data = 0;
-                            left -= if changed { 10 } else { 6 };
-                        }
-                        0x19 if hit => {
-                            *data &= !CHANGED;
-                            left -= if changed { 44 } else { 0 };
-                        }
+                        0x10 if own => *code = 0,
+                        0x11 | 0x15 if hit => *data = 0,
+                        0x19 if hit => *data &= !CHANGED,
                         // Create Dirty Exclusive.
                         0x0d => *data = (at / 16 + 1) | CHANGED,
                         _ => {}
@@ -1316,7 +1314,8 @@ fn cache_refusal_precedes_deferred_reads() {
     // Only the next instruction is now deferred, so CACHE can finish.
     probe.slot = None;
     bench.deferred = (entry as usize & 0x1fff_ffff) + 4;
-    assert_eq!(bench.burst(&mut probe, 1), (End::Time, 1, -FILL));
+    // It finds its line absent, which takes four clocks.
+    assert_eq!(bench.burst(&mut probe, 1), (End::Time, 1, -FILL - 4));
 }
 
 /// Time that code takes with every line held at first, by hand. The program
@@ -1328,13 +1327,13 @@ fn cache_operations_make_the_next_use_of_a_line_pay() {
     // its own time for an unchanged line and one that a store changed.
     for (operation, code, fills, data_fills, waits) in [
         (0x01, false, 0, 1, [6, 17]), // Index Writeback Invalidate
-        (0x11, false, 0, 1, [0, 0]),  // Hit Invalidate
+        (0x11, false, 0, 1, [6, 6]),  // Hit Invalidate
         (0x15, false, 0, 1, [6, 10]), // Hit Writeback Invalidate
-        (0x19, false, 0, 0, [0, 44]), // Hit Writeback
-        (0x0d, false, 0, 0, [0, 0]),  // Create Dirty Exclusive
+        (0x19, false, 0, 0, [4, 17]), // Hit Writeback
+        (0x0d, false, 0, 0, [6, 4]),  // Create Dirty Exclusive
         (0x00, true, 1, 0, [5, 5]),   // Index Invalidate
-        (0x10, true, 1, 0, [0, 0]),   // Hit Invalidate
-        (0x10, false, 0, 0, [0, 0]),  // of a line not held
+        (0x10, true, 1, 0, [7, 7]),   // Hit Invalidate
+        (0x10, false, 0, 0, [5, 5]),  // of a line not held
     ] {
         for changed in [0, 1] {
             let mut bench = Bench::new();
@@ -1378,6 +1377,44 @@ fn cache_operations_make_the_next_use_of_a_line_pay() {
     }
 }
 
+/// The program runs one CACHE operation and then waits in a loop. The code and
+/// the lines that CACHE names are apart.
+#[test]
+fn cache_operations_take_the_time_of_the_line_they_find() {
+    let time = |operation, address: u32, fetched: u32, data: u32| {
+        let mut bench = Bench::new();
+        let mut probe = blank(CODE);
+        write(
+            &mut probe.ram,
+            CODE,
+            &[i(0x2f, 1, operation, 0), 0x1000_ffff, 0],
+        );
+        probe.gpr[1] = address as i32 as u64;
+        bench.fetched.fill(0);
+        bench.data.fill(0);
+        let own = (CODE as usize & 0x1fff_ffff) / FETCH_LINE;
+        bench.fetched[own % FETCH_LINES] = own as u32 + 1;
+        bench.fetched[address as usize / FETCH_LINE % FETCH_LINES] = fetched;
+        bench.data[address as usize / DATA_LINE % DATA_LINES] = data;
+        let (exit, count, left) = bench.burst(&mut probe, 200);
+        assert_eq!((exit, count), (End::Idle, 1), "{operation:#x}");
+        200 - 1 - left
+    };
+    let address = DATA + 0x100;
+    let line = |bytes: usize| (address as usize & 0x1fff_ffff) as u32 / bytes as u32 + 1;
+    let (own, other) = (line(DATA_LINE), line(DATA_LINE) + DATA_LINES as u32);
+    for (operation, clocks) in cache_times::DATA {
+        let found = [0, own, other, own | CHANGED, other | CHANGED];
+        let times = found.map(|record| time(operation, address, 0, record) as u32);
+        assert_eq!(times, clocks, "{operation:#x}");
+    }
+    let (own, other) = (line(FETCH_LINE), line(FETCH_LINE) + FETCH_LINES as u32);
+    for (operation, clocks) in cache_times::CODE {
+        let times = [0, own, other].map(|record| time(operation, address, record, 0) as u32);
+        assert_eq!(times, clocks, "{operation:#x}");
+    }
+}
+
 /// Each pair runs once with every line held, so that only its waits and the two
 /// instructions take time. The expected waits are written out from the
 /// VR4300 manual's 4.6.5 and 4.6.7 and the core's measured cases.
@@ -1403,7 +1440,12 @@ fn a_word_waits_for_the_one_after_it() {
         ),
         ("MTC1", load(1, 6), 0x4480_0000 | 6 << 16, 1),
         ("a stored value", load(1, 6), i(0x2b, 1, 6, 0), 1),
-        ("Hit Writeback", load(1, 6), i(0x2f, 6, 0x19, 0), 0),
+        (
+            "Hit Writeback, its own time",
+            load(1, 6),
+            i(0x2f, 6, 0x19, 0),
+            4,
+        ),
         ("LUI's target", load(1, 6), i(0x0f, 0, 6, 1), 1),
         ("a loaded FPR", i(0x31, 1, 6, 0), addu(7, 6, 6), 0),
         ("a load after a store", i(0x2b, 1, 5, 0), load(1, 6), 1),

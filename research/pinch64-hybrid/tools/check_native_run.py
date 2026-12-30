@@ -85,7 +85,7 @@ class CartridgeRun(unittest.TestCase):
         self.assertEqual(report["rom_sha256"], hashlib.sha256(self.cart.read_bytes()).hexdigest())
         self.assertRegex(report["state_digest"], "^[a-f0-9]{64}$")
         self.assertEqual(report["timing"], {
-            "name": "fast", "version": 3,
+            "name": "fast", "version": 4,
             "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
                       "line_fill_ticks": 44, "rsp_half_ticks": 3}})
         self.assertEqual(report["drawing_percent"], 100)
@@ -149,7 +149,7 @@ class CartridgeRun(unittest.TestCase):
         # The positional forms carry the right values but lose field names.
         refuse(json.dumps(list(receipt.values())))
         refuse(json.dumps(receipt | {"contract": [fast, 100]}))
-        refuse(json.dumps(receipt | {"contract": contract | {"timing": ["fast", 3, costs]}}))
+        refuse(json.dumps(receipt | {"contract": contract | {"timing": ["fast", 4, costs]}}))
         refuse(json.dumps(receipt | {"at": list(receipt["at"].values())}))
         refuse(json.dumps(receipt | {"at": receipt["at"] | {"other": 1}}))
         refuse(json.dumps(receipt) + " " * 4096)
