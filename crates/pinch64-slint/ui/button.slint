@@ -135,6 +135,8 @@ export component ReleaseScope inherits FocusScope {
     in property <bool> enter-only;
     callback activate();
     in property <ActionViewport> viewport;
+    // Some commands have instructions outside the control itself.
+    in property <bool> reveal-context;
     callback request-view();
     private property <string> held;
     private property <string> held-revision;
@@ -159,6 +161,7 @@ export component ReleaseScope inherits FocusScope {
         if ((reason == FocusReason.tab-navigation || reason == FocusReason.programmatic)
             && root.viewport.scrollable) {
             if (root.height <= root.viewport.height) {
+                if (self.reveal-context) { root.request-view(); }
                 self.ensure-visible(ScrollBehavior.instant);
             } else if (root.viewport.height > 0px) {
                 // A new page can open with focus already on a tall row.
@@ -440,5 +443,30 @@ export component WrappedButton inherits Button {
     private property <length> text-size: Activation.text-size;
     changed text-size => {
         if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+    }
+
+    // When a row is taller than the list, read it in overlapping
+    // slices. At either edge, let the usual arrows move to the next row.
+    // Tab and the horizontal D-pad move between actions throughout.
+    public function read-range(event: KeyEvent, above: length, below: length) -> EventResult {
+        let page = root.viewport.height;
+        let extent = root.height + above + below;
+        if (!root.viewport.read-tall-rows || !root.enabled || page <= 0px
+                || (extent == root.height && extent <= page)
+                || event.modifiers.control || event.modifiers.alt || event.modifiers.shift
+                || event.modifiers.meta) { return reject; }
+        let top = root.absolute-position.y - above;
+        let here = root.viewport.top;
+        let last = top + extent - page;
+        if (event.text == Key.DownArrow && last > here + 1px && top < here + page) {
+            // Reveal one viewport's worth of this row, including its last pixel.
+            root.reveal(min(last, here + page / 2), page);
+            return accept;
+        }
+        if (event.text == Key.UpArrow && top < here - 1px && last + page > here) {
+            root.reveal(max(top, here - page / 2), page);
+            return accept;
+        }
+        return reject;
     }
 }

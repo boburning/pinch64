@@ -374,7 +374,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
         };
-        check("");
+        check(crate::surface_tests::OPEN_GAME_DESCRIPTION);
         ui.invoke_request(Intent::Setup);
         assert_eq!(ui.get_setup().page, SetupPage::Overview);
         // Supply the selected source and matching cartridge at the actual

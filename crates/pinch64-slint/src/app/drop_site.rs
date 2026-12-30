@@ -15,6 +15,7 @@ use slint::winit_030::{
     winit::{
         event::WindowEvent,
         raw_window_handle::{HasWindowHandle, RawWindowHandle},
+        window::WindowId,
     },
 };
 
@@ -47,6 +48,14 @@ struct Offer {
 }
 
 impl Target {
+    // A native window may appear after the first frame. Only advertise
+    // drops once its copy handler is in place.
+    fn set_available(&self, available: bool) {
+        if let Some(ui) = self.window.upgrade() {
+            ui.set_accepts_drops(available);
+        }
+    }
+
     fn begin(&self) -> Option<Offer> {
         let state = self.state.upgrade()?;
         let mut app = state.try_borrow_mut().ok()?;
@@ -103,7 +112,7 @@ pub(super) fn drop_file(state: &Rc<RefCell<Desktop>>, ui: &AppWindow, path: Path
 
 pub(super) struct Site {
     target: Target,
-    attached: bool,
+    attached: Option<WindowId>,
     #[cfg(target_os = "linux")]
     listener: x11::Listener,
 }
@@ -115,53 +124,59 @@ impl Site {
                 state: Rc::downgrade(state),
                 window: ui.as_weak(),
             },
-            attached: false,
+            attached: None,
             #[cfg(target_os = "linux")]
             listener: x11::Listener::default(),
         }
     }
 
-    // Slint can defer creating the native window until its event loop runs.
-    // Never hold a strong window or desktop reference across callbacks.
+    fn detach(&mut self) {
+        self.attached = None;
+        self.target.set_available(false);
+        if let Some(state) = self.target.state.upgrade() {
+            state.borrow_mut().drop_offer = None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.listener = x11::Listener::default();
+        }
+    }
+
+    // Slint may defer creation or replace a hidden native window without
+    // delivering Destroyed to its old event filter.
     pub(super) fn attach(&mut self, window: &slint::Window, event: &WindowEvent) {
         if matches!(event, WindowEvent::Destroyed) {
-            self.attached = false;
-            #[cfg(target_os = "linux")]
-            {
-                if let Some(state) = self.target.state.upgrade() {
-                    state.borrow_mut().drop_offer = None;
-                }
-                self.listener = x11::Listener::default();
+            self.detach();
+            return;
+        }
+        window.with_winit_window(|w| {
+            if self.attached == Some(w.id()) {
+                return;
             }
-            return;
-        }
-        if self.attached {
-            return;
-        }
-        self.attached = window
-            .with_winit_window(|w| {
-                let Ok(handle) = w.window_handle() else {
-                    return false;
-                };
-                match handle.as_raw() {
-                    #[cfg(windows)]
-                    RawWindowHandle::Win32(h) => {
-                        if ole::install(h.hwnd, self.target.clone()).is_err() {
-                            eprintln!("Game drop unavailable. Use Open game.");
-                        }
+            if self.attached.is_some() {
+                self.detach();
+            }
+            let Ok(handle) = w.window_handle() else {
+                return;
+            };
+            self.attached = Some(w.id());
+            match handle.as_raw() {
+                #[cfg(windows)]
+                RawWindowHandle::Win32(h) => {
+                    if ole::install(h.hwnd, &self.target).is_err() {
+                        eprintln!("Game drop unavailable. Use Open game.");
                     }
-                    #[cfg(target_os = "linux")]
-                    RawWindowHandle::Xlib(h) => {
-                        self.listener = x11::listen(h.window as u32, self.target.clone());
-                    }
-                    #[cfg(target_os = "linux")]
-                    RawWindowHandle::Xcb(h) => {
-                        self.listener = x11::listen(h.window.get(), self.target.clone());
-                    }
-                    _ => {}
                 }
-                true
-            })
-            .unwrap_or(false);
+                #[cfg(target_os = "linux")]
+                RawWindowHandle::Xlib(h) => {
+                    self.listener = x11::listen(h.window as u32, self.target.clone());
+                }
+                #[cfg(target_os = "linux")]
+                RawWindowHandle::Xcb(h) => {
+                    self.listener = x11::listen(h.window.get(), self.target.clone());
+                }
+                _ => {}
+            }
+        });
     }
 }

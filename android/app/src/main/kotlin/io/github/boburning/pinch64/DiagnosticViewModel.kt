@@ -7,7 +7,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,7 +39,6 @@ class Frame(val width: Int, val height: Int, val pixels: IntArray)
  * [native], one at a time; the activity owns the surface and decides when
  * fields run by calling [runFields] only while it is started.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class DiagnosticViewModel(
     private val loader: SessionLoader,
     private val store: StateStore,
