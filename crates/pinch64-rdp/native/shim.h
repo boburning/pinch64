@@ -302,9 +302,13 @@ int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
 void p64_rdp_set_vi_gamma_dither(p64_rdp *rdp, int enabled);
 
 // Compile the pipelines of ordinary passes in the background, so that the first
-// pass finds them ready. For a new renderer. Without a compiler worker, as on a
-// frontend's device, this does nothing.
+// pass finds them ready. For a new renderer.
 int p64_rdp_prepare_pipelines(p64_rdp *rdp);
+// Join the compiler worker, on a frontend device without any use of the queue
+// (an owned one first finishes its queued commands). For a renderer that is
+// then leaked because its frontend replaced the device. Later pipelines compile
+// where they are needed.
+void p64_rdp_stop_compiler(p64_rdp *rdp);
 
 // Rotate Granite's frame context after a completed rendering request without VI.
 int p64_rdp_rotate_frame_context(p64_rdp *rdp);

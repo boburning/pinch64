@@ -1064,6 +1064,26 @@ fn same_device_context_reset_replaces_queue_callbacks() {
     assert_only_replacement_queue_calls();
 }
 
+#[cfg(target_os = "linux")]
+/// The threads of this process, once none starts or ends for a while.
+fn settled_threads() -> std::collections::BTreeSet<std::ffi::OsString> {
+    let list = || -> std::collections::BTreeSet<_> {
+        let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+        tasks.map(|task| task.unwrap().file_name()).collect()
+    };
+    let mut threads = list();
+    let mut since = std::time::Instant::now();
+    while since.elapsed() < std::time::Duration::from_millis(300) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let now = list();
+        if now != threads {
+            threads = now;
+            since = std::time::Instant::now();
+        }
+    }
+    threads
+}
+
 #[test]
 fn repeated_device_negotiation_abandons_the_old_context() {
     const CHILD: &str = "PINCH64_TEST_REPEATED_VULKAN_NEGOTIATION";
@@ -1100,9 +1120,15 @@ fn repeated_device_negotiation_abandons_the_old_context() {
 
     frontend().queue_calls.clear();
     let previous_device = instance.device.as_ref().unwrap().device;
+    #[cfg(target_os = "linux")]
+    let threads = settled_threads();
     std::mem::forget(frontend().interface.take().unwrap());
     instance.negotiate();
     assert_ne!(instance.device.as_ref().unwrap().device, previous_device);
+    // The old device keeps the driver's threads. Only the abandoned renderer's
+    // compiler ends, since the frontend may unload the core at any time.
+    #[cfg(target_os = "linux")]
+    assert_eq!(threads.difference(&settled_threads()).count(), 1);
     instance.replace_queue_callbacks();
     context_reset();
     // The old renderer's continuation may be unavailable. A frontend can

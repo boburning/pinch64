@@ -1225,11 +1225,20 @@ impl Rdp {
     /// Start to compile the pipelines that ordinary draws need, so that the
     /// first ones find them ready. This changes no result. Call it on a new
     /// or rebuilt renderer, where it helps most. Upscaled
-    /// passes still compile their own. On a frontend's device, which allows no
-    /// worker, it does nothing.
+    /// passes still compile their own.
     pub fn prepare_pipelines(&mut self) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
         check(unsafe { ffi::p64_rdp_prepare_pipelines(self.raw()) })
+    }
+
+    /// End the compiler thread, before a renderer is leaked because its
+    /// frontend replaced the device without warning. No thread then runs on
+    /// when the frontend unloads the core. On a frontend's
+    /// device this doesn't use the queue or its lock. Later pipelines
+    /// compile where they are needed.
+    pub fn stop_compiler(&mut self) {
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        unsafe { ffi::p64_rdp_stop_compiler(self.raw()) }
     }
 
     /// Rotate the native frame context after publishing work without a VI field.

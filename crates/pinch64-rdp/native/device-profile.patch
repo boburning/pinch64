@@ -27,9 +27,9 @@
 +	bool ubershader() const { return renderer.caps.ubershader; }
 +	bool force_sync_shader() const { return renderer.caps.force_sync; }
 +	bool async_fallback() const { return renderer.caps.async_fallback; }
- 	bool has_workers() const
- 	{
- 		return ring.has_worker() || timeline_worker.has_worker() || renderer.pipeline_worker != nullptr;
+ 	// The compiler worker is not one of these. It uses only the device, never
+ 	// the queue, and ends with the renderer.
+ 	bool has_queue_workers() const
 --- a/parallel-rdp/rdp_device.cpp
 +++ b/parallel-rdp/rdp_device.cpp
 @@ -44,6 +44,7 @@
