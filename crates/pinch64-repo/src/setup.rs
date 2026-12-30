@@ -235,6 +235,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn skia_bindgen_and_prettyplease_share_syn() {
+        // bindgen passes a syn::File to prettyplease. A lock refresh can
+        // split their versions even when the desktop build still passes.
+        let lock = include_str!("../../../Cargo.lock")
+            .parse::<toml::Table>()
+            .unwrap();
+        let syn = |name: &str| {
+            let mut edges = lock["package"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["name"].as_str() == Some(name))
+                .flat_map(|p| p["dependencies"].as_array().unwrap())
+                .map(|id| id.as_str().unwrap())
+                .filter(|id| id.split_ascii_whitespace().next() == Some("syn"));
+            let edge = edges
+                .next()
+                .unwrap_or_else(|| panic!("missing {name} → syn"));
+            assert!(edges.next().is_none(), "review multiple {name} → syn edges");
+            edge
+        };
+        assert_eq!(syn("bindgen"), syn("prettyplease"));
+    }
+
+    #[test]
     fn archive_verification_rejects_modified_content_and_an_unpinned_digest() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("changed.tar.gz");
