@@ -11,7 +11,7 @@ const ENTRY: usize = 8;
 const TARGET: usize = 256;
 
 fn program(seed: u64) -> (Vec<u32>, String) {
-    let mut q = Numbers(seed);
+    let mut q = Numbers::seeded(seed);
     let op = [0x6909_0000, 0x6d09_0000, 0xb109_0000, 0xb509_0000];
     let merge = op[(seed as usize - 1) % 4] | q.below(8);
     // Exact uncached reads open rows in the instruction bank, the merge

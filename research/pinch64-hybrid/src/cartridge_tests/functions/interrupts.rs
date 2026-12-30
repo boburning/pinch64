@@ -196,6 +196,10 @@ fn a_status_move_entered_by_a_jump_fills_no_line() {
 struct Numbers(u64);
 
 impl Numbers {
+    fn seeded(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
     fn below(&mut self, bound: u32) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -226,7 +230,7 @@ fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
 }
 
 fn random_guest_after(seed: u64, to: u32, mut words: Vec<u32>, laps: u16) -> (Vec<u32>, usize) {
-    let mut q = Numbers(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut q = Numbers::seeded(seed);
     let mut lap = vec![
         0x3c02_3400,
         0x3442_8001, // v0: the timer and IE
