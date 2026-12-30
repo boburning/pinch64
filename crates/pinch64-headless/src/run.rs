@@ -982,9 +982,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         expansion_pak: options.hardware.expansion_pak,
         eeprom_mode: options.hardware.eeprom_mode,
         save: save_id,
-        clock: session
-            .cartridge_clock()
-            .map(|clock| Start::clock_blocks(&clock)),
+        clock: session.cartridge_clock().map(Box::new),
         pak,
         ports: [second, third, fourth],
     };
@@ -1050,7 +1048,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(clock) = clock {
                 assert!(
                     session.set_cartridge_clock(clock),
-                    "a booted session with a clock accepts a whole-second state"
+                    "a booted session with a clock accepts a validated clock state"
                 );
             }
             Some((script, sha256))
