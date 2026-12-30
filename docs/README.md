@@ -1,13 +1,37 @@
 # Documentation
 
-[Issues](https://github.com/boburning/pinch64/issues) and
-[Project #3](https://github.com/users/boburning/projects/3) hold live work,
-ownership, and acceptance. The [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
-owns milestone scope and stable package IDs. [Decisions](DECISIONS.md#register)
-records accepted choices and open experiments. [Architecture](ARCHITECTURE.md)
-owns technical contracts, [Testing](TESTING.md) owns evidence requirements,
-[Development](DEVELOPMENT.md) owns delivery, and [Dependencies](DEPENDENCIES.md)
-owns adoption and provenance. Run commands from the linked adapter or tool guide.
+Search this page by task or subsystem and follow the matching section.
+In a checkout, `git grep -in 'SP DMA' -- docs/README.md` finds the contract,
+implementation and tests. To narrow a large guide, search its headings, for
+example `git grep -n '^#' -- docs/TESTING.md`.
+
+[Issues](https://github.com/boburning/pinch64/issues) hold scope, claims and
+acceptance, [Project #3](https://github.com/users/boburning/projects/3) holds
+delivery status and [live labels](WORK_SELECTION.md) set priority.
+The [plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages) owns
+milestones and package IDs. [Decisions](DECISIONS.md#register) owns accepted
+choices and rationale, [Architecture](ARCHITECTURE.md) subsystem contracts,
+[Testing](TESTING.md) evidence requirements, [Development](DEVELOPMENT.md)
+delivery and [Dependencies](DEPENDENCIES.md) adoption and provenance.
+
+## Keeping guidance current
+
+- **Does the next reader need a different answer?** For an internal fix, the
+  code and a regression test often suffice. Keep the non-obvious reason,
+  independent expectation or hardware source near the code or case.
+  Leave routine results, investigation notes and handoff in the issue or PR.
+- **Change the answer in place.** Update the owner above or the adapter or
+  tool guide for a changed command, contract, required check or support claim.
+  Link to flags, check lists, versions and generated results at their source.
+  Replace superseded instructions, remove obsolete copies and check affected
+  links and examples, including any skill that uses them. Add a guide only
+  for a distinct recurring need with no suitable existing home.
+- **Keep what would change a future decision.** Preserve rationale and the
+  limits of positive and negative findings. Link the exact revision or
+  [experiment record](WORK_SELECTION.md#research-and-effectiveness) so the
+  original inputs, method and outcome can be recovered. Retire stale
+  inventories and completed plans once their obligations and evidence are
+  accounted for. Use a commit link when a past version matters.
 
 ## User guidance and community input
 
@@ -57,7 +81,8 @@ owns any later Discussions adoption.
 | Reproduce renderer or SDL diagnostic behavior | [Vulkan fixtures](DEVELOPMENT.md#parallel-rdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
 | Inspect or exercise the Slint player's controls | [Development MCP and live preview](TESTING.md#inspect-the-slint-player), [semantic and native qualification](TESTING.md#frontend-integration-qualification) |
 | Check a sampled Start or stick movement against a control | [Optional archived opening and offline setup](../tools/bench/README.md#probe-one-archived-super-mario-64-opening), [castle movement](../tools/bench/README.md#check-castle-movement) and [frozen comparisons](../tools/bench/README.md#compare-a-frozen-run) |
-| Script a route through a game and look at chosen fields | [State files, shots and picture statistics of `cartridge run`](TESTING.md#headless-cartridge-field-runs), [input script format](../crates/pinch64-desktop/README.md#automation) |
+| Read or export a Controller Pak or Game Boy save | [Inputs, new files and failures](TESTING.md#controller-pak-and-game-boy-files) |
+| Script a route through a game and look at chosen fields | [Headless fields](TESTING.md#headless-cartridge-field-runs), [shots and output paths](TESTING.md#shots-and-output-paths), [state files](TESTING.md#state-files), [input script format](../crates/pinch64-desktop/README.md#automation) |
 | Run a route and compare timing or audio across machines | [Routes of `cartridge run`](TESTING.md#routes) cover input that waits for the picture, named actions and the resolved script. [Compare action timing](../tools/bench/README.md#compare-one-route-on-two-machines) or [compare audio in play by stereo frame count](../tools/bench/README.md#compare-audio-in-play). |
 | Reach a useful gameplay scene from an existing save | [Save-seeded scenes](TESTING.md#save-seeded-scenes), [source reference](SAVE_FIXTURES.md), [cartridge-run inputs](TESTING.md#headless-cartridge-field-runs) |
 | Compare speed or profile a bottleneck | [Public benchmark cartridges, comparison, and profiling](../tools/bench/README.md), [paired rounds with their interval](../tools/bench/README.md#read-paired-rounds-with-their-interval), [measurement evidence](TESTING.md#measurement-and-control-evidence) |
@@ -70,6 +95,7 @@ owns any later Discussions adoption.
 | Task | Start here |
 | --- | --- |
 | Change CPU, translation or cache behavior | [Kernel CPU](ARCHITECTURE.md#kernel-address-error-test-profile), [TLB and caches](ARCHITECTURE.md#translation-caches-and-reservations), [execution engines](ARCHITECTURE.md#memory-code-and-execution) |
+| Trace SP DMA timing | [Measured and inferred timing](ARCHITECTURE.md#sp-dma-timing), [implementation](../crates/pinch64-core/src/sp_dma.rs), [focused tests and public fixtures](TESTING.md#sp-dma-timing) |
 | Change boot or device behavior | [Boot](ARCHITECTURE.md#cartridge-ipl3-handoff), [supported boot variants](ARCHITECTURE.md#supported-cartridge-boot-variants), [cartridge bus and devices](ARCHITECTURE.md#direct-cartridge-execution-test), [device section links](ARCHITECTURE.md#modeled-machine-profiles) |
 | Change renderer, host or adapter behavior | [Ownership](ARCHITECTURE.md#ownership), [graphics and restore](ARCHITECTURE.md#graphics-restore-and-persistence), [host session](ARCHITECTURE.md#cartridge-host-session), [desktop](../crates/pinch64-desktop/README.md), [libretro](../crates/pinch64-libretro/README.md), [Android](../crates/pinch64-android/README.md) |
 | Evaluate renderer and platform portability | [Graphics strategy and stage owners](GRAPHICS_STRATEGY.md), [qualification](TESTING.md#graphics-portability-qualification) |
@@ -86,9 +112,9 @@ owns any later Discussions adoption.
 | Source or deliver library artwork | [Production sources and stages](ARTWORK.md), [content ownership](ARCHITECTURE.md#content-progress-and-external-consumers), [artwork qualification](TESTING.md#artwork-and-catalog-qualification) |
 | Plan or deliver emulator enhancements | [Enhancement scope and owners](ENHANCEMENTS.md), [shared ownership](ARCHITECTURE.md#enhancement-ownership), [qualification](TESTING.md#enhancement-qualification) |
 | Audit automatic player behavior | [Joey64 sources and dispositions](JOEY64_RESEARCH.md), [automation contract](ARCHITECTURE.md#automatic-player-decisions), [qualification](TESTING.md#automatic-behavior-qualification) |
-| Bring up a catalogue game or diagnose a native build | [D33 direction](DECISIONS.md#december-26-committed-direction), [catalogue scope](DECISIONS.md#december-27-catalogue-scope), [cost and working rules](DECISIONS.md#december-28-speed-direction-for-native-builds), [bring-up guide and symptoms](audits/2026-12-26-bring-up-guide.md), [hybrid evidence](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) |
-| Work on the default engine of the player or the libretro core | [D34 base runtime and exact reference](DECISIONS.md#d34-delivery-boundaries), [delivery sequence](IMPLEMENTATION_PLAN.md#december-23-status) |
-| Trace a proposal, experiment or audit to its decision | [Dated evidence by topic](audits/README.md), [accepted decisions](DECISIONS.md#register) |
+| Bring up a catalogue game or diagnose a native build | [D33 direction](DECISIONS.md#december-26-committed-direction), [catalogue scope](DECISIONS.md#december-27-catalogue-scope), [cost and working rules](DECISIONS.md#december-28-speed-direction-for-native-builds), [clock and Phase A symptoms](audits/2026-12-26-bring-up-guide.md), [current map tools](../tools/bench/README.md#build-a-code-map-from-retire-records), [hybrid evidence](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) |
+| Work on the default engine of the player or the libretro core | [D34 defaults and exact fallback](DECISIONS.md#d34-delivery-boundaries), [release conditions](DECISIONS.md#condition-for-switching-it-on), [fast engine](ARCHITECTURE.md#fast-engine) |
+| Trace a proposal, experiment or audit to its decision | [Dated evidence by topic](audits/README.md), [architecture study and behavior catalogue](spec/README.md), [accepted decisions](DECISIONS.md#register) |
 
 ## Find an implementation
 
@@ -103,8 +129,8 @@ the linked guides and tests own verification details.
 | Change the RDP renderer handoff | [Core DP](../crates/pinch64-core/src/dp.rs) records guest commands and completion; [host render](../crates/pinch64-host/src/render.rs) coordinates exchange with the [Vulkan backend](../crates/pinch64-rdp/src/lib.rs) | [Graphics portability qualification](TESTING.md#graphics-portability-qualification) |
 | Interpret a player report or inspect a profile | [Service, local files and timing](../crates/pinch64-player/README.md), [report producer](../crates/pinch64-slint/src/report.rs) | [Producer checks](../crates/pinch64-slint/src/report/tests.rs), [comparison tests](../crates/pinch64-bench/src/player/tests.rs) |
 | Trace a desktop action through Slint | [Window](../crates/pinch64-slint/ui/app-window.slint), [desktop events](../crates/pinch64-slint/src/app.rs), [player service](../crates/pinch64-player/src/player.rs) | [Frontend qualification](TESTING.md#frontend-integration-qualification), [UI tests](../crates/pinch64-slint/src/surface_tests.rs) |
-| Inspect or replay observed code | Core owns [code records](../crates/pinch64-core/src/code_record.rs) and [diagnostic replay](../crates/pinch64-core/src/code_replay.rs). [`code-origin`](../crates/pinch64-program/src/origin.rs) compares fills, loads and cartridge bytes. | [Source and trace workflow](TESTING.md#decompilation-assisted-diagnostics), [code-origin tool](../tools/bench/README.md#classify-where-fetched-code-came-from) |
-| Prepare a program and measure code coverage | Core owns the [retire record](../crates/pinch64-core/src/retire_record.rs). [`pinch64-program`](../crates/pinch64-program/src/lib.rs) prepares and validates maps, scores coverage and generates native plans. Use `cargo xtask program --help` from the root. | [Reader rules](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map), [builder rules](../tools/bench/README.md#build-a-code-map-from-retire-records), [key check](../tools/bench/README.md#check-a-code-map-against-a-decompilation-key), [explorer](../tools/bench/README.md#explore-a-cartridge-from-snapshots), [derived images](../tools/bench/README.md#derive-an-image-from-guest-memory), [authored control](../crates/pinch64-headless/tests/cartridge_run/retire.rs) |
+| Inspect or replay observed code | [Record options](TESTING.md#code-recording) feed [code records](../crates/pinch64-core/src/code_record.rs) and [diagnostic replay](../crates/pinch64-core/src/code_replay.rs). [`code-origin`](../crates/pinch64-program/src/origin.rs) compares fills, loads and cartridge bytes. | [Source and trace workflow](TESTING.md#decompilation-assisted-diagnostics), [code-origin tool](../tools/bench/README.md#classify-where-fetched-code-came-from) |
+| Prepare a program and measure code coverage | [Retire recording](TESTING.md#retirement-records) uses the [core observer](../crates/pinch64-core/src/retire_record.rs). [`pinch64-program`](../crates/pinch64-program/src/lib.rs) prepares and validates maps, scores coverage and generates native plans. Use `cargo xtask program --help` from the root. | [Reader rules](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map), [builder rules](../tools/bench/README.md#build-a-code-map-from-retire-records), [key check](../tools/bench/README.md#check-a-code-map-against-a-decompilation-key), [explorer](../tools/bench/README.md#explore-a-cartridge-from-snapshots), [derived images](../tools/bench/README.md#derive-an-image-from-guest-memory), [authored control](../crates/pinch64-headless/tests/cartridge_run/retire.rs) |
 | Expand a map from local CPU fallback | [Private capture and trusted run](../tools/bench/README.md#save-a-private-cpu-fallback-record) | [Rebuild and compare](../tools/bench/README.md#rebuild-a-map-from-fallback), [public native check](../crates/pinch64-program/tests/native/rebuild.rs) |
 | Write a native function plan or test generated CPU functions | [Learn a cartridge with one command](../tools/bench/README.md#learn-a-cartridge-with-one-command), [Plan from a code map and its image](../tools/bench/README.md#write-a-native-function-plan) | [Opt-in headless compiler and checks](../tools/bench/README.md#compile-a-native-function-plan), [compare retirement with the interpreter on Linux x86-64 or Arm64](../tools/bench/README.md#check-retirement-in-generated-cpu-functions) |
 | Check the research CPU interpreter | [Word execution and limits](../tools/bench/README.md#check-the-headless-cpu-interpreter) | [Headless cases](../research/pinch64-hybrid/src/cpu_tests.rs) |

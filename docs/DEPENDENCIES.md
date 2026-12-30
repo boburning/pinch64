@@ -172,7 +172,7 @@ terms. Hook dependencies do not enter the emulator through this helper.
 
 The [early CI selector](../tools/ci/select_checks.rs) needs only the Rust
 standard library to compile. Its Git parser also supplies the installed
-helper. The [selection contract](DEVELOPMENT.md#ci-and-merge-contract)
+helper. The [selection contract](DEVELOPMENT.md#check-selection)
 describes when the runner additionally needs `jq` and Cargo.
 
 The [Project workflow helper](../crates/pinch64-project/Cargo.toml) is a
@@ -352,7 +352,7 @@ source availability and the complete set of notices before distribution.
 | `async-io` 2.7.0, `x11rb` 0.14.0, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad | Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
 | `windows` and `windows-core` 0.101.0 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_SystemServices`, `Win32_System_Threading`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
 | `fragile` 3.0.0 | `pinch64-slint` | Keep the non-agile Windows drop target’s Slint state on the window thread even if another thread releases the last COM reference | No defaults | Apache-2.0 | [Sticky](https://docs.rs/fragile/3.0.0/fragile/struct.Sticky.html) |
-| `dirs` 7.0.0 | `pinch64-slint` | `data_local_dir` keeps the [profile](spec/launch-and-profile.feature) in Local AppData on Windows. Version 7 moves `preference_dir` to Roaming. Linux Open With uses `data_dir` and `config_dir`. | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/7.0.0/dirs/) |
+| `dirs` 7.0.0 | `pinch64-slint` | `data_local_dir` keeps the [profile](../crates/pinch64-slint/README.md#build-from-source) in Local AppData on Windows. Version 7 moves `preference_dir` to Roaming. Linux Open With uses `data_dir` and `config_dir`. | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/7.0.0/dirs/) |
 | `getrandom` 0.4.4 | `pinch64-player`, `pinch64-android` with `game` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
 | `png` 0.18.1 | `pinch64-player` | Encode player screenshots (`screenshot::save`); the version Slint's build already resolves | None (the crate has no defaults) | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) |
 | `image` 0.25.10 | `pinch64-player` | Read, shrink and store the pictures that people choose for their games (`artwork`), with size and memory limits; the version Slint already resolves | No defaults. `jpeg`, `png` | MIT OR Apache-2.0 | [image-rs/image](https://github.com/image-rs/image) |
@@ -795,7 +795,7 @@ checks, which `Required` runs on every PR and `main` push.
 three places.
 
 - **Dependency changes.** `Required` runs it on a PR that changes a
-  [dependency input](DEVELOPMENT.md#ci-and-merge-contract). Such a PR cannot
+  [dependency input](DEVELOPMENT.md#check-selection). Such a PR cannot
   pass with a known advisory, even one that `main` already has.
 - **The unchanged lock.** The [Advisories workflow](../.github/workflows/advisories.yml)
   runs it daily, on manual dispatch and when `main` changes a dependency input.

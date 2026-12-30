@@ -34,8 +34,8 @@ fallback for JIT claims. Keep headless rates separate from gameplay FPS.
   beside the declared measure. The declared rule decides what a reading means;
   an interval that contains the threshold does not by itself show a miss. A
   screen on another host ranks what to run on the device the question names.
-- Before proposing execution research, read the [recorded outcomes](../../../docs/IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research).
-  When stopping, say [what the evidence shows](../../../docs/WORK_SELECTION.md#research-and-effectiveness)
+- Before proposing execution research, search [prior outcomes](../../../docs/IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
+  for related attempts. When stopping, say [what the evidence shows](../../../docs/WORK_SELECTION.md#research-and-effectiveness)
   and what was not tried.
 
 Compare against the fastest qualified complete baseline, including existing

@@ -68,9 +68,9 @@ adapters do not acquire their own competing execution or save owners.
 | Component | Owns | Boundary |
 | --- | --- | --- |
 | Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration, timestamped guest output | No windows, host sleeps or swapchains. Compiled caches, when enabled, are derived host state and excluded from snapshots |
-| CPU execution | Decode, reference semantics, executable IR, compilation planning and selected native lowering | Demand and prepared translation use the machine's memory and observation contract |
+| CPU execution | Decode, reference semantics, [integer IR](#implemented-cpu-ir) and [fast engine](#fast-engine) | [Prepared code](#prepared-native-runtime) is a separate research path. Keep the machine's memory and observation contract |
 | RSP execution | Scalar/vector semantics, accumulators/flags, local memory, DMA/status and execution progress | Retains distinct semantics; no required per-game graphics/audio substitute |
-| Program information, planned | Verified code/mapping facts, observed candidates and research provenance. The first input exists: an opt-in per-machine code record of distinct instruction-cache fills and cartridge DMA requests (`Machine::enable_code_record`), outside guest state. `Machine::enable_code_store_record` also names the CPU store behind each fetched word, records which cartridge ROM bytes each load PC read back from RDRAM, can capture one code range and replay it on a separate diagnostic machine from cartridge bytes (`Machine::enable_code_capture`; the replay never feeds guest state), and keeps execution on the stepped path while it records. `Machine::enable_retire_record` counts retirements by PC and word and records call targets, also outside guest state. Every engine in the core adds to it through `RetireObserver::retired` and `RetireObserver::skipped`. While it is on, code runs on the stepped path, idle windows are still passed and counted apart, and draw windows are not extended | Optional input with explicit authority; no second execution or compatibility owner |
+| Program information | Per-machine [observations](#research-inputs-and-prepared-code) and [offline preparation](../crates/pinch64-program/src/lib.rs) | Optional inputs with provenance. No second execution or compatibility owner |
 | Native specialization and services, planned | Qualified equivalents and explicit resumable service work | Shared-machine use requires ordinary guest continuation; other sessions need a separate contract |
 | RDP/VI integration | paraLLEl-RDP integration, rendering/scanout state and required state materialization | Host GPU completion does not define guest time |
 | Host runtime | Shared launch resolution, work queues, compilation jobs, resource lifetime, output delivery and adaptive-quality policy | No second guest scheduler or compatibility model |
@@ -395,7 +395,7 @@ Publish a clear reason in the host workflow when capabilities conflict.
 
 - [M0 reference diagnostic](#m0-diagnostic-contract) and [M1 direct load](#m1-direct-load-diagnostic)
 - Kernel CPU: [exceptions and COP0](#kernel-address-error-test-profile), [coprocessors and floating point](#coprocessor-execution), [TLB, caches and LL/SC](#translation-caches-and-reservations)
-- Cartridge: [supplied bootstrap](#supplied-bootstrap-diagnostic-rom), [cold IPL3](#cartridge-ipl3-handoff), [direct test and bus](#direct-cartridge-execution-test), [RDRAM/RI](#rdram-and-ri), [RSP/SP](#rsp-and-sp), [PI and saves](#pi-and-cartridge-saves), [MI and DPC](#mi-and-dpc), [snapshot](#direct-cartridge-snapshot)
+- Cartridge: [supplied bootstrap](#supplied-bootstrap-diagnostic-rom), [cold IPL3](#cartridge-ipl3-handoff), [direct test and bus](#direct-cartridge-execution-test), [RDRAM/RI](#rdram-and-ri), [RSP/SP](#rsp-and-sp), [CPU timing](#cartridge-cpu-timing), [SP DMA timing](#sp-dma-timing), [PI and saves](#pi-and-cartridge-saves), [MI and DPC](#mi-and-dpc), [snapshot](#direct-cartridge-snapshot)
 - Cartridge I/O: [SI and Joybus](#cartridge-si-eeprom-and-controller-pak), [AI](#cartridge-audio-dma), [VI](#cartridge-video-interface), [host session](#cartridge-host-session)
 
 ### M0 diagnostic contract
@@ -2311,6 +2311,10 @@ give the selected digital behavior.
 
 #### RSP and SP
 
+See also [CPU accesses to SP memory](#cpu-accesses-to-sp-memory),
+[RSP issue and pipeline waits](#rsp-issue-and-pipeline-waits),
+[SP DMA timing](#sp-dma-timing) and [RSP instructions](#semaphore-and-rsp-instructions).
+
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
 through all mirrors in the physical range `0x04000000–0x0403ffff`.
@@ -2419,6 +2423,8 @@ forms too. The probe measures elapsed clocks only. The exact interrupt
 edge and speculative fetch behavior remain unqualified. Direct diagnostics
 keep their retirement clock.
 
+##### COP0 and load interlocks
+
 On a cold cartridge, an accepted MTC0 or DMTC0 to a register other
 than Count takes two PClocks. The register and latch effects occur at
 retirement. One stall tick follows, even for a write to read-only Random.
@@ -2500,10 +2506,11 @@ uses the later value as its base for the data port check. A miss, an
 uncached target or a different transfer keeps its previous timing.
 
 Model the retained change at retirement of the immediate consumer.
-The pending register survives stops, stalls and snapshots, and blocks
-native entry until ordinary execution handles the consumer. A pipeline
-flush before that retirement discards the pending change. These
-intermediate visibility and interrupt choices remain unqualified.
+The pending register survives stops, stalls and snapshots. It prevents
+[a run of resident instructions](#resident-instruction-runs) until
+ordinary execution handles the consumer. A pipeline flush before that
+retirement discards the change. Intermediate visibility and interrupt
+choices remain unqualified.
 
 Cached integer loads use the same one-clock delay before an immediate
 integer ALU consumer. [NEC §4.6.5](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=110)
@@ -2601,6 +2608,8 @@ unavailable instruction lines add no such wait. Extending the port
 delay to other widths, merges, linked transfers and COP1 is inferred.
 Fault timing and overlap with an instruction miss remain unqualified.
 
+##### Multiply, divide and COP1 arithmetic
+
 For cold cartridge execution, integer multiplication and division stall
 the whole pipeline. [NEC Table 3-12](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=76)
 gives the required PClocks. The [pinned nemu64-test interlock probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L661-L761)
@@ -2679,6 +2688,8 @@ The wait is additional to a miss. The timing of the split, effects on a refused 
 and generalization across register modes are inferred. Other transfer
 widths, operations and uncached producers retain their prior timing.
 This does not resolve cold triple spacing or scanout contention.
+
+##### Exception timing
 
 On cartridge, integer overflow, taken trap instructions, and data
 transfers with an address error or a TLB miss deliver synchronously
@@ -2767,6 +2778,8 @@ At 2³² and above, or for subnormal inputs, the conversion takes two.
 See the [conversion boundary cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L7502-L7796)
 and NEC §§4.7 and 7.5.
 
+##### Memory stall costs
+
 Cold cartridge execution also charges the VR4300 memory stalls of
 [#497](https://github.com/boburning/pinch64/issues/497). An instruction that
 retires owes stall ticks for its accesses:
@@ -2802,6 +2815,8 @@ retires owes stall ticks for its accesses:
 A demand fill also waits while the RDP works (5 or 6 ticks, see "Memory
 traffic beside the RDP" under [MI and DPC](#mi-and-dpc)). An explicit Fill
 does not.
+
+##### CPU accesses to SP memory
 
 The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
 measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
@@ -2951,6 +2966,8 @@ outbound transfer, which nothing measures
 (`boot::tests::sp_clocks` replicates the taps with a CPU-issued beat).
 The full IPL3 sequence remains unqualified.
 
+##### Device register timing
+
 [Accu64 #1531](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
 measured 26–27 CPU clocks for a warm
 [DPC_CURRENT LW and dependent XORI](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/rdp_current_response_program.S#L67-L82)
@@ -3033,6 +3050,8 @@ words retain the base cost. No DMA duration change or change to the fast
 profile's fixed overrides is made; its exact device steps share this base
 correction. This is a guest-timing change across builds, not equivalent
 execution of old and new binaries.
+
+##### Cache operations and clean refills
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)
@@ -3239,6 +3258,8 @@ OR and the retained Count for SUBU distinguishes the four and three
 Count NOP controls. Two subsequent uncached stores and SYNC add
 only one or two Count, as on the console.
 
+##### Uncached RDRAM transfers
+
 For an uncached LW to installed RDRAM, the
 [pinned VI-off probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L339-L381)
 expects a median of 32 clocks including issue, with no consumer.
@@ -3308,6 +3329,8 @@ interrupts and snapshots. This leaves actual DMA visibility, overlap
 with cache writebacks and fetches, refresh and contention unqualified.
 For example, active DPC stretched the seven-store observation to 55–88
 clocks. Other uncached destinations retain their former timing.
+
+##### Cached polling loops
 
 A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event. The uncached
@@ -3391,6 +3414,8 @@ previous iteration's write. Recompute the final stored value at the
 last MFC0 issue clock, including all prior stalls. Update only the
 resident word. An event or timer during a partial iteration still
 observes ordinary execution.
+
+##### Fetch, cartridge access and stall service
 
 An explicit Fill reads a whole instruction line even for a resident tag.
 In [Accu64 #1528](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#explicit-i-cache-fill-service),
@@ -3494,6 +3519,8 @@ Use individual beats for bank wraps, IMEM, mapping exceptions and
 row transitions. The next RSP issue still sees its own tick's DMA
 first.
 
+##### Resident instruction runs
+
 On the timed CPU, reference execution can
 [retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
 between observations. Every issue checks the live instruction cache in
@@ -3536,14 +3563,14 @@ before retirement and uses the ordinary exception path.
 Stop before the next timer, device or request deadline and never exceed
 an existing local RSP lead. Without a lead the RSP must be idle. SP DMA
 prevents entry. A stall consumes clocks without retiring work. If the
-whole wait cannot fit, leave the debt for ordinary ticking. Keep idle,
-loop and native dispatch opportunities at their usual boundaries. A
-requested stop PC, watch match, instruction miss, ineligible data miss
-or unsupported operation still uses ordinary stepping. Integer IR keeps
-its individual ticks.
+whole wait cannot fit, leave the debt for ordinary ticking. Preserve
+idle and loop dispatch boundaries. A requested stop PC, watch match,
+instruction miss, ineligible data miss or unsupported operation still
+uses ordinary stepping. Integer IR keeps its individual ticks.
 
-Reference execution, including fallback in a native request, may clock
-a CPU-clocked RSP ahead of the CPU. While
+##### RSP execution ahead of the CPU
+
+Reference execution may clock a CPU-clocked RSP ahead of the CPU. While
 the RSP is running without SP DMA, single-step or a pending tick, a
 request can clock up to 1,536 CPU ticks of local work at once, never past
 the request's event. XBUS does not prevent a lead: the DPC fetches
@@ -3582,6 +3609,8 @@ Every observation and the state between requests therefore match clocking
 one tick at a time. The lead's length is host scheduling state.
 
 Integer IR stays in lockstep as the oracle for this equivalence.
+
+##### RSP issue and pipeline waits
 
 Under the CPU clock, an RSP tick issues one instruction or a pair, and
 pipeline waits use ticks without issuing:
@@ -3657,6 +3686,8 @@ should have written missing. See the
 [N64-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
 Simultaneous bus arbitration needs separate timing evidence.
 
+##### SP interrupts and single stepping
+
 Both CPUs can set and acknowledge the latched SP interrupt with
 SP_STATUS and control InterruptOnBreak. BREAK sets the interrupt only
 when enabled. Clearing BROKE or disabling InterruptOnBreak leaves a
@@ -3677,6 +3708,13 @@ MTC0 discards the register write. Conditional branches stop before effects
 in this mode because the documented hardware can choose the wrong path. SP_STATUS, the snapshot and the fingerprint retain
 the flag. See [SP_STATUS SSTEP rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_STATUS).
 Physical instruction timing remains outside the profile.
+
+##### SP DMA timing
+
+The [model](../crates/pinch64-core/src/sp_dma.rs) fits RSP-issued,
+scanout-off measurements. Queued spacing and reuse for CPU starts are
+inferences. [Run the focused checks and public fixtures](TESTING.md#sp-dma-timing).
+
 
 Aligned uncached CPU words and RSP COP0 registers 0–6 access the same SP
 DMA registers. RDLEN starts RDRAM-to-SP and WRLEN starts SP-to-RDRAM. The
@@ -3772,6 +3810,8 @@ fit 256 x 8 but put 32 x 64 above the model. Scanout contention (SBR1's
 first new word moves to gap 21 with live VI), RDRAM layout and page
 seams, refresh and arbitration beyond the CPU DMEM read hold remain
 unmodeled (see the SP local memory costs after the uncached stall table).
+
+##### Semaphore and RSP instructions
 
 The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
 COP0 register 7 share one bit. A read returns the previous bit and
@@ -6237,7 +6277,7 @@ cartridge fingerprint (`JVRU`, its port, then its state), and a restore
 requires it in the same port. It has no microphone; the recognized word is
 host input applied between requests. A movie records the unit's port and
 each utterance with the request it was said before, so a replay says the
-same words at the same requests ([movies](TESTING.md#headless-cartridge-field-runs)).
+same words at the same requests ([movies](TESTING.md#movies)).
 
 ### N64 Mouse
 
@@ -6260,7 +6300,7 @@ port's controller; a reset that puts an accessory in port 1 brings that
 controller back in place of a mouse there. The mouse is part of the
 snapshot and the cartridge fingerprint (`JMOU`, its port, its buttons and
 unread motion), and a restore requires it in the same port. Headless
-movies name its port in a `mouse` line ([movies](TESTING.md#headless-cartridge-field-runs));
+movies name its port in a `mouse` line ([movies](TESTING.md#movies));
 traces do not record it.
 
 ### Bio Sensor
@@ -6284,7 +6324,7 @@ capture measures a real unit. The sensor is part of the snapshot and the
 cartridge fingerprint (`JBIO`, insertion report, rate and insertion time),
 a restore requires the same rate in the same slot, and a console reset
 inserts it again at the new power-on. Headless movies name it in a
-`bio-sensor` line ([movies](TESTING.md#headless-cartridge-field-runs)); traces do not record it.
+`bio-sensor` line ([movies](TESTING.md#movies)); traces do not record it.
 
 ### Snap Station
 
@@ -6552,11 +6592,13 @@ save bytes and a port 1 accessory. The session reports image and boot errors,
 including a save whose size differs from the declared board. The machine owns
 the normalized image. The session takes its identity from the mounted image's
 SHA-256, so byte-swapped dumps match, and reuses the mounted image on a cold
-reset. `run_field` holds one
-controller state on port 1, leaves ports 2–4 empty, and runs to the next field start with
-`Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
-retirements, longer than any standard field, so a blank VI ends the request with
-`NoField`. `run_field_with_controllers` also holds an optional controller state
+reset. `run_field` holds one controller state on port 1 and leaves
+ports 2–4 empty. [`Machine::run_to_field`](../crates/pinch64-core/src/vi.rs)
+runs to the next field start with a `CARTRIDGE_FIELD_BUDGET` of
+2,000,000 retirements. The exact engine respects that ceiling. The
+[fast engine](#fast-engine) can finish one delay slot beyond it.
+The budget exceeds a standard field, so a blank VI can end the request
+with `NoField`. `run_field_with_controllers` also holds an optional controller state
 on each of ports 2–4. `run_field_with_ports` accepts explicit occupancy for
 all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
@@ -7027,11 +7069,21 @@ and keeps the guest there.
 `Engine::timing_profile` names the rules and their fixed costs.
 `Machine::engine` reports the active engine. `Machine::engine_since`
 dates its last handover in guest ticks, starting over at boot or restore.
-This observation belongs to the [run report](TESTING.md#headless-cartridge-field-runs)
+This observation belongs to the [run report](TESTING.md#guest-timing)
 and stays out of guest state, snapshots and digests. An exact step inside
 a fast slice continues under the same profile.
 
 ### Research inputs and prepared code
+
+Per-machine records stay outside guest state. [Code recording](TESTING.md#code-recording)
+observes distinct instruction-cache fills and cartridge DMA requests.
+[Store attribution](../crates/pinch64-core/src/code_record.rs) also
+tracks CPU stores and reads of cartridge bytes in RDRAM on the stepped
+path. [Replay](../crates/pinch64-core/src/code_replay.rs) uses a separate
+diagnostic machine and never feeds guest state. [Retirement records](TESTING.md#retirement-records)
+count PC/word pairs and call targets. The [observer](../crates/pinch64-core/src/retire_record.rs)
+counts skipped idle work separately. Recording retirements keeps execution
+stepped without extending draw windows.
 
 Use the existing loader for normalized cartridge identity, developer tooling for
 trace annotations and the execution owner for candidate preparation. For ordinary

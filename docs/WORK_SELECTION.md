@@ -109,15 +109,13 @@ and an idle specialist can advance compatible work elsewhere.
 
 ## Claim, coordinate and recover
 
-Use the existing [claim protocol](DEVELOPMENT.md#claim-and-hand-off-a-slice), then
-reread before implementing. Task context does not refresh priority or pause labels;
-recheck those with a live issue read or the next-task query before and after claiming.
-Four runners may receive the same first candidate.
+Follow the [claim protocol](DEVELOPMENT.md#claim-and-hand-off-a-slice).
+Task context does not refresh priority or pause labels. Recheck them
+before and after claiming using live issue reads or the next-task query.
+Several runners can see the same first candidate.
 For simultaneous new claims on the same previously unclaimed scope, the earliest
 valid public claim takes it; later claimants release or agree a disjoint slice.
 Comment IDs break ties. Existing ownership and accepted handoffs take precedence.
-This is cooperative conflict resolution, not an atomic lock or automatic takeover.
-An overdue next check requires reconciliation and preservation of recoverable work.
 Check scope across issues and respect shared hardware, independent review and
 integration capacity. Do not impose a permanent global runner limit.
 
@@ -177,33 +175,27 @@ declared measure, or limit, budget or scope that the owner or an accepted
 decision set. If one of those lacks a reason, raise it where it was set; it
 holds until changed there.
 
-Preserve earlier results and the rules they were run under. When rules change,
-add the change and its reason beside them, and don't reinterpret a finished run
-under the new rules without saying so.
+**Stopping or parking work.** Keep the result on its owning issue with
+the original rule, inputs, revision, workload, device, method, limits,
+what was not tried and a checkable reason to revisit. Link earlier findings
+and say what changed before retrying. Preserve the original verdict if a
+rule changes and explain any later interpretation.
 
-Scope a negative conclusion to what was tested: the implementation, workload,
-device and conditions. Distinguish an invalid measurement, a failed
-implementation, and evidence against an approach under stated conditions; none
-alone changes the strategic objective. A negative result can complete an
-investigation. Link earlier findings and name new evidence or changed
-constraints before revisiting a stopped approach. When parking work, keep useful
-partial results and the condition for revisiting it in the issue.
+Separate an invalid measurement, a failed implementation and evidence
+against an approach under the tested conditions. A valid but inconclusive
+measurement (for example an interval spanning the target) can decide none
+of these. A screen on another host can prioritize a device run, never
+replace it. Only the third finding argues against a direction, within its
+tested scope. None changes the objective. Keep the decision to adopt,
+narrow, defer or reject distinct from the issue's
+[close reason](DEVELOPMENT.md#finish-the-claimed-outcome).
 
-When work stops or is parked, record which of those three the evidence shows,
-and no more. A result whose interval contains the target, or whose host or
-workload does not suit the question, could not decide: record it as that, not
-as a failed implementation. Its result under the declared rule stands as it
-fell. Only evidence against the approach argues against a direction, and only
-for the conditions tested. A screen on another host or workload can rank what to
-verify. It does not answer a question that names a device. Record what was not
-tried and a condition for revisiting that an agent can check. This says what
-the evidence shows. Adopt, narrow, defer or reject is still the decision taken
-on it, and an issue's close reason follows
-[the claimed outcome](DEVELOPMENT.md#finish-the-claimed-outcome), not the fate
-of the approach. The
-[recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
-list earlier stops of execution research. Add a row when such work stops or
-parks.
+For execution research, search [prior outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
+and follow relevant evidence. Update that index when a result changes how
+another investigation should proceed or would be hard to find by topic.
+Prefer a short finding and a link in the existing row. Keep routine stops
+and intermediate attempts on the issue. Preserve any decision-specific
+record or checkpoint, including [D35](DECISIONS.md#d35-delivery-boundaries).
 
 A missed target or a used-up budget is a checkpoint. Report what was learned,
 the remaining discrepancy and its cause where known, the measured benefit, the
@@ -221,9 +213,8 @@ fails.
 
 Exploration is a loop: change something, confirm that guest results are
 unchanged where the change is meant to preserve them, measure, keep or
-discard, and go on. Don't declare each try or wait between tries. Keep a short
-log on the owning issue of what was kept, what was discarded and why, so that
-the next session does not repeat it. A quiet proxy, such as host instructions
+discard, and go on. Don't declare each try or wait between tries. At checkpoints summarize
+what was kept or ruled out and why on the issue so the next session can reuse it. A quiet proxy, such as host instructions
 for each guest instruction, can steer the loop; it settles nothing. Freeze and
 declare only the run that supports a claim, and take that run on inputs the
 search did not use.
