@@ -239,7 +239,7 @@ fn run(
         let words = cpu
             .finish_fallback_record()
             .ok_or("incomplete fallback counts")?;
-        result["fallback"] = capture.write(words, &result["report"], share)?;
+        result["fallback"] = capture.write(words, cpu.observe_rdram(), &result["report"], share)?;
     }
     Ok(result)
 }

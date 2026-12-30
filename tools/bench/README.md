@@ -2012,6 +2012,12 @@ An unsupported instruction or a stalled machine fails the run. An error
 after publication or a failed output stream can leave files. Use only a
 successful run paired with its own complete report.
 
+A game that keeps its code compressed runs words that the cartridge image
+lacks. Add `--fallback-memory "$private/memory.bin"` to write all of RDRAM
+after the last request to another new private file, by the same rules. The
+receipt then has a `memory_sha256`. The file holds what is in memory at
+that moment, with the [limits of any dump](#derive-an-image-from-guest-memory).
+
 **Format.** `pinch64-native-fallback` version 1 is a bounded JSON
 observation from [CPU takeover](#count-cpu-fallback-words). The source of
 the timing, drawing cost, share and final position is the same live run.
@@ -2079,6 +2085,16 @@ with a fresh destination and append a second `--fallback-record WORDS RUN`.
 Each pair must match the map and plan reached so far, in order, on the
 same runtime. A partial file from an interrupted write fails validation.
 
+If a run also wrote its memory, add `--fallback-memory MEMORY`, once per
+such run and in the same order. The builder checks each file against its
+receipt and joins it to the end of the image for that step and all later
+ones. Keep giving the original image. The new map belongs to the longer
+image, so make that with `derived-image --out WHOLE ORIGINAL MEMORY...`
+before `native-plan`, and pass it to the next run as `--derived-image`.
+The whole must fit in 64 MiB, and code that stays in memory is in every
+file, which slowly makes its words less distinct. Two or three files are
+the intended use.
+
 - `fallback.steps` gives one result per pair. `paths` splits actual C
   retirements and both kinds of reference step. Across all overlays, a
   matching word in a complete KSEG0 function counts as `mapped_kseg0`.
@@ -2094,7 +2110,9 @@ same runtime. A partial file from an interrupted write fails validation.
 - The paths include unresolved membership, unknown fetches, unrepresentable
   addresses and dropped retirements. Any such loss marks the step
   `partial`. With no eligible pairs, a partial step fails and a complete
-  one reproduces the old map unchanged. Faults and idle time stay separate.
+  one reproduces the old map unchanged. With a memory file it builds again
+  on the longer image, which can place words that an original record already
+  had. Faults and idle time stay separate.
 - Each step's `observed` compares the same known fallback rows before and
   after that step. `original` compares each original record on the first
   and final maps. The optional `--holdout` scores a fixed whole record,
