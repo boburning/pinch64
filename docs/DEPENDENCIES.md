@@ -765,7 +765,7 @@ execution.
   the same notices.
 - [`libdragon-training`](../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
   commits a 176 KiB ROM built the same way, a 3D scene that trains the
-  players' profile-guided builds. Its README lists what it links beyond the
+  profile-guided builds of the players and the libretro cores. Its README lists what it links beyond the
   scene ROM.
 - The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
   or game-derived content.

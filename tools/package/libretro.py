@@ -203,8 +203,6 @@ def build(source, work, epoch, commit, environ=os.environ, registry=None, pgo=Fa
                 source, work, env, bool(registry), command, PACKAGE_ARGS
             )
         subprocess.run(command + offline, cwd=source, env=env, check=True)
-    except FileNotFoundError:
-        raise Failure("cargo is not installed") from None
     except subprocess.CalledProcessError as error:
         raise Failure(f"cargo build exited with {error.returncode}") from None
     library = CORE_FILE if WINDOWS else f"lib{CORE}.so"
