@@ -4239,7 +4239,8 @@ computers, a real network's multicast or IPv6, a Pak, or a halt.
 Checks with a fixed seed for each round cut, lengthen, change, repeat and
 reorder what another computer sends: a guest's and a host's setup over
 loopback, and one player's datagrams in the model below. The room must answer in
-time, keep no more than it is owed and leave the others the same game. The
+time and keep no more than it is owed. The others play on, alike if the noise
+came from a guest. The
 seed is in the test's output. The player service has a check of its own, with
 one fixed run of changes to the text of a host's terms.
 
