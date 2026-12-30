@@ -26,6 +26,7 @@ getrandom = { workspace = true, optional = true }
 game = [
     "dep:slint", "dep:skia-bindings", "dep:ndk", "dep:getrandom",
     "dep:base64", "dep:sha2", "dep:rustix", "pinch64-host/android-storage32",
+    "pinch64-host/native-rsp",
 ]
 
 [target.'cfg(target_os = "android")'.dependencies]
