@@ -282,6 +282,40 @@ through the picker. Never remove existing user grants to prepare these
 checks. Android's reported permissions across app processes do not
 qualify abrupt device power loss.
 
+### Losing read access while the file is open
+
+Open can reject a moved file before reading any bytes. To test the
+grant check **after close**, hold the [device lease](#optional-usb-smoke-check)
+and use a fresh copy of the [two-save probe](#check-both-ordinary-saves).
+Start with an isolated debug profile with no shortcut or existing grants.
+Pick the file, End and Remember. Stop the idle app. Android can keep
+temporary access even after a
+[release](https://developer.android.com/reference/android/content/ContentResolver#releasePersistableUriPermission(android.net.Uri,%20int)).
+
+Use a local observation build for two cold **File shortcut → Open**
+attempts. Keep the APK, document and bytes fixed. Observe successful
+`Os.pread` calls in [readCartridge](app/src/game/kotlin/io/github/boburning/pinch64/DocumentChoice.kt),
+the digest after close and the final selection. Keep logs and URIs private.
+
+1. With access intact, verify multiple reads, the complete digest and
+   an actual game start. End, record both saves and stop the idle app.
+2. Arm a one-shot call to `AndroidFileGrants.releaseRead` for the new
+   shortcut only. Verify the record's exact URI and saved probe digest
+   and the sole persisted read-only grant when arming and again after
+   the first successful chunk. Stop on any mismatch. Release that grant
+   before the next read. Check both the persisted list and
+   `checkUriPermission` before and after release. Require loss of both.
+3. If the descriptor stays readable, require the remaining chunks and
+   matching digest after close. The selection must contain no bytes.
+   Check for “Read access lost” at Home and no game start. A read error
+   alone cannot show rejection of a complete result.
+4. Check refusal again after a cold start, then Forget. After each
+   refusal and Forget, compare the source, saves, retained generations
+   and card identity with the control. Restore the ordinary debug build
+   in place. Retry with **Open game**, verify both counters advance once
+   and End. After exit, check the original grant inventory and remove
+   only the disposable copy.
+
 ### Reading a run
 
 In a private, process-filtered log, record the exact revision, APK digest,
