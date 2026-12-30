@@ -1196,11 +1196,16 @@ cargo run --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid --
 
 The compiler accepts eight-digit hexadecimal addresses and words, aligned
 functions and the relocation fields above. It compiles functions wholly
-inside KSEG0 (`80000000` through `9fffffff`) and functions wholly at
-addresses that go through the TLB (below `80000000`, or from `c0000000`).
-The JSON `functions` and `words` totals count both, and `mapped_functions`
-the second kind. `left_out` counts the rest: functions in KSEG1, across a
-boundary of KSEG0 or KSEG1, or up to the last word below `80000000`. A mapped
+inside KSEG0, the KSEG1 alias of possible RDRAM (`a0000000` through
+`a07fffff`), or TLB space (below `80000000` or from `c0000000`).
+Direct entries check installed memory and read permissions through the
+actual segment. Fast 4 charges the same instruction line fills through
+either alias. Exact steps retain their bus costs.
+The JSON `functions` and `words` totals include all three kinds and
+`mapped_functions` counts the TLB kind. When `left_out` is nonzero,
+`left_out_by_reason` splits it by `kseg1_outside_rdram` (including SP
+memory and cartridge ROM), `segment_crossing` (different address rules)
+and `kuseg_end` (sign-extending the next PC would hide a fault). A mapped
 function becomes one entry for each 4 KiB page, because neighboring pages
 can lie apart in RAM. Each entry checks the live translation and the bytes
 there. A malformed line or a plan with nothing to compile fails before
@@ -1281,7 +1286,8 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid c
 `Interpreter::with_functions` takes the RAM size and a shared `Prepared`
 build. Each machine indexes the parts that fit entirely in its RAM. Each
 entry requires an aligned, sign-extended PC, a readable translation of every
-page (the direct one in KSEG0) and a match for every fixed bit of the part. A page waiting
+page through the executing segment and a match for every fixed bit of the
+part. A page waiting
 for drawing stays with the interpreter, which requests publication only
 when needed. Call `invalidate` after mapping or permission changes, as
 for an interpreted burst.
@@ -2266,7 +2272,7 @@ Both modes use the same learning rules.
   what was not installed in time. Give it to `--plan` in the next session of
   the same cartridge. It is empty if nothing was chosen.
 - Code at mapped addresses is taken only as far as the sample saw it.
-  KSEG1 stays interpreted.
+  KSEG1 uses live RDRAM like KSEG0.
 - The command waits for its compilers before it ends, also after an error.
   A signal that kills it can leave them running, and their private temporary
   directories behind.
@@ -2324,6 +2330,8 @@ word after 64 occurrences. Two or three files are the intended use.
   matching word in a function that the compiler takes counts as
   `mapped_built`.
   A match only in a function the compiler skips is `mapped_unbuilt`.
+  The step's `mapped_unbuilt_by_reason` splits those counts by the same
+  reasons as `native-build`, using the last matching rejected overlay.
   This tests map membership. It cannot explain a slow path or prove that
   the whole loaded function matched. No address alias stands in for a PC.
 - Only unmapped words and variants differing in fixed bits contribute

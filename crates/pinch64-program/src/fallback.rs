@@ -4,6 +4,9 @@
 //! Reproduce the exact map and plan before trusting a separately supplied
 //! live report. A fallback subset never serves as a complete retire record.
 
+#[path = "native_span.rs"]
+mod native_span;
+
 use crate::{
     BuildOptions, CodeMap, Relocation, RetireRecord, build, derive_image, digest,
     input::{fields, is_sha},
@@ -273,7 +276,7 @@ impl Fallback {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Group {
     Mapped,
-    Unbuilt,
+    Unbuilt(&'static str),
     Unresolved,
     Unmapped,
     Variant,
@@ -290,22 +293,17 @@ fn membership(pc: u32, word: u32, active: &[Span], map: &CodeMap, image: &[u8]) 
             i64::from(span.start) + delta < 0 || span.end as i64 + delta > image.len() as i64
         }) || section.relocations.get(&pc) == Some(&Relocation::Data)
         {
-            if result != Unbuilt {
+            if !matches!(result, Unbuilt(_)) {
                 result = Unresolved;
             }
         } else if matches!(
             section.holds(pc, word, image),
             Some(Match::Exact | Match::Masked)
         ) {
-            // As the compiler takes them: wholly in KSEG0 or wholly mapped,
-            // but not up to the end of KUSEG.
-            if span.end < 0x8000_0000
-                || span.start >= 0x8000_0000 && span.end <= 0xa000_0000
-                || span.start >= 0xc000_0000
-            {
-                return Mapped;
+            match native_span::fetch(span.start, span.end) {
+                Ok(_) => return Mapped,
+                Err(reason) => result = Unbuilt(reason),
             }
-            result = Unbuilt;
         }
     }
     result
@@ -318,32 +316,56 @@ impl Observation {
         image: &[u8],
         cartridge: &str,
     ) -> Result<(Option<RetireRecord>, Value)> {
-        let mut groups = [[0u64; 3]; 5];
+        fn add(counts: &mut Counts, row: Counts) {
+            for (total, n) in counts.iter_mut().zip(row) {
+                *total += n;
+            }
+        }
+        let [
+            mut mapped,
+            mut unbuilt,
+            mut unresolved,
+            mut unmapped,
+            mut variant,
+        ] = [[0; 3]; 5];
+        let mut reasons = std::collections::BTreeMap::new();
         let mut coverage = Coverage::new(map);
         let mut selected = Vec::new();
         for &(pc, word, row) in &self.words {
             let group = membership(pc, word, coverage.at(pc), map, image);
-            for (total, n) in groups[group as usize].iter_mut().zip(row) {
-                *total += n;
-            }
+            let totals = match group {
+                Group::Mapped => &mut mapped,
+                Group::Unbuilt(reason) => {
+                    add(reasons.entry(reason).or_default(), row);
+                    &mut unbuilt
+                }
+                Group::Unresolved => &mut unresolved,
+                Group::Unmapped => &mut unmapped,
+                Group::Variant => &mut variant,
+            };
+            add(totals, row);
             if matches!(group, Group::Unmapped | Group::Variant) {
                 // The reconciled total retirement count bounds all subtotals.
                 selected.push((pc, word, row.iter().sum::<u64>()));
             }
         }
-        let partial = !self.complete || groups[Group::Unresolved as usize] != [0; 3];
+        let partial = !self.complete || unresolved != [0; 3];
         ensure!(
             !partial || !selected.is_empty(),
             "incomplete fallback with no eligible observations"
         );
-        let mut grouped = json!({"mapped_built":paths(groups[Group::Mapped as usize]),
-            "mapped_unbuilt":paths(groups[Group::Unbuilt as usize]),
-            "unresolved":paths(groups[Group::Unresolved as usize]),
-            "unmapped":paths(groups[Group::Unmapped as usize]),"new_variant":paths(groups[Group::Variant as usize])});
+        let mut grouped = json!({"mapped_built":paths(mapped),
+            "mapped_unbuilt":paths(unbuilt),
+            "unresolved":paths(unresolved),
+            "unmapped":paths(unmapped),"new_variant":paths(variant)});
         for (name, row) in OMISSIONS.into_iter().zip(self.omissions) {
             grouped[name] = paths(row);
         }
-        let report = json!({"partial":partial,"pairs":self.words.len(),"selected_pairs":selected.len(),
+        let reasons: std::collections::BTreeMap<_, _> = reasons
+            .into_iter()
+            .map(|(reason, counts)| (reason, paths(counts)))
+            .collect();
+        let report = json!({"mapped_unbuilt_by_reason":reasons,"partial":partial,"pairs":self.words.len(),"selected_pairs":selected.len(),
             "paths":grouped,"idle_ticks":self.idle_ticks,"idle_budget":self.idle_budget,"faults":self.faults});
         // Only the builder sees this subset. No proof of a call or idle work.
         let subset = (!selected.is_empty()).then(|| RetireRecord {
@@ -528,13 +550,14 @@ mod tests {
         for (pc, size, want) in [
             (BASE, 12, Unresolved),
             (0x9fff_fffc, 4, Mapped),
-            (0x9fff_fffc, 8, Unbuilt),
-            (0xa000_0000, 4, Unbuilt),
-            (0xbfff_fffc, 8, Unbuilt),
+            (0x9fff_fffc, 8, Unbuilt("segment_crossing")),
+            (0xa000_0000, 4, Mapped),
+            (0xa400_0040, 4, Unbuilt("kseg1_outside_rdram")),
+            (0xbfff_fffc, 8, Unbuilt("segment_crossing")),
             (0x1000, 4, Mapped),
             (0xc000_0000, 4, Mapped),
             (0x7fff_fff8, 4, Mapped),
-            (0x7fff_fffc, 4, Unbuilt),
+            (0x7fff_fffc, 4, Unbuilt("kuseg_end")),
         ] {
             assert_eq!(check(pc, size, hi, None, false), want);
         }
