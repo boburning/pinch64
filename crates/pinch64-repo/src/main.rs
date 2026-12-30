@@ -22,7 +22,8 @@ enum Task {
         #[arg(value_enum, default_value = "rust")]
         workflow: doctor::Workflow,
     },
-    /// Check agent skills, their local links, provenance and generated mirrors.
+    /// Check agent skills, their provenance and generated mirrors, and the
+    /// local links of skills and guides.
     Skills(skills::Options),
     /// Install workflow helpers. OS libraries, SDK licenses and devices remain local.
     Setup {

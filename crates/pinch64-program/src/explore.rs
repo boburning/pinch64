@@ -13,10 +13,10 @@ mod state;
 
 pub use script::presses;
 
-use crate::{LIMIT, RetireRecord, digest, read_input, record::Pair};
+use crate::{LIMIT, RetireRecord, digest, file_digest, read_input, record::Pair};
 use anyhow::{Result, anyhow, ensure};
 use draws::Draws;
-use driver::{Runner, file_digest, resolve};
+use driver::{Runner, resolve};
 use journal::{Attempt, Journal, Kept};
 use script::Line;
 use serde_json::{Value, json};

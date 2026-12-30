@@ -4,7 +4,7 @@
 //! requested Pinch64 switches; inherited timing/debug overrides would make
 //! a matched pair of reports insufficient evidence.
 
-pub use pinch64_artifacts::process::{bounded, wait_for};
+pub use pinch64_artifacts::process::{bounded, terminate, wait_for};
 use std::{io, path::Path, process::Command};
 
 pub fn command(path: &Path) -> io::Result<Command> {

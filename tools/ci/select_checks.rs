@@ -108,27 +108,28 @@ fn dependency_input(path: &[u8]) -> bool {
 }
 
 /// None means the diff cannot justify omitting *either* check.
-pub fn classify(raw: &[u8], allow_inventory: bool) -> Option<(bool, bool)> {
+/// `pr` also allows what only a PR may omit; main runs every check for it.
+pub fn classify(raw: &[u8], pr: bool) -> Option<(bool, bool)> {
     let changes = changes(raw)?;
     let mut seen = HashSet::new();
     if changes.is_empty() || changes.iter().any(|c| !seen.insert(c.path)) {
         return None;
     }
-    let documentation = changes.iter().all(|c| {
+    let unrelated = changes.iter().all(|c| {
         matches!(
             (c.old_mode, c.mode, c.status),
             (b"100644", b"100644", b'M') | (b"000000", b"100644", b'A')
         ) && (matches!(c.path, b"README.md" | b"CONTRIBUTING.md" | b"SECURITY.md")
             || c.path.starts_with(b"docs/") && c.path.ends_with(b".md")
-            || allow_inventory
+            // Only the developer tools read the Android app's files, and the
+            // repository checks always test those.
+            || pr && c.path.starts_with(b"android/") && !dependency_input(c.path)
+            || pr
                 && changes.len() == 1
                 && c.path == b"docs/compatibility.json"
                 && c.status == b'M')
     });
-    Some((
-        documentation,
-        changes.iter().any(|c| dependency_input(c.path)),
-    ))
+    Some((unrelated, changes.iter().any(|c| dependency_input(c.path))))
 }
 
 fn git(args: &[&str]) -> Option<Vec<u8>> {
@@ -203,8 +204,8 @@ fn select(event: &str) -> Option<(bool, bool)> {
         "HEAD",
         "--",
     ])?;
-    let (documentation, dependencies) = classify(&diff, pr)?;
-    let omit_native = documentation && (pr || verified_parent(parents[0], parents[1])?);
+    let (unrelated, dependencies) = classify(&diff, pr)?;
+    let omit_native = unrelated && (pr || verified_parent(parents[0], parents[1])?);
     Some((!omit_native, pr && dependencies))
 }
 

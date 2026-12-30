@@ -1,5 +1,8 @@
 # Engineering efficiency assessment — December 13, 2026
 
+These measurements predate the [current CI selection](../DEVELOPMENT.md#check-selection)
+and [wait procedure](../DEVELOPMENT.md#wait-for-ci). Use those for delivery.
+
 ## Outcome and scope
 
 The strongest supported improvements are removing unrelated native CI work from

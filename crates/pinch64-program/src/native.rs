@@ -8,6 +8,9 @@ use crate::input::is_sha;
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 
+mod requests;
+pub use requests::share_from_request;
+
 const THRESHOLD: u64 = 95;
 
 pub fn contract() -> Value {
@@ -78,7 +81,8 @@ pub fn check_replay(replay: &Value, identity: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn partition(share: &Value, retired: u64) -> Result<bool> {
+/// Whether the parts of a run's CPU share add up to its instructions.
+pub fn partition(share: &Value, retired: u64) -> Result<bool> {
     let mut total = 0u128;
     for key in [
         "compiled",

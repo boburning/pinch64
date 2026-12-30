@@ -71,6 +71,89 @@ fn allow_only_regular_prose_or_one_edited_inventory() {
 }
 
 #[test]
+fn only_a_pr_omits_emulator_checks_for_android_app_files() {
+    let app = record(EDIT, "android/app/src/main/kotlin/Storage.kt");
+    let new = record(ADD, "android/app/src/main/res/new file.xml");
+    let guide = record(EDIT, "docs/TESTING.md");
+    let mixed = [&app[..], &new, &guide].concat();
+    for diff in [&app, &new, &mixed] {
+        assert_eq!(selector::classify(diff, true), Some((true, false)));
+        assert_eq!(selector::classify(diff, false), Some((false, false)));
+    }
+    for path in [
+        "crates/pinch64-android/src/jni.rs",
+        "crates/pinch64-android/README.md",
+        "crates/pinch64-android-tools/src/main.rs",
+        "androids/app.kt",
+        "android",
+        "docs/compatibility.json",
+        "Cargo.lock",
+        ".github/workflows/ci.yml",
+    ] {
+        let diff = [&app[..], &record(EDIT, path)].concat();
+        assert!(!selector::classify(&diff, true).unwrap().0, "{path}");
+    }
+    assert_eq!(
+        selector::classify(&record(ADD, "android/Cargo.toml"), true),
+        Some((false, true))
+    );
+    for header in [
+        DELETE,
+        ":100644 120000 abc1234 def5678 T",
+        ":100644 100755 abc1234 def5678 M",
+        ":160000 160000 abc1234 def5678 M",
+    ] {
+        let diff = record(header, "android/gradle.properties");
+        assert_eq!(selector::classify(&diff, true), Some((false, false)));
+    }
+}
+
+/// The app's files may skip the emulator jobs only while those jobs do not
+/// depend on them. The repository checks always test the tools listed here.
+/// This finds paths written out in any tracked file, not ones put together
+/// from smaller pieces.
+#[test]
+fn only_always_tested_tools_name_android_app_files() {
+    const NAMES: &str = r#"(^|[^[:alnum:]_.-])android([/"'`]|$)"#;
+    let tools = [
+        "crates/pinch64-repo/",
+        "crates/pinch64-android-tools/",
+        "crates/pinch64-ci/",
+        "crates/pinch64-hooks/",
+        "tools/ci/select_checks.rs",
+    ];
+    // The target system, a command name, a web address and a comment.
+    let others = [
+        ("", "target_os"),
+        ("crates/pinch64-rdp/build.rs", "\"android\" => {"),
+        ("crates/pinch64-xtask/src/main.rs", "Some(\"android\") =>"),
+        ("crates/pinch64-package/src/notices/player.rs", "https://"),
+        ("crates/pinch64-android/src/jni.rs", "//!"),
+        ("tools/package/licenses/NOTICES.txt", "i-slint-core"),
+        (".gitignore", "/android/"),
+        (".gitattributes", "android/gradlew.bat"),
+    ];
+    let found = std::process::Command::new("git")
+        .args(["grep", "-nIE", NAMES, "--", ".", ":!android/", ":!*.md"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .output()
+        .unwrap();
+    assert!(found.status.success(), "{found:?}");
+    let found = String::from_utf8(found.stdout).unwrap();
+    assert!(found.contains("crates/pinch64-repo/src/lib.rs"), "{found}");
+    for line in found.lines() {
+        let known = tools.iter().any(|tool| line.starts_with(tool))
+            || others
+                .iter()
+                .any(|(file, text)| line.starts_with(file) && line.contains(text));
+        assert!(
+            known,
+            "If a check reads the Android app here, its PRs must run it: {line}"
+        );
+    }
+}
+
+#[test]
 fn unrelated_or_mixed_changes_stay_full_without_a_date_dependent_lookup() {
     for path in [
         "crates/pinch64-ci/src/metrics/contract.rs",
@@ -326,6 +409,7 @@ mod runner {
                 .env("GITHUB_EVENT_NAME", "pull_request")
                 .env("GITHUB_SHA", ids[0])
                 .env("GITHUB_BASE_REF", "main")
+                .env("GITHUB_REPOSITORY", "boburning/pinch64")
                 .env("PR_BASE", ids.get(1).unwrap_or(&"missing"))
                 .env("PR_HEAD", ids.get(2).unwrap_or(&"missing"))
                 .env("RUNNER_TEMP", temp.path())
@@ -375,6 +459,60 @@ mod runner {
         repo.write("README.md", "edited");
         repo.merge();
         assert_eq!(repo.workflow(&[]), PROSE);
+        // The event may name an older base. Only main's history can vouch for
+        // the tested one. Nothing after that lookup sees the token.
+        assert!(WORKFLOW.contains(
+            "GH_TOKEN: ${{ github.event_name != 'workflow_dispatch' && github.token || '' }}\n"
+        ));
+        let base = repo.git(&["rev-parse", "HEAD^1"]);
+        let called = repo.tools.join("called");
+        repo.tool(
+            "gh",
+            r#"echo "$GH_TOKEN $*" >> "$CALLED"; echo "$STATUS"; exit "$CODE""#,
+        );
+        let path = called.to_str().unwrap();
+        for (status, code, expected) in [
+            ("ahead", "0", PROSE),
+            ("identical", "0", PROSE),
+            ("behind", "0", ALL),
+            ("diverged", "0", ALL),
+            ("", "0", ALL),
+            ("Not Found", "1", ALL),
+            ("ahead\nbehind", "0", ALL),
+        ] {
+            assert_eq!(
+                repo.workflow(&[
+                    ("PR_BASE", "older"),
+                    ("GH_TOKEN", "token"),
+                    ("CALLED", path),
+                    ("STATUS", status),
+                    ("CODE", code),
+                ]),
+                expected,
+                "{status}"
+            );
+            assert_eq!(
+                fs::read_to_string(&called).unwrap(),
+                format!(
+                    "token api repos/boburning/pinch64/compare/{base}...main?per_page=1 --jq .status\n"
+                )
+            );
+            fs::remove_file(&called).unwrap();
+        }
+        let vouched = [("CALLED", path), ("STATUS", "ahead"), ("CODE", "0")];
+        assert_eq!(repo.workflow(&vouched), PROSE);
+        assert!(!called.exists(), "an exact base needs no lookup");
+        repo.tool(
+            "rustc",
+            r#"echo "${GH_TOKEN-no token}" > "$CALLED"; exit 1"#,
+        );
+        assert_eq!(
+            repo.workflow(&[("CALLED", path), ("GH_TOKEN", "token")]),
+            ALL
+        );
+        assert_eq!(fs::read_to_string(&called).unwrap(), "no token\n");
+        fs::remove_file(repo.tools.join("rustc")).unwrap();
+        repo.tool("gh", "exit 1");
         for name in ["GITHUB_SHA", "PR_HEAD", "PR_BASE", "GITHUB_BASE_REF"] {
             assert_eq!(repo.workflow(&[(name, "another")]), ALL, "{name}");
         }

@@ -9,6 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 const TABLE: usize = 3;
+/// How far a table's lowest case can lie past the end of the code reached so
+/// far. The cases of a switch follow its jump, and tables farther on are those
+/// of other code or are data. The room is deliberate: 64 bytes also lost real
+/// functions that only the table of a neighbor reveals.
+const CASES: Address = 0x2000;
 
 fn next(ordered: &[Address], start: Address) -> Option<Address> {
     ordered
@@ -68,7 +73,7 @@ impl Region<'_> {
 
     /// Find runs of addresses that point inside the same function. An
     /// address of a frame-opening instruction is evidence of another start.
-    fn tables(&mut self, start: Address, bound: Address) -> BTreeSet<Address> {
+    fn tables(&mut self, start: Address, end: Address, bound: Address) -> BTreeSet<Address> {
         let words = &self.image.words;
         let named = self.named.get_or_insert_with(|| {
             let extra = REACH.max(2 * (self.high - self.low));
@@ -103,13 +108,16 @@ impl Region<'_> {
         indices.sort_unstable();
         indices
             .chunk_by(|a, b| *a + 1 == *b)
-            .filter(|row| row.len() >= TABLE)
+            .filter(|row| {
+                let first = row.iter().map(|&i| Address::from(words[i])).min();
+                row.len() >= TABLE && first.unwrap() <= end + CASES
+            })
             .flat_map(|row| row.iter().map(|&i| Address::from(words[i])))
             .collect()
     }
 
-    fn join_tables(&mut self, start: Address, bound: Address) -> bool {
-        let named = self.tables(start, bound);
+    fn join_tables(&mut self, start: Address, end: Address, bound: Address) -> bool {
+        let named = self.tables(start, end, bound);
         let Some(&last) = named.last() else {
             return false;
         };
@@ -266,7 +274,7 @@ pub(super) fn grow(regions: &mut [Region<'_>]) {
                 let calls = std::mem::take(&mut body.calls);
                 if body.indirect {
                     let bound = region.bound(start, next(&called, start));
-                    changed |= region.join_tables(start, bound);
+                    changed |= region.join_tables(start, body.end, bound);
                 }
                 region.functions.insert(start, body);
                 let trusted = basis.trusted();

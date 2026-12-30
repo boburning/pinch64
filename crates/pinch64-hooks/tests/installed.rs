@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
+#[path = "../../pinch64-ci/tests/program/mod.rs"]
+mod program;
+
 mod installed {
     use super::*;
     mod management;
@@ -30,8 +33,8 @@ fn write(path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
 }
 
 fn command_file(path: &Path, body: &str) {
-    write(path, format!("#!/bin/sh\n{body}\n"));
-    permissions(path, 0o700);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    program::write_program(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 fn permissions(path: &Path, mode: u32) {

@@ -85,6 +85,14 @@ cargo xtask skills
 cargo test --locked -p pinch64-repo skills::
 ```
 
+With or without `--write`, the command also checks that every local link
+and heading reference resolves in the root documents, `docs/*.md` and each
+`tools/*/README.md` and `crates/*/README.md`. It reads inline links outside
+fenced code, so put an example of a link in a fence. The error names the
+link that failed. It does not check external addresses, other Markdown
+files or the dated records under `docs/audits`, which describe an earlier
+revision. Review covers those.
+
 The `--write` option refreshes known generated files only after validating the
 sources and mirror layout. It refuses unexpected components and never deletes
 extra files. Inspect and remove a retired skill's generated files explicitly. Run the

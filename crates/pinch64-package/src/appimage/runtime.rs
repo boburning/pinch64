@@ -259,7 +259,7 @@ mod tests {
 #[cfg(target_os = "linux")]
 #[test]
 fn interrupted_build_stops_only_the_owned_container_and_removes_the_tag() -> Result<()> {
-    use std::{env, os::unix::fs::PermissionsExt};
+    use std::env;
 
     const FIXTURE: &str = "PINCH64_RUNTIME_INTERRUPT_TEST";
     if let Some(test_dir) = env::var_os(FIXTURE) {
@@ -288,7 +288,7 @@ fn interrupted_build_stops_only_the_owned_container_and_removes_the_tag() -> Res
     for during in ["import", "run"] {
         let dir = tempfile::tempdir()?;
         let fake = dir.path().join("docker");
-        fs::write(
+        crate::program::write_program(
             &fake,
             r#"#!/bin/sh
 set -eu
@@ -312,8 +312,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 "#,
-        )?;
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
+        );
         let status = Command::new(env::current_exe()?)
         .args(["--exact","appimage::runtime::interrupted_build_stops_only_the_owned_container_and_removes_the_tag"])
         .env_clear().env("PATH",dir.path()).env(FIXTURE,dir.path()).env("DURING",during)

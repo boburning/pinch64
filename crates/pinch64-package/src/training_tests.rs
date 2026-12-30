@@ -4,12 +4,10 @@
 
 use super::*;
 use crate::source::Revision;
-use std::os::unix::fs::PermissionsExt;
 
 fn stub(path: &Path, script: &str) -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(path, format!("#!/bin/sh\nset -eu\n{script}\n"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    crate::program::write_program(path, &format!("#!/bin/sh\nset -eu\n{script}\n"));
     Ok(())
 }
 

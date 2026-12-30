@@ -14,9 +14,10 @@ workflow guidance without changing that code. The baseline includes
 all three save exports. Check [dependencies](../DEPENDENCIES.md#standalone-player)
 for the desktop graph and its licensing.
 
-The shipping CPU is the reference implementation. Native RSP is enabled.
-Exercise native CPU builds separately. Keep headless, SDL diagnostic,
-libretro, core and standalone application ownership distinct.
+At the cutover the player shipped the reference CPU and native RSP.
+Native CPU tests were separate. See [D34](../DECISIONS.md#d34-delivery-boundaries)
+for current defaults. Headless, SDL diagnostic, libretro, core and standalone
+application claims keep their own scope.
 
 A Qt 6.12.1 probe with the product identity compared the old default in
 memory against the Windows LocalAppData known folder and the Linux XDG

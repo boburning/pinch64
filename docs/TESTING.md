@@ -10,7 +10,7 @@ passing them is merge evidence, not feature or hardware acceptance.
 | --- | --- |
 | Choose a useful test boundary | [Focused test selection](#choose-the-smallest-useful-boundary), [independent expected results](#evidence-and-independent-expectations), [validation integrity](#validation-integrity) |
 | Execute a public diagnostic | [Case runner and negative control](../cases/README.md), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [conformance baseline](#nemu64-test-baseline) |
-| Boot an image or run VI fields | [Cold boot](#cold-cartridge-boot-diagnostic), [headless fields and JSON report](#headless-cartridge-field-runs) |
+| Boot an image or run VI fields | [Cold boot](#cold-cartridge-boot-diagnostic), [headless fields](#headless-cartridge-field-runs), [reports and failures](#run-reports-and-failures) |
 | Prove generated code runs | [RSP issue attribution](#rsp-issue-attribution), [shared execution qualification](#shared-execution-and-native-qualification) |
 | Support a performance or host claim | [Host scope](#current-host-verification-scope), [compatibility](#compatibility-and-regressions), [measurements](#measurement-and-control-evidence) |
 
@@ -422,21 +422,17 @@ See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
 ### What each CI result establishes
 
-Use the [CI and merge contract](DEVELOPMENT.md#ci-and-merge-contract)
-and [workflow definitions](../.github/workflows) for exact commands and
-triggers. A focused local check should exercise the changed boundary and
-a failure that could escape it. A binding prose change can still need deep
-review when the native build is unchanged.
+Use the [scope log and actual checks](DEVELOPMENT.md#check-selection)
+for the run and attempt under review. A focused local check should
+exercise the changed boundary and a failure that could escape it.
+Binding prose can need deep review even when the native build is unchanged.
 
 | When | Evidence and response |
 | --- | --- |
-| Every PR and combined main CI run | The scope log explains selection. Repository checks cover tooling, generated inputs, hooks, workflows, package helpers, site generation, formatting and dependency policy. The Renovate check follows its own input rule. The delivery owner checks the specific attempt and `Required`. |
-| Full native CI | The lint job checks supported feature combinations, the core with and without native RSP, and headless native RSP. The `Headless checks` job exercises the two-process room, interpreters and generated code. The `Tests` job covers the workspace. `Player and host checks` covers the player service, host, rooms, standalone saves, real disk exhaustion and libretro without the renderer. `Rendered frontend checks` covers libretro and desktop sessions with it. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
-| Generated-code checks | Keep the Arm64 CPU and RSP long sweeps blocking, including both exact matches and reach counts. Compare generated execution with stepping and independent instruction, exception, timing, invalidation and restoration expectations. Two paths sharing a faulty helper can agree. |
-| Windows Slint checks in CI | Every full run tests the interface suite with the Windows fonts and adapters, then opens and closes the development player. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. |
-| Full rendered CI | Use the rendered job's public fixtures, import and mirror observations, dispatch lifetime, refusal, synchronization, host and headless sessions and real write failures. Check the actual RDRAM mode. Software Vulkan does not qualify a vendor driver. |
-| Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, the Windows player service without Slint, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend` on Linux too. Opening Home cannot prove gameplay or audible output. |
-| A main push after a merge | Nobody waits for it. `cargo xtask ci wait --pr` reports the newest finished result, and new PR runs test with the latest `main`. When a release or a repair needs a result, follow a successful covering push and prove containment for every squash. A canceled push supplies no baseline. Fix a failed `main` forward before merging related work, and verify the fix on combined source. |
+| Full native CI | Inspect [actual passes](DEVELOPMENT.md#preserving-executable-coverage), including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. Check both Arm64 sweeps for exact matches **and reach counts**. Compare against independent instruction, exception, timing, invalidation and restoration expectations. Two paths sharing a faulty helper can agree. |
+| Full rendered CI | Check public fixtures, import and mirror observations, actual RDRAM mode, dispatch lifetime, refusal, synchronization, host and headless sessions and real write failures. Software Vulkan does not qualify a vendor driver. |
+| [Platform checks](DEVELOPMENT.md#platform-and-package-checks) | A missing Back action must fail `desktop_controls_on_the_semantic_backend` on Linux and Windows. Check actual X11 guest pixels and SRAM, Windows save conflicts, installed lifecycle, session execution, storage, service without Slint and libretro offline rebuild, DLL load and guest boot where applicable. Opening Home cannot prove gameplay or audible output. |
+| A main push | [Integration and repair](DEVELOPMENT.md#ci-and-merge-contract) determine when a result is needed. A canceled push supplies no baseline. For release or repair, prove the successful run covers every relevant squash. |
 | Advisories workflow | It looks up the unchanged lock daily, apart from `Required`. Whoever claims its alert issue repairs the advisory under [dependency policy](DEPENDENCIES.md#triage-and-ownership). A failed run without an alert is an unfinished lookup, so inspect its log. |
 | Manual CI | It runs in full, including the advisory lookup. The repository maintainer routes a behavioral failure to its affected owner with the attempt and reproducer. Extra seeds, compatible sanitizer or Miri runs and device cells need a specific risk or support claim. They cannot replace an affected blocking check. |
 | Candidate or release | The release owner checks [exact source eligibility](DEVELOPMENT.md#preview-releases), blockers and tags. Keep both core packages, both player builds, PGO, offline source, reproducibility, Linux AppImage and installed checks, artifact identities and receipts. Stop on missing evidence. Inspect the release plan, build logs and final publication checks before retrying. |
@@ -618,6 +614,12 @@ and without interrupts. The six restore cuts and the read on the
 first DMA beat check the inferred timing model. The cartridge case
 checks the interrupt PC and exact ERET resumption after release.
 
+### SP DMA timing
+
+Compare the [measured limits and model](ARCHITECTURE.md#sp-dma-timing)
+with the [start and row cases](../crates/pinch64-core/src/boot/tests/sp_dma_timing.rs)
+and [queue and restore cases](../crates/pinch64-core/tests/rcp/sp_dma.rs).
+
 For SP DMA start and row timing run
 `cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
 and `cargo test --locked -p pinch64-core --test rcp sp_dma::`. Mirror the
@@ -632,7 +634,7 @@ replace the instruction due on that tick, both at Compare and before it.
 Check queued writes, retry, single-step halt, RI history, read timestamps
 and a renderer write observed by the next beat. Exercise both active
 and halted transfers. For a sustained comparison on both CPU engines,
-use [the `dma-rows` guest](../tools/bench/README.md#compare-builds).
+use [the `dma-rows` guest](../tools/bench/README.md#sp-dma-fixtures).
 
 For SP_DMA_BUSY polling, stop and restore through the last queued
 beat in both RSP clock phases. Check a read on that beat and one
@@ -656,8 +658,10 @@ For the same DMA service during cached CPU waits run
 Have a queued transfer patch the next RSP instruction as a cached flag
 load retires. Check fault retry after restore, the pending load stall,
 interrupt entry and the last beat against stepped execution. Compare
-[`dma-idle` and `dma-rows`](../tools/bench/README.md#compare-builds)
+[`dma-idle` and `dma-rows`](../tools/bench/README.md#sp-dma-fixtures)
 to separate idle-loop work from the cost of stalled transfers.
+
+### Register reads, memory stalls and VI effects
 
 For DPC word reads run
 `cargo test --locked -p pinch64-core --lib dpc_reads` and
@@ -1056,6 +1060,8 @@ text unless you supply [the recording's timing](#routes) separately with
 `--input-timing FILE`. The script bytes and `input.script_sha256` stay the
 same across engines.
 
+### Controller Pak and Game Boy files
+
 For a recording with controller accessories, supply the same starting media.
 Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
 `--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
@@ -1084,6 +1090,33 @@ from 1 (`first_on` and `last_on`, `null` if none). A pulse that starts and
 stops within one request is not seen, and none of this establishes physical
 vibration. Both entries identify their type in `kind`.
 
+To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
+once per card you want to keep. For example, write on port 1 and reopen
+that card on port 3 with a matching second script.
+
+```sh
+pinch64 cartridge run --fields 215 --input write.script --controller-pak start.pak \
+  --pak-out 1=updated.pak --format json IMAGE.z64
+pinch64 cartridge run --fields 145 --input read.script --port-controller-pak 3=updated.pak \
+  --format json IMAGE.z64
+```
+
+Each requested port (1–4) needs a mounted Controller Pak. Disconnecting
+a pad in a script leaves its card mounted. The export includes exactly
+the 32 KiB covered by `final_sha256`, even for an unchanged card or a run
+that halted. It does not wait for unfinished guest operations. Check both
+run completion and the card's `written` flag before using it. Other cards
+omit this flag.
+
+Use new names outside the [shots directory](#shots-and-output-paths).
+Both `--pak-out` and `--game-boy-save-out` [create new files](../crates/pinch64-headless/src/run/paks.rs).
+Aliasing an input or another explicitly named file output fails before
+boot at `output_paths`. An unrelated existing export file survives unchanged.
+In that case the [export fails after the run](../crates/pinch64-headless/tests/cartridge_run.rs)
+with exit 1 and `written: false`. Other exports may still succeed.
+After a directory sync error the new file may exist with unconfirmed
+durability. Keep the original and use a fresh destination to retry.
+
 To swap Paks during a run, add `--pak-change N:PORT=none|rumble|FILE`
 once per step. The change applies before request `N`, counted from 0 like
 script fields: `none` removes the Pak, `rumble` inserts a Rumble Pak and
@@ -1104,6 +1137,36 @@ the end. For a card, `initial_sha256` is the first card the port held, so
 after a swap to another card `changed` compares two cards; the per-change
 digests are exact. A `rumble` entry's request log covers every Rumble Pak
 that port held. A changed port cannot also use `--pak-out`.
+
+To put a Transfer Pak in a Pak slot, add `--transfer-pak PORT=GB_ROM` (port
+1–4, repeatable) with a Game Boy or Game Boy Color ROM. A cartridge's RAM
+starts at zero and an MBC3 timer at day 0. `--game-boy-save PORT=FILE` starts
+it from a copy of a save instead: the RAM, then for a timer the 48-byte clock
+footer that BGB and SameBoy write. The input is never written.
+`--game-boy-save-out PORT=FILE` writes the final save in the same layout to a
+new file, with the clock as guest time left it and the time of writing.
+For a cartridge, JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
+"initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
+output, `"written"`. The RAM digests leave out the clock; a cartridge
+without RAM has neither digest, and `changed` is then false. A cartridge
+that keeps neither RAM nor a timer refuses `--game-boy-save-out`. A declared
+start, and so a movie, names the Pak in the port's place (after `port P` for
+ports 2–4) as `transfer ROM_SHA256`, followed by `gbsave SAVE_SHA256` when
+`--game-boy-save` gave a file; a replay must supply the same files. The save
+file's bytes are its identity, so keep a copy from before the recording: a
+file rewritten since, even with only a new write time in its clock footer,
+no longer matches. When the start names no `gbsave`, omit `--game-boy-save`,
+even if the desktop has since created the file. A Transfer Pak stays in its
+slot, so `--pak-change` cannot name its port.
+
+`--transfer-pak PORT=none` inserts a Transfer Pak with no cartridge (give a
+ROM file named `none` as `./none`). JSON `paks` reports it as
+`{"kind": "transfer_pak", "changed": false}`, with no `rom_sha256`. It takes
+no save. A start can name a Pak only by its cartridge, so an empty Pak
+refuses `--movie`, `--movie-out` and scripts that declare a start;
+`--verify-trace` checks it through the machine state.
+
+### Voice unit, mouse, Bio Sensor and Snap Station
 
 To use a Voice Recognition Unit, add `--voice-unit PORT` (2–4; games that
 need one expect 4). That port then takes no controller: a script that gives
@@ -1147,41 +1210,11 @@ repeatable). Its synthetic pulse beats BPM times a minute of guest time
 from power-on (0 never beats); see
 [Bio Sensor](ARCHITECTURE.md#bio-sensor). JSON `paks` reports
 `{"kind": "bio_sensor", "beats_per_minute": BPM}` for the port. A port takes
-one Pak. A `--movie-out` movie names each sensor and its rate in a
-`bio-sensor` line, and `--movie` fits them, refusing a Pak option for their
-ports; traces do not record the sensor, so `--bio-sensor` excludes
-`--movie` and `--verify-trace`. A
-declared start in an `--input` script describes a console without the
-sensor, so such a script refuses `--bio-sensor`; a movie names its sensors
-in `bio-sensor` lines instead.
-
-To put a Transfer Pak in a Pak slot, add `--transfer-pak PORT=GB_ROM` (port
-1–4, repeatable) with a Game Boy or Game Boy Color ROM. A cartridge's RAM
-starts at zero and an MBC3 timer at day 0. `--game-boy-save PORT=FILE` starts
-it from a copy of a save instead: the RAM, then for a timer the 48-byte clock
-footer that BGB and SameBoy write. The input is never written.
-`--game-boy-save-out PORT=FILE` writes the final save in the same layout to a
-new file, with the clock as guest time left it and the time of writing.
-For a cartridge, JSON `paks` reports `{"kind": "transfer_pak", "rom_sha256": …,
-"initial_ram_sha256": …, "final_ram_sha256": …, "changed": …}` and, with an
-output, `"written"`. The RAM digests leave out the clock; a cartridge
-without RAM has neither digest, and `changed` is then false. A cartridge
-that keeps neither RAM nor a timer refuses `--game-boy-save-out`. A declared
-start, and so a movie, names the Pak in the port's place (after `port P` for
-ports 2–4) as `transfer ROM_SHA256`, followed by `gbsave SAVE_SHA256` when
-`--game-boy-save` gave a file; a replay must supply the same files. The save
-file's bytes are its identity, so keep a copy from before the recording: a
-file rewritten since, even with only a new write time in its clock footer,
-no longer matches. When the start names no `gbsave`, omit `--game-boy-save`,
-even if the desktop has since created the file. A Transfer Pak stays in its
-slot, so `--pak-change` cannot name its port.
-
-`--transfer-pak PORT=none` inserts a Transfer Pak with no cartridge (give a
-ROM file named `none` as `./none`). JSON `paks` reports it as
-`{"kind": "transfer_pak", "changed": false}`, with no `rom_sha256`. It takes
-no save. A start can name a Pak only by its cartridge, so an empty Pak
-refuses `--movie`, `--movie-out` and scripts that declare a start;
-`--verify-trace` checks it through the machine state.
+one Pak. A `--movie-out` movie records each sensor and its rate in a
+`bio-sensor` line. Replay (`--movie`) installs them and refuses another
+Pak on those ports. Omit `--bio-sensor` with `--movie`, `--verify-trace`
+or a script declaring a start. Traces do not record sensors, and a
+declared script start assumes none.
 
 To run a game as at a Pokémon Snap Station kiosk, add `--snap-station`. It
 plugs the station's link into port 4, so the input script cannot name that
@@ -1195,36 +1228,19 @@ second after the game shows it. JSON `paks` reports the station's step and
 photo count, and `snap_station` reports `photos_shown`, the photos captured
 and missed (null without `--render`), the requests before which the console
 was reset, and `reset_due` when the game asked for a reset in the last
-request. The directory must exist when the run starts.
-`--snap-station` excludes movies, traces, `--poll-input`, a declared start
-and another Pak on port 4. A reset replaces the machine, so it also
+request. Use a separate existing directory. The [station](../crates/pinch64-headless/src/run/snap_station.rs)
+chooses photo names during the run and refuses existing files when writing.
+Startup does not check those names against other outputs.
+
+`--snap-station` excludes movies, `--verify-trace`, `--poll-input`, a declared
+start and another Pak on port 4. It can emit `--replay-trace` rows, which
+do not record station resets. A reset replaces the machine, so it also
 excludes the diagnostics kept in it or counted from its start:
-`--ai-activity`, `--code-record`, `--code-stores`, `--code-replay`,
+`--ai-activity`, `--code-record`, `--code-stores`, `--code-replay`, `--retire-record`,
 `--rsp-block-stats`, `--require-rsp-segment`, `--rsp-spans-out` and
 `--rsp-prepare`. `eeprom_activity` covers the time since the last reset.
 
-To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
-once per card you want to keep. For example, write on port 1 and reopen
-that card on port 3 with a matching second script.
-
-```sh
-pinch64 cartridge run --fields 215 --input write.script --controller-pak start.pak \
-  --pak-out 1=updated.pak --format json IMAGE.z64
-pinch64 cartridge run --fields 145 --input read.script --port-controller-pak 3=updated.pak \
-  --format json IMAGE.z64
-```
-
-Each requested port (1–4) needs a mounted Controller Pak. Disconnecting
-a pad in a script leaves its card mounted. The export includes exactly
-the 32 KiB covered by `final_sha256`, even for an unchanged card or a run
-that halted. It does not wait for unfinished guest operations. Check both
-run completion and the card's `written` flag before using it. Other cards
-omit this flag.
-
-Choose new names in an isolated directory. The player's staged file creation protects existing files from replacement.
-Exports are independent. If one fails, others may still succeed. After a
-directory sync error the new file may exist with unconfirmed durability.
-Keep the original and use a fresh destination to retry.
+### Scanout and rendering
 
 ```sh
 cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
@@ -1279,6 +1295,8 @@ verify one with the choice it was recorded with. The pictures are not
 what hardware shows, so use the option to measure and not as accuracy
 evidence.
 
+### Shots and output paths
+
 To look at more than the last field, add `--shots DIR --shot-fields SPEC`
 with `--render`. `SPEC` is a comma list over request numbers, counted from
 0 like script fields: `N`, `A..B` (from `A` up to but not `B`),
@@ -1290,13 +1308,15 @@ request that scans out a picture writes `DIR/field-NNNNNN.ppm`, where
 bytes are exactly that field's `rgb_sha256` bytes. A selected request that
 the run does not perform, or that scans out no picture (`no_field`,
 `halted` or a scanout without pixels), has no file and is not a failure.
-`DIR` must exist when the run starts. Files are always new, with mode 0600
-on Unix subject to umask. If one exists or cannot be written, the run
-stops after that request and fails; use a new directory for each run.
-No other output of the run may name a file in `DIR`, however the
-directory is spelled: `--scanout`, `--save-out` and the Pak exports
-replace their file, and a replaced picture would still be listed with
-the signature of the one first written. That is refused before boot.
+Use an existing directory just for shots. An explicitly named file
+output in that directory fails [before boot](../crates/pinch64-headless/src/run/shots.rs).
+Keep Snap Station photos separate too. Their names are chosen during play.
+`--scanout` and [`--save-out`](#cartridge-saves) may replace a destination.
+[Pak exports](#controller-pak-and-game-boy-files) and shots require new files.
+Shots use mode 0600 on Unix subject to umask. If a selected picture would
+overwrite a file or cannot be written, the [run stops after that request](../crates/pinch64-headless/tests/cartridge_run/state.rs)
+and exits 1. The [writer](../crates/pinch64-headless/src/run/shots.rs)
+leaves an existing file intact.
 JSON `shots[]` lists each written picture's `request`, `file` name
 (without the directory) and `signature`. Text prints `Shot request N FILE
 SIGNATURE`.
@@ -1326,6 +1346,8 @@ Use it to find where a screen settles or starts to move, then look at the
 shots there. It reads the scanout after the request and nothing of the
 guest, so it changes no other part of the report.
 
+### Memory ranges and dumps
+
 `--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
@@ -1338,6 +1360,11 @@ the file is written however the run ended, so check the exit status too. The fil
 guest memory, so one from a private game is private.
 [`cargo xtask program derived-image`](../tools/bench/README.md#derive-an-image-from-guest-memory)
 joins such dumps to a cartridge image.
+
+### Code recording
+
+[`--code-record` and `--retire-record`](../crates/pinch64-headless/src/lib.rs)
+observe the exact engine. Neither works with `--fast` or `--snap-station`.
 
 `--code-record FILE` writes the run's observed code as JSON lines, ordered by
 guest ticks: each `load` names a cartridge-to-RDRAM PI DMA (`cartridge`,
@@ -1520,6 +1547,8 @@ request and never changes execution; the [module
 notes](../crates/pinch64-headless/src/run/code_metadata.rs) give the rules.
 These results appear only in JSON output.
 
+### Retirement records
+
 `--retire-record FILE` counts the CPU instructions that retired, from
 request `--retire-from REQUEST` (default 0) to the end of the run. It
 writes one JSON document, `pinch64-retire-record` version 2, to a new file:
@@ -1552,7 +1581,7 @@ passed at once, and RDP draw windows are not extended. The report, the
 pictures and the state digest are those of the same run without the option.
 The JSON report adds `retire_record` with `from_request`, `requests`,
 `retired`, `idle_skipped`, the numbers of `instructions` and `call_targets`,
-and `written`. The command refuses `--code-stores`, `--snap-station`,
+and `written`. The command refuses `--fast`, `--code-stores`, `--snap-station`,
 a `--retire-from` at or past the request
 count, and one before the request where `--state` starts. A run that ends
 before request `--retire-from` writes no file and fails. The file holds
@@ -1561,6 +1590,8 @@ guest code words, so keep one made from a private game private. Like
 and is removed if the write fails.
 [`cargo xtask program map-share`](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map)
 scores a code map against it.
+
+### Memory objectives
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
@@ -1599,13 +1630,14 @@ session, and that session counts to 1. The wrong-marker control exhausts its
 budget and fails. Reproduce it without a renderer or private content:
 
 ```sh
-cargo --config profile.test.opt-level=1 test --locked -p pinch64-headless \
-  --test cartridge_run memory_
+cargo test --locked -p pinch64-headless --test cartridge_run memory_
 ```
 
 That proves the scoped guest progression and diagnostic cold chain. An
 export does not establish the ordinary player's save durability; continue
 to inspect `save.busy` and use the owning persistence workflow for that claim.
+
+### Replay traces
 
 To locate the first request that differs from a desktop recording, add
 `--replay-trace` to the matching headless replay. Use the same cartridge,
@@ -1626,7 +1658,7 @@ the rows. JSON reports `trace_timing: null` and text says
 `Verify timing unknown`. Matching rows alone cannot establish that the
 two runs used the same timing.
 
-To check [guest timing](#headless-cartridge-field-runs) too, put the
+To check [guest timing](#guest-timing) too, put the
 recording's compact JSON `timing` object on its own line before the rows.
 Use a run from boot with the same options, including `--fast` when used
 for recording. The verifier checks the schema, requested profile, version
@@ -1671,6 +1703,8 @@ the trace, including on blank or halted requests. Text mode prefixes each
 row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
+### Movies
+
 To share or keep a run as one file, add `--movie-out MOVIE` (a new file).
 After a run that performs every requested field, or one that a guest-side
 halt ends, it writes a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
@@ -1683,7 +1717,7 @@ resolved from the image's header and its tables: the save board (`none`,
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
 the television the IPL chose. A run with `--fast` adds line 5, `timing fast 4`,
-the name and version of the [timing profile](#headless-cartridge-field-runs) it
+the name and version of the [timing profile](#guest-timing) it
 asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
 (without a cartridge, the boot disk's SHA-256, or the IPL's without a disk)
@@ -1795,6 +1829,8 @@ care. The video column depends on the renderer and Vulkan device, as for
 restored continuation against the recording. A movie file is read up to
 64 MiB, which holds more than an hour of NTSC fields.
 
+### Round trips
+
 To exercise the session codec at a specific boundary, add
 `--roundtrip-after N` to a second run with the same starting inputs. For
 example, replay the 30 requests above with a restore after request 12.
@@ -1822,6 +1858,8 @@ Both outcomes fail the command and retain the completed request report.
 Check the command exit status as well as the traces. A successful restore
 alone cannot establish equivalent continuation, fresh-process compatibility
 or durable writes.
+
+### State files
 
 To go on from the middle of a run in another process, write a state file
 and start from it. `--state-out REQUEST=FILE` (repeatable, one per
@@ -1929,6 +1967,8 @@ with the Paks and disk it held then. Neither option changes the shared
 script format, and a state is not a movie: it carries no input, so keep
 the script with it.
 
+### Controller observations and read-indexed input
+
 Use `--input-digest` to compare the controller states delivered to the
 worker across runs. Text reports `Input SHA-256` and JSON adds
 `input_sha256`. Hash the requests in order, including those that produce
@@ -1981,6 +2021,8 @@ JSON `input` records `source: poll_script`, `script_sha256`, the verified
 `consumed` count through the last accepted request and a nullable `error`.
 Reconstruct positions from the poll counts. Compare reply bytes and their
 guest times independently of the offered `input_sha256`.
+
+### Diagnosing a stalled game or scanout
 
 If fields continue but gameplay stops, use `--cpu-exceptions` to check
 whether control reached a guest handler. Each request then includes
@@ -2066,6 +2108,8 @@ and a native dump with fresh scanout. When measuring cost, pair a stable
 source with a changing one and an RDP submission workload. Check
 each field's RGB digest, guest ticks and PCM, including after restore.
 
+### Audio and save activity
+
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
 frame count, the AI clock (`clock_hz`) and `clocks_per_sample` (DACRATE + 1)
@@ -2089,29 +2133,24 @@ after the last request. Text output flags that case too. A successful
 does not wait for programming or include it in the raw file. A false value
 does not establish that the game issued every intended write.
 
-The report is printed once the field requests have run. Exit status 1 means
-a halt without `--until-output`, a missing requested output marker,
-an unmatched or unobservable `--until-memory` objective,
-an unmet `--require-rsp-segment` check,
-a range that is not observable guest memory (its `sha256` is `null`),
-no completed field when `--vi-memory` was requested,
-an unconfirmed `--scanout` export because there was no scanout or a write
-or sync failed (`scanout_written` is `false`), a requested `--pak-out`
-with `written` set to `false`, an SD export with `sd_card.written` set to
-`false`, or a `--save-out` file that
-was not written, because the image has no save board or the write failed
-(`save_written` is `false`), a `--code-record` file that was not
-written (`code_record.written` is `false`), a `--retire-record` file that
-was not written (`retire_record.written` is `false`), or a `--code-replay-out` file
-that was not written because the replay was not clean or the write failed
-(`code_replay.out` is absent), a `--state-out` file that was not written
-(its `states[]` `status` is `failed` or `not_reached`), a `--shots`
-picture that could not be written, which also ends the run after its
-request, a `--route` whose `status` is not `completed` (a wait that timed
-out, a missed mark, or a run that ended before the route did), or a
-`--route-script-out` file that was not written
-(`route.script_out.written` is `false`); the reason is also written to
-stderr.
+### Run reports and failures
+
+Usage errors exit 2 before either report. For a run that started, look
+at the ordinary report **and** the exit status. The [runner](../crates/pinch64-headless/src/run.rs)
+exits 1 for a halt unless it reproduces the [recorded guest halt](#movies)
+or `--until-output` found its marker. Other failures still apply. Check
+stderr and each operation's result. Other failures include
+
+- Missing output marker, unsuccessful [memory objective](#memory-objectives),
+  unmet [RSP requirement](#rsp-issue-attribution), unobservable memory
+  (`sha256: null`), no field for `--vi-memory` or an incomplete
+  [route](#routes) (`status` other than `completed`).
+- A failed or missed [state export](#state-files) (`failed` or `not_reached`),
+  failed [shot](#shots-and-output-paths) or unconfirmed export. Check
+  `scanout_written`, `save_written`, `memory_written` and the `written`
+  flags for requested Pak, SD card, code, retirement and route script
+  outputs. An unsuccessful `--code-replay-out` leaves `code_replay.out`
+  absent. Earlier successful writes can stand even when the run fails.
 
 A failure before the first request also exits 1. Text mode writes only to
 stderr. With `--format json`, stdout contains a separate startup result.
@@ -2121,38 +2160,26 @@ For example, when the build lacks the requested renderer, the result is
 {"format":"pinch64-cartridge-startup","version":1,"outcome":"unsupported","stage":"renderer","requests_attempted":0}
 ```
 
-Check `format` before interpreting a report. Startup stages are
-`output_paths` (destination checks, including an existing
-`--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out`, `--state-out` or `--route-script-out` file, a `--state-out` or `--shots` directory that does not exist, and another output inside the `--shots` directory), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
-`read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script, `--input-timing` or movie
-loading or validation, a movie whose request
-count differs from `--fields`, a roundtrip boundary outside the request budget,
-a `--state-out` request given twice, a `--state-out` or
-`--roundtrip-after` request outside the requests the run performs,
-`--state-out` with a movie that plugs in a Voice Recognition Unit,
-a `--route` file that cannot be read, is not a route of this version, has
-a malformed line (the message names it by number and never repeats it),
-a picture of another grid than
-the route's, a name given twice, a line out of field order such as a
-script line after its segment's wait field, or names another program,
-or `--route-script-out` with hardware that a declared start excludes),
-`contract` (`cartridge rollback` writing its session contract or refusing
-another peer's), `resume` (a `--state` file that cannot be read, is not a
-state file of this version, is damaged or cut short, has a header line
-this build does not read, does not precede the
-last request, was written at another `--render-scale`, or that the
-booted session refuses: another image, build, memory size or other launch
-hardware, port accessories, cheats or `--render` choice; also
-`cartridge rollback --resume`), `room` (`cartridge room` not meeting the other player or its
-terms) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
+Check `format` before interpreting the output. The [startup stages](../crates/pinch64-headless/src/lib.rs)
+locate the failure.
+
+| Stage | Check |
+| --- | --- |
+| `output_paths` | [Aliases and shot conflicts](#shots-and-output-paths), missing directories for `--state-out`, `--shots` and `--snap-station-out`, and existing files for options [checked at startup](../crates/pinch64-headless/src/run.rs). Pak exports check for an unrelated existing file at write time. A missing `--route-script-out` parent also [fails at write time](../crates/pinch64-headless/tests/cartridge_run/route.rs). |
+| `read_image`, `read_save`, `read_pak`, `boot` | Reading inputs (including SD card, 64DD IPL and disk), conflicting Pak assignments or the session rejecting an image or save. |
+| `input` | Script, timing, movie, hardware or [route](#routes) validation, request counts, duplicate or out-of-range state requests and roundtrip boundaries. A malformed route line is identified by number without repeating it. |
+| `resume` | [State file and launch identity](#state-files) or `cartridge rollback --resume`. |
+| `contract`, `room` | Writing or matching a rollback contract, reaching a peer or agreeing terms. |
+| `renderer` | Only a missing `rdp` build feature gives `unsupported`. |
+
 Other startup failures, including Vulkan initialization failures, give
 `error`. A capability refusal can also give `renderer_refusal` with the
 stage, property and compared values. If the missing capability prevents
 mirroring, `import_blocker` explains why import could not be used.
 Details on stderr can include local paths. A halt during the first
-request still produces the ordinary run report. Usage errors exit 2 before
-either report is available.
+request still produces the ordinary run report.
+
+### Launch hardware and report fields
 
 `--expansion-pak`, `--is-viewer` and `--sd-card` (with `--sd-card-out`)
 choose the session's launch hardware, as for `cartridge boot`. The Expansion Pak raises the renderer's guest RDRAM
@@ -2235,7 +2262,9 @@ unknown fields. Removing or changing one needs a new version. Version 2 replaced
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
 
-**Guest timing.** Each run reports `timing` with `schema: 1`, the
+### Guest timing
+
+Each run reports `timing` with `schema: 1`, the
 `requested` profile and an ordered `effective` array. A profile has
 `name`, `version` and `costs`. The version identifies the guest timing
 rules, independently of the report schema, host or code generator. The
@@ -2264,6 +2293,8 @@ without `timing` can say `exact` even for a fast run. Check the build
 and launch options independently. Guest time, digests and pictures can
 differ across profiles. A [route comparison](../tools/bench/README.md#compare-one-route-on-two-machines)
 can still judge the actions within their declared tolerances.
+
+### AI and EEPROM counters
 
 To investigate silence, run `pinch64 cartridge run --ai-activity --fields 600
 --format json ROM.z64`. Each request gains an `ai_activity` object (also
@@ -2313,6 +2344,8 @@ programming. These are run totals, so contention can appear even when
 `save.busy` is false at the end. Text reports flag contention when either busy
 count is nonzero. Guests can retry busy commands. Verify persistence with the
 committed bytes and a cold restart.
+
+### Cartridge saves
 
 `--save FILE` boots with the file as the board's committed bytes (exact board
 size, at most 128 KiB; an image without a board refuses it) and only reads it.
@@ -2432,7 +2465,7 @@ end 200
   line refuses a route that has it. `program` is required and must name
   the booted image. `grid COLUMNSxROWS` is optional and defaults to
   `32x24`; each side is from 1 to 64. Every picture in the file is a
-  [signature](#headless-cartridge-field-runs) of that grid, as `--shots`
+  [signature](#shots-and-output-paths) of that grid, as `--shots`
   reports them at 32 by 24. `#` starts a comment. A route has no `start`
   line.
 - The remaining lines form segments. A segment is a script of its own:
@@ -2614,7 +2647,7 @@ refused with what a declared start excludes, such as `--is-viewer` and
 the extracted file private with the script. It must be a JSON object
 of at most 16 KiB with just the two members shown above. Before the first
 request the command checks the script's SHA-256, declared program, boot
-and end, the successful write and request count, and the [timing record](#headless-cartridge-field-runs)
+and end, the successful write and request count, and the [timing record](#guest-timing)
 including the rule versions and costs. A different script, duplicate key
 or unknown profile fails. The digest checks the pairing. It cannot
 authenticate a report or distinguish two recordings of identical inputs.
@@ -2824,7 +2857,7 @@ and a Vulkan device, so CI does not run it. A PR that changes a listed result
 refreshes the file and explains the change.
 
 M5-01 and M2-07 own the runner reliability follow-up identified in the
-[December 9 audit](audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
+[December 9 audit](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
 The walker bounds build and emulator processes, rejects a repeated skipped
 test, and keeps the latest readable ROM output. See the runner guide for
 host timeout controls and process cleanup scope. Keep host failures separate
@@ -3243,9 +3276,8 @@ workload that was left out of recording.
 
 If code allocation or finalization returns an error, `cartridge run`
 reports the first RSP publication failure on standard error even without
-statistics. To check this separately from CPU compilation, use the default
-CPU and repeat a positive `rsp-compute` run with executable memory denied
-to that child from launch. Expect one diagnostic, zero compiled plans,
+statistics. Repeat a positive `rsp-compute` run with executable memory
+denied to that child from launch. Expect one diagnostic, zero compiled plans,
 all issues outside blocks and the same guest report as with blocks off.
 Ordinary playback can continue. `--require-rsp-segment` must still fail
 without generated scalar work. This check does not cover provider panics
@@ -3299,8 +3331,8 @@ It includes the RSP block report and exits with status 1 if no generated
 scalar segment ran, even if a block ran only generated vector operations
 or calls to handlers. The option leaves the runtime switch unchanged.
 A successful call anywhere in the run satisfies this RSP requirement.
-Use the separate CPU requirement when both engines must execute generated
-code. Other completion checks still apply.
+Other completion checks still apply. For CPU functions use the separate
+[research retirement comparison](../tools/bench/README.md#check-retirement-in-generated-cpu-functions).
 
 Those host counters include local run-ahead. Even discarded work can
 satisfy the segment requirement. The separate `rsp_blocks.issued` object
@@ -3824,9 +3856,10 @@ Build headless as below and walk the ROM. That covers the exact engine.
 The fast engine, which the packaged player and libretro use by default on x86-64, has
 [its own tests](../crates/pinch64-core/src/reference/fast/tests.rs), and a
 [wide check of games](DECISIONS.md#condition-for-switching-it-on) comes before
-the beta.
-Both use compiled RSP blocks. The walk doesn't record those blocks, so also run its ROM once and
-require them:
+the beta. See [D34](DECISIONS.md#d34-delivery-boundaries) for the scope
+of the default, including rooms, and the separate rules for input recordings.
+Both engines use compiled RSP blocks. The walk doesn't record those blocks,
+so also run its ROM once and require them:
 
 ```sh
 cargo build --locked --release -p pinch64-headless --features rdp,native-rsp
@@ -4002,7 +4035,7 @@ the last request every entry is known, and the remaining predictions are
 repaired. Checkpoints are full `CartridgeSnapshot`s taken before each request
 in the window, or every Nth request (below), with the renderer's continuation
 under `--render`. Each field
-reports the [replay trace](#headless-cartridge-field-runs) line of its last execution,
+reports the [replay trace](#replay-traces) line of its last execution,
 `replayed` when that execution was a replay, and
 `confirmed` when the entries known at the end confirm every state it ran
 with. A complete session (`complete`, exit 0) has every field confirmed and
@@ -4173,7 +4206,7 @@ pinch64 cartridge room --join room.invite --fields 900 --input guest.script game
 ```
 
 Each side reads only its own ports from its script and reports every
-request's [replay trace](#headless-cartridge-field-runs) line. The
+request's [replay trace](#replay-traces) line. The
 independent expectation is one `cartridge run --replay-trace` of both
 scripts merged, with every entry the delay later and the connected ports at
 rest before that. JSON reports also give why the other player left, the
@@ -4721,23 +4754,7 @@ For current builds, compare the [desktop report](../crates/pinch64-player/README
 with [D34](DECISIONS.md#d34-delivery-boundaries) for the host and session
 under test.
 
-The following evidence covers the earlier Qt frontend. Preserve the
-assertions and reproduce results at the measured revision. The early runs
-used Qt 6.8.3. The [pre-cutover instructions](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/README.md#build-and-stage)
-cover Qt 6.12.1. The native workflow used a redistributable cartridge
-fixture and real paraLLEl-RDP.
-
-| Evidence | Scope |
-| --- | --- |
-| [Initial player and deployment (#542)](https://github.com/boburning/pinch64/pull/542) | Windows 11/RX 9070 XT Vulkan and WSL2/llvmpipe workflows exercised guest pixels, keyboard and accessible actions, save failure/retry and disk-sink PCM. Windows launched a CMake stage with the Qt SDK off PATH. The Linux offscreen path retained its scene graph on hide. |
-| [Picker, focus and input (#548)](https://github.com/boburning/pinch64/pull/548) | Windows UI Automation and WSLg/XCB/AT-SPI exercised launcher and gameplay actions. Native drag checks covered Copy negotiation and Move-only rejection on Windows and X11. Linux XCB exercised focus loss/recovery, recreation and held-input clearing, closing the earlier synthetic-picker focus gap in the tested configuration. A Linux uinput controller drove the guest and went neutral on unplug. |
-| [Frame wake and measurements (#549)](https://github.com/boburning/pinch64/pull/549) | Repeated WSLg/XCB runs exercised focus between actual windows. Windows D3D11 presentation with Vulkan guest rendering and an SDK-free stage preserved expected SRAM. Linux included 150% scaling and actual navigation. Matched WSL2 software/offscreen runs measured earlier GUI delivery; a separate WSLg XCB/OpenGL comparison measured slower Qt input-to-compositor timing (39.45/48.67 ms p50/p95 versus 28.01/35.02 ms for SDL). |
-| [Public Qt 6.12 SDK and pause routing (#555)](https://github.com/boburning/pinch64/pull/555) | The reviewed workflow passed on Windows/MSVC with Qt D3D11 and Radeon Vulkan, and on Linux offscreen with llvmpipe Vulkan. Staged Windows also exercised guest output, fullscreen, and Escape pause/resume. See the review and test comments for exact XCB scope. |
-| [Move scanout into the handoff (#559)](https://github.com/boburning/pinch64/pull/559) | The Qt 6.12.1 workflow passed on Linux offscreen with llvmpipe. The move eliminates one RGBA CPU copy while retaining GPU readback, the Qt image copy and texture upload. The transfer count comes from source inspection. |
-
-The Qt input evidence covers synthetic and virtual events. Its latency
-evidence ends at software presentation or compositor input. For the
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) journey,
+For the [M4-09 / #370](https://github.com/boburning/pinch64/issues/370) journey,
 check the Slint player from a clean profile. Record separate evidence for
 physical controllers, applicable screen-reader and audio endpoint behavior,
 and representative presentation performance. Android, shipped packages/upgrades
@@ -5129,6 +5146,25 @@ actual audio route separately.
 Pause and inspect the complete save after play, then end and reopen with
 the same profile. Check a fresh input after reopening. Keep results for
 these authored programs separate from game compatibility claims.
+
+### Historical Qt evidence
+
+The following evidence covers the earlier Qt frontend. Preserve the
+assertions and reproduce results at the measured revision. The early runs
+used Qt 6.8.3. The [pre-cutover instructions](https://github.com/boburning/pinch64/blob/99d88dce01208e87186348cb3e2c3f48485e5635/frontend/qt/README.md#build-and-stage)
+cover Qt 6.12.1. The native workflow used a redistributable cartridge
+fixture and real paraLLEl-RDP.
+
+| Evidence | Scope |
+| --- | --- |
+| [Initial player and deployment (#542)](https://github.com/boburning/pinch64/pull/542) | Windows 11/RX 9070 XT Vulkan and WSL2/llvmpipe workflows exercised guest pixels, keyboard and accessible actions, save failure/retry and disk-sink PCM. Windows launched a CMake stage with the Qt SDK off PATH. The Linux offscreen path retained its scene graph on hide. |
+| [Picker, focus and input (#548)](https://github.com/boburning/pinch64/pull/548) | Windows UI Automation and WSLg/XCB/AT-SPI exercised launcher and gameplay actions. Native drag checks covered Copy negotiation and Move-only rejection on Windows and X11. Linux XCB exercised focus loss/recovery, recreation and held-input clearing, closing the earlier synthetic-picker focus gap in the tested configuration. A Linux uinput controller drove the guest and went neutral on unplug. |
+| [Frame wake and measurements (#549)](https://github.com/boburning/pinch64/pull/549) | Repeated WSLg/XCB runs exercised focus between actual windows. Windows D3D11 presentation with Vulkan guest rendering and an SDK-free stage preserved expected SRAM. Linux included 150% scaling and actual navigation. Matched WSL2 software/offscreen runs measured earlier GUI delivery; a separate WSLg XCB/OpenGL comparison measured slower Qt input-to-compositor timing (39.45/48.67 ms p50/p95 versus 28.01/35.02 ms for SDL). |
+| [Public Qt 6.12 SDK and pause routing (#555)](https://github.com/boburning/pinch64/pull/555) | The reviewed workflow passed on Windows/MSVC with Qt D3D11 and Radeon Vulkan, and on Linux offscreen with llvmpipe Vulkan. Staged Windows also exercised guest output, fullscreen, and Escape pause/resume. See the review and test comments for exact XCB scope. |
+| [Move scanout into the handoff (#559)](https://github.com/boburning/pinch64/pull/559) | The Qt 6.12.1 workflow passed on Linux offscreen with llvmpipe. The move eliminates one RGBA CPU copy while retaining GPU readback, the Qt image copy and texture upload. The transfer count comes from source inspection. |
+
+The Qt input evidence covers synthetic and virtual events. Its latency
+evidence ends at software presentation or compositor input.
 
 ## Graphics portability qualification
 

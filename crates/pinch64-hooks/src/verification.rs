@@ -177,9 +177,6 @@ fn suggest(repo: &Repo) -> Result<String> {
         &repo.root,
         &["ls-files", "--others", "--exclude-standard", "-z"],
     )?;
-    if untracked.is_empty() && matches!(classify(&raw, true), Some((true, _))) {
-        return Ok("Check documentation links and whitespace.".into());
-    }
     let paths: Vec<_> = raw
         .split(|&b| b == 0)
         .skip(1)
@@ -187,6 +184,13 @@ fn suggest(repo: &Repo) -> Result<String> {
         .chain(untracked.split(|&b| b == 0))
         .map(String::from_utf8_lossy)
         .collect();
+    // CI also omits its emulator checks for the Android app, which is no prose.
+    if untracked.is_empty()
+        && matches!(classify(&raw, true), Some((true, _)))
+        && !paths.iter().any(|path| path.starts_with("android/"))
+    {
+        return Ok("Check documentation links and whitespace.".into());
+    }
     let mut advice = vec!["Check formatting and affected tests."];
     let suggestions: &[(&[&str], &str)] = &[
         (&["skills/"], "Run skill maintenance."),
@@ -200,6 +204,10 @@ fn suggest(repo: &Repo) -> Result<String> {
                 "crates/pinch64-package/",
             ],
             "Run affected tool tests.",
+        ),
+        (
+            &["android/"],
+            "Run cargo xtask android check, because CI does not build the app.",
         ),
         (
             &["cpu", "rsp", "core/"],

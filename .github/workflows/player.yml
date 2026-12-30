@@ -95,6 +95,9 @@ jobs:
       CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      # The player below is built from the output of these tests. Keep them
+      # at the development level so that it is not compiled a second time.
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       SDL_AUDIO_DRIVER: dummy
     steps:
       - name: Check out the tested source and renderer
