@@ -186,7 +186,7 @@ Reconsider one of them if it adds that together with one total memory limit.
 
 [`pinch64-package`](../crates/pinch64-package/Cargo.toml) uses the locked
 `zip`, `tar`, `flate2` and `zlib-rs` crates for archive I/O. Only the package
-tool enables `lzma-rust2/xz` to collect the pinned musl license. Native
+tool enables `lzma-rust2/xz` to collect the pinned libfuse license. Native
 probes use `libloading`, `x11rb` with XTEST and `windows-sys` for the core ABI,
 X11 and Win32. Products have no dependency on the package tool. See
 [package setup](../tools/package/README.md) for the host programs and
