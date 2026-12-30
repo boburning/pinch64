@@ -1054,6 +1054,7 @@ do not change.
   the separate decision that [D33](DECISIONS.md#d33-delivery-boundaries) describes.
 - **Frozen scope:** further recognizers and compiled CPU units in the ordinary machine
   under #10. The native CPU path was [removed](DECISIONS.md#d33-delivery-boundaries) on December 28.
+  [D35](DECISIONS.md#d35-delivery-boundaries) governs exploration and landing under its rule.
 
 Current preparation, claims, evidence and next checks remain on
 [#3](https://github.com/boburning/pinch64/issues/3) and
@@ -1080,6 +1081,7 @@ the delivery sequence. Closing the checkpoints does not remove
 continuation proof and evidence rules still apply to any runtime that asks for
 it. Phases after phase A are not authorized, apart from what the December 26
 and [December 27](DECISIONS.md#december-27-catalogue-scope) amendments name; each needs phase A's result and its own decision.
+[D35](DECISIONS.md#d35-delivery-boundaries) governs exploration and landing under its rule.
 
 **December 26 amendment.** The owner made native builds the committed direction
 ([D33](DECISIONS.md#december-26-committed-direction), [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8105372913)).
@@ -1586,7 +1588,7 @@ E01 measures the approved initial CPU backend and E13 resolves the approved RSP 
 
 ### Recorded outcomes of execution research
 
-Read this before proposing execution research, so that an earlier result is built on and not repeated. Each row states what its linked record states: what was tested and where, the result, and what the record itself left open. A result holds for that implementation, workload and host. The linked record owns the detail and the full conditions. This index authorizes nothing: [D33](DECISIONS.md#d33-delivery-boundaries), [D34](DECISIONS.md#d34-delivery-boundaries) and the [research rules](WORK_SELECTION.md#research-and-effectiveness) govern what may start, and several rows are items the owner stopped or parked. When execution research stops or is parked, add a row in the change that records the result. The [December 29 assessment](audits/2026-12-29-agent-autonomy.md#what-the-stopped-research-shows) gives a dated reading of these rows; it changes none of them.
+Read this before proposing or starting execution research, so that an earlier result is built on and not repeated. Each row states what its linked record states: what was tested and where, the result, and what the record itself left open. A result holds for that implementation, workload and host. The linked record owns the detail and the full conditions. This index authorizes nothing: [D33](DECISIONS.md#d33-delivery-boundaries), [D34](DECISIONS.md#d34-delivery-boundaries), [D35](DECISIONS.md#d35-delivery-boundaries) and the [research rules](WORK_SELECTION.md#research-and-effectiveness) govern what may start, and several rows are items the owner stopped or parked. When execution research stops or is parked, add a row in the change that records the result. The [December 29 assessment](audits/2026-12-29-agent-autonomy.md#what-the-stopped-research-shows) gives a dated reading of these rows; it changes none of them.
 
 | What was tried | When and where | Recorded result | What the record left open | Record |
 | --- | --- | --- | --- | --- |

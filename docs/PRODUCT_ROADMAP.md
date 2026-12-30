@@ -16,14 +16,15 @@ qualification follows the capability and product it needs to qualify.
 
 | Investment order | Work to advance |
 | --- | --- |
-| Prove and transfer the distinctive capability | Use [#4](https://github.com/boburning/pinch64/issues/4) for runtime integration and useful native results, and [#3](https://github.com/boburning/pinch64/issues/3) for knowledge, preparation and reuse. Finish the authorized integration slices. [#2394](https://github.com/boburning/pinch64/issues/2394) owns the one [approved bounded experiment](DECISIONS.md#december-29-one-replaced-service-experiment) after the stopped generator trials. Measure benefit on representative play and transfer to another appropriate workload, reporting preparation, manual work and maintenance costs. |
+| Prove and transfer the distinctive capability | Use [#4](https://github.com/boburning/pinch64/issues/4) for runtime integration and useful native results, and [#3](https://github.com/boburning/pinch64/issues/3) for knowledge, preparation and reuse. Finish the authorized integration slices. [#2394](https://github.com/boburning/pinch64/issues/2394) owns the one [experiment the owner approved by name](DECISIONS.md#december-29-one-replaced-service-experiment) after the stopped generator trials. Measure benefit on representative play and transfer to another appropriate workload, reporting preparation, manual work and maintenance costs. |
 | Keep the proof usable and trustworthy | Fix shared correctness, ordinary progress, input/output, recovery and launch problems that prevent useful play or invalidate the result. Keep reproducible previews and perform the focused measurements and portability checks the current work needs. |
 | Broaden the product when justified | Schedule wider beta qualification, additional platforms, packaging variants and optional polish after the work above, unless a concrete current consumer or measured blocker justifies bringing a slice forward. |
 
 Honor active claims and coordinate any remaining scope with their owners.
 Finish small, nearly complete slices when that costs less than stopping.
-This order does not reopen stopped experiments, adopt another backend or
-change [D33](DECISIONS.md#d33-delivery-boundaries) or
+This order does not reopen stopped experiments, apart from exploration under
+[D35](DECISIONS.md#d35-delivery-boundaries), adopt another backend or change
+[D33](DECISIONS.md#d33-delivery-boundaries) or
 [D34](DECISIONS.md#d34-delivery-boundaries). Change live ordering through the
 [shared priority controls](WORK_SELECTION.md) on the owning issues in Project #3;
 keep next checks in their claims.

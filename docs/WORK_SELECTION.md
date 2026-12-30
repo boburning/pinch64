@@ -25,7 +25,10 @@ leave children unlabeled unless a real exception is intended. An unlabeled root
 is unranked and needs triage before autonomous selection. Parent pause applies even
 when a child has its own priority or urgency. Urgency belongs to the labeled issue,
 not every descendant of an initiative. These controls do not change acceptance,
-release gates or research/adoption authority.
+release gates or adoption authority. They authorize no research, except that
+[D35](DECISIONS.md#d35-delivery-boundaries)'s standing authority to explore
+holds only under an issue whose effective priority is `now` or `next` and that
+is not paused.
 
 | Desired change | Action in Project #3 |
 | --- | --- |
@@ -135,8 +138,9 @@ there is no immediate-notification guarantee for a runner that has not checked.
 Ready research names the consequential question, the decision it informs, a
 credible baseline/comparison, observable outcomes, a scope, a resource budget
 and a checkpoint or stop condition. Choose the smallest test that can change
-that decision. The approval that authorized the work sets its scope and budget.
-Existing D33/D34 approvals govern further experiments and product adoption.
+that decision. The approval that authorized the work, or
+[D35](DECISIONS.md#d35-delivery-boundaries), sets its scope and budget. D33 and
+D34 govern product adoption.
 
 This applies to work whose outcome is genuinely uncertain. An ordinary fix needs
 no research phase. Within an approved scope and budget, the working agent owns
@@ -148,7 +152,8 @@ considers competing explanations. Parallel investigations share one budget with
 one owner accounting for it. Anything that lands in `main` still follows
 [Specify the change](DEVELOPMENT.md#specify-the-change) and independent review.
 Return to the owner to change the approved objective, scope, budget or an
-explicit boundary, or for a step that cannot be undone.
+explicit boundary, or for a step that cannot be undone. A new question under
+D35 is not such a change; D35's own conditions bound it.
 
 Keep three kinds of work apart, and say which one a result comes from:
 
@@ -199,6 +204,15 @@ turn a failed confirmation into a pass; apply
 [validation integrity](TESTING.md#validation-integrity). A used-up budget ends spending until its
 governing procedure or the owner allows more; it does not show that the approach
 fails.
+
+Exploration is a loop: change something, confirm that guest results are
+unchanged where the change is meant to preserve them, measure, keep or
+discard, and go on. Don't declare each try or wait between tries. Keep a short
+log on the owning issue of what was kept, what was discarded and why, so that
+the next session does not repeat it. A quiet proxy, such as host instructions
+for each guest instruction, can steer the loop; it settles nothing. Freeze and
+declare only the run that supports a claim, and take that run on inputs the
+search did not use.
 
 When declaring an experiment, keep three things apart. What makes a run count:
 the comparison, inputs and measures, fixed before a run that supports a claim.
