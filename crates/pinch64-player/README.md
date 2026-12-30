@@ -563,8 +563,8 @@ chooser. The report stays local. Review it before sharing.
 - `session.timing.requested` and `running` give the name, version and
   fixed costs of the chosen and current [timing profiles](../../docs/ARCHITECTURE.md#fast-engine).
   Rooms use Exact for both unless a developer forces an engine.
-  `last_restore` is null until a successful slot load, Continue, undo or redo of a load. Then its `profile` gives
-  the timing in that state and `matches_request` says whether it agrees
+  `last_restore` is null until a successful slot load, Continue, undo or
+  redo of a load. Then its `profile` gives the timing in that state and `matches_request` says whether it agrees
   with this session's choice. For example, if the player loads an Exact
   state and later runs Fast, the last restore still says Exact and false.
   A failed load, a save or a pause leaves that record in place. A restart
@@ -848,7 +848,8 @@ setting offers it. Without it the player chooses (`EngineChoice::DEFAULT`):
 the fast engine on x86-64 and the exact one elsewhere, but always the exact one
 in rooms. A room on the fast engine needs every player to force it. Otherwise
 it refuses to start, because the contract names the timing. The player writes
-a line to standard error when a game changes engines. The variable also decides the engine of the progress tests:
+a line to standard error when a game changes engines. The variable also
+decides the engine of the progress tests:
 `PINCH64_ENGINE=accurate cargo test -p pinch64-player --lib -- player::progress_tests`,
 and of the room tests: `-- player::room`.
 
