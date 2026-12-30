@@ -392,6 +392,8 @@ impl Machine {
                             _ => Problem::Renderer,
                         }
                     })?;
+            // As in a game alone, the guest runs on while a picture is drawn.
+            session.set_pending_pictures(true);
             session.prepare_pipelines();
             if !session.attach_renderer(renderer) {
                 return Err(Problem::Renderer);
@@ -1378,8 +1380,7 @@ impl Run {
             }
         }
         let field = outcome == CartridgeField::Field;
-        // Room scanouts are already in host memory.
-        let frame = field.then(|| machine.session.take_frame());
+        let frame = field.then(|| machine.session.take_pending_frame());
         let end = Instant::now();
         let pace = pace_for(ticks - before);
         if room.departed().is_none()
@@ -1445,12 +1446,8 @@ impl Run {
             if let Some(frame) = frame {
                 output.fields += 1;
                 output.pictured = true;
-                if let Some(frame) = frame.filter(|image| image.width > 0 && image.height > 0) {
-                    let field = output.fields;
-                    output.pictures.publish(field, frame, false);
-                } else {
-                    output.pictures.clear();
-                }
+                let field = output.fields;
+                output.pictures.submit(exchange, field, frame, false);
             } else {
                 output.refused = !output.pictured && machine.session.boot_refused();
             }

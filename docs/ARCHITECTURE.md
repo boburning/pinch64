@@ -6731,16 +6731,15 @@ and returns a new owned copy of the pixels in the synchronous staging buffer.
 Frontend Vulkan images always use ordinary scanout. No reuse state enters
 the session snapshot.
 
-In solo play the session worker submits the scanout and leaves the wait
-and copy to one [picture reader](../crates/pinch64-player/src/player/readback.rs)
+In play, alone or in a room, the session worker submits the scanout and
+leaves the wait and copy to one [picture reader](../crates/pinch64-player/src/player/readback.rs)
 (`CartridgeSession::set_pending_pictures`). The session frame then stays empty
 and `take_pending_frame` hands the picture over. The reader waits outside the
 observation lock. It can wake the UI even after play pauses. A field known to
 be dark, a rewind to an earlier point, timeline change or session end
 invalidates unfinished delivery. The renderer's thread (below) can also find
 a field dark: it then finishes as an empty picture, which clears the screen
-in its turn. The UI takes only completed pixels. Room play still
-publishes already rendered pixels from the session worker.
+in its turn. The UI takes only completed pixels.
 
 Such a session also doesn't wait for the field's last drawing. At the field
 start it takes the output that the machine still defers
@@ -6766,7 +6765,7 @@ it submits the commands and the scanout itself, and only the wait for the GPU
 moves to the publication. Without imported RDRAM, the renderer's mirror is
 read back after each submission, so there the field start still waits.
 Skipped pictures publish at the field start, and on a private device so do
-rooms and sessions without a picture reader.
+sessions without a picture reader.
 
 The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That

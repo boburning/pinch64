@@ -487,6 +487,63 @@ fn each_player_uses_its_own_buttons_for_the_game() {
     assert_eq!(guest.pad_source(0, 0), Some(0));
 }
 
+// The Windows runner has no Vulkan device, as for the rooms in the player's window.
+#[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+#[test]
+fn a_room_goes_on_while_a_picture_is_drawn() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (reading, started) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut host = Player::with_reader(
+        || {},
+        move |frame| {
+            let _ = reading.send(());
+            let _ = released.recv(); // Until the test lets go.
+            frame.finish()
+        },
+    )
+    .unwrap();
+    let drawn = |player: &mut Player, plan| {
+        player.request(Action::Open(OpenGame {
+            room: Some(Box::new(Request {
+                plan,
+                profile: game.parent().unwrap().to_owned(),
+                rendered: true,
+            })),
+            ..OpenGame::for_room(game.clone())
+        }))
+    };
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 2,
+        fit_delay: false,
+        nearby: false,
+        internet: None,
+        progress: None,
+    };
+    assert!(drawn(&mut host, plan));
+    let invite = invitation(&mut host);
+    let mut guest = Player::new(|| {}).unwrap();
+    assert!(drawn(&mut guest, RoomPlan::Join(invite)));
+    started.recv_timeout(Duration::from_secs(60)).unwrap();
+    // The host's first picture is not finished, and both play on.
+    let ran = requests(&host);
+    until_ran(&host, ran + 20);
+    until_ran(&guest, ran + 20);
+    let pictured = |view: &Observation| matches!(view.frame, FrameUpdate::Replace(_));
+    until(&mut guest, pictured);
+    drop(release);
+    until(&mut host, pictured);
+    let [ours, theirs] = [trace(&host), trace(&guest)];
+    let both = ours.len().min(theirs.len());
+    assert!(both >= 20);
+    assert_eq!(ours[..both], theirs[..both]);
+    end(&mut guest);
+    end(&mut host);
+}
+
 #[test]
 fn each_player_draws_the_game_with_its_own_settings() {
     let table = Table::new();
