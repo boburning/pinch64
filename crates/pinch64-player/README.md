@@ -16,9 +16,10 @@ The session worker owns the cartridge machine, render requests, progress
 and guest audio conversion. The SDL callback consumes the bounded audio
 queue. It can run while the worker or window is stalled.
 
-In solo play one [picture reader](src/player/readback.rs) waits for the
-renderer and wakes the desktop when pixels arrive. The handoff holds one
-picture being read or ready to show, plus the latest waiting picture.
+In play, alone or in a room, one
+[picture reader](src/player/readback.rs) waits for the renderer
+and wakes the desktop when pixels arrive. The handoff holds one picture
+being read or ready to show, plus the latest waiting picture.
 While the desktop is busy, new fields replace only the waiting work.
 Taking the completed picture lets the reader start on the latest one.
 `Frame::field` identifies the delivered picture in the observed

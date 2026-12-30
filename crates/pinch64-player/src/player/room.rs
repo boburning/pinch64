@@ -1425,7 +1425,10 @@ impl Run {
                 // than running the request.
                 let slowed = exchange.drag.load(Ordering::Relaxed) != 0;
                 let due = !slowed && output.room_trace.len() % 16 == 15;
-                let state = due.then(|| machine.session.machine().state_digest());
+                let state = due.then(|| {
+                    machine.session.finish_drawing();
+                    machine.session.machine().state_digest()
+                });
                 output.room_trace.push((ports, state));
             }
             if let Some(view) = &mut output.room {
@@ -1591,6 +1594,28 @@ mod tests {
         let profile = chosen.timing_profile();
         let line = format!("\ntiming {} {}\n", profile.name, profile.version);
         assert!(contract.contains(&line), "{contract}");
+    }
+
+    /// The worker gets each picture unfinished, so it never waits for it.
+    #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+    #[test]
+    fn a_drawn_room_does_not_wait_for_its_pictures() {
+        let mut code = crate::guest::vi_ntsc(0x10_0000);
+        code.extend([0x1000_ffff, 0]);
+        let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, true).unwrap();
+        let mut fields = 0;
+        for _ in 0..60 {
+            if machine.run(Default::default(), 0) == CartridgeField::Field {
+                fields += 1;
+                assert!(machine.session.frame().is_none(), "it waited");
+                if let Some(picture) = machine.session.take_pending_frame() {
+                    assert!(!picture.finish().unwrap().rgba.is_empty());
+                    return;
+                }
+            }
+        }
+        panic!("no picture in {fields} fields");
     }
 
     /// A pause that this player took back too late, and asks for again before

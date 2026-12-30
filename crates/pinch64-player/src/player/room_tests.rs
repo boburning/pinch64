@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Two whole players in rooms over loopback, each on its own worker and in
-//! real time, without a renderer.
+//! real time. All but one play without a renderer.
 
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -499,7 +499,8 @@ fn a_room_goes_on_while_a_picture_is_drawn() {
         || {},
         move |frame| {
             let _ = reading.send(());
-            let _ = released.recv(); // Until the test lets go.
+            // Until the test lets go, and never for ever if it fails.
+            let _ = released.recv_timeout(Duration::from_secs(60));
             frame.finish()
         },
     )
