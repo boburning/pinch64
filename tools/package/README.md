@@ -149,7 +149,9 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   engines, that digest and the `llvm-profdata` version under `profile_guided`. The
   instrumented build adds a second full release build and training time. The
   script deletes its build tree and raw profiles after merging. The candidate
-  and release workflows build both players this way. Guest results must not
+  and release workflows build both players this way. Pull requests
+  [don't](#candidate-and-release-scope). Without `--pgo` the script still
+  fails if training would change the player's crate features. Guest results must not
   change. A profile changes only host code generation. In headless runs on a
   Linux VM, link-time optimization on top made games slower and doubled the
   build time.
@@ -212,6 +214,34 @@ artifacts. It takes the matching source from the Linux libretro job. The
 Linux and Windows player jobs each upload a player archive and its rebuild
 receipt. The Linux job also supplies the AppImage and its runtime sources.
 The receipts stay internal to assembly.
+
+On pull requests, the Windows workflow runs `player.py --tests` alone, then
+the same installed checks. It proves that the package builds, passes its
+tests, matches its manifest and opens, and that training would keep the
+player's crate features. It does **not** prove that:
+
+- the package rebuilds byte for byte, or offline from its source archive
+- the instrumented build and training work and give a reproducible profile
+- the profile-guided player builds and passes the tests
+
+A manual run, a `player-candidate-*` tag and every
+[preview](../../docs/DEVELOPMENT.md#preview-releases) build prove those. A
+failure there stops the preview, and the run says what PRs skip. Before
+merging a change to the profile steps, the trainer, the training scene,
+`tools/bench/roms.py`, the source archive or the toolchain, dispatch the
+workflow. Other changes can also upset reproducibility, and then the next
+preview fails.
+
+```sh
+gh workflow run windows-player.yml --ref BRANCH
+```
+
+The 31 successful profile-guided jobs of December 28 and 29, 2026 took 50 to 90
+minutes of their 90. In a sample of 11, two instrumented builds and two training
+runs took 21 to 40 minutes, two optimized builds 21 to 36 and the tests 5 to 7.
+Without the profile work, the source archive and the rebuild, those 11 would
+have taken 17 to 28 minutes.
+[Measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8204781987)
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the
