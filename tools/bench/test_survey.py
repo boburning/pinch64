@@ -613,6 +613,8 @@ class Survey(unittest.TestCase):
             (("expansion_pak",), True), (("expansion_pak",), 0),
             (("input", "source"), "default"), (("input", "script_sha256"), "a" * 64),
             (("render_scale",), 2), (("vi_gamma_dither",), False), (("engine",), "fast"),
+            (("sd_card",), {}), (("buffered_eeprom",), True), (("is_viewer",), {}),
+            (("roundtrip",), {"restored": True}), (("disk",), {}),
             (("cheats",), {"codes": 1}), (("state",), {}), (("pak_changes",), [{}]),
             (("save", "bytes"), 2**50), (("save", "initial_sha256"), hashlib.sha256(bytes(512)).hexdigest()),
             (("paks",), [{"kind": "rumble"}, None, None, None]),
@@ -625,6 +627,7 @@ class Survey(unittest.TestCase):
             (("fields", 1, "outcome"), "unknown"), (("fields", 0, "vi_memory", "length"), 3),
             (("fields", 0, "vi_memory", "registers", 0), "1"),
             (("fields", -1, "scanout", "rgb_sha256"), "z" * 64),
+            (("fields", 0, "scanout", "width"), 65536),
             (("fields", -1, "rdp_draws", "omitted"), -1),
             (("fields", -1, "rdp_draws", "targets", 0, "triangles"), True),
             (("fields", -1, "audio", "frames"), 65535),
@@ -654,6 +657,20 @@ class Survey(unittest.TestCase):
 
         self.change = inconsistent
         self.assert_retryable("inconsistent")
+
+    def test_rate_and_segment_bounds_apply_even_when_frame_totals_match(self):
+        for case in ("empty", "clock_hz", "clocks_per_sample"):
+            def bad_rate(command, result):
+                audio = result["fields"][-1]["audio"]
+                segment = audio["segments"][0]
+                if case == "empty":
+                    audio["segments"].insert(0, dict(segment, frames=0))
+                else:
+                    audio[case] = segment[case] = 2**32 if case == "clock_hz" else 0x4001
+
+            self.change = bad_rate
+            with self.subTest(case=case):
+                self.assert_retryable(case)
 
     def test_one_capture_must_have_the_summary_digest(self):
         def single(command, result):
@@ -747,14 +764,15 @@ class Survey(unittest.TestCase):
         def old_read(path):
             return b"earlier reader" if path == reader else original(path)
 
-        for reader in (Path(survey["__file__"]), survey["SWEEP"]):
+        for name in ("survey.py", "route_audio.py", "route_compare.py"):
+            reader = Path(survey["__file__"]).with_name(name)
             with patch.object(Path, "read_bytes", old_read):
                 self.run_survey(self.easy, out=reader.name + ".json")
             self.assertEqual(len(self.calls), 1)
-        self.assertEqual(len(list(self.cache.iterdir())), 2)
+        self.assertEqual(len(list(self.cache.iterdir())), 3)
         self.run_survey(self.easy, out="new.json")
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(len(list(self.cache.iterdir())), 3)
+        self.assertEqual(len(list(self.cache.iterdir())), 4)
 
     def test_invalid_boot_refusals_remain_retryable(self):
         refusal = {"format": "pinch64-cartridge-startup", "version": 1, "outcome": "error",

@@ -32,8 +32,8 @@ import tempfile
 import zlib
 
 
-SWEEP = Path(__file__).with_name("sweep.py")
-audio_frames = runpy.run_path(str(SWEEP))["audio_frames"]
+route_audio = runpy.run_path(str(Path(__file__).with_name("route_audio.py")))
+routes = route_audio["routes"]
 ORDERS = {b"\x80\x37\x12\x40": 1, b"\x37\x80\x40\x12": 2, b"\x40\x12\x37\x80": 4}
 MAX_ROM_BYTES = 252 * 1024 * 1024
 REGIONS = {
@@ -232,21 +232,14 @@ GUEST_STOPS = {
 
 
 def count(value, maximum=2**64 - 1):
-    if type(value) is not int or not 0 <= value <= maximum:
-        raise ValueError("invalid count")
-    return value
-
-
-def digest(value):
-    if not re.fullmatch("[0-9a-f]{64}", value):
-        raise ValueError("invalid SHA-256")
-    return value
+    return routes["unsigned"](value, maximum, "count")
 
 
 def check_launch(report, card):
     """Match the cold boot, erased cartridge save and four controller ports."""
-    if any(key in report for key in ("state", "cheats", "patches", "disk_drive", "pak_changes",
-                                     "voice_unit", "mouse", "snap_station")):
+    overrides = ("state", "roundtrip", "cheats", "patches", "disk_drive", "disk", "disk_changes",
+                 "sd_card", "is_viewer", "pak_changes", "voice_unit", "mouse", "snap_station")
+    if any(key in report for key in overrides) or report.get("buffered_eeprom", False) is not False:
         raise ValueError("unexpected launch options")
     save = report["save"]
     if save is not None:
@@ -271,7 +264,7 @@ def check_request(report, args, script, card):
             or report["renderer"] != args.renderer or report["expansion_pak"] is not args.expansion_pak
             or count(report["requested_fields"]) != args.fields or report["input"]["source"] != "script"
             or report["input"]["script_sha256"] != hashlib.sha256(script).hexdigest()
-            or report.get("engine", "reference") != "reference"
+            or report.get("engine", "exact") != "exact"
             or count(report.get("render_scale", 1)) != 1
             or report.get("vi_gamma_dither", True) is not True
             or report.get("draws_discarded", False) is not False):
@@ -288,9 +281,8 @@ def check_request(report, args, script, card):
             raise ValueError("unexpected timing profile")
 
 
-# The writer drains the core capture once per request. AI retains at most
-# MAX_DMA_BYTES (0x3fff8) of stereo s16 samples across all batches.
-SILENCE = memoryview(bytes(0x3fff8))
+# At most one request's worth of silent stereo s16 samples.
+SILENCE = memoryview(bytes(4 * route_audio["MAX_FRAMES"]))
 
 
 @lru_cache(maxsize=128)
@@ -311,14 +303,11 @@ def picture(row):
             or not all(re.fullmatch("0x[0-9A-Fa-f]{8}", word) for word in registers)
             or vi["physical"] != registers[1] or count(vi["length"]) != 4):
         raise ValueError("invalid VI probe")
-    if vi["sha256"] is not None:
-        digest(vi["sha256"])
+    if vi["sha256"] is not None and not routes["matches"](routes["SHA256"], vi["sha256"]):
+        raise ValueError("invalid VI digest")
     if scanout is None:
         return None
-    if (scanout["capture_stage"] != "renderer_scanout"
-            or not count(scanout["width"]) or not count(scanout["height"])):
-        raise ValueError("unexpected scanout")
-    rgb = digest(scanout["rgb_sha256"])
+    rgb = routes["scanout"](row)["rgb_sha256"]
     # VI gamma dither adds fresh noise even to a frozen picture.
     return None if int(registers[0], 16) & 4 else rgb
 
@@ -347,21 +336,20 @@ def classify(report, fields):
     for index, row in enumerate(rows):
         final_halt = halt is not None and index == len(rows) - 1
         outcomes = ("halted",) if final_halt else ("field", "no_field")
-        if (count(row["index"]) != index + 1 or row["outcome"] not in outcomes
-                or count(row["ticks"]) < ticks):
+        if routes["field_ticks"](rows, index) < ticks or row["outcome"] not in outcomes:
             raise ValueError("unexpected field sequence")
         ticks = row["ticks"]
         clean.append(picture(row))
         lit = lit or row["scanout"] is not None
         drawn.append(drew(row))
-        if row["audio"] is None:
+        # Check the segment lengths, rates and total before choosing the
+        # silence digest. A missing sample can establish neither outcome.
+        frames, incomplete = route_audio["capture"](row)
+        if incomplete:
+            raise ValueError("incomplete audio capture")
+        if not frames:
             audible.append(False)
         else:
-            # The sweep reader checks complete segments, their clock rates
-            # and their sum before the frame count can select a silence hash.
-            frames = audio_frames(row["audio"])
-            if not frames:
-                raise ValueError("empty audio batch")
             total += frames
             batches += 1
             last_pcm = row["audio"]["pcm_sha256"]
@@ -370,8 +358,8 @@ def classify(report, fields):
         streak = streak + 1 if index >= first and row["outcome"] != "field" else 0
         longest = max(longest, streak)
     audio = report["audio"]
-    pcm = digest(audio["pcm_sha256"])
-    if (audio["incomplete"] is not False or count(audio["frames"]) != total
+    pcm = audio["pcm_sha256"]
+    if (route_audio["digest"](audio) != (total, False)
             or (pcm != silence.hexdigest()) != any(audible) or batches == 1 and pcm != last_pcm):
         raise ValueError("inconsistent audio summary")
     if halt is not None:
@@ -544,7 +532,7 @@ def run(args):
     if args.out.exists():
         sys.exit("--out must name a new file")
     args.executable = args.executable.absolute()
-    sources = [Path(__file__), SWEEP, args.executable]
+    sources = [Path(__file__), Path(route_audio["__file__"]), Path(routes["__file__"]), args.executable]
     hashes = [fingerprint(path) for path in sources]
     # The date stays out of the key, so a resumed survey keeps each record's own test date.
     recipe = [hashes, args.fields, args.expansion_pak, args.renderer, args.build, args.host]
