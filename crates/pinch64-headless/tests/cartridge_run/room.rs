@@ -99,12 +99,14 @@ fn both_players_run_the_plain_runs_machine() {
     let scratch = Scratch::new("room-plays");
     let rom = scratch.file("history.z64", &history_image(false));
     let script = history_script(16);
-    for (name, delay, ours, theirs) in [
-        ("even", 2, &[1, 3][..], &[2, 4][..]),
-        ("one", 1, &[4], &[1, 2, 3]),
-        ("late", 15, &[1, 2, 3], &[4]),
+    for (name, delay, ours, theirs, engine) in [
+        ("even", 2, &[1, 3][..], &[2, 4][..], &[][..]),
+        ("one", 1, &[4], &[1, 2, 3], &[]),
+        ("late", 15, &[1, 2, 3], &[4], &[]),
+        ("fast", 2, &[1, 3], &[2, 4], &["--fast"]),
     ] {
-        let expected = plain(&scratch, &rom, &delayed_script(&script, delay, 16), 16, &[]);
+        let delayed = delayed_script(&script, delay, 16);
+        let expected = plain(&scratch, &rom, &delayed, 16, engine);
         let host = scratch.file("host.script", player_script(&script, ours).as_bytes());
         let guest = scratch.file("guest.script", player_script(&script, theirs).as_bytes());
         let delay = delay.to_string();
@@ -120,19 +122,24 @@ fn both_players_run_the_plain_runs_machine() {
         for port in &ports {
             options.extend(["--guest-port", port]);
         }
+        options.extend(engine);
         let game = Game {
             scratch: &scratch,
             rom: &rom,
             name,
         };
         let guest = ["--fields", "16", "--input", guest.to_str().unwrap()];
-        let players = game.play(&options, &guest, &rom);
+        let players = game.play(&options, &[&guest, engine].concat(), &rom);
         for ((output, report), (role, ports)) in
             players.iter().zip([("host", ours), ("guest", theirs)])
         {
             assert!(output.status.success(), "{name} {role}: {report}");
             assert_eq!(report["complete"], true);
             assert_eq!(report["role"], role);
+            let timing = ["exact", "fast"][engine.len()];
+            assert_eq!(report["timing"]["requested"]["name"], timing);
+            let running = ["reference", "fast"][engine.len()];
+            assert_eq!(report["engine"], running);
             assert_eq!(report["ports"], serde_json::json!(ports));
             assert_eq!(report["other_player"]["rests_from"], Value::Null);
             assert_eq!(traces(report), expected, "{name} {role}");
@@ -246,6 +253,7 @@ fn players_who_would_boot_other_machines_do_not_start() {
     for (name, guest_rom, extra, why) in [
         ("program", &other, &[][..], "another cartridge image"),
         ("memory", &rom, &["--expansion-pak"], "other boot hardware"),
+        ("timing", &rom, &["--fast"], "another guest timing"),
     ] {
         let game = Game {
             scratch: &scratch,

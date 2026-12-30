@@ -95,6 +95,20 @@ pub fn run() -> Result<()> {
         .env("PINCH64_ENGINE", "accurate")
         .args(["--", "player::progress_tests"]);
     passed(accurate, &[])?;
+    // A room on the engine that only a developer can choose for it.
+    let mut fast_room = test(PLAYER);
+    fast_room.env("PINCH64_ENGINE", "fast").args([
+        "--",
+        "a_room_runs_on_the_exact_engine",
+        "each_player_draws_the_game",
+    ]);
+    passed(
+        fast_room,
+        &[
+            "player::room::tests::a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other",
+            "player::room_tests::each_player_draws_the_game_with_its_own_settings",
+        ],
+    )?;
     super::run(&mut test(&["-p", "pinch64-slint"]))
 }
 
