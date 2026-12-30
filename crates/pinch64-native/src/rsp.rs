@@ -7,6 +7,8 @@
 //! [`Operation::Call`]s to the host, in program order. The code runs to
 //! completion with no guest pointers or persistent entry points.
 
+use std::marker::PhantomData;
+
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::{
     AbiParam, Block, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types,
@@ -235,17 +237,19 @@ pub struct Banks<'a> {
 
 /// The state a compiled block borrows beyond the scalar registers.
 pub trait Host {
+    /// What the call indices of one block mean.
+    type Calls;
     /// The current banks, which may move during a call.
     fn banks(&mut self) -> Banks<'_>;
     /// Run call `index` with its input register's value and return the
     /// value for its output register. It is called from generated code, so a
     /// panic here aborts the process.
-    fn call(&mut self, index: u32, operand: u32) -> u32;
+    fn call(&mut self, calls: &Self::Calls, index: u32, operand: u32) -> u32;
 }
 
 /// The DMEM pointer is first. All other offsets use `offset_of!`.
 #[repr(C)]
-struct Frame<H> {
+struct Frame<H, C = ()> {
     dmem: *mut u8,
     vectors: *mut [u16; 8],
     accumulator: *mut [u16; 8],
@@ -253,10 +257,11 @@ struct Frame<H> {
     vcc: *mut u16,
     vce: *mut u8,
     host: *mut H,
+    calls: *const C,
 }
 
-impl<H> Frame<H> {
-    fn new(host: *mut H, banks: Banks<'_>) -> Self {
+impl<H: Host> Frame<H, H::Calls> {
+    fn new(host: *mut H, banks: Banks<'_>, calls: *const H::Calls) -> Self {
         Self {
             dmem: banks.dmem.as_mut_ptr(),
             vectors: banks.vectors.as_mut_ptr(),
@@ -265,26 +270,28 @@ impl<H> Frame<H> {
             vcc: banks.vcc,
             vce: banks.vce,
             host,
+            calls,
         }
     }
 }
 
 /// Called from generated code with the block's frame.
 extern "C" fn call_host<H: Host, const REFRESH: bool>(
-    frame: *mut Frame<H>,
+    frame: *mut Frame<H, H::Calls>,
     index: u32,
     operand: u32,
 ) -> u32 {
-    // SAFETY: `CompiledBlock::run` passes a frame that lives for the whole
-    // call and holds the only pointer to its host. Generated code holds no
-    // reference to the host itself. It publishes lane and flag writes before a
-    // call. If generated code can access any bank again, REFRESH is
+    // SAFETY: `Runner::run` passes a frame that lives for the whole call,
+    // holds the only pointer to its host and borrows the calls. Generated
+    // code holds no reference to the host itself. It publishes lane and flag
+    // writes before a call. If generated code can access any bank again, REFRESH is
     // set for the whole block and the code reloads from this frame.
     let frame = unsafe { &mut *frame };
     let host = unsafe { &mut *frame.host };
-    let result = host.call(index, operand);
+    let calls = unsafe { &*frame.calls };
+    let result = host.call(calls, index, operand);
     if REFRESH {
-        *frame = Frame::new(frame.host, host.banks());
+        *frame = Frame::new(frame.host, host.banks(), frame.calls);
     }
     result
 }
@@ -308,6 +315,8 @@ pub struct CompiledBlock {
     entry: Entry,
     code_bytes: usize,
     refresh_banks: bool,
+    /// Whether a callback may move the banks without refreshing the frame.
+    leaves_banks: bool,
 }
 
 impl CompiledBlock {
@@ -326,6 +335,10 @@ impl CompiledBlock {
             entry,
             code_bytes,
             refresh_banks,
+            leaves_banks: !refresh_banks
+                && operations
+                    .iter()
+                    .any(|op| matches!(op, Operation::Call { .. })),
         })
     }
 
@@ -333,21 +346,59 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    /// Run the block with the SP_STATUS value valid throughout this call.
-    /// Only the caller determines when a new observation is due. The caller
-    /// also gives `limit` its unit, which is that of each boundary's `needs`.
+    /// Run the block alone. See [`Runner`].
     pub fn run<H: Host>(
         &self,
         registers: &mut [u32; REGISTERS],
         host: &mut H,
+        calls: &H::Calls,
         status: u32,
         limit: u32,
     ) -> Outcome {
-        let entry = self.entry;
+        Runner::new(registers, host, status).run(self, calls, limit)
+    }
+}
+
+/// Runs blocks one after another on the same borrowed state.
+pub struct Runner<'a, H: Host> {
+    registers: &'a mut [u32; REGISTERS],
+    frame: Frame<H, H::Calls>,
+    status: u32,
+    /// Whether the last block may have left the frame's bank pointers behind.
+    stale: bool,
+    host: PhantomData<&'a mut H>,
+}
+
+impl<'a, H: Host> Runner<'a, H> {
+    /// SP_STATUS must hold `status` through every run. Only the caller
+    /// determines when a new observation is due.
+    #[inline]
+    pub fn new(registers: &'a mut [u32; REGISTERS], host: &'a mut H, status: u32) -> Self {
         let host: *mut H = host;
         // SAFETY: `host` comes from a live exclusive reference.
-        let mut frame = Frame::new(host, unsafe { &mut *host }.banks());
-        let call: extern "C" fn(*mut Frame<H>, u32, u32) -> u32 = if self.refresh_banks {
+        let frame = Frame::new(host, unsafe { &mut *host }.banks(), std::ptr::null());
+        Self {
+            registers,
+            frame,
+            status,
+            stale: false,
+            host: PhantomData,
+        }
+    }
+
+    /// Run `block`, whose call indices `calls` explains. The caller gives
+    /// `limit` its unit, which is that of each boundary's `needs`.
+    #[inline]
+    pub fn run(&mut self, block: &CompiledBlock, calls: &H::Calls, limit: u32) -> Outcome {
+        if self.stale {
+            // SAFETY: The runner still holds the exclusive borrow of the host,
+            // and no other reference to it is live between runs.
+            let banks = unsafe { &mut *self.frame.host }.banks();
+            self.frame = Frame::new(self.frame.host, banks, calls);
+        }
+        self.frame.calls = calls;
+        self.stale = block.leaves_banks;
+        let call: extern "C" fn(*mut Frame<H, H::Calls>, u32, u32) -> u32 = if block.refresh_banks {
             call_host::<H, true>
         } else {
             call_host::<H, false>
@@ -362,13 +413,14 @@ impl CompiledBlock {
         // VCE accesses only its single byte.
         // At each call_host boundary generated code drops
         // its bank pointers. The callback supplies fresh pointers whenever
-        // the code can use them. None escapes this synchronous call.
+        // the code can use them, and the next run otherwise.
+        // None escapes this synchronous call.
         let result = unsafe {
-            entry(
-                registers.as_mut_ptr(),
-                (&raw mut frame).cast(),
+            (block.entry)(
+                self.registers.as_mut_ptr(),
+                (&raw mut self.frame).cast(),
                 call as *const u8,
-                status,
+                self.status,
                 limit,
             )
         };
@@ -1011,6 +1063,8 @@ mod tests {
     }
 
     impl Host for Bank {
+        type Calls = ();
+
         fn banks(&mut self) -> Banks<'_> {
             self.borrows += 1;
             Banks {
@@ -1023,7 +1077,7 @@ mod tests {
             }
         }
 
-        fn call(&mut self, index: u32, operand: u32) -> u32 {
+        fn call(&mut self, (): &(), index: u32, operand: u32) -> u32 {
             self.calls.push((index, operand));
             self.dmem[0] = index as u8;
             self.dmem = self.dmem.clone();
@@ -1066,7 +1120,7 @@ mod tests {
                 bank.vectors[31] = right;
                 bank.vco = 0xff01;
                 bank.accumulator = [32, 16, 0].map(|shift| prior.map(|x| (x >> shift) as u16));
-                code.run(&mut [0; 32], &mut bank, 0, u32::MAX);
+                code.run(&mut [0; 32], &mut bank, &(), 0, u32::MAX);
                 assert_eq!(bank.vco, 0xff01);
                 for i in 0..8 {
                     let (a, b) = (left[i], right[i]);
@@ -1120,7 +1174,7 @@ mod tests {
                 bank.vectors[2] = right;
                 bank.vco = flags | (!flags << 8);
                 bank.accumulator = [[0x1234; 8], [0xabcd; 8], [0x5678; 8]];
-                code.run(&mut [0; 32], &mut bank, 0, u32::MAX);
+                code.run(&mut [0; 32], &mut bank, &(), 0, u32::MAX);
                 assert_eq!(bank.vco, 0);
                 assert_eq!(bank.accumulator[0], [0x1234; 8]);
                 assert_eq!(bank.accumulator[1], [0xabcd; 8]);
@@ -1177,7 +1231,7 @@ mod tests {
         bank.vectors[1] = [0, 1, 0xffff, 0x8000, 0x7fff, 0, 1, 0xffff];
         bank.vectors[2][7] = 1;
         bank.vectors[3] = [0x8000; 8];
-        code.run(&mut [0; 32], &mut bank, 0, u32::MAX);
+        code.run(&mut [0; 32], &mut bank, &(), 0, u32::MAX);
         assert_eq!(bank.vectors[6], [1, 0, 0, 0, 0, 1, 0, 0]);
         assert_eq!(bank.vectors[7], bank.vectors[6]);
         assert_eq!(bank.vectors[2], [1, 2, 0, 0x8001, 0x8000, 1, 2, 0]);
@@ -1197,10 +1251,12 @@ mod tests {
     }
 
     impl Host for Swap {
+        type Calls = ();
+
         fn banks(&mut self) -> Banks<'_> {
             self.banks[self.active].banks()
         }
-        fn call(&mut self, _: u32, _: u32) -> u32 {
+        fn call(&mut self, (): &(), _: u32, _: u32) -> u32 {
             self.active = 1;
             0
         }
@@ -1231,8 +1287,35 @@ mod tests {
         ])
         .unwrap();
         let mut regs = [0; 32];
-        code.run(&mut regs, &mut host, 0, u32::MAX);
+        code.run(&mut regs, &mut host, &(), 0, u32::MAX);
         assert_eq!(&regs[1..=4], &[0xffff_afa0, 0x1234, 0x80, 1]);
+    }
+
+    #[test]
+    fn a_later_block_uses_the_bank_that_the_last_call_left() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vce = 1;
+        host.banks[1].vce = 0x80;
+        // Nothing after the call reaches a bank, so the callback skips them.
+        let moves = CompiledBlock::compile(&[Operation::Call {
+            index: 0,
+            input: 0,
+            output: 0,
+        }])
+        .unwrap();
+        let read = |output| {
+            let source = Control::Vce;
+            CompiledBlock::compile(&[Operation::ReadControl { output, source }]).unwrap()
+        };
+        let mut regs = [0; 32];
+        let mut runner = Runner::new(&mut regs, &mut host, 0);
+        runner.run(&read(1), &(), u32::MAX);
+        runner.run(&moves, &(), u32::MAX);
+        runner.run(&read(2), &(), u32::MAX);
+        assert_eq!(&regs[1..=2], &[1, 0x80]);
     }
 
     #[cfg(any(
@@ -1293,7 +1376,7 @@ mod tests {
         ])
         .unwrap();
         let mut regs = [0; 32];
-        code.run(&mut regs, &mut host, 0, u32::MAX);
+        code.run(&mut regs, &mut host, &(), 0, u32::MAX);
         let [first, second] = &host.banks;
         assert_eq!(
             first.vectors[2],
@@ -1356,7 +1439,7 @@ mod tests {
             Operation::Vector(sub),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
+        code.run(&mut [0; 32], &mut host, &(), 0, u32::MAX);
         let [first, second] = &host.banks;
         assert_eq!(first.vco, 0);
         assert_eq!(first.vectors[1], [6, 5, 6, 5, 6, 5, 6, 5]);
@@ -1414,7 +1497,7 @@ mod tests {
             }),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
+        code.run(&mut [0; 32], &mut host, &(), 0, u32::MAX);
         let [first, second] = &host.banks;
         // All VLT operands tie. Only lanes 0, 3, 5 and 7 borrowed.
         assert_eq!(first.vcc, 0xa9);
@@ -1476,7 +1559,7 @@ mod tests {
             read(6, 10),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
+        code.run(&mut [0; 32], &mut host, &(), 0, u32::MAX);
         let [first, second] = &host.banks;
         assert_eq!(
             first.vectors[3],
@@ -1546,7 +1629,7 @@ mod tests {
             }),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host, 0, u32::MAX);
+        code.run(&mut [0; 32], &mut host, &(), 0, u32::MAX);
         assert_eq!(host.banks[0].vectors[1], [6; 8]);
         assert_eq!(host.banks[0].accumulator, [[0; 8], [6; 8], [0; 8]]);
         assert_eq!(host.banks[1].vectors[1], [0xfff3; 8]);
@@ -1670,7 +1753,7 @@ mod tests {
         let mut bank = Bank::new();
         let mut registers = [0; 32];
         for status in [0x4040, 0x80] {
-            block.run(&mut registers, &mut bank, status, u32::MAX);
+            block.run(&mut registers, &mut bank, &(), status, u32::MAX);
             assert_eq!(registers[0], 0);
             assert_eq!(registers[1], status);
             assert_eq!(registers[31], status + 1);
@@ -1691,10 +1774,10 @@ mod tests {
             CompiledBlock::compile(&[add(1, 7), add(2, 1)]).expect("RSP block must compile");
         let mut registers = [0; 32];
         let mut bank = Bank::new();
-        second.run(&mut registers, &mut bank, 0, u32::MAX);
-        first.run(&mut registers, &mut bank, 0, u32::MAX);
+        second.run(&mut registers, &mut bank, &(), 0, u32::MAX);
+        first.run(&mut registers, &mut bank, &(), 0, u32::MAX);
         assert_eq!(
-            second.run(&mut registers, &mut bank, 0, u32::MAX),
+            second.run(&mut registers, &mut bank, &(), 0, u32::MAX),
             Outcome::default()
         );
         assert_eq!(registers[1..3], [19, 2]);
@@ -1731,7 +1814,7 @@ mod tests {
         bank.dmem[4095] = 0xa1;
         bank.dmem[1] = 0xc3;
         bank.dmem[7] = 0x55;
-        block.run(&mut [0; 32], &mut bank, 0, u32::MAX);
+        block.run(&mut [0; 32], &mut bank, &(), 0, u32::MAX);
         // Base 1 starts the transfer at 4095. Load only bytes 13..15,
         // then store those three followed by bytes 0..4 from the old lanes.
         assert_eq!(
@@ -1788,7 +1871,7 @@ mod tests {
         let mut regs = [0; 32];
         regs[1] = 12; // The callback returns 13, giving address 0xffd.
         regs[2] = 11;
-        block.unwrap().run(&mut regs, &mut bank, 0, u32::MAX);
+        block.unwrap().run(&mut regs, &mut bank, &(), 0, u32::MAX);
         assert_eq!(bank.borrows, 2);
         assert_eq!(
             bank.vectors[31],
@@ -1846,7 +1929,7 @@ mod tests {
             0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c, 0x0d0e, 0x0f10,
         ];
         bank.vectors[2] = [0x1010; 8];
-        block.run(&mut [0; 32], &mut bank, 0, u32::MAX);
+        block.run(&mut [0; 32], &mut bank, &(), 0, u32::MAX);
         assert_eq!(bank.dmem[11..16], [0x1e, 0x1f, 0x20, 0x11, 0x12]);
         assert_eq!(
             bank.vectors[4],
@@ -1911,7 +1994,7 @@ mod tests {
         let mut regs = [0; 32];
         regs[1] = 0x1b;
         regs[2] = 0x1003;
-        block.unwrap().run(&mut regs, &mut host, 0, u32::MAX);
+        block.unwrap().run(&mut regs, &mut host, &(), 0, u32::MAX);
         assert_eq!(
             host.banks[0].vectors[31],
             [
@@ -1969,7 +2052,7 @@ mod tests {
         let mut regs = [0; 32];
         regs[1] = 0x7e12;
         regs[2] = 0xabcd_81a5;
-        block.unwrap().run(&mut regs, &mut host, 0, u32::MAX);
+        block.unwrap().run(&mut regs, &mut host, &(), 0, u32::MAX);
         assert_eq!(regs[3..=6], [0xffff_817e, 0x7e12, 0x4364, 0xffff_817e]);
         assert_eq!(host.banks[0].vectors[31][0], 0x7e12);
         assert_eq!(host.banks[0].vectors[31][7], 0x5581);
@@ -1999,7 +2082,7 @@ mod tests {
         ];
         let mut regs = [0; 32];
         regs[1] = 8;
-        block.unwrap().run(&mut regs, &mut bank, 0, u32::MAX);
+        block.unwrap().run(&mut regs, &mut bank, &(), 0, u32::MAX);
         assert_eq!(
             bank.vectors[31],
             [
@@ -2093,7 +2176,7 @@ mod tests {
         let mut bank = Bank::new();
         bank.dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
         bank.dmem[..2].copy_from_slice(&[0x03, 0x04]);
-        let outcome = block.run(&mut registers, &mut bank, 0, u32::MAX);
+        let outcome = block.run(&mut registers, &mut bank, &(), 0, u32::MAX);
         let dmem = &bank.dmem;
         assert_eq!(registers[2], 0x8102_0304);
         assert_eq!(registers[3], 0xffff_8102);
@@ -2142,7 +2225,7 @@ mod tests {
         let mut registers = [0; 32];
         let mut bank = Bank::new();
         bank.dmem[0] = 5;
-        let outcome = block.run(&mut registers, &mut bank, 0, u32::MAX);
+        let outcome = block.run(&mut registers, &mut bank, &(), 0, u32::MAX);
         assert_eq!(bank.calls, [(7, 5), (9, 16)]);
         assert_eq!(bank.dmem[0], 9);
         assert_eq!(registers[1..4], [5, 16, 17]);
@@ -2184,7 +2267,7 @@ mod tests {
         ] {
             let mut registers = [0; 32];
             registers[1] = first;
-            let outcome = block.run(&mut registers, &mut Bank::new(), 0, limit);
+            let outcome = block.run(&mut registers, &mut Bank::new(), &(), 0, limit);
             let expected = Outcome {
                 segment,
                 taken,
@@ -2238,7 +2321,7 @@ mod tests {
         let mut registers = [0; 32];
         registers[1] = 5;
         let mut bank = Bank::new();
-        let outcome = block.run(&mut registers, &mut bank, 0, u32::MAX);
+        let outcome = block.run(&mut registers, &mut bank, &(), 0, u32::MAX);
         assert_eq!(bank.calls, [(7, 15), (9, 16)]);
         assert_eq!(registers[1..4], [15, 16, 7]);
         assert_eq!(bank.dmem[..8], [9, 0, 0, 0, 0, 0, 0, 16]);
