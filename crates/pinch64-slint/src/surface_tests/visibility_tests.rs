@@ -7530,19 +7530,6 @@ fn home_offers_drops_only_while_available() {
     ui.set_text_size(16.);
     draw(&ui);
     assert_eq!(open.absolute_position(), top);
-    // Give the compact list both outside margins. Crossing the two
-    // layout thresholds and coming back must not leave the top hidden.
-    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
-        .next()
-        .unwrap();
-    assert_eq!(list.size().width, 420.);
-    for (width, height, compact) in [(520., 400., false), (420., 520., false), (420., 400., true)] {
-        ui.window().set_size(LogicalSize::new(width, height));
-        draw(&ui);
-        assert_eq!(list.size().width == width, compact);
-        within_list(&ui, "AppWindow::home", "Open game");
-    }
-    assert_eq!(open.absolute_position(), top);
     let position = slint::LogicalPosition::new(top.x + open.size().width / 2., top.y + 6.);
     let button = slint::platform::PointerEventButton::Left;
     ui.window()
@@ -7558,6 +7545,68 @@ fn home_offers_drops_only_while_available() {
             .dispatch_event(WindowEvent::PointerReleased { position, button });
         assert_eq!(requests.take(), [Intent::OpenGame]);
     }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn resizing_home_keeps_open_game_under_the_pointer() {
+    let ui = compact();
+    app::brand::connect(&ui, None);
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_text_size(14.);
+    ui.set_accepts_drops(true);
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    let open = button(&ui, "Open game");
+    let top = open.absolute_position();
+    assert_eq!(list.size().width, 420.);
+    let resize = |width, height| {
+        ui.window().set_size(LogicalSize::new(width, height));
+        draw(&ui);
+        within_list(&ui, "AppWindow::home", "Open game");
+    };
+    // One more pixel used to restore the whole frame and move Open
+    // game by more than a row, even when no label needed to wrap.
+    for ((w, h), (next_w, next_h)) in [
+        ((509., 400.), (510., 400.)),
+        ((509., 499.), (510., 499.)),
+        ((420., 499.), (420., 500.)),
+        ((509., 499.), (509., 500.)),
+        ((460., 600.), (461., 600.)),
+        ((559., 600.), (560., 600.)),
+    ] {
+        resize(w, h);
+        let width = list.size().width;
+        let x = open.absolute_position().x + open.size().width / 2.;
+        let y = open.absolute_position().y + open.size().height / 2.;
+        resize(next_w, next_h);
+        assert!(list.size().width >= width);
+        let pos = open.absolute_position();
+        assert!((pos.x..pos.x + open.size().width).contains(&x));
+        assert!((pos.y..pos.y + open.size().height).contains(&y));
+    }
+    // When a second column fits, the right half becomes Game setup.
+    // The shorter list should not jump down past the old row.
+    resize(447., 600.);
+    let y = open.absolute_position().y + open.size().height / 2.;
+    resize(448., 600.);
+    let after = open.absolute_position().y;
+    assert!((after..after + open.size().height).contains(&y));
+    resize(420., 400.);
+    assert_eq!(open.absolute_position(), top);
+    // Give both commands enough height. A label that needs more
+    // than one column should get the full width before wrapping.
+    ui.set_text_size(56.);
+    resize(520., 860.);
+    within_list(&ui, "AppWindow::home", "Game setup…");
+    let setup = button(&ui, "Game setup…");
+    assert!(open.absolute_position().y + open.size().height < setup.absolute_position().y);
     ui.hide().unwrap();
 }
 

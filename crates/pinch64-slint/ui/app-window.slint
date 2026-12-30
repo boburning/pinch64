@@ -282,7 +282,7 @@ component HomePair inherits Rectangle {
     in property <length> spacing;
     private property <length> column: (self.width - self.spacing) / 2;
     private property <bool> stacked: self.width < 420px
-        || (!root.primary && max(a.unwrapped-width, b.unwrapped-width) > self.column);
+        || max(a.unwrapped-width, b.unwrapped-width) > self.column;
     private property <length> row-height: max(a.wrapped-height, b.wrapped-height, root.primary ? 40px : 0px);
     height: self.stacked ? a.height + self.spacing + b.height : self.row-height;
 
@@ -588,10 +588,10 @@ export component AppWindow inherits Window {
     callback choose(string, int);
     callback observe(bool);
     private property <image> brand: Theme.dark-appearance ? root.dark-wordmark : root.light-wordmark;
-    private property <bool> small-wordmark: root.width < 510px;
-    private property <bool> short-window: root.height < 500px;
-    // Give Home the whole area below the mark when both dimensions are tight.
-    private property <bool> compact-home: root.screen.home && root.small-wordmark && root.short-window;
+    // Leave room for the first pair and the file types before adding
+    // margins. Restore the usual Home layout by 560 × 600.
+    private property <float> horizontal-room: clamp((root.width - 460px) / 100px, 0, 1);
+    private property <float> vertical-room: clamp((root.height - 460px) / 140px, 0, 1);
     private property <bool> busy: root.screen.waiting || root.screen.modal;
     // Go to the next or previous control, as Tab does.
     callback move-focus(bool);
@@ -869,12 +869,11 @@ export component AppWindow inherits Window {
                     flex-wrap: no-wrap;
                     alignment: stretch;
                     padding: 12px;
-                    padding-top: root.compact-home ? 8px : self.padding;
+                    padding-top: root.screen.home ? 8px + 4px * root.vertical-room : self.padding;
                     padding-bottom: self.padding-top;
                     spacing: 8px;
                     // Leave room for both actions before showing the wordmark.
-                    property <length> mark-width: !root.screen.home ? 110px
-                        : root.small-wordmark ? 96px : 136px;
+                    property <length> mark-width: root.screen.home ? 96px + 40px * root.horizontal-room : 110px;
                     property <bool> use-image: !Theme.high-contrast && root.brand.width > 0;
                     property <bool> branded: !root.screen.playing
                         || actions.preferred-width + self.mark-width + 2 * self.spacing + 2 * self.padding <= self.width;
@@ -1482,11 +1481,14 @@ export component AppWindow inherits Window {
                         private property <string> pick: @tr("Choose a game, ZIP, 7z, BPS or cheat\u{a0}file.");
                         private property <string> drop: @tr("Choose or drop a game, ZIP, 7z, BPS or cheat\u{a0}file.");
                         private property <bool> show-actions: root.screen.home && !root.screen.waiting && !root.screen.failed;
+                        private property <float> frame-scale: min(root.horizontal-room, root.vertical-room);
                         x: (parent.width - self.width + (parent.welcome ? parent.art-width + 32px : 0px)) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: root.compact-home ? stage.width : min(520px, stage.width - 40px);
-                        height: root.compact-home ? stage.height : min(content.min-height, stage.height - 24px);
-                        PanelSurface { framed: !root.compact-home; }
+                        // Start at the top. Centering as soon as a second
+                        // column fits can move Open game by several rows.
+                        y: (parent.height - self.height) * root.horizontal-room / 2;
+                        width: min(520px, stage.width - 40px * root.horizontal-room);
+                        height: min(content.min-height, stage.height - 24px * self.frame-scale);
+                        PanelSurface { frame-scale: panel.frame-scale; }
                         home := ActionList {
                             edge-padding: content.padding;
                             has-notice: root.home-result != "";
@@ -1501,10 +1503,12 @@ export component AppWindow inherits Window {
                             content := VerticalLayout {
                                 width: home.visible-width;
                                 alignment: start;
-                                padding: root.short-window ? 14px : 24px;
-                                spacing: root.short-window ? 8px : 14px;
+                                padding: 14px + 10px * root.vertical-room;
+                                padding-left: 14px + 10px * root.horizontal-room;
+                                padding-right: self.padding-left;
+                                spacing: 8px + 6px * root.vertical-room;
                                 feedback := VerticalLayout {
-                                    spacing: root.compact-home && !home.has-notice ? content.spacing / 2 : content.spacing;
+                                    spacing: home.has-notice ? content.spacing : 4px + 10px * root.vertical-room;
                                     Text {
                                         horizontal-alignment: Theme.reading;
                                         text: root.screen.failed ? @tr("Session stopped")

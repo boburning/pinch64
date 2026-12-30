@@ -4836,8 +4836,13 @@ check that the file types return. At large sizes, compare
 `home-file-hint.png` with `home-open-return.png`. Read up from Open game
 and check that a first press on an offscreen command only reveals it.
 At 420 × 400, Home uses the space below the wordmark without an outer
-frame. Enlarge each dimension in turn and return to the starting size.
-Check that the introduction and action return to their original positions.
+frame. With ordinary text, grow the window from 509 × 499 by one pixel
+in each direction separately. The center of Open game should stay on
+the button. Widen a 447 × 600 window until the second column appears.
+Game setup takes the other half of the row. Open game should stay at
+the same height. Increase text until the first labels need separate
+rows, then restore the text and window size. The introduction and
+action should return to their original positions.
 
 Try a BPS patch first, then a separate run with an unnamed cheat
 code in a text file. Try both Open game and a single local file drop
