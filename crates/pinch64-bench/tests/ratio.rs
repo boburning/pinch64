@@ -55,6 +55,35 @@ fn the_reading_never_decides_the_exit_code() {
 }
 
 #[test]
+fn a_reading_without_a_control_says_so_in_the_report_and_on_standard_error() {
+    let note = "No same-build control was read. A bias of the host or of the order \
+        of runs cannot be told apart from a difference.";
+    let text = rounds(&[1.0 / 1.1, 1.0, 1.1]);
+    let alone = run(&text, &[]);
+    assert!(alone.status.success());
+    let report: Value = serde_json::from_slice(&alone.stdout).unwrap();
+    assert_eq!(report["no_control"], note);
+    assert!(report.get("control").is_none());
+    assert_eq!(
+        String::from_utf8(alone.stderr).unwrap(),
+        format!("paired_ratio: {note}\n")
+    );
+    // Three rounds a tenth apart: exp(4.302653 * ln(1.1) / sqrt(3)).
+    let smallest = json!({"above":1.2671,"below":0.7892});
+    assert_eq!(report["smallest_difference_from_one"], smallest);
+
+    let root = tempfile::tempdir().unwrap();
+    let control = root.path().join("control");
+    fs::write(&control, rounds(&[0.99, 1.0, 1.01])).unwrap();
+    let paired = run(&text, &["--control", control.to_str().unwrap()]);
+    assert!(paired.status.success() && paired.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&paired.stdout).unwrap();
+    assert!(report.get("no_control").is_none());
+    assert_eq!(report["control"]["contains_one"], true);
+    assert_eq!(report["smallest_difference_from_one"], smallest);
+}
+
+#[test]
 fn refuse_ambiguous_oversized_and_unrepresentable_measurements() {
     let valid = rounds(&[1.0; 3]);
     assert!(run(&rounds(&vec![1.0; 10_000]), &[]).status.success());

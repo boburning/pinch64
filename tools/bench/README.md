@@ -840,7 +840,20 @@ result needs its own declaration, and the first result stays.
 
 `--control` reads a second file in which both sides ran the same build. If
 its interval does not contain 1, the host or the order of runs biases the
-comparison. `--resolve 1.03` reports how many rounds this spread needs for an
+comparison. Without `--control` the report has a `no_control` field, and
+standard error repeats it: no same-build control was read, so a bias of the
+host or of the order of runs cannot be told apart from a difference.
+
+`smallest_difference_from_one` is always in the report. Its `above` is the
+half-width of the interval and its `below` is the reciprocal. The interval
+leaves out 1 only when the estimate is past one of them. These rounds at
+this spread cannot show a ratio nearer to 1 as a difference. A true ratio of
+exactly that size passes it in only about half of such runs. Quote the value
+from a control or an earlier run when a declaration says what its rounds can
+show. [#2475](https://github.com/boburning/pinch64/issues/2475) recorded a
+missing control and a missing statement of this value as its own slips.
+
+`--resolve 1.03` reports how many rounds this spread needs for an
 interval no wider than a factor of 1.03 each way, which helps to choose the
 round count for a later declaration.
 
