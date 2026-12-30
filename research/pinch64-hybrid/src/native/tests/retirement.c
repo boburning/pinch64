@@ -278,13 +278,18 @@ static void interrupts(void) {
   CHECK(c.pc == p + 12 && c.left == 13 && c.stalls == 1 && c.stepped_banks == 1);
   CHECK(s.r[2] == OFF && s.r[4] == 7 && s.status == ON && s.write_latch == (high | ON));
 
-  // The fill leaves too little time for the rest of the block.
-  start(status, 5);
+  // The moves fill no line. The budget ends before the word that would.
+  start(status, 3);
   s.status = ON;
   s.r[3] = OFF;
   c.cause = PENDING;
-  compare(QUANTUM, 2, 1);
-  CHECK(c.pc == p + 8 && c.left == -1 && s.r[2] == ON && s.status == OFF && !s.r[4]);
+  compare(QUANTUM, 2, 2);
+  CHECK(c.pc == p + 8 && !c.left && !c.fills && s.r[2] == ON && s.status == OFF && !s.r[4]);
+
+  // Banks are 1 MiB each.
+  start(status, 20);
+  ran(&c, 0x40026000, (u32)p, 0x00500400);
+  CHECK(c.stepped_banks == 1u << 5 && !c.fills);
 
   // An interrupt would come in, unless an exception holds it back.
   for (u32 level = 0; level < 3; ++level) {

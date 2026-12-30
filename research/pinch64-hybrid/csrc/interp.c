@@ -42,7 +42,7 @@ static const Slot slots[128] = {EACH(NAME)};
 
 // The word at PC completed, from P in RAM.
 AI void retire(Ctx *c, u64 pc, u32 word, const u8 *p) {
-  fetched(c, (u32)pc, (u32)(p - c->ram));
+  ran(c, word, (u32)pc, (u32)(p - c->ram));
   // A store may already have overwritten *p.
   if (UNLIKELY(c->fallback_count < c->fallback_limit)) {
     u64 *row = c->fallback[c->fallback_count++];
@@ -71,7 +71,6 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
     if (is_in(LOADS, w) && !ends_page(pc)) wait = waits(w, be32(p + 4));
     *spent += 1 + wait;
     c->stalls += wait;
-    ran_at(c, w, (u32)(p - c->ram));
     retire(c, pc, w, p);
     *at = pc + 4;
     return NEXT_WORD;
@@ -175,7 +174,6 @@ static int run_single(Ctx *c) {
   const int kind = branch_kind(w);
   if (kind == NOT_BRANCH) {
     if (!op(c, c->r, w, 1)) return STEP;
-    ran_at(c, w, (u32)(p - c->ram));
     c->pc = pc + 4;
   } else {
     if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) return STEP;

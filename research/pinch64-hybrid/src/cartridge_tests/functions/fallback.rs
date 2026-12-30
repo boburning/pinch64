@@ -166,7 +166,7 @@ fn route(timer: bool, replace: bool) {
         assert_eq!(&start.registers()[16..=17], &[1, 7]);
         assert_eq!(m.debug_registers().cause.unwrap() & 0x8000, 0);
     }
-    // The only reference steps so far are four MTC0s and the MI store.
+    // The only reference steps so far are three MTC0s and the MI store.
     share(&native, [29, 0, 4, 0]);
     let saved = plain.snapshot_bytes().unwrap();
     assert!(native.snapshot_bytes().unwrap() == saved);

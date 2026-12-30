@@ -62,21 +62,24 @@ fn guest() -> (Vec<u32>, usize) {
     (words, start)
 }
 
+/// The ordinary core at the first word, from there on the Fast engine.
+fn control(words: &[u32]) -> exact::Machine {
+    let image = exact::CartridgeImage::from_bytes(cartridge(words)).unwrap();
+    let mut m = exact::Machine::start_cartridge_ipl3(image).unwrap();
+    let entry = m.run(exact::RunRequest {
+        instruction_budget: 10_000_000,
+        stop_at: Some(exact::VirtualAddress(CODE)),
+        event_at: None,
+    });
+    assert_eq!(entry.exit, exact::ExecutionExit::ReachedPc);
+    m.set_engine(exact::Engine::Fast);
+    m
+}
+
 #[test]
 fn a_function_turns_interrupts_off_and_on_as_the_fast_engine_does() {
     let (words, start) = guest();
-    let mut control = {
-        let image = exact::CartridgeImage::from_bytes(cartridge(&words)).unwrap();
-        let mut m = exact::Machine::start_cartridge_ipl3(image).unwrap();
-        let entry = m.run(exact::RunRequest {
-            instruction_budget: 10_000_000,
-            stop_at: Some(exact::VirtualAddress(CODE)),
-            event_at: None,
-        });
-        assert_eq!(entry.exit, exact::ExecutionExit::ReachedPc);
-        m.set_engine(exact::Engine::Fast);
-        m
-    };
+    let mut control = control(&words);
     let code = prepare(LOAD + 4 * start as u32, &words[start..words.len() - 1]);
     let mut interpreted = payload(&words);
     let mut compiled = payload(&words);
@@ -166,4 +169,188 @@ fn a_replay_forgets_a_line_that_has_fallen_since_the_last_event() {
     assert!(logged.contains(&(CODE + 32, 0x400)), "{logged:x?}");
     assert!(logged.iter().all(|&(pc, _)| pc != CODE + 48));
     identity.replay(&log[..]).unwrap();
+}
+
+#[test]
+fn a_status_move_entered_by_a_jump_fills_no_line() {
+    let words = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x0800_0000 | (LOAD + 32) >> 2 & 0x03ff_ffff, // J to the next line
+        0,
+        0x4002_6000, // MFC0 v0, Status
+        0x2403_0001,
+        STOP,
+    ];
+    let mut control = control(&words);
+    let mut interpreted = payload(&words);
+    let mut compiled = payload(&words);
+    compiled.set_cpu_functions(Some(prepare(LOAD, &words[..10])));
+    // The jump takes its slot along, so nine requests run the ten words.
+    for _ in 0..9 {
+        let expected = control.run(exact::RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        });
+        for c in [&mut interpreted, &mut compiled] {
+            assert_eq!(c.run(budget(1)).retired, expected.retired);
+            assert_eq!(c.state_digest(), control.state_digest());
+        }
+    }
+    assert_eq!(control.observe_cpu().pc.0, CODE + 40);
+}
+
+/// Numbers below a bound, always the same for one seed.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, bound: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as u32 % bound
+    }
+}
+
+/// One word that does not branch. t0 is the data in KSEG0, k1 in KSEG1.
+fn plain(q: &mut Numbers) -> u32 {
+    match q.below(12) {
+        0..=2 => 0x4080_6000 | (2 + q.below(4)) << 16, // MTC0 v0 to a1, Status
+        3 => 0x4000_6000 | (9 + q.below(3)) << 16,     // MFC0 t1 to t3, Status
+        4 => 0x8d00_0040 | (2 + q.below(2)) << 16 | q.below(2) * 4, // LW v0 or v1
+        5 => 0xad09_0100 | q.below(64) * 4,
+        6 => 0x8d0a_0100 | q.below(1024) * 4,
+        7 => 0x4009_4800, // MFC0 t1, Count
+        8 => 0x0149_0018, // MULT t2, t1
+        9 => 0x8f6b_0100, // LW t3 from KSEG1, which opens a row
+        _ => 0x2529_0001, // ADDIU t1
+    }
+}
+
+/// A guest that copies a random loop to `to` and runs it there. Returns its
+/// words and where the loop starts.
+fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
+    let mut q = Numbers(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut lap = vec![
+        0x3c02_3400,
+        0x3442_8001, // v0: the timer and IE
+        0x3c03_3400,
+        0x3463_8000, // v1: without IE
+    ];
+    let length = 60 + q.below(80) as usize;
+    let mut slot = false;
+    while lap.len() < length {
+        let room = length - lap.len();
+        if !slot && room > 14 && q.below(5) == 0 {
+            let skip = 1 + q.below(12);
+            let target = to + 4 * (lap.len() as u32 + 1 + skip);
+            lap.push(match q.below(4) {
+                0 => 0x1000_0000 | skip,                      // BEQ zero, zero
+                1 => 0x1520_0000 | skip,                      // BNE t1, zero
+                2 => 0x5520_0000 | skip,                      // BNEL t1, zero
+                _ => 0x0800_0000 | target >> 2 & 0x03ff_ffff, // J
+            });
+            slot = true;
+        } else {
+            lap.push(plain(&mut q));
+            slot = false;
+        }
+    }
+    lap.extend([0, 0x2652_ffff]); // s2 -= 1
+    let back = -(lap.len() as i32) - 1;
+    lap.extend([0x1640_0000 | back as u32 & 0xffff, plain(&mut q), 0, STOP]);
+
+    let (mut words, start) = guest();
+    words.truncate(start);
+    words.extend([
+        0x3c1b_a002, // k1 = data in KSEG1
+        0x3c02_3400,
+        0x3442_8001,
+        0x3c03_3400,
+        0x3463_8000,
+        0x3c04_3400,
+        0x3484_0001, // a0: IE, but nothing let through
+        0x3c05_3000,
+        0x34a5_8001, // a1: another FR
+        0xad02_0040,
+        0xad03_0044,
+        0x2412_00c8, // s2 = 200 laps
+    ]);
+    let from = LOAD + 4 * (words.len() as u32 + 13);
+    words.extend([
+        0x3c0c_0000 | from >> 16,
+        0x358c_0000 | from & 0xffff, // t4 = the loop here
+        0x3c0d_0000 | to >> 16,
+        0x35ad_0000 | to & 0xffff, // t5 = where it runs
+        0x240e_0000 | lap.len() as u32,
+        0x8d8f_0000, // LW t7, 0(t4)
+        0xadaf_0000, // SW t7, 0(t5)
+        0x258c_0004,
+        0x25ce_ffff,
+        0x15c0_fffb, // BNE t6, zero, back to the load
+        0x25ad_0004,
+        0x0800_0000 | to >> 2 & 0x03ff_ffff,
+        0,
+    ]);
+    let start = words.len();
+    assert_eq!(LOAD + 4 * start as u32, from);
+    words.extend(lap);
+    (words, start)
+}
+
+#[test]
+fn random_loops_with_status_moves_match_the_fast_engine() {
+    let mut interrupts = 0;
+    for seed in 1..=16 {
+        // Any place in a line, in one of four RDRAM banks.
+        let to = 0x8003_0000 + (seed as u32 % 4 << 20) + 4 * (seed as u32 % 8);
+        let (words, start) = random_guest(seed, to);
+        let code = prepare(to, &words[start..words.len() - 1]);
+        let mut control = control(&words);
+        let mut interpreted = payload(&words);
+        let mut compiled = payload(&words);
+        compiled.set_cpu_functions(Some(code.clone()));
+        let recording = bus::record(&mut compiled);
+        let mut q = Numbers(seed);
+        loop {
+            let most = [7, 100, 3000][q.below(3) as usize];
+            let instructions = u64::from(1 + q.below(most));
+            let expected = control.run(exact::RunRequest {
+                instruction_budget: instructions,
+                stop_at: None,
+                event_at: None,
+            });
+            let cpu = control.observe_cpu();
+            for c in [&mut interpreted, &mut compiled] {
+                assert_eq!(c.run(budget(instructions)).retired, expected.retired);
+                assert_eq!(
+                    c.observe_cpu().time.ticks(),
+                    cpu.time.ticks(),
+                    "seed {seed} at {:x}",
+                    cpu.pc.0
+                );
+                // A digest reads all memory, so not after every short request.
+                if instructions > 100 || expected.retired < instructions {
+                    assert_eq!(c.state_digest(), control.state_digest(), "seed {seed}");
+                }
+            }
+            match expected.exit {
+                exact::ExecutionExit::InterruptDelivered => interrupts += 1,
+                exact::ExecutionExit::BudgetExhausted => {}
+                exact::ExecutionExit::UnsupportedInstruction { word: STOP } => break,
+                other => panic!("seed {seed}: {other:?} at {:x}", cpu.pc.0),
+            }
+        }
+        let share = compiled.cpu_share().unwrap();
+        assert!(share.compiled > share.stepped_inside, "{share:?}");
+        let (identity, log, _) = bus::finish(&mut compiled, recording);
+        identity.replay(&log[..]).unwrap();
+        identity.replay_with_functions(&log[..], code).unwrap();
+    }
+    assert!(interrupts > 50, "{interrupts}");
 }

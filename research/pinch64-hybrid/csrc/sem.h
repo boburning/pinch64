@@ -1090,10 +1090,11 @@ AI int op(FIELDS) {
 // W, in a delay slot. The Fast engine leaves COP0 there to the exact step.
 AI int slot_op(Ctx *c, u64 *r, u32 w) { return w >> 26 != 0x10 && op(c, r, w, 1); }
 
-// W at PA completed outside a slot. The exact step fetches a COP0 word in a way
-// that the RDRAM interface sees, so say where one ran.
-AI void ran_at(Ctx *c, u32 w, u32 pa) {
+// W, at PC and at PA in RAM, completed. A COP0 word records what an exact step
+// would: no line, but its fetch for the RDRAM interface.
+AI void ran(Ctx *c, u32 w, u32 pc, u32 pa) {
   if (w >> 26 == 0x10) c->stepped_banks |= 1u << (pa >> 20 & 7);
+  else fetched(c, pc, pa);
 }
 
 // How a word can redirect control. Words that are not accepted here but are

@@ -49,8 +49,7 @@ AI int block_word(Ctx *c, u32 pc, u32 pa, u32 w, u32 next, int fill, u32 rest, i
     c->left += rest + 1;
     return stop_at(c, pc, STEP);
   }
-  if (fill) fetched(c, pc, pa);
-  ran_at(c, w, pa);
+  if (fill || w >> 26 == 0x10) ran(c, w, pc, pa);
   if (is_in(LOADS | STORES, w) && !ends_page(pc)) stall(c, waits(w, next));
   if (is_in(STORES, w) && UNLIKELY(c->stale)) {
     c->left += rest;
@@ -74,8 +73,7 @@ AI int one(Ctx *c, u32 w, u32 pc, u32 pa) {
   c->left -= 1 + wait;
   c->stalls += wait;
   c->stepped++;
-  ran_at(c, w, pa);
-  fetched(c, pc, pa);
+  ran(c, w, pc, pa);
   return UNLIKELY(c->stale) ? stop_at(c, pc + 4, NEXT) : 0;
 }
 
