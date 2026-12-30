@@ -51,7 +51,7 @@ result; they are not an obligation to ship every candidate.
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | A per-game factory for native builds | Approved by the owner, December 23, 2026, as headless research. Amended December 26, 2026: native builds are the committed direction, and two pieces of work start in `main` without adopting a runtime. Amended December 27, 2026: after the second round the catalogue [starts small and hand-picked and may grow](#december-27-catalogue-scope). Amended December 28, 2026: [speed gates are stated on a target device, compiled code keeps the runtime's timing for now, and catalogue bring-up cost is reported, not gated](#december-28-speed-direction-for-native-builds). Amended December 29, 2026: [one bounded experiment runs whole RSP tasks as native services](#december-29-one-replaced-service-experiment). No production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. From December 26 the [committed direction](#december-26-committed-direction) also authorizes landing the research runtime in `main` as an opt-in headless mode, and attributing a native build's time and proposing the first speed work. Other later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
 | D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Amended December 29 for bounded accurate-machine performance work. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The libretro core has one, with the same default on x86-64 since December 29. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
-| D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
+| D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) and seven clarifications ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -969,15 +969,18 @@ The owner approved D35 on December 29, 2026, as drafted in the
 [assessment of that day](audits/2026-12-29-agent-autonomy.md#the-decision-for-the-owner) and
 [recorded on #2430](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231). On
 December 30 the owner
-[added the landing rule](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082).
+[added the landing rule](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)
+and
+[seven clarifications](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273).
 D35 gives agents standing authority to explore.
 
 **What needs no decision of its own.** An agent may start, change and continue exploration when all
 of this holds:
 
-- **Objective.** The question serves [#3](https://github.com/boburning/pinch64/issues/3),
-  [#4](https://github.com/boburning/pinch64/issues/4) or another open issue whose effective priority
-  is `now` or `next` and that is not paused. That issue, or a sub-issue of it, holds the record.
+- **Objective.** The question serves an open issue whose effective priority is `now` or `next` and
+  that is not paused. That holds for [#3](https://github.com/boburning/pinch64/issues/3) and
+  [#4](https://github.com/boburning/pinch64/issues/4) as for any other issue. That issue, or a
+  sub-issue of it, holds the record.
 - **Isolation.** The work is a throwaway branch, worktree or draft that is not merged. Nothing
   lands in `main` while it is exploration; the landing rule below says when it may. The exact
   machine, the base runtime, defaults, shipped timing profiles, saves and packages stay as they
@@ -986,11 +989,14 @@ of this holds:
   [private-input rules](../tools/bench/README.md#private-test-inputs), and there is no paid
   capacity, new service or contact with another project.
 - **Budget.** One line of inquiry has up to 12 agent session hours on the
-  [bring-up guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock). A follow-up question
-  on the same approach continues that budget. At most two explorations are open at a time under #3
-  and #4 together, their sub-issues included, and two under any other top-level issue with its
-  sub-issues. Experiments the owner approved by name, such as
-  [#2394](https://github.com/boburning/pinch64/issues/2394), keep their own budget and don't count.
+  [bring-up guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock). The hours of a
+  verification run count, runs on a device included, as #2394 counts them. A follow-up question on
+  the same approach continues that budget. So does an approach that was parked and is taken up
+  again, unless a fresh agent that took no part agrees that it is a new line of inquiry. At most
+  two explorations are open at a time under #3 and #4 together, their sub-issues included, and two
+  under any other top-level issue with its sub-issues. Experiments the owner approved by name, such
+  as [#2394](https://github.com/boburning/pinch64/issues/2394), keep their own budget and don't
+  count.
 - **Intent first.** Before the first hour the agent posts on the owning issue the question, the
   decision it informs, the comparison, the budget and what it expects to see. That statement is
   its claim, and it counts the open ones before posting. It does not wait for an answer. The
@@ -1004,7 +1010,8 @@ authorized, not reopened or returns to the owner still govern what a player runs
 and what is claimed as verified.
 
 **Continuing.** At 12 hours, or earlier at a missed target, the agent posts the checkpoint that
-the [research rules](WORK_SELECTION.md#research-and-effectiveness) ask for. A fresh agent that took
+the [research rules](WORK_SELECTION.md#research-and-effectiveness) ask for. A discarded try is not
+a missed target. A fresh agent that took
 no part reviews it. It may extend the line once, to at most 36 hours in total, when the last tests
 changed what is known and the next test names a result that could change a decision. Otherwise the
 line is parked with the condition for revisiting it. More than 36 hours, or a third open
@@ -1013,14 +1020,17 @@ exploration, is the owner's decision.
 **Landing.** A line of inquiry that succeeds may land in `main` by ordinary delivery, with no
 further decision, when all of this holds:
 
-- **Verified.** A claim was verified as the research rules describe: the comparison fixed before
-  the run, on the device the claim names, and recomputed by a fresh agent.
-- **Off by default.** No default build, player, default of a core option or release selects it,
-  and existing checks show the results of the exact machine and the base runtime unchanged.
+- **Verified.** The claim that the work met the target it declared was verified as the research
+  rules describe: the comparison fixed before the run, on the device the claim names, and
+  recomputed by a fresh agent.
+- **Off by default.** It is not offered to players. No default build, player, core option or
+  release selects or offers it; only a developer or headless switch turns it on. Existing checks
+  show the results of the exact machine and the base runtime unchanged.
 - **Reviewed.** It takes the [independent review](DEVELOPMENT.md#independent-review) its risk calls
   for and `Required`.
 - **Removable.** Its PR names the owning issue and the condition under which the code is removed.
-  It is removed if no verified result supports it when this decision is reviewed.
+  The session that lands it owns that removal until it hands the duty over on the issue. It is
+  removed if no verified result supports it when this decision is reviewed.
 
 Landing adopts nothing. Switching it on for players is the owner's decision.
 
@@ -1030,10 +1040,11 @@ owner to do something, the agent asks once for the whole predeclared batch.
 
 **What stays with the owner.** The objective and its priority. Anything that lands in `main`'s
 runtime other than under the landing rule above, anything that a player runs, a default, a shipped
-timing profile, a production compiler, renderer or runtime, and release support. A stop rule, budget or condition that the owner set or
-approved for a named experiment or for the catalogue, D33's working stop rules among them: D35
-extends none of them, and a new line of inquiry runs under its own budget. Publication, spending
-and the limits in [AGENTS.md](../AGENTS.md). A step that cannot be undone.
+timing profile, a production compiler, renderer or runtime, and release support. A stop rule,
+budget or condition that the owner set or approved for a named experiment or for the catalogue,
+D33's working stop rules among them: D35 extends none of them, and a new line of inquiry runs
+under its own budget. Publication, spending and the limits in [AGENTS.md](../AGENTS.md). A step
+that cannot be undone.
 
 **What stays as it is.** A result of exploration ranks what to verify and qualifies nothing. A
 claim that a decision rests on needs verification as the research rules describe it. D30's
@@ -1041,8 +1052,8 @@ adoption conditions and [D34's conditions](#condition-for-switching-it-on) are u
 
 **Review of this decision.** The agent that ends the fifth exploration under D35 posts on #4 the
 owner decisions asked for, by kind, the explorations that led to a verified result or a changed
-decision, the hours used and any boundary that was crossed. The owner then keeps, narrows or
-withdraws D35.
+decision, the hours used, what landed under the rule above and any boundary that was crossed. The
+owner then keeps, narrows or withdraws D35.
 
 ## Graphics portability
 

@@ -1054,7 +1054,7 @@ do not change.
   the separate decision that [D33](DECISIONS.md#d33-delivery-boundaries) describes.
 - **Frozen scope:** further recognizers and compiled CPU units in the ordinary machine
   under #10. The native CPU path was [removed](DECISIONS.md#d33-delivery-boundaries) on December 28.
-  [D35](DECISIONS.md#d35-delivery-boundaries) governs unmerged exploration.
+  [D35](DECISIONS.md#d35-delivery-boundaries) governs exploration and landing under its rule.
 
 Current preparation, claims, evidence and next checks remain on
 [#3](https://github.com/boburning/pinch64/issues/3) and
@@ -1081,7 +1081,7 @@ the delivery sequence. Closing the checkpoints does not remove
 continuation proof and evidence rules still apply to any runtime that asks for
 it. Phases after phase A are not authorized, apart from what the December 26
 and [December 27](DECISIONS.md#december-27-catalogue-scope) amendments name; each needs phase A's result and its own decision.
-[D35](DECISIONS.md#d35-delivery-boundaries) governs unmerged exploration.
+[D35](DECISIONS.md#d35-delivery-boundaries) governs exploration and landing under its rule.
 
 **December 26 amendment.** The owner made native builds the committed direction
 ([D33](DECISIONS.md#december-26-committed-direction), [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8105372913)).
