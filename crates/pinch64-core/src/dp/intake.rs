@@ -1050,7 +1050,7 @@ mod tests {
     fn status_holds_as_long_as_it_says() {
         let mut upload = two_upload(1_024, 0x100, 384);
         let second = (upload.2)(&mut upload.0);
-        // A draw's end, with SyncFull, once running, paused and stalled.
+        // A SyncFull after an upload, running and frozen.
         let words = [0, 0x3300_0000_070f_f200, 0, 0x2900_0000_0000_0000];
         let mut ended = Dpc {
             output: RdpOutput::Host,

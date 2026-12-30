@@ -776,9 +776,9 @@ impl Machine {
         let target = 2 * self.cpu.time.ticks();
         // Whether the RSP's next word follows one that no block holds.
         let mut arrived = false;
-        // The address of the last DPC_CURRENT or STATUS read and the half tick up to
-        // which it and its passed repeats ran.
-        let mut last_read = (u16::MAX, 0);
+        // The addresses of the last DPC_CURRENT and the last DPC_STATUS read,
+        // and the half ticks up to which they and their passed repeats ran.
+        let mut last_reads = [(u16::MAX, 0); 2];
         let mut current = crate::dp::CurrentView::default();
         loop {
             if !self
@@ -822,24 +822,27 @@ impl Machine {
             }
             let Some(read) = read else { continue };
             // Graphics code reads these once for each output it writes and
-            // often need not wait, so look for a lap only when the read has come back
-            // as soon as a lap would.
-            let (address, ran) = std::mem::replace(&mut last_read, (read.0, reached));
+            // often need not wait, so look for a lap only when the read has
+            // come back as soon as a lap would.
+            let status = crate::rsp::status_read(read.1);
+            let last_read = &mut last_reads[usize::from(status)];
+            let (address, ran) = std::mem::replace(last_read, (read.0, reached));
             let longest = crate::rsp::Rsp::LONGEST_IDLE_LAP * RSP_WORD;
             if address != read.0 || reached - ran > longest {
                 continue;
             }
-            // Only a DPC write changes what either will report, and a lap
+            // Only a DPC write changes what CURRENT will report, and a lap
             // makes none, so the view taken now is what each read would see.
-            // Each would also have advanced the RDP to its tick. No later
-            // advance shows the difference: a lap reads no other device
-            // register, and the devices advance before the CPU goes on.
-            // A change after the window cannot matter to it.
+            // A change after the window cannot matter to it. For STATUS the
+            // same holds up to its next edge.
+            // Each read would also have advanced the RDP to its tick. A later
+            // advance does the same up to the next SyncFull, where STATUS
+            // laps end. CURRENT laps can go on past it (#2564).
             let (Some(rsp), Some(dp)) = (self.rsp.as_mut(), self.dp.as_ref()) else {
                 continue;
             };
             let passed = rsp.idle_poll_laps(read, reached, target, RSP_WORD, |now| {
-                if crate::rsp::status_read(read.1) {
+                if status {
                     return dp.status_steady_through(now);
                 }
                 dp.current_view(&mut current, target / 2);
