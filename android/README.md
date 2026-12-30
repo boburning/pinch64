@@ -69,7 +69,8 @@ Requirements:
 - the Rust toolchain from `rust-toolchain.toml` with the `aarch64-linux-android`
   and `x86_64-linux-android` targets;
 - [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) at the [pinned version](../tools/ci/aux-tools.toml);
-- an Android SDK with platform 37 and NDK `30.0.16248370`.
+- an Android SDK with the platform, build tools and NDK listed in
+  [gradle.properties](gradle.properties).
 
 Installing the SDK components requires accepting the Android SDK License
 Agreement. [DEPENDENCIES.md](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo)
@@ -98,22 +99,14 @@ update. Stop on a mismatch. Never uninstall or clear storage to make an
 update work.
 
 In addition to the requirements above, initialize the renderer submodule
-in the checkout. Fetch the two [rust-skia 0.157.0 release
-assets](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0)
-listed in [skia.sha256](skia.sha256). From the repository root on Linux, run
+in the checkout. The optional setup downloads the two [rust-skia release
+assets](https://github.com/rust-skia/skia-binaries/releases) for the
+`skia-bindings` version in Cargo.lock. It checks both new and cached inputs
+against [skia.sha256](skia.sha256) before Gradle uses them.
 
 ```sh
 git submodule update --init --depth 1 third_party/parallel-rdp-standalone
-mkdir -p .local/skia
-(
-    set -eu
-    cd .local/skia
-    while read -r digest name; do
-        curl --fail --location --output "$name" \
-            "https://github.com/rust-skia/skia-binaries/releases/download/0.157.0/$name"
-    done < ../../android/skia.sha256
-    sha256sum -c ../../android/skia.sha256
-)
+cargo xtask setup android --game
 cd android
 ./gradlew --dependency-verification=strict -Ppinch64.game=true \
     :app:assembleDebug :app:testDebugUnitTest :app:lintDebug

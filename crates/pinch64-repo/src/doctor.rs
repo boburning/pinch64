@@ -7,6 +7,7 @@ use std::{env, ffi::OsStr, path::PathBuf, process::Command};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
+use pinch64_repo::android_property;
 
 use crate::{Pins, TARGETS};
 
@@ -73,14 +74,6 @@ fn check_rust() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn android_property(key: &str) -> Result<&'static str> {
-    include_str!("../../../android/gradle.properties")
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .find_map(|(name, value)| (name == key).then_some(value))
-        .with_context(|| format!("Missing {key} in android/gradle.properties"))
-}
-
 fn check_jdk(line: &str) -> Result<()> {
     let major = line
         .strip_prefix("javac ")
@@ -123,6 +116,18 @@ fn android(pins: &Pins) -> Result<()> {
         let sdk = PathBuf::from(home);
         let platform = android_property("pinch64.compileSdk")?;
         let ndk = android_property("pinch64.ndkVersion")?;
+        let tools = android_property("pinch64.buildToolsVersion")?;
+        if !sdk
+            .join("build-tools")
+            .join(tools)
+            .join("source.properties")
+            .is_file()
+        {
+            errors.push(format!(
+                "Missing build tools {tools} under {}",
+                sdk.display()
+            ));
+        }
         if !["", ".0"].iter().any(|suffix| {
             sdk.join(format!("platforms/android-{platform}{suffix}/android.jar"))
                 .is_file()
@@ -205,7 +210,11 @@ mod tests {
     #[test]
     fn android_uses_the_gradle_inputs() {
         let script = include_str!("../../../android/app/build.gradle.kts");
-        for key in ["pinch64.compileSdk", "pinch64.ndkVersion"] {
+        for key in [
+            "pinch64.compileSdk",
+            "pinch64.ndkVersion",
+            "pinch64.buildToolsVersion",
+        ] {
             assert!(!android_property(key).unwrap().is_empty());
             assert!(script.contains(&format!("providers.gradleProperty(\"{key}\")")));
         }

@@ -25,7 +25,11 @@ pub enum Tools {
         bin_dir: Option<std::path::PathBuf>,
     },
     /// Add the two Android targets and install cargo-ndk in Cargo's bin directory.
-    Android,
+    Android {
+        /// Also fetch the two checked Skia archives for local cartridge builds.
+        #[arg(long)]
+        game: bool,
+    },
 }
 
 fn run(command: &mut Command) -> Result<()> {
@@ -55,10 +59,7 @@ fn check_archive(path: &Path, release: &Release) -> Result<()> {
     Ok(())
 }
 
-fn install(bin: &Path, release: &Release, url: &str, member: &str) -> Result<()> {
-    fs::create_dir_all(bin)?;
-    let temp = tempfile::tempdir_in(bin)?;
-    let archive = temp.path().join("tool.tar.gz");
+fn download(url: &str, archive: &Path) -> Result<()> {
     run(Command::new("curl")
         .args([
             "-q",
@@ -78,7 +79,14 @@ fn install(bin: &Path, release: &Release, url: &str, member: &str) -> Result<()>
             url,
             "--output",
         ])
-        .arg(&archive))?;
+        .arg(archive))
+}
+
+fn install(bin: &Path, release: &Release, url: &str, member: &str) -> Result<()> {
+    fs::create_dir_all(bin)?;
+    let temp = tempfile::tempdir_in(bin)?;
+    let archive = temp.path().join("tool.tar.gz");
+    download(url, &archive)?;
     check_archive(&archive, release)?;
     run(Command::new("tar")
         .args(["-xzf"])
@@ -110,9 +118,13 @@ impl Tools {
     pub fn install(self, pins: &Pins) -> Result<()> {
         const LINUX_X64: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
         match self {
-            Self::Android => {
+            Self::Android { game } => {
                 run(Command::new("rustup").args(["target", "add"]).args(TARGETS))?;
-                cargo_install("cargo-ndk", &pins.cargo_ndk.version)
+                cargo_install("cargo-ndk", &pins.cargo_ndk.version)?;
+                if game {
+                    skia()?;
+                }
+                Ok(())
             }
             Self::Deny { bin_dir } if LINUX_X64 => deny(
                 bin_dir
@@ -148,6 +160,74 @@ impl Tools {
             }
         }
     }
+}
+
+fn skia() -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Lock {
+        package: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+    }
+    let lock: Lock = toml::from_str(&fs::read_to_string("Cargo.lock")?)?;
+    let mut releases = lock.package.iter().filter(|p| p.name == "skia-bindings");
+    let version = &releases
+        .next()
+        .context("Missing skia-bindings in Cargo.lock")?
+        .version;
+    ensure!(
+        releases.next().is_none(),
+        "Review multiple skia-bindings versions"
+    );
+    let root = Path::new(".local/skia");
+    fs::create_dir_all(root)?;
+    let source = fs::read_to_string("android/skia.sha256")?;
+    let mut targets = TARGETS.to_vec();
+    for line in source.lines() {
+        let (digest, name) = line
+            .split_once("  ")
+            .context("Inspect android/skia.sha256")?;
+        let index = targets
+            .iter()
+            .position(|target| name.contains(&format!("-{target}-")))
+            .context("Missing or unexpected Skia target")?;
+        targets.remove(index);
+        ensure!(
+            name.starts_with("skia-binaries-")
+                && name.ends_with(".tar.gz")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
+            "Invalid Skia asset name"
+        );
+        let path = root.join(name);
+        let check = |path: &Path| -> Result<()> {
+            ensure!(
+                hex::encode(Sha256::digest(fs::read(path)?)) == digest,
+                "Wrong digest for {name}. Inspect the cached inputs."
+            );
+            Ok(())
+        };
+        if path.try_exists()? {
+            check(&path)?;
+        } else {
+            let staged = tempfile::NamedTempFile::new_in(root)?;
+            download(
+                &format!(
+                    "https://github.com/rust-skia/skia-binaries/releases/download/{version}/{name}"
+                ),
+                staged.path(),
+            )?;
+            check(staged.path())?;
+            staged.persist_noclobber(&path)?;
+        }
+        println!("Verified {name}");
+    }
+    ensure!(targets.is_empty(), "Incomplete android/skia.sha256");
+    Ok(())
 }
 
 #[cfg(test)]
