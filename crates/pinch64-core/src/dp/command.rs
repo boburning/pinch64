@@ -337,10 +337,10 @@ mod tests {
         };
         let mut dp = host();
         write(&mut dp, 4, 24, 1, &[SYNC_FULL, 0, 0]);
-        // SyncFull at 121, CMD fall at 129. Without debt the fall is final.
+        // SyncFull at 121, CMD fall at 129. Only advance settles the edge.
         let mut lost = dp.clone();
         lost.retire_cmd(141);
-        assert_eq!(digest(&dp), digest(&lost));
+        assert_ne!(digest(&dp), digest(&lost));
         for state in [&mut dp, &mut lost] {
             state.contend_dma(4, 63);
         }

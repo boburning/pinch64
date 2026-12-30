@@ -1382,6 +1382,13 @@ impl Dpc {
         std::mem::take(&mut self.capture)
     }
 
+    // An RSP pause can leave a SyncFull due but unsettled. Its debt can
+    // move later CMD edges, even if only the retried DMA incurs that debt.
+    // Match the first retirement in advance without running the device.
+    fn cmd_retired_through(&self, work: u64) -> u64 {
+        self.syncs.front().map_or(work, |&due| work.min(due))
+    }
+
     // A finished interval can linger until the next full device tick.
     // A SyncFull due now can still be owed by an unfinished CPU store.
     pub(crate) fn snapshot(&self, now: GuestTime) -> Self {

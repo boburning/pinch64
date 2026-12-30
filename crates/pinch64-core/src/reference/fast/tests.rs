@@ -2524,63 +2524,71 @@ fn a_wait_for_a_dpc_status_bit_ends_when_the_bit_changes() {
     }
 }
 
-// END at tick 1 puts SyncFull at 121 and the last command at 137.
-// The first DMA adds 16 ticks, moving the CMD fall to 153. The second
-// DMA pauses the RSP after 137 but before the DPC settles that debt.
 #[test]
 fn snapshot_at_refused_dma_preserves_cmd_busy() {
-    let rom = include_bytes!("../../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
-    let image = crate::CartridgeImage::from_bytes(rom).unwrap();
-    let mut machine =
-        Machine::load_cartridge_test_program(image, VirtualAddress(0xffff_ffff_b000_0000)).unwrap();
-    assert!(machine.set_rdp_output(crate::RdpOutput::Host));
-    machine.rdp_defer_active = true;
-    let commands = [
-        0x2900_0000_0000_0000u64, // SyncFull
-        0x3f10_000f_0000_2000,    // color at 0x2000
-        0x2d00_0000_0000_0010,
-        0x2f30_0000_0000_0000,
-        0x3605_0028_0000_0000, // fill
-    ];
-    for (dest, command) in machine.ram.as_chunks_mut::<8>().0.iter_mut().zip(commands) {
-        *dest = command.to_be_bytes();
-    }
-    let mut words = vec![
-        i(ADDIU, 0, 5, 40),
-        0x4085_4800, // DPC_END
-        i(ADDIU, 0, 6, 63),
-        0x4086_1000, // SP_RD_LEN
-        i(ADDIU, 0, 7, 0x2000),
-        0x4087_0800, // SP_DRAM_ADDR
-    ];
-    words.resize(94, 0);
-    words.push(0x4086_1000); // SP_RD_LEN at tick 141 needs the fill
-    let mut rsp = crate::rsp::Rsp::default();
-    rsp.enable_cpu_clock();
-    for (at, word) in (0x0400_1000..).step_by(4).zip(words) {
-        assert!(rsp.write_local_word(PhysicalAddress(at), word));
-    }
-    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
-    machine.rsp = Some(rsp);
-    machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
-    machine.cpu.time = crate::GuestTime::from_ticks(143);
-    assert!(!machine.sync_fast().unwrap());
-    assert_eq!(machine.fast_state().rsp_time, 282);
-    let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
-    let resume = |machine: &mut Machine| {
+    for first_dma in [true, false] {
+        // END at tick 1 puts SyncFull at 121 and the last command at 137.
+        // Each 64-byte DMA adds 16 ticks to the CMD fall. Either
+        // the debt already exists or the refused DMA adds it on retry while
+        // the fill is still running.
+        let rom = include_bytes!("../../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        let image = crate::CartridgeImage::from_bytes(rom).unwrap();
+        let mut machine =
+            Machine::load_cartridge_test_program(image, VirtualAddress(0xffff_ffff_b000_0000))
+                .unwrap();
+        assert!(machine.set_rdp_output(crate::RdpOutput::Host));
+        machine.rdp_defer_active = true;
+        let commands = [
+            0x2900_0000_0000_0000u64, // SyncFull
+            0x3f10_000f_0000_2000,    // color at 0x2000
+            0x2d00_0000_0004_0010,
+            0x2f30_0000_0000_0000,
+            0x3605_0028_0000_0000, // fill
+        ];
+        for (dest, command) in machine.ram.as_chunks_mut::<8>().0.iter_mut().zip(commands) {
+            *dest = command.to_be_bytes();
+        }
+        let mut words = vec![
+            i(ADDIU, 0, 5, 40),
+            0x4085_4800, // DPC_END
+            i(ADDIU, 0, 6, 63),
+            if first_dma { 0x4086_1000 } else { 0 }, // SP_RD_LEN or NOP
+            i(ADDIU, 0, 7, 0x2000),
+            0x4087_0800, // SP_DRAM_ADDR
+        ];
+        words.resize(94, 0);
+        words.push(0x4086_1000); // SP_RD_LEN at tick 141 needs the fill
+        let mut rsp = crate::rsp::Rsp::default();
+        rsp.enable_cpu_clock();
+        for (at, word) in (0x0400_1000..).step_by(4).zip(words) {
+            assert!(rsp.write_local_word(PhysicalAddress(at), word));
+        }
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
+        machine.rsp = Some(rsp);
+        machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
+        machine.cpu.time = crate::GuestTime::from_ticks(143);
+        assert!(!machine.sync_fast().unwrap());
+        assert_eq!(machine.fast_state().rsp_time, 282);
+        assert_eq!(
+            machine.dp.as_ref().unwrap().owed(),
+            if first_dma { 16 } else { 0 }
+        );
         machine.complete_rdp(&[]).unwrap();
-        assert!(machine.sync_fast().unwrap());
-        machine
-            .dp
-            .as_ref()
-            .unwrap()
-            .read(0x0c, machine.cpu.time)
-            .unwrap()
-    };
-    let status = resume(&mut machine);
-    assert_eq!(status & 0x40, 0x40);
-    let digest = machine.state_digest();
-    machine.restore(&saved);
-    assert_eq!(resume(&mut machine), status);
-    assert_eq!(machine.state_digest(), digest);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        let resume = |machine: &mut Machine| {
+            assert!(machine.sync_fast().unwrap());
+            machine
+                .dp
+                .as_ref()
+                .unwrap()
+                .read(0x0c, machine.cpu.time)
+                .unwrap()
+        };
+        let status = resume(&mut machine);
+        assert_eq!(status & 0x40, 0x40);
+        let digest = machine.state_digest();
+        machine.restore(&saved);
+        assert_eq!(resume(&mut machine), status);
+        assert_eq!(machine.state_digest(), digest);
+    }
 }
