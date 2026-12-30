@@ -174,8 +174,6 @@ fn every_monitor_input_is_guarded_in_required_and_vice_versa() {
         ".github/actions/cargo-deny/**",
         ".github/workflows/advisories.yml",
         "tools/ci/select_checks.rs",
-        "tools/ci/advisories.py",
-        "tools/ci/local_patches.py",
         "crates/pinch64-package/src/inputs.rs",
         "crates/pinch64-package/src/inputs/**",
         "crates/pinch64-package/src/advisories.rs",
@@ -197,7 +195,7 @@ fn every_monitor_input_is_guarded_in_required_and_vice_versa() {
     assert!(policy.contains("    needs: scope\n"));
     assert_eq!(policy.matches("check bans licenses sources").count(), 2);
     assert!(lookup.contains("        if: needs.scope.outputs.advisories != 'false'\n"));
-    assert!(lookup.contains("advisories.py check"));
+    assert!(lookup.contains("cargo xtask package advisories check"));
     assert!(!WORKFLOW.contains("continue-on-error"));
 }
 

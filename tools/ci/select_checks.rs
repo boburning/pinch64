@@ -97,8 +97,6 @@ fn dependency_input(path: &[u8]) -> bool {
                 | b"tools/ci/aux-tools.toml"
                 | b"crates/pinch64-package/src/main.rs"
                 | b"crates/pinch64-package/src/lib.rs"
-                | b"tools/ci/advisories.py"
-                | b"tools/ci/local_patches.py"
                 | b"crates/pinch64-package/src/advisories.rs"
                 | b"crates/pinch64-package/src/inputs.rs"
         )

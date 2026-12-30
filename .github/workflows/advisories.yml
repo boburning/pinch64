@@ -19,8 +19,6 @@ on:
       - ".cargo/**"
       - ".github/actions/cargo-deny/**"
       - ".github/workflows/advisories.yml"
-      - "tools/ci/advisories.py"
-      - "tools/ci/local_patches.py"
       - "tools/ci/select_checks.rs"
       - "crates/pinch64-ci/**"
       - "crates/pinch64-xtask/**"
