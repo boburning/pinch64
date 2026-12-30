@@ -256,7 +256,9 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   entire clock cost must fit. Otherwise the local clock loop resumes
   with the exact PC and pipeline at the last block boundary.
   Pipeline variants share code, compiled the first time a block fits
-  in a window. Past a fixed bound the cache drops all code.
+  in a window. The fast engine leaves a block's first 1,024 starts to the
+  interpreter, because new microcode can bring over a hundred blocks within
+  one video field and compiling them there made the sound break off. Past a fixed bound the cache drops all code.
   Count runs per plan and add their host work to the totals before
   replacement or eviction. Inspection includes all resident plans.
   Committed issue counts still follow execution and lead rollback.

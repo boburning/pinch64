@@ -57,6 +57,12 @@ const MAX_ENTRIES: usize = 4096;
 /// only on the 2,048th actual run of the same code. A fit check that fails or
 /// a new timing entry alone costs none.
 const PROMOTION_RUNS: u16 = 2048;
+/// Starts of a block that the fast engine interprets before it compiles the
+/// block. New microcode brings over a hundred blocks at once, and compiling
+/// them all at first sight takes longer than a video field. So many
+/// interpreted starts cost less than one compilation, and many blocks never
+/// get there.
+const COLD_STARTS: u16 = 1024;
 
 /// Cumulative host work in local RSP windows, including any run-ahead.
 /// Neither block clocks nor segment calls measure guest retirement coverage.
@@ -214,8 +220,9 @@ enum Exit {
 /// A block's timing from one entry pipeline. Code is compiled the first
 /// time the block fits in a window.
 ///
-/// The fast engine has no pipeline. There a word takes one clock, and
-/// blocks are compiled for entry and exit with an empty one.
+/// The fast engine has no pipeline. There a word takes one clock, blocks are
+/// compiled for entry and exit with an empty one, and only after
+/// [`COLD_STARTS`].
 struct Timed {
     /// RSP clocks of the first segment, which must fit for the block to run.
     clocks: u64,
@@ -225,6 +232,8 @@ struct Timed {
     /// The position of its code in the PC slot's [`Blocks::code`], once
     /// compiled. Valid until [`Blocks::clear`], which drops this entry too.
     code: Option<usize>,
+    /// Starts left to the interpreter before the code is compiled.
+    cold: u16,
 }
 
 /// Where the block can end: after a branch or jump and its slot, or after its
@@ -1244,6 +1253,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline, untimed: bool) -> Entry {
         clocks: segments[0].clocks,
         segments: segments.into(),
         code: None,
+        cold: if untimed { COLD_STARTS } else { 0 },
     });
     Entry {
         pipeline_key: pipeline.key(),
@@ -1320,13 +1330,17 @@ impl Rsp {
         if position != 0 {
             blocks.entries[index].swap(0, position);
         }
-        let entry = &blocks.entries[index][0];
-        let block = entry.block.as_ref()?;
+        let entry = &mut blocks.entries[index][0];
+        let block = entry.block.as_mut()?;
         if block.clocks > available {
             return None;
         }
         let mut code = match block.code {
             Some(code) => code,
+            None if block.cold != 0 => {
+                block.cold -= 1;
+                return None;
+            }
             None => {
                 let first = block.segments[0].words;
                 let last = &block.segments[block.segments.len() - 1];

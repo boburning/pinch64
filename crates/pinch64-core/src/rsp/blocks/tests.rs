@@ -341,6 +341,15 @@ fn compiled_blocks_match_the_interpreter_on_generated_microcode() {
     assert!(stats.interpreted > 1000, "{stats:?}");
 }
 
+/// Have the fast engine compile every block it has met at its next start.
+fn end_cold_starts(blocks: &mut Blocks) {
+    for entry in blocks.entries.iter_mut().flatten() {
+        if let Some(block) = &mut entry.block {
+            block.cold = 0;
+        }
+    }
+}
+
 /// Run one program without a pipeline, through windows of random length, and
 /// compare each window's state and words done with those of single steps.
 fn compare_untimed(seed: u64, blocks: &mut Blocks) {
@@ -391,6 +400,8 @@ fn compare_untimed(seed: u64, blocks: &mut Blocks) {
 fn untimed_blocks_match_single_steps_on_generated_microcode() {
     let mut blocks = enabled();
     for seed in 0..300 {
+        compare_untimed(seed, &mut blocks);
+        end_cold_starts(&mut blocks);
         compare_untimed(seed, &mut blocks);
         for code in blocks.code.iter_mut().flatten() {
             code.until_promotion = code.until_promotion.min(1);
@@ -556,6 +567,13 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
     assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
     for hot in [false, true] {
         let mut blocks = enabled();
+        for (first, second) in [(0, 0), (1, 0), (0, 1)] {
+            let mut rsp = start.clone();
+            (rsp.registers[1], rsp.registers[2]) = (first, second);
+            assert_eq!(rsp.run_untimed(20, true, &mut blocks), 20);
+        }
+        assert_eq!(blocks.stats().runs, 0);
+        end_cold_starts(&mut blocks);
         if hot {
             assert_eq!(start.clone().run_untimed(10, true, &mut blocks), 10);
             for code in blocks.code.iter_mut().flatten() {
@@ -592,6 +610,36 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
 }
 
 #[test]
+fn the_fast_engine_compiles_a_block_only_after_its_cold_starts() {
+    let mut start = Rsp::default();
+    for (index, word) in [i_type(9, 2, 2, 1), i_type(9, 3, 3, 1), 0x0800_0000, 0]
+        .into_iter()
+        .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(start.write_local_word(address, word));
+    }
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    let mut rsp = start.clone();
+    let laps = u64::from(super::COLD_STARTS);
+    assert_eq!(rsp.run_untimed(4 * laps, true, &mut blocks), 4 * laps);
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 0, 0));
+    assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 1, 1));
+    assert_eq!(rsp.registers[2], u32::from(super::COLD_STARTS) + 1);
+
+    // The pipeline model's blocks start compiled.
+    let mut blocks = enabled();
+    let clocks = 8;
+    assert!(start.clone().try_block(&mut blocks, clocks).is_some());
+    assert_eq!(blocks.stats().compiled, 1);
+}
+
+#[test]
 fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
     let mut start = Rsp::default();
     for index in 0..0x400 {
@@ -605,6 +653,8 @@ fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
     assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut blocks = enabled();
     let words = super::MAX_UNTIMED_WORDS as u64;
+    assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
+    end_cold_starts(&mut blocks);
     assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
     for code in blocks.code.iter_mut().flatten() {
         code.until_promotion = code.until_promotion.min(1);
