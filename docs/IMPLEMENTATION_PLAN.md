@@ -1037,7 +1037,7 @@ and [graphics-first disposition](DECISIONS.md#d33-delivery-boundaries).
    landed the opt-in headless runtime and [public trial](../tools/bench/README.md#run-the-public-native-trial).
    This covered public regression checks only. The [runtime inventory](audits/2026-12-26-native-runtime-inventory.md)
    compared the two superseded drafts.
-3. Grow the catalogue one game at a time, choosing cheap bring-ups first.
+3. Grow the catalogue, choosing cheap bring-ups first.
    Keep the exact-machine route comparison. Phase A's separation of
    route writer, map builder and scorer applied to the experiment.
 

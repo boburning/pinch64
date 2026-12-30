@@ -51,7 +51,7 @@ result; they are not an obligation to ship every candidate.
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | [Per-game native builds](#d33-delivery-boundaries) | Committed direction, limited headless research | Phase A missed its cost gate. Grow a [hand-picked catalogue](#december-27-catalogue-scope) under the [speed and cost rules](#december-28-speed-direction-for-native-builds). [One replaced-service experiment](#december-29-one-replaced-service-experiment) has a bounded exception. No product adoption here. |
 | D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Amended December 29 for bounded accurate-machine performance work. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The libretro core has one, with the same default on x86-64 since December 29. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
-| D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) and seven clarifications ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273)), and by removing the limit on the number of open explorations ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8229852033)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
+| D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) and seven clarifications ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273)), by removing the limit on the number of open explorations ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8229852033)), and by replacing the limit of 36 hours with a checkpoint at every 12 ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -626,10 +626,16 @@ A4 miss means a small, hand-picked catalogue.
 The owner accepted that result on December 27 and decided, as [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8124730762):
 
 - **Starting scope.** The table does not say whether that scope is permanent. The owner reads it
-  as the starting scope, which may grow. The gate and its miss are unchanged.
-- **Growth.** Further catalogue games are brought up one at a time, chosen by how cheaply they can
-  be brought up, with each game's cost logged as in the second round. This is headless research
-  under the same privacy rules. It does not start the rest of phase B.
+  as the starting scope, which may grow. The gate and its miss are unchanged. On December 30, 2026
+  the owner [confirmed](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979) that A4's second
+  clause, which compared the fifth game's cost with the first's, no longer limits the scope.
+- **Growth.** Further catalogue games are chosen by how cheaply they can be brought up, with each
+  game's cost logged as in the second round. This is headless research under the same privacy
+  rules. It does not start the rest of phase B. Until December 30, 2026 they were brought up one
+  at a time. No reason was recorded for that count, and the owner
+  [removed it](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979). The
+  [repeated-cause rule](#december-28-speed-direction-for-native-builds) still holds the next game
+  back until the guide or the tools are improved.
 - **Cost reporting.** Log each game's cost, order, basis of choice and
   route depth. The [December 28 decision](#december-28-speed-direction-for-native-builds)
   retired the median comparison and its stop rule for catalogue work.
@@ -707,7 +713,9 @@ ahead of time and to enter a function's compiled form only after enough recent v
 working reading and not an end state.
 
 Not recorded as an owner decision: the project's working rules that take the place of the removed
-one. Ordinary review can tighten them. Loosening them returns to the owner.
+one. Ordinary review can tighten them. Review can also loosen a number that an agent wrote, with
+the reason recorded; loosening a limit that the owner set returns to the owner
+([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979)).
 
 - **One game.** A game's bring-up has no limit in hours. Its cost is logged on the
   [guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock) and reported. When a game costs
@@ -747,7 +755,11 @@ sound and graphics tasks as whole native services, optionally on a second host t
 shared engine a worthwhile speed gain, at what cost in complexity, resources and behavior, and does
 it transfer to other games?
 
-The boundaries are:
+#2394 [closed on December 30, 2026](https://github.com/boburning/pinch64/issues/2394#issuecomment-8229475507):
+the owner deferred the second thread. The boundaries below describe that experiment as it ran.
+They bind no later work, and its budget of hours is spent history.
+
+The boundaries were:
 
 - **Budget.** The approved total of 24 agent session hours, first check and Steam Deck runs included.
 - **Isolation.** Off by default, separate from `main`'s runtime and the
@@ -808,8 +820,10 @@ selector. Libretro offers the accurate machine as a core option. See
 [engine and save behavior](#player-behavior) for exceptions and
 [release conditions](#condition-for-switching-it-on) for what remains
 before beta. This is the D23 and D30 approval for the base runtime only.
-Ordinary review may tighten the working policy. Loosening it returns to
-the owner.
+Ordinary review may tighten the working policy. Loosening what the owner
+set returns to the owner. A number that an agent wrote can be loosened
+through review, with the reason recorded
+([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979)).
 
 After the [headless gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
 [passed in the cloud](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349)
@@ -919,9 +933,18 @@ slice changed only the default, with the evidence for the previews' conditions i
 3. **The Windows and Linux packages** contain the same runtime, and a game really runs on it from each
    package.
 4. **The diagnostics report names the engine that runs**, and why if it is the exact machine.
-5. **The runtime that ships meets the gate's speed limits.** The research version, with C interpreters,
-   met them. The Rust version must meet them too, and so must any later rewrite of an interpreter
-   before it replaces the old one.
+5. **The runtime that ships is not slower than the one it replaces.** On paired rounds over the
+   gate's games, with equal work, the interval of the old runtime's time over the new one's does not
+   lie wholly below 1. That holds for the Rust version against the research version, and for any
+   later rewrite of an interpreter before it replaces the old one. Its speed against the exact
+   machine is reported for each game with its interval. Named actions keep their order and the
+   audio and save checks pass; how far actions and sound drift from the exact machine is reported.
+   Until December 30, 2026 this condition was the
+   [headless gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)'s own marks,
+   among them at least 1.5 times the exact machine in each of six games with the interval's lower
+   end at 1.3. No reason was recorded for those values, and the owner
+   [replaced them](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979). The research version, with C
+   interpreters, met them, and that result stands.
 
 **The beta** also needs:
 
@@ -975,14 +998,14 @@ of this holds:
 - **Nothing leaves.** Nothing is published, private inputs and results stay under the
   [private-input rules](../tools/bench/README.md#private-test-inputs), and there is no paid
   capacity, new service or contact with another project.
-- **Budget.** One line of inquiry has up to 12 agent session hours on the
-  [bring-up guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock). The hours of a
-  verification run count, runs on a device included, as #2394 counts them. A follow-up question on
-  the same approach continues that budget. So does an approach that was parked and is taken up
-  again, unless a fresh agent that took no part agrees that it is a new line of inquiry. The
-  number of open explorations has no limit; each line of inquiry has the budget above.
-  Experiments the owner approved by name, such as
-  [#2394](https://github.com/boburning/pinch64/issues/2394), keep their own budget.
+- **Budget.** One line of inquiry counts its agent session hours on the
+  [bring-up guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock) and reaches a
+  checkpoint at every 12, as **Continuing** below describes. The hours of a verification run
+  count, runs on a device included, as #2394 counted them. A follow-up question on the same
+  approach continues that count. So does an approach that was parked and is taken up again, unless
+  a fresh agent that took no part agrees that it is a new line of inquiry. Neither the number of
+  open explorations nor the total hours of a line has a limit. An experiment the owner approved
+  by name keeps the budget it was given.
 - **Intent first.** Before the first hour the agent posts on the owning issue the question, the
   decision it informs, the comparison, the budget and what it expects to see. That statement is
   its claim. It does not wait for an answer. The
@@ -995,12 +1018,18 @@ result and says what is different this time. Statements in D30, D33 and D34 that
 authorized, not reopened or returns to the owner still govern what a player runs, what is adopted
 and what is claimed as verified.
 
-**Continuing.** At 12 hours, or earlier at a missed target, the agent posts the checkpoint that
-the [research rules](WORK_SELECTION.md#research-and-effectiveness) ask for. A discarded try is not
-a missed target. A fresh agent that took
-no part reviews it. It may extend the line once, to at most 36 hours in total, when the last tests
-changed what is known and the next test names a result that could change a decision. Otherwise the
-line is parked with the condition for revisiting it. More than 36 hours is the owner's decision.
+**Continuing.** At every 12 hours, or earlier at a missed target, the agent posts the checkpoint
+that the [research rules](WORK_SELECTION.md#research-and-effectiveness) ask for. A discarded try
+is not a missed target. A fresh agent that took no part reviews it. It extends the line to the
+next checkpoint when the last tests changed what is known and the next test names a result that
+could change a decision, and as often as that holds. Otherwise the line is parked with the
+condition for revisiting it.
+
+Until December 30, 2026 a line could be extended once, to 36 hours in total, and more was the
+owner's decision. Twelve was the limit then used for one catalogue game, which was removed that
+day because no reason was recorded for it, and 36 came from an agent's proposal. The owner
+[replaced the stop with the checkpoint](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979). The 12 hours now say when to
+report and not when to stop.
 
 **Landing.** A line of inquiry that succeeds may land in `main` by ordinary delivery, with no
 further decision, when all of this holds:
