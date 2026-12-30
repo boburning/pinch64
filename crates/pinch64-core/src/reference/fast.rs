@@ -65,7 +65,7 @@
 //! whole laps of an RSP loop that waits for it to change pass without running
 //! ([`Machine::run_fast_rsp`]). So do whole laps of a short CPU loop that waits
 //! for a word in RDRAM to change, to the end of its burst. All three change
-//! host time only.
+//! host time only, but for #2564.
 //!
 //! All guest state stays in [`Machine`]. [`FastState`] holds what the fast
 //! engine adds, and is there exactly while it runs the guest. Either engine
@@ -778,6 +778,7 @@ impl Machine {
         let mut arrived = false;
         // The addresses of the last DPC_CURRENT and the last DPC_STATUS read,
         // and the half ticks up to which they and their passed repeats ran.
+        // Apart, so that no STATUS read decides which CURRENT laps pass (#2564).
         let mut last_reads = [(u16::MAX, 0); 2];
         let mut current = crate::dp::CurrentView::default();
         loop {
