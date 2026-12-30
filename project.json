@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "project": "https://github.com/users/boburning/projects/3",
-  "read_started_at": "2026-12-30T16:15:55.459756134+00:00",
+  "read_started_at": "2026-12-30T16:16:58.736462924+00:00",
   "issues": {
     "1": {
       "status": "Done",
@@ -1489,7 +1489,7 @@
       "size": null
     },
     "2531": {
-      "status": "Backlog",
+      "status": "In progress",
       "priority": null,
       "size": null
     }
