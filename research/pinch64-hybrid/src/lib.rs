@@ -11,6 +11,7 @@ compile_error!("the research interpreters require Linux x86-64");
 pub mod compile;
 #[allow(unsafe_code)]
 mod ffi;
+pub mod learn;
 mod native;
 mod region;
 pub mod rsp;

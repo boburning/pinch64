@@ -2112,6 +2112,40 @@ cargo xtask program learn --interpreter target/release/pinch64 \
   are kept, and other inputs, options or binaries are refused. A run can
   outlive a killed command. Until it ends, a resume is refused too.
 
+### Learn while a cartridge runs
+
+`--learn` starts with no map, dump or plan and adds native code to the
+running guest. It is a research option of this command and absent from
+player builds.
+
+```sh
+umask 077
+"$bin" cartridge run --fields 5400 --discard-draws --share-by-request \
+  --input "$private/play.txt" --learn "$private/learned.plan" "$rom" \
+  > "$private/live.json"
+```
+
+- One slice in eight is sampled for the words that the interpreter ran.
+  Code that ran in two fields or more is taken from RDRAM together with
+  what its branches reach, up to a function's return. Each processor but
+  one compiles about 500 words at a time, most used for their length first.
+- The result goes in between two fields. When that happens depends on the
+  host, and the guest must not notice: compare `report` with a run without
+  `--learn`, as [above](#run-and-replay-a-cartridge-from-the-research-cli).
+- The run keeps to the console's speed, so that compiling takes its share
+  of play. `most_behind_ns` in `learned` says how far a slow host fell
+  behind. `lessons` has the request in which each part was chosen and
+  installed, and `choosing_ns` the time that the guest waited for choices.
+- The new private file is a [plan](#write-a-native-function-plan) of all
+  that was chosen, the last part of which may not have been installed.
+  Give it to `--plan` in the next session of the same cartridge.
+- Code at mapped addresses is taken only as far as the sample saw it.
+  KSEG1 stays interpreted. `--learn` excludes `--plan`, `--record` and a
+  fallback record.
+
+`share_by_request` shows how soon native code took over. It is coverage, no
+measure of speed.
+
 ### Rebuild a map from fallback
 
 Keep the original image, retire records, sweep options and the

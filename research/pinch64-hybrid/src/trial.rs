@@ -5,6 +5,7 @@
 
 mod fallback;
 mod launch;
+mod learn;
 mod memory;
 
 use super::{Cartridge, Fallback, Launch, Requests, compile};
@@ -35,6 +36,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
         Cartridge::Run {
             requests,
             plan,
+            learn,
             record,
             discard_draws,
             launch,
@@ -44,6 +46,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             &rom,
             requests,
             plan.as_deref(),
+            learn.as_deref(),
             record.as_deref(),
             discard_draws,
             &launch,
@@ -121,6 +124,7 @@ fn run(
     rom: &Path,
     requests: Requests,
     plan: Option<&Path>,
+    learn: Option<&Path>,
     record: Option<&Path>,
     discard_draws: bool,
     launch: &Launch,
@@ -164,6 +168,7 @@ fn run(
         }
         None
     };
+    let mut lessons = learn.map(learn::Lessons::start).transpose()?;
     if let Some(dir) = record {
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         cpu.start_bus_log(BufWriter::new(private_file(&dir.join("bus.log"))?))?;
@@ -180,8 +185,8 @@ fn run(
         let request = next_request;
         input.hold(&mut cpu, request)?;
         next_request += 1;
-        let event =
-            next_field(&mut cpu, &mut prepared, capture.as_mut()).map_err(|error| -> Error {
+        let event = next_field(&mut cpu, &mut prepared, capture.as_mut(), lessons.as_mut())
+            .map_err(|error| -> Error {
                 if capture.is_some() {
                     // A stop can include the private instruction or address.
                     "cartridge stopped before completing the fallback run".into()
@@ -197,6 +202,9 @@ fn run(
             }
             start = thread_cpu_time();
             continue;
+        }
+        if let Some(lessons) = &mut lessons {
+            lessons.after_field(&mut cpu, request)?;
         }
         if requests.share_by_request {
             samples.push((request, cpu.cpu_share().ok_or("incomplete CPU counts")?));
@@ -245,6 +253,9 @@ fn run(
     }
     if discard_draws {
         result["report"]["draws_discarded"] = json!(true);
+    }
+    if let Some(lessons) = lessons {
+        result["learned"] = lessons.finish()?;
     }
     if let Some(capture) = capture {
         let words = cpu
@@ -295,6 +306,7 @@ fn next_field(
     cpu: &mut CartridgeCpu,
     prepared: &mut Option<[u8; 4096]>,
     mut capture: Option<&mut fallback::Capture>,
+    mut lessons: Option<&mut learn::Lessons>,
 ) -> Result<Option<u64>, Error> {
     let mut remaining = CARTRIDGE_FIELD_BUDGET;
     let mut retired_since_delivery = false;
@@ -311,6 +323,9 @@ fn next_field(
             if !cpu.set_rsp_region(Some(code)) {
                 return Err("cartridge refused the RSP region".into());
             }
+        }
+        if let Some(lessons) = &mut lessons {
+            lessons.before_slice(cpu);
         }
         let report = cpu.run_to_field(remaining.min(16_384));
         if let Some(capture) = &mut capture {

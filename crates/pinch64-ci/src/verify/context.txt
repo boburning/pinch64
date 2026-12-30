@@ -8,3 +8,8 @@ compile::tests::refuse_substitution_even_with_consistent_disk_hashes
 compile::tests::missing_export_refuses_the_whole_set
 compile::tests::refuse_a_resident_image_even_for_the_same_plan
 ffi::loader::tests::fresh_libraries_keep_their_own_symbols_and_code
+learn::tests::one_hot_word_brings_the_rest_of_its_function
+learn::tests::choose_once_until_the_code_in_memory_changes
+learn::tests::a_sample_of_code_that_is_gone_chooses_nothing
+learn::tests::the_hottest_goes_first_and_the_rest_waits_for_room
+learn::tests::at_mapped_addresses_only_what_ran_is_known

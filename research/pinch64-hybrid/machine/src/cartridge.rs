@@ -7,7 +7,7 @@
 
 use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFILLED};
 use super::{Engine, LINE_FILL, PageMap};
-use crate::fallback::Capture;
+use crate::fallback::{Capture, FallbackSampler};
 use crate::reference::{InstructionFlow, Step};
 use crate::tlb::Translation;
 use crate::{BusIdentity, FallbackRecord};
@@ -595,6 +595,27 @@ impl CartridgeCpu {
         self.set_cpu_functions(Some(code));
         self.cpu_mut().fallback = Some(Box::new(capture));
         true
+    }
+
+    /// Install code in place of the present one between requests, as often as
+    /// wanted. Any sampler stays.
+    pub fn replace_cpu_functions(&mut self, code: Arc<CpuFunctions>) {
+        self.cpu_mut().interpreter = interpreter(self.machine.ram.len(), Some(code));
+    }
+
+    pub fn new_sampler() -> FallbackSampler {
+        let capture = Capture::new(crate::MAX_FALLBACK_PAIRS, super::SLICE as usize + 1);
+        FallbackSampler(Box::new(capture.expect("the largest limit is valid")))
+    }
+
+    /// Install or remove a sampler between requests and return the one that
+    /// was there. It takes the place of a fallback record, so use only one.
+    pub fn exchange_sampler(
+        &mut self,
+        sampler: Option<FallbackSampler>,
+    ) -> Option<FallbackSampler> {
+        let new = sampler.map(|FallbackSampler(capture)| capture);
+        std::mem::replace(&mut self.cpu_mut().fallback, new).map(FallbackSampler)
     }
 
     /// Pairs that the record first saw since the last call, in that order.

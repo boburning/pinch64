@@ -49,6 +49,12 @@ enum Cartridge {
         /// Compile these CPU functions in this process. Otherwise interpret.
         #[arg(long)]
         plan: Option<PathBuf>,
+        /// Start with no plan and learn one: compile code that is interpreted
+        /// often while the guest runs, and use it from then on. The run keeps
+        /// to the console's speed, so that compiling takes its share of play.
+        /// Write everything learned as a plan to this new private file.
+        #[arg(long, conflicts_with_all = ["plan", "record"], value_name = "PLAN")]
+        learn: Option<PathBuf>,
         /// Create this directory for bus.log and its separate identity.json.
         #[arg(long)]
         record: Option<PathBuf>,
