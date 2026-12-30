@@ -222,19 +222,25 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_writePrivateFile<
     env.with_env(|env| -> Result<jboolean, Error> {
         let path = path.try_to_string(env)?;
         let bytes = env.convert_byte_array(&state)?;
-        match write_owned_state(Path::new(&path), &bytes) {
-            Ok(()) => Ok(true),
-            Err(WriteStateError::DirectorySync(_)) => Ok(false),
-            Err(WriteStateError::BeforeReplacement(error)) => {
-                env.throw_new(
-                    jni_str!("java/io/IOException"),
-                    JNIString::new(error.to_string()),
-                )?;
-                Ok(false)
-            }
-        }
+        publish(env, Path::new(&path), &bytes)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Both state and shortcut publication must distinguish a refused write
+/// from an unconfirmed directory sync after replacement.
+pub(super) fn publish(env: &mut Env, path: &Path, bytes: &[u8]) -> Result<bool, Error> {
+    match write_owned_state(path, bytes) {
+        Ok(()) => Ok(true),
+        Err(WriteStateError::DirectorySync(_)) => Ok(false),
+        Err(WriteStateError::BeforeReplacement(error)) => {
+            env.throw_new(
+                jni_str!("java/io/IOException"),
+                JNIString::new(error.to_string()),
+            )?;
+            Ok(false)
+        }
+    }
 }
 
 /// Restore saved state; throws, leaving the instance unchanged, when it is

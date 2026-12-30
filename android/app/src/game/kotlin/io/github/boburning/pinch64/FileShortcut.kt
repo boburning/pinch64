@@ -2,11 +2,7 @@
 package io.github.boburning.pinch64
 
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.LinkOption
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -16,7 +12,7 @@ private fun digest(bytes: ByteArray): String =
 /** A guard on the exact source bytes. Only the shared cartridge loader
  * identifies games and selects their progress after a successful read.
  */
-internal data class GameFile(val uri: String, private val hash: String) {
+internal data class GameFile(val uri: String, val hash: String) {
     init {
         require(supported(uri))
     }
@@ -31,11 +27,6 @@ internal data class GameFile(val uri: String, private val hash: String) {
         return Selection(null, "File changed. Choose the game again with Open game.")
     }
 
-    fun encode(): ByteArray {
-        val data = "1\n$hash\n$uri".toByteArray()
-        return digest(data).toByteArray() + data
-    }
-
     companion object {
         // ContentResolver separates the source user from the decoded
         // authority. The persisted list cannot match that original URI.
@@ -46,19 +37,15 @@ internal data class GameFile(val uri: String, private val hash: String) {
         fun supported(uri: String): Boolean =
             provider.matchesAt(uri, 0) && uri.none { it.isISOControl() } &&
                 Charsets.UTF_8.newEncoder().canEncode(uri)
-
-        fun decode(bytes: ByteArray): GameFile {
-            // SHA-256 is 44 Base64 characters. Check the entire record
-            // before trusting a locator to open a file or release a grant.
-            val header = 44
-            require(bytes.size > header)
-            val data = bytes.copyOfRange(header, bytes.size)
-            require(digest(data) == String(bytes, 0, header, Charsets.US_ASCII))
-            val parts = data.decodeToString(throwOnInvalidSequence = true).split('\n', limit = 3)
-            require(parts.size == 3 && parts[0] == "1" && parts[1].length == header)
-            return GameFile(parts[2], parts[1]).also { require(it.encode().contentEquals(bytes)) }
-        }
     }
+}
+
+/** Only the locator and the guard cross JNI. The document bytes stay
+ * with the picker until the worker consumes the selection.
+ */
+private object ShortcutFile {
+    @JvmStatic external fun read(path: String): Array<String>?
+    @JvmStatic external fun write(path: String, uri: String?, hash: String?): Boolean
 }
 
 /** Only the shortcut owns persisted access. Temporary picker grants are independent. */
@@ -76,26 +63,21 @@ internal interface FileGrants {
  * grant, which can be explicitly forgotten. Never guess from a list of URIs.
  */
 internal class FileShortcut(
-    private val path: Path,
     private val grants: FileGrants,
-    private val write: (String, ByteArray) -> Boolean = Native::writePrivateFile,
+    private val read: () -> GameFile?,
+    private val write: (GameFile?) -> Boolean,
 ) {
+    constructor(path: Path, grants: FileGrants) : this(
+        grants,
+        { ShortcutFile.read(path.toString())?.let { (uri, hash) -> GameFile(uri, hash) } },
+        { file -> ShortcutFile.write(path.toString(), file?.uri, file?.hash) },
+    )
+
     private companion object {
         val lock = Any()
-        val empty = "No shortcut\n".toByteArray()
-        const val LIMIT = 64 * 1024
     }
 
-    fun current(): GameFile? = synchronized(lock) {
-        val attributes = try {
-            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        } catch (_: NoSuchFileException) {
-            return null
-        }
-        if (!attributes.isRegularFile || attributes.size() > LIMIT) throw IOException()
-        val bytes = Files.readAllBytes(path)
-        if (bytes.contentEquals(empty)) null else GameFile.decode(bytes)
-    }
+    fun current(): GameFile? = synchronized(lock, read)
 
     fun granted(file: GameFile): Boolean = synchronized(lock) {
         current() == file && grants.persisted(file.uri) == FileGrants.Access.ReadOnly
@@ -104,9 +86,8 @@ internal class FileShortcut(
     fun remember(file: GameFile, checkActive: () -> Unit = {}) = synchronized(lock) {
         // Leave existing shortcuts and permissions alone, even for the same URI.
         check(current() == null && grants.persisted(file.uri) == FileGrants.Access.None)
-        val record = file.encode()
         checkActive()
-        if (record.size > LIMIT || !write(path.toString(), record)) throw IOException()
+        if (!write(file)) throw IOException()
         checkActive()
         grants.takeRead(file.uri)
         check(granted(file))
@@ -124,6 +105,6 @@ internal class FileShortcut(
             }
             FileGrants.Access.None -> Unit
         }
-        if (!write(path.toString(), empty)) throw IOException()
+        if (!write(null)) throw IOException()
     }
 }

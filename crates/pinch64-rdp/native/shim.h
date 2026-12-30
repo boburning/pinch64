@@ -39,7 +39,7 @@ enum p64_rdp_host_upload_mode
 	P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT = 3
 };
 
-// Names are null or pointers to immutable, NUL-terminated literals in the shim.
+// Names are null or pointers to immutable, NUL-terminated literals in Rust or the shim.
 // They never refer to a driver, a frontend, an environment variable or an input.
 struct p64_rdp_check
 {
@@ -118,6 +118,26 @@ struct p64_rdp_device_info
 	struct p64_rdp_profile profile;
 };
 
+// Private, synchronous callbacks. The caller supplies the table on each
+// operation. Nothing retains it or passes a Vulkan handle through it.
+// During choose and failed_import the initialized destination belongs
+// exclusively to the callback. The returned check strings are static.
+struct p64_rdp_choices
+{
+	uint32_t host_block;
+	uint32_t host_tile;
+	uint32_t async_fallback;
+};
+
+struct p64_rdp_policy
+{
+	uint32_t (*rank)(uint32_t api, uint32_t type);
+	struct p64_rdp_check (*features)(uint32_t api, uint32_t supported, uint32_t enabled);
+	struct p64_rdp_choices (*choose)(struct p64_rdp_device_info *info, size_t alignment, size_t bytes,
+	                                 uint32_t allow_import, uint32_t block_mode, uint32_t tile_mode);
+	void (*failed_import)(struct p64_rdp_profile *profile, struct p64_rdp_check cause);
+};
+
 enum p64_rdp_refusal_reason
 {
 	// The caller asked to skip this candidate (diagnostics and tests).
@@ -172,7 +192,8 @@ struct p64_rdp_refusals
 // At 2 progressive scanouts have twice the native width and height and
 // serrated fields twice the width, while RDRAM and every guest-visible
 // readback stay at native resolution. A rebuild keeps it.
-int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
+int p64_rdp_create(const struct p64_rdp_policy *policy,
+                   void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, unsigned scale, uint32_t refuse_mask,
                    uint32_t fail_creation_mask, uint32_t storage_ceiling, p64_rdp **out,
                    struct p64_rdp_device_info *info,
@@ -185,7 +206,8 @@ int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_
 // draw stay alive until the next delivery (after an error, until destroy),
 // and the frontend's queue lock must be installed. After any error, only
 // p64_rdp_destroy may follow.
-int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+int p64_rdp_rebuild(const struct p64_rdp_policy *policy,
+                    p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                     size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
                     struct p64_rdp_device_info *info);
 void p64_rdp_destroy(p64_rdp *rdp);
@@ -208,7 +230,8 @@ struct p64_rdp_frontend_device
 // returns a VkDevice or null. The `gpu` and `surface` arguments may
 // be null. The context must outlive every renderer created on it and be
 // destroyed before the frontend destroys the device.
-int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface, void *get_instance_proc_addr,
+int p64_rdp_frontend_context_create(const struct p64_rdp_policy *policy,
+                                    void *instance, void *gpu, uint64_t surface, void *get_instance_proc_addr,
                                     const char *const *device_extensions, unsigned device_extension_count,
                                     const void *required_features, p64_rdp_create_device_fn wrapper, void *opaque,
                                     p64_rdp_frontend_context **out,
@@ -235,7 +258,8 @@ void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend,
                                              p64_rdp_queue_lock_fn unlock, void *lock_handle);
 // As p64_rdp_create, on a frontend context. Every queue submission holds the
 // current queue lock installed on the context.
-int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram, size_t rdram_size,
+int p64_rdp_create_on_frontend(const struct p64_rdp_policy *policy,
+                               p64_rdp_frontend_context *frontend, void *rdram, size_t rdram_size,
                                size_t rdram_alignment, size_t hidden_rdram_size, unsigned host_block_mode,
                                unsigned host_tile_mode, unsigned scale, p64_rdp **out,
                                struct p64_rdp_device_info *info);

@@ -8,7 +8,7 @@ description = "Read Pinch64 issue context, coordinate work and reconcile Project
 
 [dependencies]
 anyhow.workspace = true
-base64 = "0.23.1"
+base64.workspace = true
 clap.workspace = true
 percent-encoding = "2.3.2"
 pinch64-ci = { path = "../pinch64-ci" }

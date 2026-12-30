@@ -108,7 +108,7 @@ pub struct DeviceFeatures {
 
 impl DeviceFeatures {
     // Profile::Feature in native/capabilities.hpp.
-    fn from_bits(bits: u32) -> Self {
+    pub(crate) fn from_bits(bits: u32) -> Self {
         Self {
             storage_buffer_8bit: bits & 1 != 0,
             storage_buffer_16bit: bits & 2 != 0,
@@ -168,21 +168,12 @@ impl DeviceProfile {
     pub(crate) fn from_device(info: &ffi::DeviceInfo) -> Self {
         let p = &info.profile;
         let imported = info.rdram_imported != 0;
-        let narrow = !cfg!(pinch64_storage32);
-        let via_khr = p.negotiated_api < (1 << 22 | 2 << 12);
         Self {
             native_source_sha256: env!("PINCH64_RDP_SOURCE"),
             shader_bank_sha256: env!("PINCH64_RDP_SHADER_BANK"),
             negotiated_api: p.negotiated_api,
             frontend: p.frontend != 0,
-            required: DeviceFeatures {
-                storage_buffer_8bit: narrow,
-                storage_buffer_16bit: narrow,
-                render_pass_2: true,
-                khr_8bit_storage: narrow && via_khr,
-                khr_create_renderpass2: via_khr,
-                ..Default::default()
-            },
+            required: super::policy::required(p.negotiated_api, cfg!(pinch64_storage32)),
             supported: DeviceFeatures::from_bits(p.supported),
             enabled: DeviceFeatures::from_bits(p.enabled),
             minimum: p.minimum,

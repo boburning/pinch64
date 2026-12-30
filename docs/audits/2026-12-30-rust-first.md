@@ -38,7 +38,7 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 | CPU/RSP benchmarks, research controls, PGO, [host archive fixtures](../../crates/pinch64-host/src/content/fixtures/README.md) | `roms` emits original public cartridges from [pinch64-fixtures](../../crates/pinch64-fixtures/src). `--seven-zip` stages the eight reader cases for independent 7-Zip. Use an empty directory to avoid modifying an old archive. Retire legacy `tools/bench/roms.py` with the final Python research consumer. |
 | `android/check_build`, `device_smoke` and [local Android checks](../../android/README.md#checks) | `android check SHA` builds fresh offline variants on x86-64 Linux, checks names, reports, launchers, APK and ELF layout and prints JSON. SDK/NDK tools inspect alignment, exports and ABIs. `android smoke SHA` keeps the Linux lease and authorized USB serial local, records pending cleanup before staging, verifies APK identity and inspects loader and image evidence. Exit 0 passes, 1 reports contradiction, 2 means unavailable. No device is needed for the public tests. |
 
-### Remaining first-party callers at the first cutover
+### Tools still using Python or PowerShell
 
 | Area | Contract and disposition |
 | --- | --- |
@@ -48,8 +48,14 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 | `tools/catalog`, `tools/site`, [Pages](../../.github/workflows/pages.yml) and public compatibility records | Consolidate edition joins, DAT, hardware and source checks, then move deterministic HTML and JSON generation. Preserve the full revision, release inventory, public fields, failure on invalid records, and independent search tests. |
 | `conformance/nemu64-test/walk` and `vr4300-delay-slot/verify-layout` | Port bounded headless runs, failure attribution and resumable identity checks, and the guest layout check. Keep the cross SDK, nm, objdump and authored guest programs independent. A malformed summary or a changed test image must not validate old evidence. |
 | `tools/desktop-control` and `tools/virtual-gamepad/vpad` | Move deadline handling, four-port controls and independent checks on recordings, pictures and feedback into Rust. Keep SDL and the Linux uinput/evdev interface. They need actual device permissions to establish OS routing. |
-| `tools/graphics/validate_shader_bank` and `crates/pinch64-rdp/native` | Move generated-bank checks and separable capability decisions. Preserve an ABI adapter for actual Vulkan/Granite objects, native callbacks, memory lifetime, fences and independent C++ probes. |
-| Android `DocumentChoice.kt` and `FileShortcut.kt` | Review pending request and persistence state against the Rust session. Activity lifecycle, grants, URI I/O and framework callbacks need an Android owner. Reject stale completions and keep write/grant ordering verifiable on the JVM. |
+| `tools/graphics/validate_shader_bank` | Migrate the generated-bank checks with the conformance tools. Keep SPIRV-Tools as the independent validator. |
+
+### Platform adapters
+
+| Area | Contract and disposition |
+| --- | --- |
+| `crates/pinch64-rdp/native` | [Rust](../../crates/pinch64-rdp/src/policy.rs) ranks adapters, checks feature and limit observations and chooses between import, mirroring and refusal. The C++ shim owns Vulkan and Granite objects, extension queries, forced indices, memory lifetime, fences and actual processor creation. Revisit that boundary if upstream changes the processor API. Keep the shader generator and independent C++ probes. |
+| Android `DocumentChoice.kt` and `FileShortcut.kt` | [Rust](../../crates/pinch64-android/src/shortcut.rs) reads, checks and publishes the bounded v1 record. Kotlin keeps the activity's synchronized request number, cancellation signal, result, provider descriptors and persisted permissions. Moving these together across JNI would need activity references or a second lock and callbacks around every grant. The picker hashes the document where the bytes already reside. Revisit that boundary if the Rust worker starts consuming provider descriptors directly. |
 
 ### Boundaries retained independently of the cutover
 
@@ -103,6 +109,18 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
   player matched each other. Xvfb needed explicit focus on the launched
   window to pass the moved-save check. FUSE mounting was unavailable in this
   cloud. These observations do not qualify a release.
+- Against the prior C++ decisions at `90871234`, 8,976 feature, memory
+  and ranking cases agreed. Each RDRAM path passed 132 tests on Mesa
+  llvmpipe 25.0.7. Running the forced-index check separately used two
+  driver manifests for the same software device. The scoped loader
+  counted format queries on both instances. This leaves physical GPUs
+  and driver-specific defaults for hardware checks.
+- With the Android game sources, Gradle ran 55 JVM checks without JNI
+  and reported seven explicit skips. Loading the Linux host library ran
+  all 62. The original shortcut bytes for `ABC` survived cold open,
+  Forget and Remember. Tests exercise corruption, a failed read, cancellation,
+  stale confirmation and a source URI that cannot round trip through UTF-8.
+  Persisted grants still need an [Android device](../../android/README.md#file-shortcut).
 - Installed hook p95 in ms, nearest rank over 20 fresh launches, Linux
   Git 2.56.1, earlier Python 3.12.14 at `b9ee4dff` and Rust debug builds
   with symbols off. No compilation during event processing.
@@ -180,6 +198,32 @@ copy of `rust-toolchain.toml`. No second Rust version was declared.
   exclude hosted queue time. Local users can reuse installed binaries
   directly. No installer runs per commit, hook event or ordinary build.
 
+[Actions on the first cutover](https://github.com/boburning/pinch64/pull/2478)
+reported Rust 1.101.0 on [Windows x64 MSVC](https://github.com/boburning/pinch64/actions/runs/52693139626/job/163074453349)
+and [Ubuntu x64](https://github.com/boburning/pinch64/actions/runs/52693139711/job/163074525607).
+The pinned Rust step took 13 s and 9 s respectively. The Ubuntu repository
+tools step took 1 s after the developer test step had spent 83 s building
+and running the Rust tools. These are hosted step durations with existing
+runner inputs. We did not run mise on Windows.
+
+We also tried [mise's Java backend](https://mise.jdx.dev/lang/java.html).
+A separate scratch configuration with `java = "temurin-21.0.13.1+2.0.LTS"`
+locked Linux and Windows x64 archives in 1.29 s. The Linux digest and
+extracted JDK files matched the direct download (207,869,899 bytes).
+The first locked install took 26.95 s and the next took 0.062 s. The tool
+used 347 MiB of data and 200 MiB of cache in addition to mise itself.
+
+We ran `cargo xtask doctor android` and the offline Gradle wrapper's
+`:app:help` with a project configuration assertion, first directly, then
+under `mise exec` and again in reverse order. All four selected Rust 1.101.0,
+cargo-ndk 4.1.2, JDK 21.0.13.1, Gradle 9.9.4 and the three Android inputs
+below. Gradle reported 45 and 47 s directly, 45 and 46 s through mise,
+with existing SDK and Gradle caches. The direct run used `JAVA_HOME`.
+Mise set it for us and would require maintaining an exact JDK release pin.
+Neither route needed a new `local.properties` file. A directory with only
+`javac` previously passed the doctor but failed to launch Gradle. Check
+both `java` and `javac` against the [Gradle runtime's supported range](https://docs.gradle.org/9.9.4/userguide/compatibility.html#java_runtime).
+
 ### Alternatives and limits
 
 | Option | What it controls and what another owner still supplies |
@@ -214,6 +258,6 @@ kept the checked-in selection under that same override.
 Rustup owns Android targets and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)
 links the libraries. Neither tool version pins nor a container establishes
 matching host libraries, drivers, hardware or timings. Windows lock resolution
-was metadata only. We did not time native Windows, WSL, a fresh Rust install,
+was metadata only. We did not measure clean Windows or WSL setup, a fresh Rust install,
 a clean Android host or [GitHub runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 startup. No runner, service or cache was added.

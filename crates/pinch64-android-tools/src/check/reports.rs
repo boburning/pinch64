@@ -11,7 +11,12 @@ use std::{
 };
 
 const CASES: &str = include_str!("cases.txt");
-const GAME_ONLY: [&str; 3] = ["AudioFocusTest", "DocumentChoiceTest", "FileShortcutTest"];
+const GAME_ONLY: [&str; 4] = [
+    "AudioFocusTest",
+    "DocumentChoiceTest",
+    "FileShortcutTest",
+    "ShortcutStorageTest",
+];
 
 fn suite(text: &str) -> Result<(String, BTreeSet<String>)> {
     let tree = Document::parse(text)?;
@@ -76,9 +81,20 @@ pub(super) fn inspect(dir: &Path, game: bool) -> Result<Value> {
             ensure!(methods.is_some_and(|m| m.contains(case)), "Missing {test}");
         }
     }
-    let native = suites
+    let mut native = suites
         .get(&format!("{PACKAGE}.NativeLibraryTest"))
-        .context("Missing JNI suite")?;
+        .context("Missing JNI suite")?
+        .clone();
+    if game {
+        let storage = suites
+            .get(&format!("{PACKAGE}.ShortcutStorageTest"))
+            .context("Missing shortcut JNI suite")?;
+        native.extend(
+            storage
+                .iter()
+                .map(|name| format!("ShortcutStorageTest.{name}")),
+        );
+    }
     let lint = fs::read_to_string(dir.join("reports/lint-results-debug.xml"))?;
     let tree = Document::parse(&lint)?;
     let root = tree.root_element();
@@ -139,8 +155,11 @@ mod tests {
             let dir = tempfile::tempdir()?;
             fixture(dir.path(), game)?;
             let report = inspect(dir.path(), game)?;
-            assert_eq!(report["jvm_passed"], if game { 58 } else { 37 });
-            assert_eq!(report["jni_passed"].as_array().unwrap().len(), 4);
+            assert_eq!(report["jvm_passed"], if game { 62 } else { 37 });
+            assert_eq!(
+                report["jni_passed"].as_array().unwrap().len(),
+                if game { 7 } else { 4 }
+            );
             assert_eq!(report["lint_warnings"], 1);
             assert!(inspect(dir.path(), !game).is_err());
             let tests = dir

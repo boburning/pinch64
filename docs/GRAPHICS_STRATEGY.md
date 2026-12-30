@@ -76,8 +76,21 @@ requires `storageBuffer8BitAccess` and `storageBuffer16BitAccess` (core or
 appropriate extensions for the negotiated API). Its optional small arithmetic
 uses `shaderInt8`/`shaderInt16` and driver workarounds. Eligible subgroup
 kernels depend on exact operations, stages and sizes. Host import is optional.
-The [profile check](../crates/pinch64-rdp/native/capabilities.hpp) evaluates
-the two memory paths separately before building a processor. An ineligible
+The [native adapter](../crates/pinch64-rdp/native/capabilities.hpp) reads
+physical support and the negotiated feature chain independently. It owns
+the Vulkan format and external-buffer queries. The
+[Rust policy](../crates/pinch64-rdp/src/policy.rs) ranks candidates, checks
+the bank's required features and limits and selects qualified driver defaults.
+The [profile](../crates/pinch64-rdp/src/profile.rs) reports those same
+requirements and the actual processor paths. The Android storage32 bank
+omits the narrow storage requirements.
+
+A private callback table passes only observations and decisions for the
+duration of creation or rebuild. The C++ shim retains control of Vulkan
+handles, forced indices, fresh attempts, queue locks and processor lifetime.
+A frontend keeps its negotiated device even when attachment later fails.
+Rebuilding starts from the original profile, reads the import override once
+and evaluates the two memory paths again. An ineligible
 or disabled import can use a qualified mirror. An eligible import can run
 without a usable mirror. Import must fit the allocation and use a host-visible
 type accepted by both the [host pointer](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryAllocateInfo.html#VUID-VkMemoryAllocateInfo-memoryTypeIndex-01744)

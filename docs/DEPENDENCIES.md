@@ -319,7 +319,7 @@ source availability and the complete set of notices before distribution.
 
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
-| `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host`; `pinch64-rdp` build and driver example | Renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `sha2` | `pinch64-core`, `pinch64-headless`, `pinch64-host`, `pinch64-android`, `pinch64-rdp` build and driver example | Shortcut checksums, renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.1 (exact) | `pinch64-native`, optional `pinch64-hybrid` | Compile and run RSP blocks (default in the desktop, libretro and standalone player builds) and opt-in research regions | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
 | `slint` 1.19.1 | `pinch64-android` | Optional game UI and host window tests | No defaults. `std`, `compat-1-18`. The `game` feature selects `backend-android-activity-06` on Android and `renderer-software` on other hosts. | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/), [software renderer](https://docs.rs/slint/1.19.1/slint/platform/software_renderer/) |
@@ -346,6 +346,8 @@ source availability and the complete set of notices before distribution.
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, `pinch64-player` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jiff` 1.1.1 | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`) | `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`, `tzdb-bundle-platform` (no `perf-inline`, `tz-fat`, `serde` or logging) | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
+| `base64` 0.23.1 | `pinch64-android` game and host JVM, `pinch64-project` | Padded v1 shortcut checksums and Project snapshot decoding | No defaults. `std` | MIT OR Apache-2.0 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
+| `rustix` | `pinch64-android` game and Unix host JVM | Open private shortcut records with no-follow and nonblocking flags | `fs` | MIT, Apache-2.0 or Apache-2.0 with the LLVM exception | [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix) |
 | `jni` | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `quinn` 0.11.12, `rustls` 0.23.49, `rcgen` 0.14.12 | `pinch64-room` | Encrypted link between two players, the host's certificate check, and that certificate | No defaults. `quinn`: `runtime-tokio`, `rustls-aws-lc-rs`; `rustls`: `aws_lc_rs`, `std`; `rcgen`: `aws_lc_rs`, `crypto` | MIT OR Apache-2.0 (`rustls` also ISC) | [quinn](https://github.com/quinn-rs/quinn), [rustls](https://github.com/rustls/rustls), [rcgen](https://github.com/rustls/rcgen) |
 | `if-addrs` 0.16.0 | `pinch64-room` | List IP addresses for an invitation, including 169.254 addresses on Windows. `mdns-sd` still uses 0.15.0. | `link-local` | MIT OR BSD-3-Clause | [if-addrs](https://github.com/messense/if-addrs) |
@@ -576,7 +578,13 @@ source availability and the complete set of notices before distribution.
   GPL-3.0. Check the symbols again when features change. A future binary
   distribution of the desktop adapter must carry SDL's Zlib, the yuv2rgb
   BSD-3-Clause and HIDAPI's notices. No such distribution exists yet.
-- **JNI (Android adapter only).** `jni` brings `jni-sys`, `simd_cesu8` (with
+- **JNI (Android adapter only).** Game shortcut storage uses `sha2` and
+  `rustix` already present via the host. It uses the standard padded engine
+  from `base64`, which has no normal dependencies. The game graph also gets
+  that crate’s default features through `usvg`. Preserve its license with
+  any distributed game APK. The diagnostic APK omits the shortcut methods
+  and their direct dependencies.
+  `jni` brings `jni-sys`, `simd_cesu8` (with
   `simdutf8`), `thiserror`, `log`, `cfg-if` and the proc-macros `jni-macros`,
   `jni-sys-macros` and `thiserror-impl`. The macros use `syn` 2 and 3,
   `quote` and `proc-macro2`. The `jni` build script selects the thread-attachment
@@ -810,7 +818,7 @@ pinned SHA-256 before execution.
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
 | Volk Vulkan loader | `vulkan-sdk-1.4.350.0` (`3ca312a`), MIT | Upstream release files committed in `crates/pinch64-rdp/native/volk` | Instance and device dispatch in `pinch64-rdp` |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures and [driver package](../tools/package/README.md#vulkan-driver-check). The build needs neither a device nor the Vulkan SDK |
-| JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
+| JDK | [17 through 27](https://docs.gradle.org/9.9.4/userguide/compatibility.html#java_runtime) (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/` use Java 17 bytecode. Review the [doctor](../crates/pinch64-repo/src/doctor.rs) range on wrapper updates. |
 | Gradle | Wrapper 9.9.4. `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256. The committed `gradle-wrapper.jar` matches the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
 | Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, build-tools 36.0.0 and NDK r30 `30.0.16248370` as selected by [Gradle's version catalog](../android/gradle/libs.versions.toml). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
@@ -1027,8 +1035,11 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   It also removes Granite's relaxations of the two memory type masks and
   rejects imports smaller than the buffer requirements before allocation.
   The build checks the shader bank digest. Before changing the pin or bank,
-  audit the [profile](../crates/pinch64-rdp/native/capabilities.hpp) against
-  the layouts, dispatches, resource sizes and device requests again.
+  audit the [Rust policy](../crates/pinch64-rdp/src/policy.rs) against
+  the layouts, dispatches, resource sizes and device requests again. The
+  [native adapter](../crates/pinch64-rdp/native/capabilities.hpp) reads
+  physical limits, linked feature requests and Vulkan format properties
+  while the device and any borrowed extension strings are live.
   See the [capability record](GRAPHICS_STRATEGY.md#device-capability-record).
 - **Guarded host texture uploads.** Load Block copies one aligned,
   nonwrapping 16-bit zero-stride upload into TMEM, including the DXT word
@@ -1040,8 +1051,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   native scale, imported coherent RDRAM, a coherent TMEM mapping and a
   successful tracked GPU retirement since the last scanout, rebuild or
   unknown work. Other cases use Vulkan.
-  Both paths are enabled by default on the qualified Windows Radeon RX 9070 XT
-  configuration. Vulkan reports device `1002:7550` and AMD proprietary driver
+  The [device policy](../crates/pinch64-rdp/src/policy.rs) enables both paths
+  by default on the qualified Windows Radeon RX 9070 XT configuration. Vulkan reports device `1002:7550` and AMD proprietary driver
   `26.11.2 (LLPC)` with version value `0x8001a0`. The existing eligibility
   checks apply to every copy. Other configurations default to Vulkan. The
   default also applies to a libretro frontend's device on that configuration.
@@ -1100,7 +1111,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
 - **Android rasterizer compilation.** Use the same cold rasterizer patch
   on ARM64 Android storage32 devices matching the Adreno 640
   and proprietary driver build `83a0eede45` (version `0x801f6000`, Vulkan
-  1.1.128) in [the shim](../crates/pinch64-rdp/native/shim.cpp). Compiling
+  1.1.128) in [the device policy](../crates/pinch64-rdp/src/policy.rs). Compiling
   the generic rasterizer on the first draw delayed End and suspension.
   Start it on demand. Preparing it at launch made even a quick End before
   the first draw wait for the worker, so the libretro core prepares no

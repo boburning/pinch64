@@ -20,6 +20,7 @@ use std::{
 mod ffi;
 mod field;
 mod pending;
+mod policy;
 mod profile;
 
 pub use profile::{
@@ -480,6 +481,7 @@ impl FrontendContext {
         // SAFETY: the caller guarantees the frontend's arguments; out-pointers are valid.
         check(unsafe {
             ffi::p64_rdp_frontend_context_create(
+                &policy::POLICY,
                 instance,
                 gpu,
                 surface,
@@ -839,6 +841,7 @@ impl Rdp {
             // value keeps unmoved until after `p64_rdp_destroy`; out-pointers are valid.
             RdpDevice::Own => unsafe {
                 ffi::p64_rdp_create(
+                    &policy::POLICY,
                     rdram.ptr.as_ptr().cast(),
                     rdram_bytes,
                     rdram.layout.align(),
@@ -859,6 +862,7 @@ impl Rdp {
             // guaranteed the currently installed lock functions.
             RdpDevice::Frontend { context } => unsafe {
                 ffi::p64_rdp_create_on_frontend(
+                    &policy::POLICY,
                     context.raw.as_ptr(),
                     rdram.ptr.as_ptr().cast(),
                     rdram_bytes,
@@ -915,6 +919,7 @@ impl Rdp {
         // without exposing a partially reconstructed command processor.
         let status = unsafe {
             ffi::p64_rdp_rebuild(
+                &policy::POLICY,
                 self.raw(),
                 self.rdram.ptr.as_ptr().cast(),
                 size,

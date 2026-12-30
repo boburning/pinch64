@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Vulkan requirements for the bank pinned in build.rs. This is renderer
-// policy, independent of adapter ranking and of any frontend's GPU choice.
+// Read physical support and the Granite feature chain while Vulkan and
+// frontend data are live. Rust checks the observations for the pinned bank.
 #pragma once
 
 #include "shim.h"
@@ -9,7 +9,6 @@
 #include "device.hpp"
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -29,60 +28,6 @@ enum Feature : uint32_t
 	Int8 = 8, Int16 = 16, SubgroupControl = 32, FullSubgroups = 64, HostMemory = 128,
 	Storage8Extension = 256, RenderPass2Extension = 512
 };
-
-constexpr p64_rdp_check check_features(uint32_t supported, uint32_t enabled, uint32_t api,
-                                       bool wide = storage32)
-{
-	if (api < VK_API_VERSION_1_1)
-		return { "negotiation", "apiVersion", VK_API_VERSION_1_1, api };
-	for (auto bit : { Storage8, Storage16, RenderPass2, Storage8Extension, RenderPass2Extension })
-	{
-		if (wide && (bit == Storage8 || bit == Storage16 || bit == Storage8Extension))
-			continue;
-		if (api >= VK_API_VERSION_1_2 && (bit == Storage8Extension || bit == RenderPass2Extension))
-			continue;
-		if ((supported & enabled & bit) == 0)
-		{
-			const char *name = bit == Storage8 ? "storageBuffer8BitAccess" :
-			                   bit == Storage16 ? "storageBuffer16BitAccess" :
-			                   bit == RenderPass2 ? "renderPass2" :
-			                   bit == Storage8Extension ? VK_KHR_8BIT_STORAGE_EXTENSION_NAME :
-			                   VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME;
-			return { (supported & bit) ? "enablement" : "physical", name, 1, 0 };
-		}
-	}
-	return {};
-}
-
-// Count descriptor bindings, including arrays, across all sets in a layout.
-// Rasterizer has 16 storage variables on 14 bindings, ubershader 17 on 14.
-// Both layouts are built eagerly. The diagnostic also has a UBO and a texel
-// buffer. Granite pads dynamic uniform descriptors to 64 KiB. At native scale
-// the tile work list is 16 bytes x 64 states x 32768 instances. Only mirrors
-// dispatch the two 256-wide page shaders. See GRAPHICS_STRATEGY.md.
-constexpr p64_rdp_limits minimum(unsigned scale, bool mirror)
-{
-	return {
-		14, // maxPerStageDescriptorStorageBuffers
-		14, // maxDescriptorSetStorageBuffers
-		16, // maxPerStageResources
-		3, // maxBoundDescriptorSets
-		36, // maxPushConstantsSize
-		65536, // maxUniformBufferRange
-		32u * 1024u * 1024u * scale * scale, // maxStorageBufferRange
-		32768, // maxTexelBufferElements
-		mirror ? 256u : 128u, // maxComputeWorkGroupInvocations
-		mirror ? 256u : 64u * scale, // maxComputeWorkGroupSize[0]
-		8, // maxComputeWorkGroupSize[1]
-		4, // maxComputeSharedMemorySize
-		32768, // maxComputeWorkGroupCount[0]
-		156u * scale, // maxComputeWorkGroupCount[1]
-		32u * scale, // maxComputeWorkGroupCount[2]
-		3083u * scale, // maxImageDimension2D
-		2, // maxImageArrayLayers
-		2, // maxColorAttachments
-	};
-}
 
 constexpr p64_rdp_limits limits(const VkPhysicalDeviceLimits &l)
 {
@@ -106,44 +51,6 @@ constexpr p64_rdp_limits limits(const VkPhysicalDeviceLimits &l)
 		l.maxImageArrayLayers,
 		l.maxColorAttachments,
 	};
-}
-
-constexpr p64_rdp_check check_limits(const p64_rdp_limits &have, const p64_rdp_limits &need, const char *stage)
-{
-#define CHECK(member, name) if (have.member < need.member) return { stage, #name, need.member, have.member }
-	CHECK(stage_storage_buffers, maxPerStageDescriptorStorageBuffers);
-	CHECK(layout_storage_buffers, maxDescriptorSetStorageBuffers);
-	CHECK(stage_resources, maxPerStageResources);
-	CHECK(descriptor_sets, maxBoundDescriptorSets);
-	CHECK(push_bytes, maxPushConstantsSize);
-	CHECK(uniform_bytes, maxUniformBufferRange);
-	CHECK(storage_bytes, maxStorageBufferRange);
-	CHECK(texel_elements, maxTexelBufferElements);
-	CHECK(invocations, maxComputeWorkGroupInvocations);
-	CHECK(group_x, maxComputeWorkGroupSize[0]);
-	CHECK(group_y, maxComputeWorkGroupSize[1]);
-	CHECK(shared_bytes, maxComputeSharedMemorySize);
-	CHECK(dispatch_x, maxComputeWorkGroupCount[0]);
-	CHECK(dispatch_y, maxComputeWorkGroupCount[1]);
-	CHECK(dispatch_z, maxComputeWorkGroupCount[2]);
-	CHECK(image_2d, maxImageDimension2D);
-	CHECK(image_layers, maxImageArrayLayers);
-	CHECK(attachments, maxColorAttachments);
-#undef CHECK
-	return {};
-}
-
-constexpr p64_rdp_check import_check(uint32_t supported, uint32_t enabled, bool allow, uint64_t alignment,
-                                     size_t allocation_alignment, size_t bytes)
-{
-	if (!allow)
-		return { "import", "PARALLEL_RDP_ALLOW_EXTERNAL_HOST", 1, 0 };
-	if (!(supported & enabled & HostMemory))
-		return { (supported & HostMemory) ? "enablement" : "physical", VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, 1, 0 };
-	if (!alignment || alignment > allocation_alignment || alignment > bytes)
-		return { "import", "minImportedHostPointerAlignment", uint32_t(std::min<uint64_t>(alignment, UINT32_MAX)),
-		         uint32_t(std::min(allocation_alignment, bytes)) };
-	return {};
 }
 
 inline p64_rdp_check check_formats(const Vulkan::Context &context)
@@ -176,7 +83,7 @@ inline p64_rdp_check check_formats(const Vulkan::Context &context)
 // The frontend may lend extension strings only for negotiation. Record
 // the accepted creation request now. A v2 wrapper can add its own requirements
 // but must honor this request. Vulkan exposes no later enabled-feature query.
-inline p64_rdp_profile inspect(const Vulkan::Context &context, bool frontend)
+inline p64_rdp_profile inspect(const p64_rdp_policy &policy, const Vulkan::Context &context, bool frontend)
 {
 	p64_rdp_profile result{};
 	result.frontend = frontend;
@@ -276,7 +183,7 @@ inline p64_rdp_profile inspect(const Vulkan::Context &context, bool frontend)
 	record(HostMemory, advertised(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME),
 	       requested(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) && ext.supports_external_memory_host);
 
-	result.failure = check_features(result.supported, result.enabled, result.negotiated_api);
+	result.failure = policy.features(result.negotiated_api, result.supported, result.enabled);
 	if (!result.failure.stage)
 		result.failure = check_formats(context);
 	if (!result.failure.stage && (result.enabled & HostMemory))
@@ -294,83 +201,4 @@ inline p64_rdp_profile inspect(const Vulkan::Context &context, bool frontend)
 	}
 	return result;
 }
-
-// Real initialization and the boundary checks below share these decisions.
-// A usable import must not depend on the mirror being usable.
-constexpr void choose_memory(p64_rdp_profile &p, uint64_t alignment, size_t allocation_alignment,
-                             size_t bytes, bool allow)
-{
-	if (p.failure.stage)
-		return;
-	const auto imported = minimum(p.scale, false);
-	const auto mirror = minimum(p.scale, true);
-	p.failure = check_limits(p.limits, imported, "layout");
-	if (p.failure.stage)
-		return;
-	p.mirror_check = check_limits(p.limits, mirror, "mirror");
-	if (auto check = import_check(p.supported, p.enabled, allow, alignment, allocation_alignment, bytes);
-	    check.stage)
-		p.import_check = check;
-	if (p.import_check.stage)
-		p.failure = p.mirror_check;
-	p.minimum = p.import_check.stage ? mirror : imported;
-}
-
-constexpr void failed_import(p64_rdp_profile &p, const char *property)
-{
-	p.import_check = { "import", property, 1, 0 };
-	p.minimum = minimum(p.scale, true);
-	p.failure = p.mirror_check;
-}
-
-static_assert([] {
-	constexpr auto required = Storage8 | Storage16 | RenderPass2;
-	constexpr auto khr = required | Storage8Extension | RenderPass2Extension;
-	if (check_features(required, required, VK_API_VERSION_1_2, false).stage ||
-	    check_features(khr, khr, VK_API_VERSION_1_1, false).stage)
-		return false;
-	for (auto bit : { Storage8, Storage16, RenderPass2, Storage8Extension, RenderPass2Extension })
-		if (!check_features(khr & ~bit, khr, VK_API_VERSION_1_1, false).stage ||
-		    !check_features(khr, khr & ~bit, VK_API_VERSION_1_1, false).stage)
-			return false;
-	constexpr auto wide_khr = RenderPass2 | RenderPass2Extension;
-	if (check_features(RenderPass2, RenderPass2, VK_API_VERSION_1_2, true).stage ||
-	    check_features(wide_khr, wide_khr, VK_API_VERSION_1_1, true).stage ||
-	    !check_features(wide_khr, RenderPass2, VK_API_VERSION_1_1, true).stage ||
-	    !check_features(0, RenderPass2, VK_API_VERSION_1_2, true).stage ||
-	    !check_features(wide_khr, wide_khr, VK_API_VERSION_1_0, true).stage)
-		return false;
-	auto limits = minimum(1, true);
-	const auto matches = [&]() { return !check_limits(limits, minimum(1, true), "mirror").stage; };
-	if (!matches())
-		return false;
-	limits.stage_storage_buffers = 13;
-	if (matches())
-		return false;
-	limits.stage_storage_buffers = 14;
-	limits.layout_storage_buffers = 13;
-	if (matches())
-		return false;
-	limits.layout_storage_buffers = 14;
-	limits.group_x = 255;
-	if (matches())
-		return false;
-	limits.group_x = 256;
-	limits.invocations = 255;
-	if (matches())
-		return false;
-	p64_rdp_profile p{};
-	p.scale = 1;
-	p.limits = minimum(1, false);
-	p.enabled = p.supported = required | HostMemory;
-	choose_memory(p, 4096, 65536, 4 << 20, true);
-	if (p.failure.stage || p.import_check.stage || !p.mirror_check.stage)
-		return false;
-	failed_import(p, "hostBufferSize");
-	if (!p.failure.stage)
-		return false;
-	return import_check(required, required, true, 4096, 65536, 4 << 20).stage &&
-	       import_check(p.supported, p.enabled, false, 4096, 65536, 4 << 20).stage &&
-	       import_check(p.supported, p.enabled, true, 4096, 2048, 4 << 20).stage;
-}(), "RDP capability boundaries");
 }

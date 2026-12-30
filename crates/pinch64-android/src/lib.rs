@@ -14,6 +14,10 @@
 #[cfg(all(feature = "game", any(target_os = "android", test)))]
 mod game;
 pub mod jni;
+// Host JVM tests use the same storage path without a GPU build. The
+// diagnostic APK has no game launcher or shortcut JNI entry points.
+#[cfg(any(feature = "game", not(target_os = "android")))]
+mod shortcut;
 
 #[cfg(feature = "game")]
 mod window {

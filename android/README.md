@@ -64,13 +64,19 @@ never depends on host time.
 
 ## Building
 
-Requirements:
-- JDK 17 or later;
-- the Rust toolchain from `rust-toolchain.toml` with the `aarch64-linux-android`
-  and `x86_64-linux-android` targets;
-- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) at the [pinned version](../tools/ci/aux-tools.toml);
-- an Android SDK with the platform, build tools and NDK listed in
-  [Gradle's version catalog](gradle/libs.versions.toml).
+The Android builds need the following tools.
+
+- [JDK 17 through 27](https://docs.gradle.org/9.9.4/userguide/compatibility.html#java_runtime)
+- The Rust toolchain from `rust-toolchain.toml` with the `aarch64-linux-android`
+  and `x86_64-linux-android` targets
+- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) at the [pinned version](../tools/ci/aux-tools.toml)
+- An Android SDK with the platform, build tools and NDK listed in
+  [Gradle's version catalog](gradle/libs.versions.toml)
+
+Set `JAVA_HOME` to the JDK directory, or put `java` and `javac` on `PATH`.
+Set `ANDROID_HOME` to the SDK root. If Android Studio already set
+`sdk.dir` in `android/local.properties`, make sure it selects the same
+SDK. The doctor checks the environment. Gradle resolves the actual build.
 
 Installing the SDK components requires accepting the Android SDK License
 Agreement. [DEPENDENCIES.md](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo)
@@ -80,7 +86,6 @@ lists the exact inputs and download hosts.
 cargo xtask setup android
 cargo xtask doctor android
 cd android
-echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew assembleDebug
 ```
 
@@ -227,7 +232,9 @@ Shortcuts require a single document with a plain provider authority.
 Android [separates the source user](https://github.com/aosp-mirror/platform_frameworks_base/blob/master/core/java/android/content/ContentProvider.java#L2714-L2725)
 from the URI. A profile ID or encoded authority could prevent matching
 the persisted grant on Forget. Ordinary Open remains available for these
-documents. Escaped document IDs in the path are fine.
+documents. Escaped document IDs in the path are fine. The URI must round
+trip through UTF-8. A Java string with an unpaired surrogate cannot
+identify a persistent grant reliably.
 
 The app rereads the document and requests persistent read access only
 for that file. It keeps one URI and the SHA-256 of the selected bytes
@@ -250,6 +257,11 @@ The app records the shortcut before taking the grant and releases the
 grant before clearing the record. An interruption can leave an entry
 without access. Forget that entry before remembering another file.
 An unreadable record blocks shortcut changes. Ordinary Open still works.
+The [Rust storage adapter](../crates/pinch64-android/src/shortcut.rs)
+reads the existing record and publishes changes through the same writer as
+diagnostic state. An activity never hands Rust its grant or a resolver.
+Kotlin serializes permission changes across activities and checks
+cancellation before each irreversible permission call.
 
 For a device check use a fresh disposable document and an isolated
 profile. Check that Cancel and a failed Open cannot create a shortcut.
@@ -502,8 +514,13 @@ and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
   `NativeLibraryTest` exercises the README pictures, a restored state's
   continuation, handle release and rejections including the null handle.
   It blocks the shared writer's stage, checks the original bytes and
-  retries through the real JNI method. Without the property these Linux
-  host tests are reported as skipped. Android requires a separate run.
+  retries through the real JNI method. Add `-Ppinch64.game=true` to
+  the Gradle command to exercise `ShortcutStorageTest`. It checks the
+  original record bytes, interrupted or invalid records, Unicode and
+  permission ordering through the host library. The grant, cancellation,
+  and stale callback tests also run without JNI. Without the property
+  the host library tests are reported as skipped. Android requires a
+  separate run.
 
 ## Optional USB smoke check
 
