@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::Learner;
+use super::{Learner, REACH};
+use crate::native::Function;
 
 const BASE: u32 = 0x8000_1000;
 const NOP: u32 = 0;
@@ -108,6 +109,20 @@ fn the_hottest_goes_first_and_the_rest_waits_for_room() {
     let rdram = memory(&code);
     let plans =
         |lessons: Vec<super::Lesson>| lessons.into_iter().map(|l| l.plan).collect::<Vec<_>>();
+    // The most executed function is long, so a word of it saves less.
+    let long: Vec<_> = (0..4)
+        .map(add)
+        .chain([add(9); 20])
+        .chain([JR_RA, NOP, add(5), JR_RA, NOP])
+        .collect();
+    let mut other = Learner::default();
+    for field in [1, 2] {
+        ran(&mut other, field, &long, 0, 40);
+        ran(&mut other, field, &long, 26, 20);
+    }
+    let first = other.choose(&memory(&long), 1, 3);
+    assert_eq!(first[0].plan, line(26, &long[26..]));
+
     // Six words a lesson hold two functions. The smallest limit still takes
     // one, or a long function would never go.
     assert_eq!(plans(learner.choose(&rdram, 1, 6)), [of(1) + &of(2)]);
@@ -138,4 +153,76 @@ fn at_mapped_addresses_only_what_ran_is_known() {
         plan,
         ["00100000 24420001,24420002", "0010000c 24420003"].into()
     );
+}
+
+#[test]
+fn an_earlier_scene_gives_way() {
+    let code = [add(1), JR_RA, NOP, add(2), JR_RA, NOP];
+    let mut learner = Learner::default();
+    let rdram = memory(&code);
+    for field in [1, 2] {
+        ran(&mut learner, field, &code, 0, 8);
+    }
+    // Every look halves the counts, also when it can take nothing.
+    for _ in 0..3 {
+        assert!(learner.choose(&rdram, 0, 100).is_empty());
+    }
+    for field in [3, 4] {
+        ran(&mut learner, field, &code, 3, 3);
+    }
+    assert_eq!(learner.choose(&rdram, 1, 3)[0].plan, line(3, &code[3..]));
+}
+
+#[test]
+fn memory_without_a_return_gives_a_region_of_bounded_length() {
+    // Zeros are no-ops, so the flow never ends. Words that ran all along it
+    // must not join into one region either.
+    let rdram = vec![0; 0x4_0000];
+    let mut learner = Learner::default();
+    for field in [1, 2] {
+        let pairs = (0x8000_0000..0x8004_0000).step_by(0x1000);
+        learner.sample(field, pairs.map(|pc: u32| ((pc, 0), 10)));
+    }
+    let lessons = learner.choose(&rdram, 100, 1);
+    assert!(lessons.len() > 1);
+    for lesson in lessons {
+        assert!(4 * lesson.words <= 2 * REACH as usize, "{}", lesson.words);
+    }
+}
+
+#[test]
+fn the_compiler_takes_every_line_at_the_edges_of_memory() {
+    const BNE_BACK: u32 = 0x1440_fffc;
+    let size = 0x40_0000;
+    let mut rdram = vec![0; size];
+    let edges = [
+        0x8000_0000,
+        0x8000_0000 + size as u32 - 4,
+        0,
+        0x7fff_effc,
+        0x7fff_fffc,
+        0xa000_0000,
+        0xc000_0000,
+        0xffff_effc,
+        0xffff_fffc,
+    ];
+    // Code, and a transfer whose slot and target lie across the edge.
+    for word in [add(1), BNE_BACK] {
+        rdram[..4].copy_from_slice(&word.to_be_bytes());
+        rdram[size - 4..].copy_from_slice(&word.to_be_bytes());
+        let mut learner = Learner::default();
+        for field in [1, 2] {
+            learner.sample(field, edges.map(|pc| ((pc, word), 10)));
+        }
+        let plan: String = learner
+            .choose(&rdram, 100, 1)
+            .into_iter()
+            .map(|lesson| lesson.plan)
+            .collect();
+        for line in plan.lines() {
+            let function = Function::from_line(line).unwrap();
+            assert!(function.in_kseg0() || function.mapped(), "{line}");
+        }
+        assert_eq!(plan.lines().count(), 6, "{plan}");
+    }
 }

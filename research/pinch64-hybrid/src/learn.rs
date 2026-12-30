@@ -17,9 +17,11 @@ use std::ops::Range;
 #[cfg(test)]
 mod tests;
 
-/// Words to visit from one sampled word. Data that looks like code can go on
-/// without a return. A longer function is chosen in parts.
-const MAX_REACH: usize = 1 << 13;
+/// Bytes that the flow can go from a sampled word, to either side. Data that
+/// looks like code can go on without a return, and one compiler gets a whole
+/// region: the 4,096 words that this allows take it about 16 seconds. A longer
+/// function is chosen in parts.
+const REACH: u32 = 4 * 2048;
 
 /// How often sampled words ran, and in which of the guest's fields.
 struct Heat {
@@ -174,7 +176,7 @@ impl Learner {
 }
 
 /// Runs of addresses that the flow reaches from the seeds. Those that overlap
-/// become one.
+/// become one, unless that is longer than one walk can be.
 fn regions(seeds: impl Iterator<Item = u32>, live: impl Fn(u32) -> Option<u32>) -> Vec<Region> {
     let mut reached = BTreeSet::new();
     let mut spans: Vec<Range<u32>> = Vec::new();
@@ -187,7 +189,11 @@ fn regions(seeds: impl Iterator<Item = u32>, live: impl Fn(u32) -> Option<u32>) 
     let mut merged: Vec<Range<u32>> = Vec::new();
     for span in spans {
         match merged.last_mut() {
-            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+            Some(last)
+                if span.start < last.end && span.end.max(last.end) - last.start <= 2 * REACH =>
+            {
+                last.end = last.end.max(span.end);
+            }
             _ => merged.push(span),
         }
     }
@@ -218,17 +224,16 @@ fn walk(seed: u32, live: &impl Fn(u32) -> Option<u32>, reached: &mut BTreeSet<u3
     const RETURN_FROM_EXCEPTION: u32 = 0x4200_0018;
     let mut span = seed..seed + 4;
     let mut open = vec![seed];
-    let mut left = MAX_REACH;
     while let Some(pc) = open.pop() {
         // A function does not cross into another segment.
-        let Some(word) = live(pc).filter(|_| pc >> 29 == seed >> 29) else {
+        let near = pc >> 29 == seed >> 29 && pc.abs_diff(seed) < REACH;
+        let Some(word) = live(pc).filter(|_| near) else {
             continue;
         };
         span = span.start.min(pc)..span.end.max(pc + 4);
-        if !reached.insert(pc) || left == 0 {
+        if !reached.insert(pc) {
             continue;
         }
-        left -= 1;
         let next = pc.wrapping_add(4);
         match kind(word) {
             Kind::Plain => open.push(next),

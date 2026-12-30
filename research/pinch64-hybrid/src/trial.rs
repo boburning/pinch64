@@ -8,7 +8,7 @@ mod launch;
 mod learn;
 mod memory;
 
-use super::{Cartridge, Fallback, Launch, Requests, compile};
+use super::{Cartridge, Fallback, Launch, Native, Requests, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
 use pinch64_hybrid::{rsp, thread_cpu_time};
 use pinch64_hybrid_machine::{
@@ -35,8 +35,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
         }
         Cartridge::Run {
             requests,
-            plan,
-            learn,
+            native,
             record,
             discard_draws,
             launch,
@@ -45,8 +44,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
         } => run(
             &rom,
             requests,
-            plan.as_deref(),
-            learn.as_deref(),
+            &native,
             record.as_deref(),
             discard_draws,
             &launch,
@@ -123,8 +121,7 @@ fn hex(bytes: [u8; 32]) -> String {
 fn run(
     rom: &Path,
     requests: Requests,
-    plan: Option<&Path>,
-    learn: Option<&Path>,
+    native: &Native,
     record: Option<&Path>,
     discard_draws: bool,
     launch: &Launch,
@@ -158,17 +155,21 @@ fn run(
             &mut cpu,
             output,
             fallback,
-            plan.ok_or("missing fallback plan")?,
+            native.plan.as_deref().ok_or("missing fallback plan")?,
             record,
             digest,
         )?)
     } else {
-        if let Some(plan) = plan {
+        if let Some(plan) = &native.plan {
             cpu.set_cpu_functions(Some(prepare(plan)?));
         }
         None
     };
-    let mut lessons = learn.map(learn::Lessons::start).transpose()?;
+    let mut lessons = native
+        .learn
+        .as_deref()
+        .map(learn::Lessons::start)
+        .transpose()?;
     if let Some(dir) = record {
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         cpu.start_bus_log(BufWriter::new(private_file(&dir.join("bus.log"))?))?;
@@ -204,7 +205,7 @@ fn run(
             continue;
         }
         if let Some(lessons) = &mut lessons {
-            lessons.after_field(&mut cpu, request)?;
+            lessons.after_field(&mut cpu, request);
         }
         if requests.share_by_request {
             samples.push((request, cpu.cpu_share().ok_or("incomplete CPU counts")?));
@@ -325,7 +326,7 @@ fn next_field(
             }
         }
         if let Some(lessons) = &mut lessons {
-            lessons.before_slice(cpu);
+            lessons.before_request(cpu);
         }
         let report = cpu.run_to_field(remaining.min(16_384));
         if let Some(capture) = &mut capture {

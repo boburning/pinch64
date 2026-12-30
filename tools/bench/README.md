@@ -2125,23 +2125,33 @@ umask 077
   > "$private/live.json"
 ```
 
-- One slice in eight is sampled for the words that the interpreter ran.
-  Code that ran in two fields or more is taken from RDRAM together with
-  what its branches reach, up to a function's return. Each processor but
-  one compiles about 500 words at a time, most used for their length first.
+- One request to the guest in eight, each of up to 16,384 instructions, is
+  sampled for the words that the interpreter ran. Code that ran in two
+  fields or more is taken from RDRAM together with what its branches reach,
+  up to a function's return and at most 2,048 words to either side. Each
+  processor but one compiles about 500 words at a time, most used for their
+  length first.
 - The result goes in between two fields. When that happens depends on the
   host, and the guest must not notice: compare `report` with a run without
   `--learn`, as [above](#run-and-replay-a-cartridge-from-the-research-cli).
 - The run keeps to the console's speed, so that compiling takes its share
-  of play. `most_behind_ns` in `learned` says how far a slow host fell
-  behind. `lessons` has the request in which each part was chosen and
-  installed, and `choosing_ns` the time that the guest waited for choices.
-- The new private file is a [plan](#write-a-native-function-plan) of all
-  that was chosen, the last part of which may not have been installed.
-  Give it to `--plan` in the next session of the same cartridge.
+  of play. In `learned`, `most_behind_ns` says how far a slow host fell
+  behind and `waited_ns` how long the guest waited for choosing and
+  installing. `lessons` has the request in which each part was chosen and
+  installed.
+- A compiler or loader that fails ends the learning and not the run.
+  `stopped` then has the reason. Every lesson keeps a file descriptor open,
+  so the process limit on those also ends it.
+- After a successful run the new private file is a
+  [plan](#write-a-native-function-plan) of all that was chosen, also of
+  what was not installed in time. Give it to `--plan` in the next session of
+  the same cartridge. It is empty if nothing was chosen.
 - Code at mapped addresses is taken only as far as the sample saw it.
   KSEG1 stays interpreted. `--learn` excludes `--plan`, `--record` and a
   fallback record.
+- The command waits for its compilers before it ends, also after an error.
+  A signal that kills it can leave them running, and their private temporary
+  directories behind.
 
 `share_by_request` shows how soon native code took over. It is coverage, no
 measure of speed.

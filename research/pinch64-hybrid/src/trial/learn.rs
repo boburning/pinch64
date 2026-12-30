@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Sample one slice in this many. Counting an interpreted instruction costs
+/// Sample one request to the guest in this many. Counting an interpreted instruction costs
 /// several times what running it does.
 const SAMPLE: u64 = 8;
 /// Fields between two looks at the sample.
@@ -42,10 +42,12 @@ impl Drop for Compiling {
 }
 
 pub(super) struct Lessons {
-    plan: File,
+    file: File,
+    /// Every lesson in the order of choice.
+    plans: Vec<String>,
     learner: Learner,
     sampler: Option<FallbackSampler>,
-    slices: u64,
+    requests: u64,
     compiling: Vec<Compiling>,
     /// Compilers at the same time. One processor stays with the guest.
     compilers: usize,
@@ -53,18 +55,21 @@ pub(super) struct Lessons {
     /// Host and guest time at takeover.
     began: Option<(Instant, u64)>,
     late: Duration,
-    /// Host time of choosing, which the guest does wait for.
-    looking: Duration,
+    /// Host time of choosing and installing, for which the guest does wait.
+    waited: Duration,
+    /// Why no more is compiled. The guest goes on with what it has.
+    stopped: Option<String>,
     log: Vec<Value>,
 }
 
 impl Lessons {
     pub(super) fn start(plan: &Path) -> Result<Self, Error> {
         Ok(Self {
-            plan: private_file(plan)?,
+            file: private_file(plan)?,
+            plans: Vec::new(),
             learner: Learner::default(),
             sampler: Some(CartridgeCpu::new_sampler()),
-            slices: 0,
+            requests: 0,
             compiling: Vec::new(),
             compilers: thread::available_parallelism()
                 .map_or(1, |n| n.get() - 1)
@@ -72,38 +77,57 @@ impl Lessons {
             code: None,
             began: None,
             late: Duration::ZERO,
-            looking: Duration::ZERO,
+            waited: Duration::ZERO,
+            stopped: None,
             log: Vec::new(),
         })
     }
 
-    pub(super) fn before_slice(&mut self, cpu: &mut CartridgeCpu) {
-        self.slices += 1;
-        if self.slices.is_multiple_of(SAMPLE) {
+    pub(super) fn before_request(&mut self, cpu: &mut CartridgeCpu) {
+        self.requests += 1;
+        if self.requests.is_multiple_of(SAMPLE) {
             cpu.exchange_sampler(self.sampler.take());
         } else if self.sampler.is_none() {
             self.sampler = cpu.exchange_sampler(None);
         }
     }
 
-    pub(super) fn after_field(&mut self, cpu: &mut CartridgeCpu, field: u64) -> Result<(), Error> {
+    pub(super) fn after_field(&mut self, cpu: &mut CartridgeCpu, field: u64) {
+        let start = Instant::now();
         if let Some(sampler) = cpu.exchange_sampler(None) {
             self.sampler = Some(sampler);
         }
         if let Some(sampler) = &mut self.sampler {
             self.learner.sample(field, sampler.take());
         }
-        for mut done in self.compiling.extract_if(.., |c| {
+        self.install(cpu, field);
+        if field.is_multiple_of(LOOK) && self.stopped.is_none() {
+            self.look(cpu, field);
+        }
+        self.waited += start.elapsed();
+        self.keep_time(cpu.observe_cpu().time.ticks());
+    }
+
+    fn install(&mut self, cpu: &mut CartridgeCpu, field: u64) {
+        let ready = self.compiling.extract_if(.., |c| {
             c.thread.as_ref().is_some_and(JoinHandle::is_finished)
-        }) {
+        });
+        let mut new = None;
+        for mut done in ready {
             let thread = done.thread.take().expect("just checked");
             let (code, took) = thread.join().expect("the compiler thread panicked");
-            let mut code = code?;
-            if let Some(earlier) = &self.code {
-                code = code.before(earlier);
-            }
-            let code = self.code.insert(Arc::new(code));
-            cpu.replace_cpu_functions(code.clone());
+            let code = match code {
+                Ok(code) => code,
+                Err(error) => {
+                    self.stopped.get_or_insert(error.to_string());
+                    continue;
+                }
+            };
+            let earlier = new.as_ref().or(self.code.as_deref());
+            new = Some(match earlier {
+                Some(earlier) => code.before(earlier),
+                None => code,
+            });
             self.log.push(json!({
                 "chosen_at": done.chosen_at,
                 "installed_at": field,
@@ -113,21 +137,20 @@ impl Lessons {
                 "host_ns": self.began.map(|(host, _)| host.elapsed().as_nanos()),
             }));
         }
-        if field.is_multiple_of(LOOK) && self.compiling.len() < self.compilers {
-            let start = Instant::now();
-            self.look(cpu, field)?;
-            self.looking += start.elapsed();
+        if let Some(code) = new {
+            cpu.replace_cpu_functions(self.code.insert(Arc::new(code)).clone());
         }
-        self.keep_time(cpu.observe_cpu().time.ticks());
-        Ok(())
     }
 
-    fn look(&mut self, cpu: &CartridgeCpu, field: u64) -> Result<(), Error> {
+    fn look(&mut self, cpu: &CartridgeCpu, field: u64) {
         let idle = self.compilers - self.compiling.len();
-        let rdram = cpu.observe_rdram().ok_or("cannot read all of RDRAM")?;
+        // The guest can map its memory modules apart for a while.
+        let Some(rdram) = cpu.observe_rdram().filter(|_| idle != 0) else {
+            return;
+        };
         for lesson in self.learner.choose(rdram, idle, LESSON_WORDS) {
-            self.plan.write_all(lesson.plan.as_bytes())?;
             let plan = lesson.plan.clone();
+            self.plans.push(plan.clone());
             self.compiling.push(Compiling {
                 lesson,
                 chosen_at: field,
@@ -137,7 +160,6 @@ impl Lessons {
                 })),
             });
         }
-        Ok(())
     }
 
     /// Wait for the console, or note by how much the run is behind it.
@@ -151,11 +173,16 @@ impl Lessons {
         }
     }
 
-    pub(super) fn finish(self) -> Result<Value, Error> {
-        self.plan.sync_all()?;
+    pub(super) fn finish(mut self) -> Result<Value, Error> {
+        // The first match runs, so what was chosen last comes first.
+        for plan in self.plans.iter().rev() {
+            self.file.write_all(plan.as_bytes())?;
+        }
+        self.file.sync_all()?;
         Ok(json!({
             "lessons": self.log,
-            "choosing_ns": self.looking.as_nanos(),
+            "stopped": self.stopped,
+            "waited_ns": self.waited.as_nanos(),
             "most_behind_ns": self.late.as_nanos(),
         }))
     }
