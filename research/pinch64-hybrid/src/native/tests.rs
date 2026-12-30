@@ -138,6 +138,11 @@ fn whole_functions_match_the_interpreter_at_retirement() {
         ("cut", "80000400 0c000110"),
         // MFC0 v0,Status. MTC0 v1,Status. ADDIU.
         ("status", "80000400 40026000,40836000,24040007"),
+        // MFC0, then four ADDIUs: the first of them fills the line.
+        (
+            "status_first",
+            "80000400 40026000,24040007,24050001,24060001,24070001",
+        ),
         ("status_slot", "80000400 0c000110,40026000"), // JAL, MFC0
         ("count", "80000400 40024800,24040007"),       // MFC0 v0,Count
     ] {

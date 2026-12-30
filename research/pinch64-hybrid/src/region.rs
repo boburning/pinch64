@@ -16,8 +16,8 @@ pub(crate) fn accesses(word: u32) -> bool {
     )
 }
 
-/// CACHE can drop the line that it is in from the record.
 pub(crate) const COP0: u32 = 0x10;
+/// CACHE can drop the line that it is in from the record.
 pub(crate) const CACHE: u32 = 0x2f;
 
 /// The most that `stall` in `sem.h` can take for a word.

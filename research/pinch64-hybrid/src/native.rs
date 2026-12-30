@@ -15,7 +15,8 @@
 //! `csrc/native.h` for its two forms of each word.
 
 use crate::region::{
-    self, CACHE, COP0, Kind, LINE, MAX_BLOCK, PAGE, accesses, branch_target, jump_target, kind, most,
+    self, CACHE, COP0, Kind, LINE, MAX_BLOCK, PAGE, accesses, branch_target, jump_target, kind,
+    most,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;

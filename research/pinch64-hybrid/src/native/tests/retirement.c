@@ -286,6 +286,11 @@ static void interrupts(void) {
   compare(QUANTUM, 2, 2);
   CHECK(c.pc == p + 8 && !c.left && !c.fills && s.r[2] == ON && s.status == OFF && !s.r[4]);
 
+  // The fill that the move leaves to the next word can end the block there.
+  start(status_first, 5);
+  compare(QUANTUM, 2, 0);
+  CHECK(c.pc == p + 8 && !c.left && c.fills == 1 && s.r[4] == 7 && !s.r[5]);
+
   // Banks are 1 MiB each.
   start(status, 20);
   ran(&c, 0x40026000, (u32)p, 0x00500400);

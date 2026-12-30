@@ -222,12 +222,12 @@ fn plain(q: &mut Numbers) -> u32 {
     match q.below(12) {
         0..=2 => 0x4080_6000 | (2 + q.below(4)) << 16, // MTC0 v0 to a1, Status
         3 => 0x4000_6000 | (9 + q.below(3)) << 16,     // MFC0 t1 to t3, Status
-        4 => 0x8d00_0040 | (2 + q.below(2)) << 16 | q.below(2) * 4, // LW v0 or v1
-        5 => 0xad09_0100 | q.below(64) * 4,
-        6 => 0x8d0a_0100 | q.below(1024) * 4,
+        4 => 0x8d00_0040 | (2 + q.below(2)) << 16 | (q.below(2) * 4), // LW v0 or v1
+        5 => 0xad09_0100 | (q.below(64) * 4),
+        6 => 0x8d0a_0100 | (q.below(1024) * 4),
         7 => 0x4009_4800, // MFC0 t1, Count
         8 => 0x0149_0018, // MULT t2, t1
-        9 => 0x8f6b_0100, // LW t3 from KSEG1, which opens a row
+        9 => 0x8f6b_0100, // LW t3 from KSEG1
         _ => 0x2529_0001, // ADDIU t1
     }
 }
@@ -308,7 +308,7 @@ fn random_loops_with_status_moves_match_the_fast_engine() {
     let mut interrupts = 0;
     for seed in 1..=16 {
         // Any place in a line, in one of four RDRAM banks.
-        let to = 0x8003_0000 + (seed as u32 % 4 << 20) + 4 * (seed as u32 % 8);
+        let to = 0x8003_0000 + ((seed as u32 % 4) << 20) + 4 * (seed as u32 % 8);
         let (words, start) = random_guest(seed, to);
         let code = prepare(to, &words[start..words.len() - 1]);
         let mut control = control(&words);
