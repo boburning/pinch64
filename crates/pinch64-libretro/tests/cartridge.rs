@@ -2832,7 +2832,7 @@ fn pace_probe() -> Vec<u8> {
 /// one field tells which of them ran it.
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn only_an_explicit_choice_at_load_leaves_the_accurate_engine() {
+fn only_an_explicit_choice_at_load_leaves_the_fast_engine() {
     let rom = pace_probe();
     let load = |choice| {
         Core::load_with(&rom, || {
@@ -2857,8 +2857,8 @@ fn only_an_explicit_choice_at_load_leaves_the_accurate_engine() {
         accurate > 1000 && !near(fast, accurate),
         "{fast} {accurate}"
     );
-    for other in [None, Some(c"exact"), Some(c"Fast"), Some(c"")] {
-        assert_eq!(play(&mut load(other)), accurate, "{other:?}");
+    for other in [None, Some(c"exact"), Some(c"Accurate"), Some(c"")] {
+        assert_eq!(play(&mut load(other)), fast, "{other:?}");
     }
 
     // The choice lasts from load to unload, over a reset and a state load.
@@ -3276,7 +3276,7 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             #[cfg(target_arch = "x86_64")]
             (
                 "pinch64_engine".to_owned(),
-                "Engine (reload game, fast needs less CPU but times games less exactly); accurate|fast".to_owned()
+                "Engine (reload game, fast needs less CPU but times games less exactly); fast|accurate".to_owned()
             ),
         ]
     );
@@ -5714,13 +5714,24 @@ fn set_cheat(index: c_uint, enabled: bool, code: &std::ffi::CStr) {
 
 #[test]
 fn frontend_cheats_reach_the_value_the_game_keeps_in_its_cache() {
+    // Only the accurate engine keeps a data cache.
+    for engine in [c"accurate", c"fast"] {
+        cheats_reach_the_value_the_game_reads(engine);
+    }
+}
+
+fn cheats_reach_the_value_the_game_reads(engine: &'static std::ffi::CStr) {
     // The guest reads its own 3 without a cheat.
-    let mut core = Core::load(&cheat_target()).unwrap();
+    let mut core = Core::load_with(&cheat_target(), || {
+        *ENGINE_OPTION.lock().unwrap() = Some(engine);
+    })
+    .unwrap();
     core.run(RUNS);
     assert_eq!(core.first_word(), 3);
     drop(core);
 
     let mut core = Core::load_with(&cheat_target(), || {
+        *ENGINE_OPTION.lock().unwrap() = Some(engine);
         // The state load below rolls back saved progress.
         *PROTECT_OPTION.lock().unwrap() = Some(c"allow rollback");
         *MESSAGES.lock().unwrap() = Some(MessageFrontend {

@@ -79,7 +79,7 @@ Ordinary-player delivery continues alongside this bounded research.
 | Input | Four controller ports for local multiplayer, practical analog mapping, Controller Pak and rumble support |
 | Output | Correct guest video/field progression and audio production; host-side presentation and resampling |
 | State | Reset, pause, persistent cartridge saves, versioned snapshots, deterministic replay for covered behavior |
-| Configuration | Default automatic hardware selection for verified cartridge revisions, required memory and standard controller/Pak paths, with manual control and generic launch for unknown images. Fixed rendering, native 1× by default with an optional 2× launch choice, that reports its effective setting and limits, with no automatic quality mode in the first beta ([D32](DECISIONS.md#d32-delivery-boundaries)). The standalone player runs games on the base runtime by default, once its [conditions](DECISIONS.md#condition-for-switching-it-on) are met, without an engine setting. Libretro's default stays exact |
+| Configuration | Default automatic hardware selection for verified cartridge revisions, required memory and standard controller/Pak paths, with manual control and generic launch for unknown images. Fixed rendering, native 1× by default with an optional 2× launch choice, that reports its effective setting and limits, with no automatic quality mode in the first beta ([D32](DECISIONS.md#d32-delivery-boundaries)). The standalone player runs games on the base runtime by default, once its [conditions](DECISIONS.md#condition-for-switching-it-on) are met, without an engine setting. The libretro core defaults to it on x86-64 too, with the accurate engine as an option |
 | Operation | Offline play, no account requirement or automatic telemetry, local settings and caches, explicit diagnostic export |
 
 Windows is the primary desktop integration target and Linux remains a desktop target. Preserve ARM64/Android ownership and portability early through explicit boundaries, cross-builds, and useful simulated/emulated checks on the PC. Native execution, driver, storage, surface, and lifecycle claims on other hosts remain unverified until their own evidence exists; they do not block PC implementation, merge, milestone progression, or release. Initial host scope is 64-bit. See [current host verification scope](TESTING.md#current-host-verification-scope).
@@ -1091,7 +1091,7 @@ one game at a time. The player, its defaults and its timing still do not change.
 
 **December 28 decision.** The [base runtime's gate passed](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349),
 and the owner chose the base runtime as the first beta's standalone default ([D34](DECISIONS.md#d34-delivery-boundaries)). Under #4
-it moves from research into the product crates in reviewed slices, and is the player's default for previews. There is no engine setting, and libretro's default stays exact. The
+it moves from research into the product crates in reviewed slices, and is the player's default for previews. The player has no engine setting. Libretro's default stayed exact until December 29, when it followed on x86-64. The
 [wider check of games](DECISIONS.md#condition-for-switching-it-on) on a frozen commit comes before the beta. M5-04
 then qualifies the release with it.
 
