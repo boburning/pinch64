@@ -800,7 +800,8 @@ In a [check with 30 games](https://github.com/boburning/pinch64/issues/499) that
 no part in making it, 24 reached a 3D scene. 14 showed more, six more did so with gaps
 at the sides, and four changed only in part. An independent look at still pictures
 found 17 of the 24 better on a 16:9 screen than with black bars, five no different
-and two worse. An earlier trial with 40 other games had five that didn't change.
+and two worse. Of the six without a 3D scene, one looked worse and none better. An
+earlier build, tried on 40 other games, left five unchanged.
 
 Unlike the other picture settings, it changes what the game draws and can change
 its timing a little. Saves and states work with it on or off, but a state keeps
