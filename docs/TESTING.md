@@ -4561,26 +4561,31 @@ journeys separate.
 
 ### Choose the number of runs
 
-Use the fewest runs that settle the question. These counts come from
-[past records](https://github.com/boburning/pinch64/issues/15#issuecomment-8205135034). A plan already posted keeps its own.
+Use the fewest runs that settle the question. The numbers below come from
+[past records](https://github.com/boburning/pinch64/issues/15#issuecomment-8205135034).
+A plan already posted keeps its own number of runs.
 
 - **Equal results.** Run each side once with the same input. Repeat only when
   the results differ, or when repeatability is itself the question.
-- **Limits for speed or sound.** Run twice. Run a third time if the two
-  disagree, or if either is closer to a limit than the two are to each other.
-  Any miss means that the limit was not held every time. Say how many runs
-  missed it, and check that all runs reached the same scene.
-- **Speed differences.** Take two alternating rounds. If they agree and their
-  mean differs by more than 10%, that settles which side is faster, but its size
-  is still rough. To claim a smaller difference or its size, use about seven or
-  more alternating rounds and report an interval. If the difference would not
-  change the decision, stop after two.
+- **Limits for speed or sound.** Run twice, and check that both runs reached
+  the same scene. If either misses, the limit was not held every time. More
+  runs then only show how often. If both pass, the check passed. Before a
+  release claims that the limit is held, or when a pass was close, run a third
+  time. Say how many runs passed. Even three can miss a rare sound gap.
+- **Speed differences.** Take two alternating rounds. If both favor the same
+  side and the average difference is over 10%, that settles which side is
+  faster, but not by how much. If not, stop there unless the answer would
+  change a decision. To claim a smaller difference, a size or a pass mark, use
+  about seven or more rounds and report an interval. Keep the controls with
+  unchanged copies of one binary.
 
-Every change keeps its automatic tests, and its cloud game comparisons where
-emulation could change. Use the owner's PC or Steam Deck only when a change
-could affect real speed, sound or graphics, or when native work needs a
-measurement there. Make the full check of an installed preview once, on the
-build meant to become the beta.
+Every change keeps its automatic tests and cloud game comparisons. For a
+change, use the owner's PC or Steam Deck only when it could affect real speed,
+sound or graphics, or when native work needs a measurement there. Make the full
+check of an installed preview once, on the build meant to become the beta. If
+that build changes, rerun the affected parts. Nightly previews need no device
+check. This removes no [beta criterion](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria),
+announcement condition or approved device measurement.
 
 ### Player experience measurement and release budgets
 
