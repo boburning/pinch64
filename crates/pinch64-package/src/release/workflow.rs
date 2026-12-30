@@ -14,6 +14,8 @@ use anyhow::{Context, Result, ensure};
 use pinch64_ci::{GitHub, REPO, WEB, required_state, valid_sha};
 use serde_json::Value;
 use std::{
+    cell::RefCell,
+    collections::HashSet,
     env,
     fs::{self, OpenOptions},
     io::Write,
@@ -103,20 +105,45 @@ fn wait_for_push(
     Err(Blocked("still waiting for Required on main after 40 checks".into()).into())
 }
 
+const PAGE: usize = 100;
+
+/// Walk main from its tip, one page at a time, to the newest commit that
+/// passed Required. Only a pass or the end of history ends the walk. The
+/// earlier 50-commit window had no recorded reason (#1505) and covered about
+/// 16 hours of main in December 2026 (#2552). An unreadable page or state is
+/// an error, never a reason to choose an older commit.
 fn newest_candidate(
-    rows: &[Value],
+    mut page: impl FnMut(usize) -> Result<Value>,
     mut state: impl FnMut(&str) -> Result<&'static str>,
 ) -> Result<String> {
-    for item in rows {
-        let sha = field(item, "sha")?;
-        ensure!(valid_sha(sha), "invalid commit from main");
-        let result = state(sha)?;
-        if result == "success" {
-            return Ok(sha.into());
+    let mut seen = HashSet::new();
+    for number in 1.. {
+        let data = page(number)?;
+        let rows = data.as_array().context("missing main commits")?;
+        let before = seen.len();
+        for item in rows {
+            let sha = field(item, "sha")?;
+            ensure!(valid_sha(sha), "invalid commit from main");
+            // A push during the walk moves commits onto the next page.
+            if !seen.insert(sha.to_owned()) {
+                continue;
+            }
+            let result = state(sha)?;
+            if result == "success" {
+                return Ok(sha.into());
+            }
+            eprintln!("Skipping {sha} with Required {result} on main.");
         }
-        eprintln!("Skipping {sha} with Required {result} on main.");
+        if rows.len() < PAGE {
+            break;
+        }
+        ensure!(seen.len() > before, "main commits repeated a page");
     }
-    Err(Blocked("none of main's latest 50 commits has passed Required".into()).into())
+    Err(Blocked(format!(
+        "none of main's {} commits has passed Required",
+        seen.len()
+    ))
+    .into())
 }
 
 fn candidate(api: &mut GitHub, request: &Request) -> Result<String> {
@@ -130,10 +157,14 @@ fn candidate(api: &mut GitHub, request: &Request) -> Result<String> {
         request.git_ref == "refs/heads/main",
         Blocked("dispatch Release on main".into())
     );
-    let data = api.get("commits?sha=main&per_page=50")?;
-    newest_candidate(data.as_array().context("missing main commits")?, |sha| {
-        required_state(api, sha)
-    })
+    let api = RefCell::new(api);
+    newest_candidate(
+        |page| {
+            let path = format!("commits?sha=main&per_page={PAGE}&page={page}");
+            api.borrow_mut().get(&path)
+        },
+        |sha| required_state(&mut api.borrow_mut(), sha),
+    )
 }
 
 fn read_candidate(api: &mut GitHub, commit: &str, request: &Request) -> Result<Selection> {
@@ -359,16 +390,55 @@ mod tests {
         assert_eq!(missing, 5);
         assert!(wait_for_push(|| Ok("failed"), || panic!()).is_err());
         assert!(wait_for_push(|| Ok("running"), || ()).is_err());
-        let shas = [json!({"sha":A}), json!({"sha":B})];
+        let shas = || Ok(json!([{"sha":A}, {"sha":B}]));
         assert_eq!(
-            newest_candidate(&shas, |sha| Ok(if sha == A {
-                "running"
-            } else {
-                "success"
-            }))?,
+            newest_candidate(
+                |_| shas(),
+                |sha| Ok(if sha == A { "running" } else { "success" })
+            )?,
             B
         );
-        assert!(newest_candidate(&shas, |_| anyhow::bail!("unavailable")).is_err());
+        assert!(newest_candidate(|_| shas(), |_| anyhow::bail!("unavailable")).is_err());
+        Ok(())
+    }
+
+    /// Main as 240 commits, newest first, served 100 a page.
+    fn main_page(number: usize) -> Result<Value> {
+        let shas = (0..240).map(|n| json!({"sha":format!("{n:040x}")}));
+        Ok(shas.skip((number - 1) * PAGE).take(PAGE).collect())
+    }
+
+    #[test]
+    fn the_newest_passing_commit_is_found_on_a_later_page_and_only_history_ends_the_walk()
+    -> Result<()> {
+        let passed = format!("{:040x}", 215);
+        let mut checked = 0;
+        let found = newest_candidate(main_page, |sha| {
+            checked += 1;
+            Ok(if sha == passed { "success" } else { "failed" })
+        })?;
+        assert_eq!((found, checked), (passed, 216));
+        let mut pages = 0;
+        let fetch = |number| {
+            pages += 1;
+            main_page(number)
+        };
+        let error = newest_candidate(fetch, |_| Ok("running")).unwrap_err();
+        assert_eq!(pages, 3);
+        assert!(error.downcast_ref::<Blocked>().is_some());
+        assert!(error.to_string().contains("240 commits"), "{error}");
+        // A failed read is never a reason to look at an older commit.
+        let unread = |n| {
+            if n == 1 {
+                main_page(n)
+            } else {
+                anyhow::bail!("unavailable")
+            }
+        };
+        let error = newest_candidate(unread, |_| Ok("failed")).unwrap_err();
+        assert!(error.downcast_ref::<Blocked>().is_none());
+        // A server that repeats one full page cannot keep the walk going.
+        assert!(newest_candidate(|_| main_page(1), |_| Ok("failed")).is_err());
         Ok(())
     }
 

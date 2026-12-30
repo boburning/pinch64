@@ -2115,8 +2115,10 @@ requires the requested title before accepting its result.
 
 **Nightly and manual planning.** The daily 06:30 UTC schedule is best effort.
 GitHub can delay it or disable it after 60 days of repository inactivity.
-Both it and manual dispatch select the newest of the last 50 main commits
-with passing main-push Required. Without a minimum, ordinary runs reuse
+Both it and manual dispatch select the newest main commit with passing
+main-push Required. The planner walks main from its tip until it finds one
+or history ends. An unreadable result stops the plan and never selects an
+older commit. Without a minimum, ordinary runs reuse
 a complete preview of that candidate or a descendant. With a minimum, any
 complete published descendant suffices, even as main advances. The
 serialized planner checks again after other runs finish. If no suitable
