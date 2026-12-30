@@ -1723,6 +1723,46 @@ coordination and verification capacity. Reuse current evidence, recording tested
 inputs and reassessing affected interactions after integration. Avoid repeating
 expensive checks when the result cannot change a decision.
 
+### Run Codex from another agent's session
+
+A Claude session can hand a whole task to the
+[Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode). Codex Cloud
+runs it at OpenAI and needs only a signed-in CLI, on a PC or in a Claude cloud
+container. A local job uses the machine that starts it, for its hardware or
+files. The usual [claims](#claim-and-hand-off-a-slice), review and delivery
+rules apply to Codex as to any runner.
+
+```sh
+# Hosted by OpenAI. The first event holds the thread UUID.
+codex exec --cloud --json --env ENV_ID - <BRIEF >LOG
+codex exec resume --cloud --json UUID "FOLLOW-UP"
+# Local, in an owned worktree.
+codex exec --json --approve-for-me -C WORKTREE -o RESULT - <BRIEF >LOG
+codex exec resume --json UUID "FOLLOW-UP"
+```
+
+- **Brief it fully.** Codex does not inherit the caller's memory. Name the
+  issue, base commit, limits and where the task ends, and tell it to read
+  `AGENTS.md`. A Cloud checkout can be behind `main`.
+- **Say what it may ask for.** An automatic reviewer grants access beyond the
+  sandbox. Cloud threads start read-only, so allow requests for the checkout,
+  its build folders and its own issue, branch and pull request. Told not to
+  ask, Codex can't edit or build there.
+- **Keep the UUID** with the issue and branch in the existing handoff. Resume
+  by UUID, since `--last` can pick another runner's thread. After a timeout
+  read the log before starting again. Losing the client leaves a Cloud turn
+  running. Ctrl-C interrupts it.
+- **Select the environment by ID.** `--env` refuses a name. Without it Cloud
+  uses the repository in `origin`, which may lack the toolchain. Sandbox and
+  worktree flags are refused, and a resumed thread keeps its environment.
+- **Signing in** takes a person: `codex login --device-auth`. The sign-in stays
+  on that machine's disk, so each fresh cloud container starts signed out.
+  Start Cloud tasks from one signed-in session. Never copy the sign-in file
+  into a repository, shared folder or memory.
+- **Find the program** in WSL at
+  `~/.local/share/codex/desktop-cli/public/current/codex` when the Codex
+  desktop app manages it. Leave its updates and shared server to the app.
+
 ### Wait for CI
 
 The implementation owner acts on CI results. Use one interruptible wait per
