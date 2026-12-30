@@ -554,17 +554,18 @@ chooser. The report stays local. Review it before sharing.
   `cpu_engine` and `rsp_engine` separately from graphics. The first is
   `exact`, or `fast` while the [fast engine](../../docs/ARCHITECTURE.md#fast-engine)
   runs the game. `timing_reason` says why: `default` is the player's own
-  choice, `developer` a forced one (see below), `room` a game with other
-  players, and `not_switched` a game that has yet to reach the chosen
-  engine, at its start or after loading a state from the other one.
+  choice, `developer` a forced one (see below), in a room too, `room` a
+  game with other players and no forced engine, and `not_switched` a game
+  that has yet to reach the chosen engine, at its start or after loading a
+  state from the other one.
   Both engines interpret the CPU, so `cpu_engine` is always `reference`.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.
 - `session.timing.requested` and `running` give the name, version and
   fixed costs of the chosen and current [timing profiles](../../docs/ARCHITECTURE.md#fast-engine).
-  Rooms use Exact for both. `last_restore` is null until a successful
-  slot load, Continue, undo or redo of a load. Then its `profile` gives
-  the timing in that state and `matches_request` says whether it agrees
+  Rooms use Exact for both unless a developer forces an engine.
+  `last_restore` is null until a successful slot load, Continue, undo or
+  redo of a load. Then its `profile` gives the timing in that state and `matches_request` says whether it agrees
   with this session's choice. For example, if the player loads an Exact
   state and later runs Fast, the last restore still says Exact and false.
   A failed load, a save or a pause leaves that record in place. A restart
@@ -844,11 +845,15 @@ for matching `--input-digest` observations.
 
 To compare a fault on both engines, set `PINCH64_ENGINE=accurate` or
 `PINCH64_ENGINE=fast` before opening the game. It is for developers: no
-setting offers it, and rooms use the exact engine whatever it says. Without
-it the player chooses (`EngineChoice::DEFAULT`): the fast engine on x86-64
-and the exact one elsewhere. The player writes a line to standard error when a game changes
-engines. The variable also decides the engine of the progress tests:
-`PINCH64_ENGINE=accurate cargo test -p pinch64-player --lib -- player::progress_tests`.
+setting offers it. Without it the player chooses (`EngineChoice::DEFAULT`):
+the fast engine on x86-64 and the exact one elsewhere, but always the exact one
+in rooms. A room on the fast engine needs every player to force it. Otherwise
+it refuses to start, because the contract names the timing. The player writes
+a line to standard error when a game changes engines. The variable also
+decides the engine of the progress tests:
+`PINCH64_ENGINE=accurate cargo test -p pinch64-player --lib -- player::progress_tests`,
+and of the room tests: `-- player::room`. CI runs two of those on the fast
+engine too.
 
 ### Audio delivery
 

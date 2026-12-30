@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use pinch64_core::ControllerState;
+use pinch64_core::{ControllerState, Engine};
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Script;
 use pinch64_host::session::{Contract, ContractParts, Timeline};
@@ -69,6 +69,10 @@ pub struct RoomArgs {
     /// first usable Vulkan device (requires the `rdp` build feature).
     #[arg(long)]
     render: bool,
+    /// Run the guest on the fast engine, as for `cartridge run`. The session
+    /// contract names the timing, so both players must choose the same.
+    #[arg(long)]
+    fast: bool,
     /// Give up when the other player does not come, or nothing that a
     /// request needs arrives, for this many seconds. A cut link can come
     /// back until then.
@@ -132,6 +136,9 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
         .map_err(|error| format!("{}: {error}", args.image.display()))?;
     if !cfg!(feature = "native-rsp") {
         session.set_native_rsp(false);
+    }
+    if args.fast {
+        session.set_engine(Engine::Fast);
     }
     let program = lower_hex(&session.cartridge_sha256());
     let mut start = booted(&session, hardware, save_id);
@@ -342,6 +349,11 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
                 "format": "pinch64-cartridge-room",
                 "version": 1,
                 "cartridge_sha256": lower_hex(&session.cartridge_sha256()),
+                "engine": match session.engine() {
+                    Engine::Exact => "reference",
+                    Engine::Fast => "fast",
+                },
+                "timing": {"requested": session.requested_engine().timing_profile()},
                 "role": if args.join.is_some() { "guest" } else { "host" },
                 "ports": (1..=4).filter(|port| ours[port - 1]).collect::<Vec<_>>(),
                 "input_delay": offer.delay(),

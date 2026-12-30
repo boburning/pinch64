@@ -267,6 +267,7 @@ pub(super) struct Request {
 /// The machine this player brings to a room.
 struct Machine {
     session: CartridgeSession,
+    engine: EngineChoice,
     cartridge: Cartridge,
     /// The SHA-256 of the patch that made the game.
     patch: Option<[u8; 32]>,
@@ -369,6 +370,8 @@ impl Machine {
             report_error!("open game: {error}");
             Problem::Boot
         })?;
+        let engine = EngineChoice::at_launch().in_room();
+        session.set_engine(engine.engine());
         session.set_cheats(cheats);
         let mut together = [kept_save, kept_pak];
         for (together, bytes) in together.iter_mut().zip(media(&session)) {
@@ -396,6 +399,7 @@ impl Machine {
         }
         Ok(Self {
             session,
+            engine,
             cartridge,
             patch,
             starts,
@@ -839,6 +843,11 @@ fn play_in(
                 }
             }),
             input_digest: wanted_input_digest(),
+            engine: matches!(machine.engine, EngineChoice::Forced(_)).then(|| EngineUse {
+                chosen: machine.engine,
+                running: session.engine(),
+                last_restore: None,
+            }),
             game_buttons: own.buttons,
             game_display: own.display,
             room: Some(view),
@@ -1398,6 +1407,7 @@ impl Run {
         }
         {
             let mut output = exchange.output.lock().unwrap();
+            output.observe_engine(&machine.session);
             output.guest_ticks = ticks;
             output.audio_health = self.mixer.health;
             output.pacing_health.step(decision, end - start);
@@ -1570,15 +1580,25 @@ mod tests {
 
     /// Both players must get the same results, whatever computer they use.
     #[test]
-    fn a_room_runs_on_the_exact_engine() {
+    fn a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other() {
         let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
         let mut machine = Machine::boot((image, None), None, None, false).unwrap();
+        for engine in [Engine::Exact, Engine::Fast] {
+            let default = EngineChoice::Default(engine).in_room();
+            assert_eq!(default, EngineChoice::Default(Engine::Exact));
+            let forced = EngineChoice::Forced(engine);
+            assert_eq!(forced.in_room(), forced);
+        }
+        assert_eq!(machine.engine, EngineChoice::at_launch().in_room());
+        let chosen = machine.engine.engine();
         for _ in 0..3 {
             machine.run(Default::default(), 0);
-            assert_eq!(machine.session.engine(), pinch64_core::Engine::Exact);
         }
+        assert_eq!(machine.session.engine(), chosen);
         let contract = machine.contract([true; gamepad::PORTS], 0).to_text();
-        assert!(contract.contains("\ntiming exact 1\n"), "{contract}");
+        let profile = chosen.timing_profile();
+        let line = format!("\ntiming {} {}\n", profile.name, profile.version);
+        assert!(contract.contains(&line), "{contract}");
     }
 
     /// A pause that this player took back too late, and asks for again before
