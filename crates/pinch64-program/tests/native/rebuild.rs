@@ -40,7 +40,7 @@ fn toggle() -> [u32; 10] {
 /// `packed` stores the function's words complemented. The guest turns them
 /// back in RDRAM before the countdown and hides them again after 12,288
 /// calls, so neither the cartridge nor the final memory holds them.
-fn route(packed: bool) -> Vec<u32> {
+pub(super) fn route(packed: bool) -> Vec<u32> {
     // Use the same kernel, four syscalls and RSP task. The first field
     // stops in a countdown, before any visit to the target through JALR.
     let mut code = guest();
@@ -79,7 +79,7 @@ fn route(packed: bool) -> Vec<u32> {
 }
 
 /// Run the command line with a private umask, set only for this child.
-fn invoke(w: &Work, bin: &Path, args: &[&str]) -> Value {
+pub(super) fn invoke(w: &Work, bin: &Path, args: &[&str]) -> Value {
     let mut cmd = w.cmd(
         Path::new("/bin/sh"),
         &["-c", r#"umask 077; exec "$@""#, "sh"],

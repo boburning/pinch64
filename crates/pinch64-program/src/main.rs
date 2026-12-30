@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod explorer;
+mod learn;
 mod trial;
 
 use anyhow::{Result, anyhow, ensure};
@@ -49,6 +50,8 @@ enum Task {
     },
     /// Check all nine live and replay conditions against the Fast v4 interpreter.
     NativeTrial(trial::Options),
+    /// Learn a cartridge's code: play it natively, rebuild its map, play again.
+    Learn(learn::Options),
     /// Construct a new symbol map from one or more retire records.
     MapBuild {
         #[arg(long)]
@@ -178,6 +181,7 @@ fn run(command: Task) -> Result<(u8, Value)> {
             Ok((verdict.status(), report))
         }
         Task::NativeTrial(options) => options.run(),
+        Task::Learn(options) => options.run(),
         Task::MapBuild {
             out,
             derived_image,

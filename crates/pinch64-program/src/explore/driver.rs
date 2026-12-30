@@ -25,19 +25,6 @@ pub(super) fn resolve(binary: &Path) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("could not resolve the pinch64 binary"))
 }
 
-pub(super) fn file_digest(path: &Path) -> Result<String> {
-    ensure!(
-        path.is_file() && !path.is_symlink(),
-        "an expected file is missing or incomplete"
-    );
-    let source = File::open(path)?;
-    ensure!(
-        source.metadata()?.len() > 0,
-        "an expected file is missing or incomplete"
-    );
-    Ok(crate::input::digest_reader(source)?)
-}
-
 pub(super) enum Output<'a> {
     Play { start: u32 },
     Dump { size: usize, path: &'a Path },

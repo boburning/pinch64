@@ -42,6 +42,20 @@ pub(crate) fn big_endian(image: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Digest of a whole file, such as an executable, without keeping it.
+pub fn file_digest(path: &std::path::Path) -> Result<String> {
+    ensure!(
+        path.is_file() && !path.is_symlink(),
+        "an expected file is missing or incomplete"
+    );
+    let source = std::fs::File::open(path)?;
+    ensure!(
+        source.metadata()?.len() > 0,
+        "an expected file is missing or incomplete"
+    );
+    Ok(input::digest_reader(source)?)
+}
+
 /// Append guest-memory dumps to a z64 image in order, without padding.
 /// Digests bind each part and the whole. They do not attest its origin.
 pub fn derive_image(image: &[u8], dumps: &[impl AsRef<[u8]>]) -> Result<(Vec<u8>, Value)> {

@@ -5,11 +5,11 @@
 //! A progress watermark catches a missing tail and may lag one rename.
 
 use super::{
-    driver::{Output, Runner, file_digest},
+    driver::{Output, Runner},
     node_folder, read_record, script,
     state::State,
 };
-use crate::{digest, parse_json, read_input, record::Pair};
+use crate::{digest, file_digest, parse_json, read_input, record::Pair};
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 use std::{
