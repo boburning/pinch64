@@ -198,7 +198,8 @@ def timing_of(report):
         request = unsigned(boundary["request"], len(rows) if trailing else len(rows) - 1, "timing request")
         ticks = unsigned(boundary["ticks"], U64, "timing ticks")
         if event == "switch":
-            if request < previous or active != "exact" or name != "fast" or requested != "fast":
+            if (request < previous or active != "exact" or name != "fast"
+                    or boundary["profile"] != timing["requested"]):
                 raise Refusal("inconsistent timing switch")
             start = 0 if request == previous else field_ticks(rows, request - 1)
             if not start <= ticks <= field_ticks(rows, request):

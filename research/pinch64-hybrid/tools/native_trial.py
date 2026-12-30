@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Try a cartridge's mapped functions against the interpreter on Fast v1.
+"""Try a cartridge's mapped functions against the interpreter on Fast v2.
 
 Use the Linux x86-64 research binary. IMAGE supplies the symbol map's
 bytes and ROM is the cartridge to boot. Each process builds fresh code.

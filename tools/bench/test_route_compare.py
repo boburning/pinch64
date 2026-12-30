@@ -161,6 +161,10 @@ class RouteCompare(unittest.TestCase):
         older = timed(fast=True, switch=617, version=1)
         self.assertEqual(self.judge(older, first)["timing"], "different")
         self.refused(first, timed(fast=True, switch=617, version=3), "version")
+        mixed = timed(fast=True, switch=617)
+        mixed["timing"]["requested"] = older["timing"]["requested"]
+        mixed["route"]["timing"] = mixed["timing"]
+        self.refused(first, mixed, "inconsistent timing switch")
         # An old renderer could say exact on a run that ended in fast.
         old = timed()
         del old["timing"], old["route"]["timing"]
