@@ -37,6 +37,8 @@ impl Options {
             "mirrors match".into()
         };
         println!("skills: {count} valid; {status}");
+        let guides = guides(&self.root).context("guides")?;
+        println!("guides: local links and headings resolve in {guides} files");
         Ok(())
     }
 }
@@ -178,6 +180,7 @@ fn validate(root: &Path, files: &Files) -> Result<usize> {
             &root.join(".agents/skills").join(relative),
             &body,
             &mut headings,
+            false,
         )
         .with_context(|| format!("Invalid reference in {name}"))?;
         names.insert(name);
@@ -211,6 +214,54 @@ fn validate(root: &Path, files: &Files) -> Result<usize> {
         "Every bundled license needs an adaptation provenance record"
     );
     Ok(names.len())
+}
+
+/// The guides that agents and contributors start from: the root documents,
+/// `docs/*.md` and each tool's or crate's README. Dated records under
+/// `docs/audits` describe an earlier revision and stay out.
+fn guide_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> = ["AGENTS.md", "CONTRIBUTING.md", "README.md", "SECURITY.md"]
+        .iter()
+        .map(|name| root.join(name))
+        .filter(|path| path.is_file())
+        .collect();
+    let markdown = |path: &Path| path.extension().is_some_and(|e| e == "md") && path.is_file();
+    if directory(&root.join("docs"))? {
+        for entry in fs::read_dir(root.join("docs"))? {
+            let path = entry?.path();
+            if markdown(&path) {
+                found.push(path);
+            }
+        }
+    }
+    for parent in ["tools", "crates"] {
+        if directory(&root.join(parent))? {
+            for entry in fs::read_dir(root.join(parent))? {
+                let path = entry?.path().join("README.md");
+                if markdown(&path) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Check that every relative link in the guides names a file in the checkout
+/// and, for Markdown, a heading in it. A renamed heading or a moved file then
+/// fails here, not in a later reader's session.
+fn guides(root: &Path) -> Result<usize> {
+    let root = root.canonicalize()?;
+    let mut headings = BTreeMap::new();
+    let files = guide_files(&root)?;
+    for path in &files {
+        let name = path.strip_prefix(&root)?.display().to_string();
+        let text = fs::read_to_string(path).with_context(|| format!("Read {name}"))?;
+        links::check(&root, path, &text, &mut headings, true)
+            .with_context(|| format!("Invalid reference in {name}"))?;
+    }
+    Ok(files.len())
 }
 
 fn maintain(root: &Path, write: bool) -> Result<(usize, usize)> {

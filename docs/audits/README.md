@@ -58,3 +58,7 @@ below describe the revisions, proposals and evidence at the time.
   [Who decides](../DEVELOPMENT.md#who-decides) and the
   [research rules](../WORK_SELECTION.md#research-and-effectiveness) hold what
   was adopted.
+- [Engineering agility](2026-12-30-engineering-agility.md) measures delivery,
+  local feedback, guide accuracy and the noise of timed runs on a cloud host.
+  It found speed research limited by evidence, and led to the workspace test
+  profile and the link check for the guides.

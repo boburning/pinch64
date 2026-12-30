@@ -1599,8 +1599,7 @@ session, and that session counts to 1. The wrong-marker control exhausts its
 budget and fails. Reproduce it without a renderer or private content:
 
 ```sh
-cargo --config profile.test.opt-level=1 test --locked -p pinch64-headless \
-  --test cartridge_run memory_
+cargo test --locked -p pinch64-headless --test cartridge_run memory_
 ```
 
 That proves the scoped guest progression and diagnostic cold chain. An
