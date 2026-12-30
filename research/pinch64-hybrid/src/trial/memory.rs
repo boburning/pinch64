@@ -5,11 +5,14 @@
 //! gives its memory to the next scene. A page is copied when a word on it is
 //! first seen, with both neighbors, because a function can cross into one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const PAGE: usize = 4096;
 /// Copies to keep. Four MiB, the size of RDRAM without the Expansion Pak.
 const MAX_PAGES: usize = 1024;
+/// Equal copies to add of a page that lost nothing. `map-build` places code by
+/// words that occur at most eight times in the whole image.
+const MAX_EQUAL: usize = 3;
 
 #[derive(Default)]
 pub(super) struct EarlierCode {
@@ -35,43 +38,49 @@ impl EarlierCode {
                 continue;
             }
             let page = at / PAGE;
-            let held = self.layers.iter().position(|layer| {
-                layer
-                    .get(&page)
-                    .is_some_and(|copy| word(copy, at % PAGE) == Some(code))
-            });
-            if let Some(layer) = held.or_else(|| self.copy(rdram, page)) {
+            let near: Vec<_> = (page.saturating_sub(1)..=page + 1)
+                .filter_map(|n| Some((n, rdram.get(n * PAGE..(n + 1) * PAGE)?)))
+                .collect();
+            let holds = |layer: &BTreeMap<usize, Vec<u8>>| {
+                let copy = layer.get(&page);
+                copy.is_some_and(|copy| word(copy, at % PAGE) == Some(code))
+            };
+            let whole = self
+                .layers
+                .iter()
+                .position(|layer| holds(layer) && near.iter().all(|(n, _)| layer.contains_key(n)));
+            let layer = whole
+                .or_else(|| self.copy(&near))
+                .or_else(|| self.layers.iter().position(holds));
+            if let Some(layer) = layer {
                 self.seen.push((layer, at, code));
             }
         }
     }
 
-    fn copy(&mut self, rdram: &[u8], page: usize) -> Option<usize> {
-        let near = page.saturating_sub(1)..=page + 1;
-        let now: Vec<_> = near
-            .filter_map(|n| Some((n, rdram.get(n * PAGE..(n + 1) * PAGE)?)))
-            .collect();
-        if self.pages + now.len() > MAX_PAGES {
-            return None;
-        }
+    fn copy(&mut self, now: &[(usize, &[u8])]) -> Option<usize> {
         let fits = |layer: &BTreeMap<usize, Vec<u8>>| {
             now.iter()
-                .all(|(n, bytes)| layer.get(n).is_none_or(|copy| copy == bytes))
+                .all(|&(n, bytes)| layer.get(&n).is_none_or(|copy| copy == bytes))
         };
         let index = self.layers.iter().position(fits).unwrap_or_else(|| {
             self.layers.push(BTreeMap::new());
             self.layers.len() - 1
         });
-        for (n, bytes) in now {
-            self.layers[index].entry(n).or_insert_with(|| {
-                self.pages += 1;
-                bytes.to_vec()
-            });
+        let layer = &mut self.layers[index];
+        let new = now.iter().filter(|(n, _)| !layer.contains_key(n)).count();
+        if self.pages + new > MAX_PAGES {
+            return None;
+        }
+        self.pages += new;
+        for &(n, bytes) in now {
+            layer.entry(n).or_insert_with(|| bytes.to_vec());
         }
         Some(index)
     }
 
     /// RDRAM, then each unbroken row of copied pages with a word that it lost.
+    /// Further equal copies of a page that lost nothing stay out.
     pub(super) fn finish(&self, rdram: &[u8]) -> Vec<u8> {
         let lost: BTreeSet<_> = self
             .seen
@@ -80,11 +89,20 @@ impl EarlierCode {
             .map(|&(layer, at, _)| (layer, at / PAGE))
             .collect();
         let mut file = rdram.to_vec();
+        let mut equal = HashMap::<&[u8], usize>::new();
         for (index, layer) in self.layers.iter().enumerate() {
             let pages: Vec<_> = layer.iter().collect();
             for row in pages.chunk_by(|a, b| a.0 + 1 == *b.0) {
-                if row.iter().any(|&(n, _)| lost.contains(&(index, *n))) {
-                    row.iter().for_each(|(_, copy)| file.extend(*copy));
+                let gone = |n: &usize| lost.contains(&(index, *n));
+                if !row.iter().any(|&(n, _)| gone(n)) {
+                    continue;
+                }
+                for &(n, copy) in row {
+                    let count = equal.entry(copy).or_default();
+                    *count += 1;
+                    if gone(n) || *count <= MAX_EQUAL {
+                        file.extend(copy);
+                    }
                 }
             }
         }
@@ -128,6 +146,43 @@ mod tests {
             earlier.finish(&rdram),
             [&rdram[..], &first, &second].concat()
         );
+    }
+
+    #[test]
+    fn a_page_first_copied_as_a_neighbor_gets_its_own_neighbors() {
+        let mut rdram = vec![0; 16 * PAGE];
+        let mut earlier = EarlierCode::default();
+        for (at, code) in [(5 * PAGE, 1), (7 * PAGE - 4, 2), (7 * PAGE, 3)] {
+            put(&mut rdram, at, code);
+        }
+        for (at, code) in [(5 * PAGE, 1), (7 * PAGE - 4, 2)] {
+            earlier.observe(&rdram, &[(0x8000_0000 + at as u32, code)]);
+        }
+        let row = rdram[4 * PAGE..8 * PAGE].to_vec();
+        rdram.fill(0);
+        assert_eq!(earlier.finish(&rdram), [&rdram[..], &row].concat());
+    }
+
+    #[test]
+    fn code_that_stays_beside_many_scenes_is_not_repeated_for_each() {
+        let mut rdram = vec![0; 16 * PAGE];
+        let mut earlier = EarlierCode::default();
+        put(&mut rdram, 4 * PAGE, 100);
+        for scene in 1..=10 {
+            put(&mut rdram, 5 * PAGE, scene);
+            earlier.observe(&rdram, &[(0x8000_5000, scene)]);
+        }
+        put(&mut rdram, 5 * PAGE, 0);
+        let file = earlier.finish(&rdram);
+        let count = |code| {
+            let words = file.as_chunks::<4>().0;
+            words
+                .iter()
+                .filter(|w| **w == u32::to_be_bytes(code))
+                .count()
+        };
+        assert_eq!(count(100), 1 + MAX_EQUAL);
+        assert!((1..=10).all(|scene| count(scene) == 1));
     }
 
     #[test]
