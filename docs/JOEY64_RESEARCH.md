@@ -180,7 +180,7 @@ The M5 inventory is evidence, while the reviewed exact rule belongs to the
 owning resolver or subsystem. Read shared-lineage comparators as cross-checks
 and use separately derived hardware documentation or authored diagnostics for
 consequential guest expectations.
-[Pinch64 configuration and exceptions](IMPLEMENTATION_PLAN.md#58-configuration-and-exceptions)
+[Pinch64 configuration and exceptions](IMPLEMENTATION_PLAN.md#configuration-and-exceptions)
 
 ## Internal execution and rendering optimization
 

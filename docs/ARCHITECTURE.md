@@ -4348,7 +4348,9 @@ Counter state survives restore and depends only on guest time.
 Memory contention other than below, depth-dependent raster timing and counter accuracy
 during unqualified fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
-**Texture uploads and completion.** On an 8-, 16- or 32-bit Set Texture Image,
+##### Texture uploads and completion
+
+On an 8-, 16- or 32-bit Set Texture Image,
 LoadBlock and LoadTile add guest CPU clocks after their own command time, and
 so does LoadTLUT on a 16-bit one. The CPU samples before retirement, the RSP at
 its shared tick. LoadBlock has one row of integral S coordinates. LoadTile uses
@@ -4483,7 +4485,9 @@ LoadBlock only, so here it pauses these loads. Rows under 64 bytes count one
 clock per doubleword, and 16-bit tiles share that: 8×8 counts 16 against the
 model's 184 and 16×16 64 against 428 (cases 390 and 391).
 
-**FREEZE hold.** Accu64 TFR1 (VI stopped, SP halted, a primed 512-byte
+##### FREEZE hold
+
+Accu64 TFR1 (VI stopped, SP halted, a primed 512-byte
 RGBA16 LoadBlock or a NoOp between LoadSync and FullSync, FREEZE at +48
 or +136 Count after END and cleared at +432) settles what FREEZE does to
 work already scheduled. Set early, before TMEM_BUSY rises, it keeps
@@ -4517,7 +4521,9 @@ no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
 the pipe counter.
 
-**Fill-cycle rectangles and pipeline syncs.** A PipeSync occupies 75 CPU ticks
+##### Fill-cycle rectangles and pipeline syncs
+
+A PipeSync occupies 75 CPU ticks
 including issue. On both RDRAM and XBUS the
 [NTSC measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L420-L434)
 give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
@@ -4582,7 +4588,9 @@ has scissor and additivity contrasts consistent with zero at closed
 scanout, but changing OtherModes adds 58–136 Count to the train and
 visible scanout costs about 10,000 more. The first delay is not included.
 
-**Triangles and other rectangles.** Outside fill cycle, a triangle or
+##### Triangles and other rectangles
+
+Outside fill cycle, a triangle or
 rectangle adds a fixed cost per line drawn and a cost per pixel. The pair
 depends on the cycle type, a 32-bit color image, depth compare or update,
 and image read, all taken from the state at the command.
@@ -4727,7 +4735,9 @@ the scissor takes 67 to 76 clocks in v50 and is charged nothing. In fill cycle,
 triangles and texture rectangles still take only issue time. What the
 picture and other RDRAM traffic take is added separately (below).
 
-**Drawing while a picture is shown.** Fills, copies, triangles and other
+##### Drawing while a picture is shown
+
+Fills, copies, triangles and other
 rectangles take longer while the VI reads a picture from RDRAM. The costs
 above are for the VI off. A draw that starts on a line of the picture takes
 these 64ths more:
@@ -4780,7 +4790,9 @@ these 64ths more:
   bytes ([v15b](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v15b_pal_001.txt)) and about 1.15
   against 1.04 in mode 2 at 1,280 bytes.
 
-**Memory traffic beside the RDP.** A cache line transfer that starts, or an RSP
+##### Memory traffic beside the RDP
+
+A cache line transfer that starts, or an RSP
 DMA that is requested, while command work is outstanding makes that work end
 later. The costs are averages over whole game lists on an NTSC console with the
 VI off, in RCP clocks for each transfer:
@@ -4885,7 +4897,9 @@ part below, 0.053.
 - The research runtime `research/pinch64-hybrid` counts its own cache fills and
   does not charge them.
 
-**Status and command intake.** DMA_BUSY is set while fetched doublewords
+##### Status and command intake
+
+DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the
 command buffer (intake below).
 CBUF_READY is clear only while such a fetch has not begun, so it reads 1
@@ -5122,6 +5136,8 @@ resident run checks the line and any dirty victim
 against the deferred footprint, as stepping does, and leaves the fill to
 stepping where that check would publish.
 
+##### RDP state at restore
+
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
 convert, scissor, primitive depth, other modes, the fill, fog, blend,
@@ -5142,6 +5158,8 @@ it. Restoring a machine snapshot restores no renderer: a host that adopts
 and must not snapshot while a submission is pending. Texture reads at their modeled time
 beyond what the mirror provides are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
+##### Hidden RDRAM
 
 Hidden RDRAM is guest state. Each RDRAM byte has a ninth bit that only the
 RDP and VI use, for example for antialiasing coverage
@@ -5545,6 +5563,8 @@ Both capacities and busy replies use the same estimates. Programming
 and busy sampling still start at RD64B issue. Retail chip timing and
 the exact programming edge remain unqualified.
 
+#### Controller poll timing
+
 On the same timed path, standard controller polls have separate
 preparation and service times. Each packet sends one byte and all
 packets use the same opcode. READ (01) receives four bytes per port.
@@ -5639,6 +5659,8 @@ the service described with the Controller Pak below. Other RD64B
 transfers, including mixed command lists and untimed diagnostics, retain
 two ticks.
 
+#### Overlapping SI transfers
+
 On the timed cartridge path, writing SI_DRAM_ADDR or issuing a supported
 RD64B or WR64B during a pending RD64B sets SI_STATUS.DMA_ERROR
 (bit 3). The active read continues to its original destination.
@@ -5682,6 +5704,8 @@ each length. The skipped handshake retains RX flags and reply bytes and
 has no peripheral effects. A direct TX flag edit takes effect on the
 next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
+
+#### Controller replies and accessory changes
 
 A connected controller returns `05 00 02` on Info without a Controller Pak.
 Reset/Info (`ff` in the payload) returns the same device status and
@@ -5778,6 +5802,8 @@ and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob
 [Pinned PIF execution path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L125-L179) ·
 [Pinned controller poll](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L188-L202)
 
+#### Controller Pak
+
 `load_cartridge_test_program_with_controller_pak` attaches one 32 KiB
 Controller Pak to port 1 using caller-owned raw bytes. It preserves the
 cartridge's declared save type. The first identify returns `05 00 03`
@@ -5823,6 +5849,8 @@ described with the controller ports above. Formatting, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
 profile.
 
+#### Rumble Pak
+
 `load_cartridge_test_program_with_rumble_pak` and
 `start_cartridge_ipl3_with_rumble_pak` put a Rumble Pak in port 1 instead. It
 has the same insertion latch, address CRC and data CRC replies, but no memory.
@@ -5854,6 +5882,8 @@ and the [pinned ares controller](https://github.com/ares-emulator/ares/blob/99a4
 A programmed read can request a prefix of the 32-byte block. It appends
 the CRC only when the receive length includes byte 33. See the
 [pinned ares accessory command](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L202-L261).
+
+#### Transfer Pak
 
 `Accessory::TransferPak`, `load_cartridge_test_program_with_transfer_pak` and
 `start_cartridge_ipl3_with_transfer_pak` put a Transfer Pak in a slot, empty or
@@ -5904,6 +5934,8 @@ recording's start line are described in its README. The libretro adapter's "N64
 Transfer Pak" subsystem puts a Game Boy cartridge in controller 1 and exposes
 its save file as subsystem memory for the frontend to persist; see its README.
 See #398 for the remaining slices.
+
+#### Direct PIF RAM access
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
@@ -5984,6 +6016,8 @@ until completion and raises SI. There are no PIF RAM contents to commit
 for that store. The independent PI latch starts with the cartridge write,
 as observed by the [pinned PIO isolation probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cart_memory/write.rs#L172-L206).
 
+#### PIF layout and command execution
+
 The cartridge profile tracks which of the initial PIF RAM words were
 written. A complete DMA write initializes all of them. Direct reads
 before that point can see individually initialized words. A write to
@@ -6051,6 +6085,8 @@ locked ROM readback, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 [N64brew SI rev. 5663](https://n64brew.dev/wiki/Serial_Interface?oldid=5663).
 
+#### EEPROM selection and commands
+
 The cartridge profile selects EEPROM when the normalized homebrew header
 has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
@@ -6093,6 +6129,8 @@ already pending write. This covers the nine-byte read request used
 by libdragon's EEPROM reader. See [Joybus command 0x04](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942#0x04_-_Read_EEPROM_Block),
 [PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
 and [the pinned libdragon request](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h#L262-L285).
+
+#### Real-time clock
 
 Real-time clock commands `06` status (one byte sent, three received), `07`
 block read (two sent, nine received) and `08` block write (ten sent, one
@@ -6180,6 +6218,8 @@ replay in the desktop adapter or `pinch64 cartridge run` boots that state
 instead of one corrected for the time now. `cartridge run` itself starts a
 clock at the default, in guest time only. Command timing is not
 classified, so these frames keep the generic two-tick SI completion.
+
+#### EEPROM write timing and persistence
 
 An accepted write latches its block and data. By default it commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper

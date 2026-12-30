@@ -4,7 +4,8 @@ Assessment date: December 29, 2026. Source baseline:
 [`b51e3be`](https://github.com/boburning/pinch64/tree/b51e3bedf78100f878e02a7b655ec6de3c3b6581).
 Two changes that merged during the delivery, #2431 and #2435, are named where they matter.
 Delivery and evidence belong to [#2430](https://github.com/boburning/pinch64/issues/2430).
-This is a dated assessment. It is not a second policy and it changes no recorded result.
+This is the evidence and original draft. Use [D35](../DECISIONS.md#d35-delivery-boundaries)
+for the approved scope, including the later landing rule and clarifications.
 
 The owner asked whether Pinch64's issues, research gates and approvals constrain agents more than
 their risks justify. That was a hypothesis to test.

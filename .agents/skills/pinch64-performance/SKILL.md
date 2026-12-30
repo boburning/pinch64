@@ -35,7 +35,7 @@ fallback for JIT claims. Keep headless rates separate from gameplay FPS.
   an interval that contains the threshold does not by itself show a miss. A
   screen on another host ranks what to run on the device the question names.
 - Before proposing execution research, search [prior outcomes](../../../docs/IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research)
-  for related attempts. When stopping, say [what the evidence shows](../../../docs/WORK_SELECTION.md#research-and-effectiveness)
+  for related attempts. When stopping, say [what the evidence shows](../../../docs/WORK_SELECTION.md#stopping-or-parking-research)
   and what was not tried.
 
 Compare against the fastest qualified complete baseline, including existing

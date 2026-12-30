@@ -375,12 +375,12 @@ recordings and saves local.
 
 ### Checking progress and personalizing play
 
-The player features are optional after beta. Only the [E23 fixture](https://github.com/boburning/pinch64/issues/1956)
-starts as a near-term experiment. Preserve ordinary offline launch without
-preparation. Keep private inputs local and use no new service.
+The player features are optional after beta. Preserve offline launch
+without preparation. Keep private inputs local and use no new service.
 
-- **Check progress before switching.** If E23 earns the extra work,
-  [M6-31](https://github.com/boburning/pinch64/issues/1958) lets a player
+- **Check progress before switching.** The [E23 trial](IMPLEMENTATION_PLAN.md#gameplay-research)
+  left [M6-31 deferred](https://github.com/boburning/pinch64/issues/1958#issuecomment-8043900017).
+  If the evidence warrants it, let a player
   check a disposable copy before importing a save or updating. Show which
   slot, objective and recovery steps worked. Never adopt the test's writes.
   Compare with the existing backup and preview workflow.

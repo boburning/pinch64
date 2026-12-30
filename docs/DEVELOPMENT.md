@@ -74,20 +74,10 @@ RUSTFLAGS='-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes
 readelf -h target/aarch64-unknown-linux-musl/debug/pinch64
 ```
 
-Keep the reference/headless diagnostic slice independent of compiler, GPU,
-and UI packages. Add host prerequisites at the milestone that needs them.
-Pin build inputs and action commits, verify with lockfiles, and update related
-compatibility inputs together. Reuse Cargo and supported dependency tooling.
-See [DEPENDENCIES.md](DEPENDENCIES.md).
-
-For dependency and infrastructure work, follow the [agent workflow](DEPENDENCIES.md#agent-workflow)
-before introducing a mechanism. Keep ordinary selection rationale in its PR;
-record consequential architecture/format choices in the owning issue and decision
-record. Use the actual selected version's supported facilities and complete the
-replacement, including removal of obsolete paths, when compatibility permits.
-Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification)
-for dependency triage, research, and evidence, and the delivery rules below for
-review, CI, and guarded merge.
+Keep the reference diagnostic independent of native code generation, GPU
+and UI. Add prerequisites where needed. [Dependency selection](DEPENDENCIES.md#agent-workflow)
+covers adoption and replacement. [Update triage](DEPENDENCIES.md#updates-and-verification)
+covers existing inputs.
 
 ### Developer commands
 
@@ -163,62 +153,43 @@ from an accepted checkout before removing its interpreter.
 
 ## Portable local and cloud development
 
-The December 7, 2026 owner clarification makes independent cloud development an
-explicit project requirement. Routine work must not depend on access to the
-owner's PC, its private files, or a particular AI provider. Use the same repository
-contracts and ordinary build/test commands on capable authorized local or cloud
-runners. [Host verification scope](TESTING.md#current-host-verification-scope)
-defines which execution results can support a claim and what remains pending.
+Independent cloud development is a project requirement. Use the same
+repository inputs and commands on capable local and cloud runners.
+Routine work needs no specific AI provider, private files or owner PC.
+See [host verification scope](TESTING.md#current-host-verification-scope)
+for the claims each environment can support.
 
 ### Reproducible setup and commands
 
-- M0-01 records the selected stable Rust toolchain, applicable Cargo.lock, actual
-  native prerequisites, and exercised build/format/lint/test commands. Scope the
-  headless target so reference work does not require Cranelift, graphics, UI,
-  audio devices, or Android tooling. Do not make every command build every adapter.
-- Keep authoritative setup steps and commands in the repository. Provider setup
-  fields may invoke them; personal skills, local shell configuration, environment
-  snapshots, and chat memory must not contain the only copy of a prerequisite.
-  Verify the needed versions and capabilities instead of relying on an image's
-  preinstalled defaults. Setup must be documented and noninteractive once the
-  environment's ordinary repository and dependency access is configured.
-- Distinguish dependency acquisition from test execution. Document the required
-  download sources; do not promise an offline first build without available
-  inputs. Ordinary reference diagnostics must run without an online service.
-  Keep caches disposable and derive required state from recorded inputs. Reusing
-  a prepared environment does not prove that a fresh checkout can reproduce it.
-- Share dependency download caches across checkouts. Give each checkout its
-  own Cargo output and native CMake build directories. Keep both Cargo's final
-  output directory (`CARGO_TARGET_DIR`, normally `target/`) and its intermediate
-  build directory (`CARGO_BUILD_BUILD_DIR`, normally the same directory) inside
-  this boundary when overriding the defaults. Sharing either directory can
-  leave another checkout's executable in place after a successful Cargo build.
-  Run qualification against the executable from the checkout being verified.
-  See [Cargo build configuration](https://doc.rust-lang.org/cargo/reference/config.html#buildbuild-dir).
-- Use repository-relative paths and isolated temporary development data. Required
-  baseline fixtures must be authored or redistributable with recorded provenance,
-  available from committed inputs or documented pinned sources. Private games,
-  personal saves, and owner-specific paths are not baseline prerequisites.
-- Prefer Cargo and supported dependency tooling. A container/devcontainer is an
-  optional convenience if a concrete native-setup problem justifies it; it is not
-  a second build system or a prerequisite for the first Rust diagnostic. This
-  policy adds no paid capacity, permanent service, or exhaustive platform matrix.
+- Keep setup noninteractive once repository and dependency access works.
+  Record the toolchain, lockfiles, actual native prerequisites, build, format,
+  lint and test commands in the repository. Provider setup can invoke them.
+  Verify the environment. Keep adapters optional and builds scoped.
+- Pin inputs and action commits. Use Cargo and supported dependency tools.
+  Document [download sources](DEPENDENCIES.md#network-setup-versus-diagnostics).
+  An offline first build needs those inputs already present. Ordinary
+  reference diagnostics need no online service. A container can solve a
+  specific setup problem but stays optional.
+- Share download caches. Give each checkout **both** Cargo directories
+  (`CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`, normally `target/`)
+  and its own native CMake outputs. Sharing either Cargo directory can
+  leave a different checkout's executable in place even after a successful
+  build. Verify the binary under test. See [Cargo configuration](https://doc.rust-lang.org/cargo/reference/config.html#buildbuild-dir).
+- Keep caches disposable. Use repository-relative paths, isolated temporary
+  data and [authored or redistributable fixtures](DEPENDENCIES.md#fixtures-and-diagnostic-inputs)
+  from committed or pinned sources. Record provenance.
 
 ### M0 proof from a fresh cloud checkout
 
-M0-01 demonstrates the documented headless build from a fresh cloud checkout.
-As M0-03 and M0-04 implement execution and comparison, complete the same workflow
-with the tiny public diagnostic: explicit completion, independently specified
-observations, repeatable reset/continuation, snapshot restoration, and a precise
-failure for a deliberately mismatched expectation. No owner-PC connection,
-display, GPU, audio device, Android emulator, private game, or hidden local setup
-may be needed. M0-05 records the corresponding tool and fixture inputs.
-
-This is staged acceptance of the existing M0 work packages. It creates no forward
-dependency from M0-01 to the later diagnostic packages, no required demonstration
-on every AI provider, and no repeated cold setup on every PR. Recheck the affected
-setup when its inputs change. Record the actual host, commit, commands, results,
-and remaining limits in the existing PR/issue.
+For a fresh-checkout claim, run the [headless build](#bootstrap-and-build-inputs)
+and [public diagnostic](../cases/README.md) from a new checkout. Verify
+explicit completion, independent observations, reset and continuation,
+snapshot restore and the deliberate `gpr.r10` mismatch. This needs no display,
+GPU, audio device, Android emulator or hidden setup. See
+[M0](IMPLEMENTATION_PLAN.md#m0--contracts-workspace-and-measurement) for
+the staged requirements. Recheck affected setup when its inputs change.
+Record host, revision, commands, result and limits in the PR or issue.
+No repeat on every PR or every provider.
 
 ### Reference stepping and restoration
 
@@ -963,7 +934,7 @@ separate specification.
   stop can finish the investigation. Performance or release claims still
   need their own evidence under [tradeoffs](#resolving-tradeoffs).
 
-Keep a change of approach in the task record. If a discovery challenges
+Keep changes that affect scope or interpretation in the task record. If a discovery challenges
 intent, explain the evidence against the original requirement and apply
 [decision authority](#who-decides). Reconcile the accepted change with
 [the owning guide](README.md#keeping-guidance-current), [checks](TESTING.md#check-the-changed-and-preserved-behavior)
@@ -1318,7 +1289,7 @@ GitHub's `Required` supplies CI evidence.
 
 The owner chose against requiring up-to-date heads after parallel PRs
 repeatedly lost the merge race and paid for another `Required` cycle in
-the one-hour [trial](https://github.com/boburning/pinch64/issues/492).
+the one-hour [trial](https://github.com/boburning/pinch64/pull/492).
 Personal repositories lack a merge queue. Two successful PRs can still
 combine into a failing `main`.
 
@@ -1558,6 +1529,7 @@ Before resuming an old Qt claim, record a handoff and retarget it through
 earlier checks and published Qt and ICU sources for prior releases.
 Limit Qt/QML work to reproduction and those source obligations. Do not
 extend the retired application bridge. Toolkit-independent work continues.
+
 On a shared Windows PC, both native and WSL runners check declared
 [benchmark quiet intervals](#shared-host-quiet-intervals) before starting
 competing builds, tests or players.

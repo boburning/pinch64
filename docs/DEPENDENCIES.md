@@ -1,7 +1,8 @@
 # Dependencies and provenance
 
 This guide records dependency decisions, integration obligations, and provenance.
-Manifests and lockfiles own resolved versions. [Development](DEVELOPMENT.md#bootstrap-and-build-inputs)
+Manifests own requirements and lockfiles own resolved versions.
+[Development](DEVELOPMENT.md#bootstrap-and-build-inputs)
 owns setup commands.
 
 | Task | Start here |
@@ -20,8 +21,8 @@ acceptance targets.
 
 ## Agent workflow
 
-Apply this workflow to the actual task, without an ecosystem survey for every
-small function:
+Use the steps relevant to a new dependency, a change to an integration or
+a build-or-buy choice. A routine fix using an existing API needs no survey.
 
 1. **Identify the requirement and owner.** Locate the core, host, integration, or
    tooling boundary responsible for the behavior.
@@ -113,10 +114,10 @@ do not enforce a dependency-count ceiling or treat every duplicate as a defect.
 
 ## Adopted inputs
 
-The manifests and `Cargo.lock` own resolved versions and crates.io checksums.
-This section adds ownership, purpose, and provenance. The inventory began with
-the M0-04 graph (#56) and includes later adoptions. Dated graph observations
-apply to their recorded inputs.
+For Cargo inputs use the requirements in the [workspace](../Cargo.toml)
+and member manifests and exact resolutions and checksums in the
+[lockfile](../Cargo.lock). The following notes explain integration, provenance
+and decisions. Dated observations apply to the graph inspected at the time.
 
 ### Agent workflow inputs
 
@@ -226,10 +227,10 @@ the scope of each build and check.
 ### Standalone player
 
 `pinch64-player` owns the session, controller, progress and audio services.
-In the desktop player only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
-`--features player` to select the reference CPU and native RSP.
-The workspace includes a
-headless binary with the same filename, so select the package explicitly.
+Only [`pinch64-slint`](../crates/pinch64-slint/Cargo.toml) depends on the UI
+toolkit in the desktop player. Select its [package and `player` feature](../crates/pinch64-slint/README.md#build-from-source)
+explicitly because headless also builds a `pinch64` binary. See
+[D34](DECISIONS.md#d34-delivery-boundaries) for runtime defaults.
 
 The [Slint 1.19.1 release](https://github.com/slint-ui/slint/releases/tag/v1.19.1)
 was rechecked on December 18, 2026. The [project](../crates/pinch64-slint/slint-project.json)
@@ -244,9 +245,8 @@ translations in Cargo's output directory. No translation utility or locale
 file is required at installation. Keep the testing backend in tests.
 
 The Home illustration uses [image](https://github.com/image-rs/image)
-0.25.10 (MIT OR Apache-2.0) for filtering at the window's physical pixel
-size. The player enables no default features on this direct dependency.
-Slint already selects it with JPEG and PNG support on both desktops.
+(MIT OR Apache-2.0) for filtering at the window's physical pixel size.
+The UI needs no defaults. Slint already enables JPEG and PNG on both desktops.
 
 For MSVC builds the player build script uses the already locked
 `find-msvc-tools` to locate the Windows SDK resource compiler for the
@@ -257,7 +257,7 @@ Use this check with each of `x86_64-pc-windows-msvc` and
 `x86_64-unknown-linux-gnu` as `TARGET`.
 
 ```sh
-cargo tree --locked -p pinch64-slint --features player --target "$TARGET" -e normal,build -f '{p} {f}'
+cargo tree --locked -p pinch64-slint --features player --target "$TARGET" -e normal,build -f '{p} {f} {l}'
 cargo tree --locked -p pinch64-player -e normal,build,dev --prefix none
 ```
 
@@ -336,48 +336,67 @@ source availability and the complete set of notices before distribution.
 
 ### Cargo graph
 
-| Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
-| --- | --- | --- | --- | --- | --- |
-| `sha2` | `pinch64-core`, `pinch64-headless`, `pinch64-host`, `pinch64-android`, `pinch64-rdp` build and driver example | Shortcut checksums, renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
-| `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
-| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.1 (exact) | `pinch64-native`, optional `pinch64-hybrid` | Compile and run RSP blocks (default in the desktop, libretro and standalone player builds) and opt-in research regions | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
-| `slint` 1.19.1 | `pinch64-android` | Optional game UI and host window tests | No defaults. `std`, `compat-1-18`. The `game` feature selects `backend-android-activity-06` on Android and `renderer-software` on other hosts. | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/), [software renderer](https://docs.rs/slint/1.19.1/slint/platform/software_renderer/) |
-| `ndk` 0.9.0 | `pinch64-android` | App trace sections in the optional game worker | No defaults. Add `api-level-23` to Slint's existing bindings, within the API 26 minimum | MIT OR Apache-2.0 | [NDK tracing](https://docs.rs/ndk/0.9.0/ndk/trace/) |
-| `skia-bindings` 0.157.0 (exact) | `pinch64-android` | Require Slint's Android Skia bindings from the verified local archives | No defaults. Unify `no-compile` with the renderer's features to prevent a fallback source build | MIT | [rust-skia](https://github.com/rust-skia/rust-skia/tree/0.157.0/skia-bindings) |
-| `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
-| `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
-| `rfd` 0.18.0 with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers | No defaults; `xdg-portal`, `wayland` on Linux | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
-| `zbus` 5.19.2 | `pinch64-slint` | Linux desktop contrast preference and change notifications, failure notifications and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.2/zbus/) |
-| `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
-| `async-io` 2.7.0, `x11rb` 0.14.0, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad | Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
-| `windows` and `windows-core` 0.101.0 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_SystemServices`, `Win32_System_Threading`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
-| `fragile` 3.0.0 | `pinch64-slint` | Keep the non-agile Windows drop target’s Slint state on the window thread even if another thread releases the last COM reference | No defaults | Apache-2.0 | [Sticky](https://docs.rs/fragile/3.0.0/fragile/struct.Sticky.html) |
-| `dirs` 7.0.0 | `pinch64-slint` | `data_local_dir` keeps the [profile](../crates/pinch64-slint/README.md#build-from-source) in Local AppData on Windows. Version 7 moves `preference_dir` to Roaming. Linux Open With uses `data_dir` and `config_dir`. | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/7.0.0/dirs/) |
-| `getrandom` 0.4.4 | `pinch64-player`, `pinch64-android` with `game` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
-| `png` 0.18.1 | `pinch64-player` | Encode player screenshots (`screenshot::save`); the version Slint's build already resolves | None (the crate has no defaults) | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) |
-| `image` 0.25.10 | `pinch64-player` | Read, shrink and store the pictures that people choose for their games (`artwork`), with size and memory limits; the version Slint already resolves | No defaults. `jpeg`, `png` | MIT OR Apache-2.0 | [image-rs/image](https://github.com/image-rs/image) |
-| `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
-| `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop`, `pinch64-rdp` | Snapshot state types (D31), typed case manifests and results, desktop `--control` requests and bounded renderer profiles | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
-| `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
-| `syn` 3.0.10, `quote` 1.0.47, `proc-macro2` 1.0.107 (build, and tests) | `pinch64-core` | Fingerprint of the snapshot's layout (D31) | `syn`: no defaults, `clone-impls`, `full`, `parsing`, `printing`, `visit`; the others default | MIT OR Apache-2.0 | [syn](https://github.com/dtolnay/syn), [quote](https://github.com/dtolnay/quote), [proc-macro2](https://github.com/dtolnay/proc-macro2) |
-| `crc32fast` 1.5.6 | `pinch64-core`, `pinch64-host`; `pinch64-headless` and `pinch64-player` tests | Snapshot trailer (D31); decoded ZIP entry CRCs; BPS patch checksums | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
-| `serde_json` | `pinch64-headless`, `pinch64-desktop`, `pinch64-rdp` tests and driver example | Driver qualification observations, `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
-| `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, `pinch64-player` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
-| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
-| `rand_mt` | `pinch64-program` | Reproduce the MT19937 stream of published exploration seeds | No defaults. Only the 32-bit integer-key generator, with pinned script and parent-choice tests | MIT OR Apache-2.0 | [artichoke/rand_mt](https://github.com/artichoke/rand_mt) |
-| `jiff` 1.1.1 | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`) | `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`, `tzdb-bundle-platform` (no `perf-inline`, `tz-fat`, `serde` or logging) | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
-| `base64` 0.23.1 | `pinch64-android` game and host JVM, `pinch64-project` | Padded v1 shortcut checksums and Project snapshot decoding | No defaults. `std` | MIT OR Apache-2.0 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
-| `rustix` | `pinch64-android` game and Unix host JVM | Open private shortcut records with no-follow and nonblocking flags | `fs` | MIT, Apache-2.0 or Apache-2.0 with the LLVM exception | [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix) |
-| `jni` | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
-| `quinn` 0.11.12, `rustls` 0.23.49, `rcgen` 0.14.12 | `pinch64-room` | Encrypted link between two players, the host's certificate check, and that certificate | No defaults. `quinn`: `runtime-tokio`, `rustls-aws-lc-rs`; `rustls`: `aws_lc_rs`, `std`; `rcgen`: `aws_lc_rs`, `crypto` | MIT OR Apache-2.0 (`rustls` also ISC) | [quinn](https://github.com/quinn-rs/quinn), [rustls](https://github.com/rustls/rustls), [rcgen](https://github.com/rustls/rcgen) |
-| `if-addrs` 0.16.0 | `pinch64-room` | List IP addresses for an invitation, including 169.254 addresses on Windows. `mdns-sd` still uses 0.15.0. | `link-local` | MIT OR BSD-3-Clause | [if-addrs](https://github.com/messense/if-addrs) |
-| `mdns-sd` 0.23.1 | `pinch64-room` | Announce and find rooms on the local network, by multicast DNS | None (no async API, no logging) | MIT OR Apache-2.0 | [mdns-sd](https://github.com/keepsimple1/mdns-sd) |
-| `ureq` 3.6.0, `rustls` 0.23.49 | `pinch64-slint` | Ask GitHub for newer releases when the player chooses **Check for updates** | No defaults. `ureq`: `platform-verifier`, `rustls-no-provider`, `socks-proxy`, `win-system-proxy`; `rustls`: `aws_lc_rs`, `std` | MIT OR Apache-2.0 (`rustls` also ISC) | [ureq](https://github.com/algesten/ureq), [rustls](https://github.com/rustls/rustls) |
-| `tokio` 1.55.0 | `pinch64-room` | The one thread that runs a room's link | No defaults. `macros`, `rt`, `sync`, `time` | MIT | [tokio](https://github.com/tokio-rs/tokio) |
-| `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
-| `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
-| `rpkg-config` 0.1.4 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://codeberg.org/maia/rpkg-config-rs) |
-| `cc` (build) | `pinch64-rdp`, optional `pinch64-hybrid` and SDL through `cmake` | Compiles the pinned paraLLEl-RDP export and C ABI shim, or the [research CPU and RSP interpreters](../research/pinch64-hybrid/build.rs) | `pinch64-rdp` requests `parallel` (adds `jobserver`, `libc`). Cargo unifies this with other build uses in a combined graph. The interpreter library alone uses the defaults. | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
+For selected versions, unified features and license metadata use the
+[desktop commands](#standalone-player) or substitute the package, target
+and features under review. To see who pulls an input into one build, use
+Cargo's inverse tree. For example, from the repository root run
+
+```sh
+cargo tree --locked -p pinch64-core -e normal,build -f '{p} {f} {l}'
+cargo tree --locked -p pinch64-core -e normal,build -i proc-macro2
+```
+
+Include `dev` for tests. Check a package manifest for its own requests
+before feature unification. For distribution, inspect the
+[notice collector](../crates/pinch64-package/src/notices.rs) and the
+actual linked graph, native libraries and incorporated files.
+
+These are selected integrations, with upstream references and terms
+at adoption. Keep the reasons and constraints here. Use the manifests
+and lockfiles for routine version and feature changes.
+
+| Input | Example consumers | Purpose and integration constraints | License | Upstream |
+| --- | --- | --- | --- | --- |
+| `sha2` | Core, host and adapters | State, image, program and fixture identities, reproducible cold RDRAM sampling, Android shortcuts, player reports and room checks. | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `rustc_apfloat` | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status. | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` | `pinch64-native`, optional `pinch64-hybrid` | RSP blocks and opt-in research regions. Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder. | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
+| `slint` | `pinch64-android` | Optional game UI and host window tests. No defaults. `std`, `compat-1-18`. The `game` feature selects `backend-android-activity-06` on Android and `renderer-software` on other hosts. | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/), [software renderer](https://docs.rs/slint/1.19.1/slint/platform/software_renderer/) |
+| `ndk` | `pinch64-android` | App trace sections in the optional game worker. Add tracing within the API 26 minimum. | MIT OR Apache-2.0 | [NDK tracing](https://docs.rs/ndk/0.9.0/ndk/trace/) |
+| `skia-bindings` | `pinch64-android` | Require Slint's Android Skia bindings from the verified local archives. No defaults. Unify `no-compile` with the renderer's features to prevent a fallback source build. | MIT | [rust-skia](https://github.com/rust-skia/rust-skia/tree/0.157.0/skia-bindings) |
+| `slint` | `pinch64-slint` | Desktop window, accessibility and presentation. Winit, FemtoVG/WGPU and software. Versioned unstable APIs need coordinated updates. | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
+| `slint-build`, `i-slint-backend-testing` | `pinch64-slint` | Build-time UI compiler and test-only backend. Default build features and test-only `renderer-software`. | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
+| `rfd` with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers. Use the portal and Wayland parent on Linux. | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
+| `zbus` | `pinch64-slint` | Linux desktop contrast preference and change notifications, failure notifications and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play. No defaults. `async-io`, and test-only `p2p`. | MIT | [zbus](https://docs.rs/zbus/5.19.2/zbus/) |
+| `futures-lite` | `pinch64-slint` | Read Linux settings signals asynchronously. | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
+| `async-io`, `x11rb`, `url` | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad. Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb`. | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
+| `windows` and `windows-core` | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu. Win32 and WinRT APIs selected by the Windows target. | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
+| `fragile` | `pinch64-slint` | Keep the non-agile Windows drop target’s Slint state on the window thread even if another thread releases the last COM reference. | Apache-2.0 | [Sticky](https://docs.rs/fragile/3.0.0/fragile/struct.Sticky.html) |
+| `dirs` | `pinch64-slint` | `data_local_dir` keeps the [profile](../crates/pinch64-slint/README.md#build-from-source) in Local AppData on Windows. Version 7 moves `preference_dir` to Roaming. Linux Open With uses `data_dir` and `config_dir`. | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/7.0.0/dirs/) |
+| `getrandom` | `pinch64-player`, `pinch64-android` with `game` | Nonzero Controller Pak serials from the OS. | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
+| `png` | `pinch64-player` | Encode player screenshots (`screenshot::save`). | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) |
+| `image` | `pinch64-player`, `pinch64-slint` | Read, resize and store game pictures within size and memory limits. Scale the Home illustration. Enable JPEG and PNG in the service. | MIT OR Apache-2.0 | [image-rs/image](https://github.com/image-rs/image) |
+| `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing. No colour, suggestions or terminal sizing. | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
+| `serde` | Core and adapters | Snapshot state types (D31), typed case manifests and results, desktop `--control` requests and bounded renderer profiles. `derive` (with `std`). | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `postcard` | `pinch64-core` | Persistent snapshot payload (D31). `alloc` only (`default-features = false`: no `heapless`). | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
+| `syn`, `quote`, `proc-macro2` (build, and tests) | `pinch64-core` | Fingerprint of the snapshot's layout (D31). Source syntax and printing must match in the build and layout tests. | MIT OR Apache-2.0 | [syn](https://github.com/dtolnay/syn), [quote](https://github.com/dtolnay/quote), [proc-macro2](https://github.com/dtolnay/proc-macro2) |
+| `crc32fast` | Core, host and adapter tests | Snapshot trailer (D31), decoded ZIP entry CRCs and BPS patch checksums. | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
+| `serde_json` | Headless, desktop, Slint and RDP | Case, result, cartridge and driver evidence, desktop control, player reports and release checks. | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
+| `sdl3` | `pinch64-sdl`, `pinch64-desktop`, `pinch64-player` | Diagnostic window and renderer, shared desktop gamepads, mapping and audio (D13). `build-from-source-static` only. | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) |
+| `sdl3-sys` (aligned with `sdl3`) | `pinch64-sdl` | Select native build options. Trim unused SDL subsystems. Linux links the staged build separately. | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `rand_mt` | `pinch64-program` | Reproduce the MT19937 stream of published exploration seeds. No defaults. Only the 32-bit integer-key generator, with pinned script and parent-choice tests. | MIT OR Apache-2.0 | [artichoke/rand_mt](https://github.com/artichoke/rand_mt) |
+| `jiff` | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`). Local system zone, platform databases, no logging or serialization. | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
+| `base64` | `pinch64-android` game and host JVM, `pinch64-project` | Padded v1 shortcut checksums and Project snapshot decoding. | MIT OR Apache-2.0 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
+| `rustix` | `pinch64-android` game and Unix host JVM | Open private shortcut records with no-follow and nonblocking flags. `fs`. | MIT, Apache-2.0 or Apache-2.0 with the LLVM exception | [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix) |
+| `jni` | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13). No `invocation`. Nothing starts or embeds a JVM. | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
+| `quinn`, `rustls`, `rcgen` | `pinch64-room` | Encrypted link between two players, the host's certificate check, and that certificate. Use Tokio and a single AWS-LC provider. | MIT OR Apache-2.0 (`rustls` also ISC) | [quinn](https://github.com/quinn-rs/quinn), [rustls](https://github.com/rustls/rustls), [rcgen](https://github.com/rustls/rcgen) |
+| `if-addrs` | `pinch64-room` | List IP addresses for an invitation, including 169.254 addresses on Windows. `link-local`. | MIT OR BSD-3-Clause | [if-addrs](https://github.com/messense/if-addrs) |
+| `mdns-sd` | `pinch64-room` | Announce and find rooms on the local network, by multicast DNS. No async API or logging. | MIT OR Apache-2.0 | [mdns-sd](https://github.com/keepsimple1/mdns-sd) |
+| `ureq`, `rustls` | `pinch64-slint` | Ask GitHub for newer releases when the player chooses **Check for updates**. Use platform verification and proxy support with the same AWS-LC provider as rooms. | MIT OR Apache-2.0 (`rustls` also ISC) | [ureq](https://github.com/algesten/ureq), [rustls](https://github.com/rustls/rustls) |
+| `tokio` | `pinch64-room` | Single-thread runtime, synchronization and timers for the room link. | MIT | [tokio](https://github.com/tokio-rs/tokio) |
+| `sdl3-src` (build) | `pinch64-sdl` | Pinned SDL source for Linux. | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
+| `cmake` (build) | `pinch64-sdl` | Build the staged SDL source on Linux. | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
+| `rpkg-config` (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file. | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://codeberg.org/maia/rpkg-config-rs) |
+| `cc` (build) | `pinch64-rdp`, optional `pinch64-hybrid` and SDL through `cmake` | Compiles the pinned paraLLEl-RDP export and C ABI shim, or the [research CPU and RSP interpreters](../research/pinch64-hybrid/build.rs). Parallel renderer build. Cargo unifies features in a combined graph. | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Research machine.** The Linux x86-64 headless `hybrid` feature adds
   [a separate workspace member](../research/pinch64-hybrid/machine/Cargo.toml)
@@ -429,8 +448,8 @@ source availability and the complete set of notices before distribution.
   Postcard without default features builds only `cobs`, which brings `thiserror`;
   `Cargo.lock` also records its optional `embedded-io` 0.4 and 0.6, which no
   enabled feature builds.
-  The latter brings `smallvec` with `const_generics` and `union`, and
-  shares the existing `bitflags` version. The `sha2` transitives are
+  `rustc_apfloat` brings `smallvec` with `const_generics` and `union`
+  and shares `bitflags`. The `sha2` transitives are
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
   `cfg-if` and, on AArch64, x86 and x86-64 only, `cpufeatures`. On AArch64
   Linux (GNU and musl), Android and Apple targets, `cpufeatures` adds `libc` for
@@ -513,22 +532,13 @@ source availability and the complete set of notices before distribution.
   `Cargo.lock` also records crates for Apple, Android and browser targets.
 - **RSP compilation.** RSP blocks (`native-rsp`) are built by default
   into the desktop, libretro and standalone player and run by default on x86-64.
-  `pinch64-native` uses Cranelift's module for
-  allocation, linking, finalization and executable-memory release. Pinch64
-  owns the generated function's signature and borrowed register/cache inputs.
-  For hot blocks, Cranelift's platform calling convention, indirect
-  calls and explicit stack slots let the core approve each resident data access
-  at its actual address. The generated entry borrows a transfer handler and
-  context synchronously. The handler receives a tag, an argument
-  (a guest address, COP0 register number or zero for arithmetic)
-  and an initialized 64-bit scratch value. A COP1
-  tag indexes a decoded operation in this block. Pinch64 retains its existing
-  software arithmetic and exception semantics. The call must never unwind. Only scalar
-  results and a completion flag return to generated code. Neither guest values
-  nor handler results provide host addresses. A scalar entry argument bounds
-  complete passes through a terminal branch and slot. Zero stops before the
-  pair. One 32-bit result carries earlier complete passes, the final prefix
-  length and the sampled condition, including a refused slot.
+  [Cranelift](../crates/pinch64-native/src/lib.rs) owns allocation, linking,
+  finalization and executable-memory release. The [RSP compiler](../crates/pinch64-native/src/rsp.rs)
+  borrows registers and banks for a straight-line block. Calls back to the
+  host stay in program order and must never unwind. The caller owns timing,
+  control flow and IMEM validity. No guest value supplies a host pointer.
+  The CPU transfer handler belonged to the
+  [removed backend](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed).
   The direct Cranelift family uses published commit
   `f2806c6e85233af950703a0b7df4a804458563ed`. Native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
@@ -638,9 +648,9 @@ source availability and the complete set of notices before distribution.
     backends. It can compile small Rust probes.
   - `rustc_apfloat` validates the advertised LLVM source revision in its
     crate version against the source header. It runs no native build tools.
-  - None compiles C, links a native library, or
-    declares `links`, and no crate ships a precompiled native library. The
-    desktop adapter's SDL build is an exception, described below.
+  - These scripts compile no C, link no native library and declare no
+    `links`. These inputs ship no precompiled native library. The
+    desktop adapter's SDL build is covered separately above.
   - `pinch64-rdp`'s own build script also compiles native code. It reads the
     source and include lists from the pinned export's `config.mk` and compiles
     them, plus `native/shim.cpp`, with the host C/C++ compiler through `cc`. It
@@ -667,7 +677,8 @@ source availability and the complete set of notices before distribution.
   M5-05 verifies the notices and corresponding source for the actual package,
   including linked native code and runtime libraries. The temporary Cargo patch
   is [rfd](../third_party/rfd-0.18.0/PINCH64.md).
-  There are no Cargo git sources. Three files are derived.
+  There are no Cargo git sources. For derived inputs check the corresponding
+  source and license.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
   [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
   `crates/pinch64-libretro/src/sys.rs` and `sys_vulkan.rs` hold bindgen declarations
@@ -675,10 +686,10 @@ source availability and the complete set of notices before distribution.
   hashes and commands in the
   [libretro crate README](../crates/pinch64-libretro/README.md#pinned-libretro-interface).
   `crates/pinch64-core/src/save_boards.rs` holds the retail save-board facts
-  from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749) at commit
-  `99a40a48677075c4b6b120ef69c656fe48fbed98`
-  (SHA-256 `78dd779ccf6d7adcfc3fdcbf7dbf6016093b20b5390ce18c573f6773e8b73d4d`).
-  It keeps the ares ISC notice, save types and eight explicit MX29L1100
+  from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749).
+  The [catalog checker](../crates/pinch64-catalog-check/src/ares.rs)
+  pins separate SHA-256 digests for save and rumble inputs.
+  The save table keeps the ares ISC notice, save types and eight explicit MX29L1100
   assignments. It drops Pak, RTC and 64DD flags.
   `CartridgeImage::has_joybus_clock` cites the one RTC board, `NAF`, from the same file. Boards marked Unknown
   for FlashRAM use the Matsushita model. An `ED` declaration takes
@@ -686,7 +697,6 @@ source availability and the complete set of notices before distribution.
   `crates/pinch64-host/src/rumble_games.rs` holds the header IDs of games
   with a save chip and a Rumble Pak from
   [the same ares file at v134](https://github.com/ares-emulator/ares/blob/v134/mia/medium/nintendo-64.cpp)
-  (SHA-256 `37bd9096162e25f22ea6a88f8300cec57cd7cceb738c7d54b8dee7a370bab9f5`),
   with its ISC notice.
   The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
   scan. See [paraLLEl-RDP integration](#parallel-rdp-integration).
@@ -833,15 +843,15 @@ pinned SHA-256 before execution.
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
 | Python for upstream tools | Follow the selected tool's requirements | Alpine in the AppImage build, host distribution for other tools | Meson and Skia source builds can require Python. Some Linux GDB packages depend on `libpython`. [Contributor checks](DEVELOPMENT.md#program-and-evidence-tools) run directly through Cargo. |
 | Native symbol checks | GNU binutils and GDB on Linux, `dumpbin` and `llvm-readobj` on Windows | Host packages | [Libretro package build and load checks](../tools/package/README.md#libretro-core) |
-| bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
+| bindgen-cli with libclang | [Generator, version and header pins](../crates/pinch64-libretro/README.md#pinned-libretro-interface) | crates.io and OS distribution | Optional regeneration of both libretro bindings |
 | C++17 compiler (`g++`/`c++`; NDK `clang++` for Android cross-builds) | Host packages (`build-essential`); the Android NDK below | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
 | Volk Vulkan loader | `vulkan-sdk-1.4.350.0` (`3ca312a`), MIT | Upstream release files committed in `crates/pinch64-rdp/native/volk` | Instance and device dispatch in `pinch64-rdp` |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures and [driver package](../tools/package/README.md#vulkan-driver-check). The build needs neither a device nor the Vulkan SDK |
 | JDK | [17 through 27](https://docs.gradle.org/9.9.4/userguide/compatibility.html#java_runtime) (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/` use Java 17 bytecode. Review the [doctor](../crates/pinch64-repo/src/doctor.rs) range on wrapper updates. |
-| Gradle | Wrapper 9.9.4. `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256. The committed `gradle-wrapper.jar` matches the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
-| Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
-| Android SDK | Command-line tools 24.0, `platforms;android-37.0`, build-tools 36.0.0 and NDK r30 `30.0.16248370` as selected by [Gradle's version catalog](../android/gradle/libs.versions.toml). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
+| Gradle | [Wrapper distribution and SHA-256](../android/gradle/wrapper/gradle-wrapper.properties). Check the wrapper JAR separately. For 9.9.4 it matched the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
+| Android Gradle plugin, AndroidX, coroutines, test libraries | [Plugin](../android/build.gradle.kts) and [app](../android/app/build.gradle.kts) declarations, [build-plugin](../android/buildscript-gradle.lockfile) and [app](../android/app/gradle.lockfile) locks. Match the coroutines runtime and tests. See [updates](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
+| Android SDK | Command-line tools 24.0. [Gradle's version catalog](../android/gradle/libs.versions.toml) selects the platform, build tools and NDK. Installation requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)). | `dl.google.com` | Android app and native libraries, [libretro cross-build](../crates/pinch64-libretro/README.md#android-cross-build-check) |
 | Android Skia binaries | [0.157.0](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0), [two SHA-256 pins](../android/skia.sha256), Skia BSD-3-Clause and binding MIT notices | GitHub Releases, rust-skia/skia-binaries | Optional debug game launcher only, checked from local files before `cargo ndk` |
 | cargo-ndk | [Cargo install version](../tools/ci/aux-tools.toml) (Apache-2.0 OR MIT), `cargo xtask setup android` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | [Version and CI SHA-256](../tools/ci/aux-tools.toml) | GitHub Releases on Linux x86-64, crates.io on other platforms | Dependency policy check |
@@ -2103,12 +2113,13 @@ reason; do not hand-edit lockfiles or keep a second handwritten transitive-versi
 list. Pin the toolchain, action commits, and native/tool/source inputs not covered
 by the lockfile. Do not silently substitute a floating upstream branch.
 
-At adoption, record purpose, upstream URL, exact version/revision, incorporated
-files and material transitive/native inputs, licenses/notices, local changes,
-build procedure, and integration owner beside the integration or in a concise
-inventory. Include build scripts, generators, shader inputs, SDKs, and fixture
-toolchains. A new Rust binding does not prove its bundled/linked native library
-is current; a Cargo scan does not inventory all separately vendored source.
+At adoption, record the purpose, upstream URL, exact version or revision,
+incorporated files, material transitive and native inputs, licenses and
+notices, local changes, build procedure and owner. Link manifests, locks,
+generators and other pins for the facts they already supply. Keep the rest
+beside the integration or in this guide. Include build scripts, shaders,
+SDKs and fixture toolchains. Check linked and vendored native inputs
+separately from their Rust bindings.
 
 Original code is GPL-3.0-or-later as described in [COPYING](../COPYING.md). Inspect
 the actual incorporated files and preserve applicable third-party terms and

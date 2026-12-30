@@ -2135,7 +2135,7 @@ Usage errors exit 2 before either report. For a run that started, look
 at the ordinary report **and** the exit status. The [runner](../crates/pinch64-headless/src/run.rs)
 exits 1 for a halt unless it reproduces the [recorded guest halt](#movies)
 or `--until-output` found its marker. Other failures still apply. Check
-stderr and the result of each requested operation, including:
+stderr and each operation's result. Other failures include
 
 - Missing output marker, unsuccessful [memory objective](#memory-objectives),
   unmet [RSP requirement](#rsp-issue-attribution), unobservable memory
@@ -2157,7 +2157,7 @@ For example, when the build lacks the requested renderer, the result is
 ```
 
 Check `format` before interpreting the output. The [startup stages](../crates/pinch64-headless/src/lib.rs)
-locate the failure:
+locate the failure.
 
 | Stage | Check |
 | --- | --- |
@@ -2167,6 +2167,7 @@ locate the failure:
 | `resume` | [State file and launch identity](#state-files) or `cartridge rollback --resume`. |
 | `contract`, `room` | Writing or matching a rollback contract, reaching a peer or agreeing terms. |
 | `renderer` | Only a missing `rdp` build feature gives `unsupported`. |
+
 Other startup failures, including Vulkan initialization failures, give
 `error`. A capability refusal can also give `renderer_refusal` with the
 stage, property and compared values. If the missing capability prevents
@@ -2852,7 +2853,7 @@ and a Vulkan device, so CI does not run it. A PR that changes a listed result
 refreshes the file and explains the change.
 
 M5-01 and M2-07 own the runner reliability follow-up identified in the
-[December 9 audit](audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
+[December 9 audit](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
 The walker bounds build and emulator processes, rejects a repeated skipped
 test, and keeps the latest readable ROM output. See the runner guide for
 host timeout controls and process cleanup scope. Keep host failures separate

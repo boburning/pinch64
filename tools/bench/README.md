@@ -302,7 +302,6 @@ These compare transfers across builds. Use the [model and console observations](
 for hardware timing and the [focused tests](../../docs/TESTING.md#sp-dma-timing)
 for individual boundaries.
 
-
 For `dma-rows`, the CPU alternates cached loads 8 KiB apart while the
 SP reads 16 rows into DMEM from offset 0xF80 and writes them back from
 the same offset. Each row holds eight big-endian words. Row `r` starts at

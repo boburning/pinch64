@@ -1051,8 +1051,9 @@ approval after evidence. See [renderer dispositions](GRAPHICS_STRATEGY.md#api-an
 
 ## Reconsidering a choice
 
-The [December 11 architectural assessment](audits/2026-12-11-architecture.md)
-retains D10, D13, D18, D21 and D29–D30 in their scoped roles. Evidence of
+The [December 11 assessment](audits/2026-12-11-architecture.md)
+evaluated the choices at that revision. Use the [register](#register)
+for their current scope. Evidence of
 useful native entry or a recognized exact revision qualifies that claim.
 Widening default execution requires the ordinary workload and recovery evidence.
 Changing the production compiler, adding a production renderer or separate
