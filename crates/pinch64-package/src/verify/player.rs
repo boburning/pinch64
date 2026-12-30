@@ -92,6 +92,9 @@ pub(crate) fn unpack(package: &Path, destination: &Path) -> Result<Value> {
 
 impl CheckPlayer {
     pub fn run(self) -> Result<()> {
+        if self.windows_session || self.boot || self.binary.is_some() {
+            crate::interrupt::listen()?;
+        }
         let (_temp, work) = build::new_work("p64-session-")?;
         let staged = self.binary.is_none();
         let binary = if let Some(path) = self.binary {
@@ -194,6 +197,7 @@ struct Session(Child);
 
 impl Session {
     fn start(command: &mut Command) -> Result<Self> {
+        crate::interrupt::check()?;
         let child = command
             .spawn()
             .with_context(|| format!("launching {:?}", command.get_program()))?;
@@ -201,6 +205,7 @@ impl Session {
     }
 
     fn running(&mut self) -> Result<u32> {
+        crate::interrupt::check()?;
         if let Some(status) = self.0.try_wait()? {
             anyhow::bail!("player exited early with {status}");
         }
@@ -210,6 +215,7 @@ impl Session {
     fn finish(&mut self, seconds: u64, expected: i32) -> Result<()> {
         let until = Instant::now() + Duration::from_secs(seconds);
         loop {
+            crate::interrupt::check()?;
             if let Some(status) = self.0.try_wait()? {
                 ensure!(
                     status.code() == Some(expected),

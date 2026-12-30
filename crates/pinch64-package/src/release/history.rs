@@ -5,7 +5,7 @@
 use super::{SUMS, digest, inventory, is_digest, preview};
 use crate::{appimage::PUBLISHED, inputs::field};
 use anyhow::{Context, Result, ensure};
-use pinch64_ci::{GitHub, REPO, WEB, capture, valid_sha};
+use pinch64_ci::{GitHub, REPO, WEB, capture_until, valid_sha};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -48,19 +48,20 @@ pub(super) fn remote_tags(listing: &str) -> Result<Tags> {
 }
 
 pub(super) fn tags(deadline: Option<Instant>) -> Result<Tags> {
-    let (ok, out) = capture(
+    let (ok, out) = capture_until(
         Command::new("git")
             .args(["ls-remote", "--tags", WEB, "v*"])
             .env("GIT_TERMINAL_PROMPT", "0"),
         deadline,
         Duration::from_secs(30),
+        Some(&crate::interrupt::STOP),
     )?;
     ensure!(ok, "could not read release tags");
     remote_tags(&out)
 }
 
 pub(super) fn pages(endpoint: &str, deadline: Option<Instant>) -> Result<Vec<Value>> {
-    let (ok, out) = capture(
+    let (ok, out) = capture_until(
         Command::new("gh")
             .args([
                 "api",
@@ -74,6 +75,7 @@ pub(super) fn pages(endpoint: &str, deadline: Option<Instant>) -> Result<Vec<Val
             .env("GH_PROMPT_DISABLED", "1"),
         deadline,
         Duration::from_secs(120),
+        Some(&crate::interrupt::STOP),
     )?;
     ensure!(ok, "could not read GitHub {endpoint}");
     let pages = out
@@ -222,7 +224,7 @@ pub(super) fn contains(api: &mut GitHub, source: &str, minimum: &str) -> Result<
     );
     if source != "main" {
         for (older, newer) in [(minimum, source), (source, minimum)] {
-            let (ok, _) = capture(
+            let (ok, _) = capture_until(
                 Command::new("git").args([
                     "--no-replace-objects",
                     "merge-base",
@@ -232,6 +234,7 @@ pub(super) fn contains(api: &mut GitHub, source: &str, minimum: &str) -> Result<
                 ]),
                 api.deadline,
                 Duration::from_secs(10),
+                api.interrupted.as_deref(),
             )?;
             if ok {
                 return Ok(older == minimum);

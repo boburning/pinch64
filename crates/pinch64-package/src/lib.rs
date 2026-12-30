@@ -12,6 +12,7 @@ mod core;
 mod driver;
 pub use driver::Driver;
 mod guest;
+mod interrupt;
 mod notices;
 mod runtime;
 mod stage;

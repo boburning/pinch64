@@ -40,16 +40,20 @@ pub(crate) fn single(dir: &Path, prefix: &str, suffix: &str) -> Result<PathBuf> 
 }
 
 fn wait(cmd: &mut Command, limit: Duration) -> Result<ExitStatus> {
+    crate::interrupt::check()?;
     let mut child = cmd.spawn()?;
     let deadline = Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            Ok(None) if Instant::now() < deadline && !crate::interrupt::pending() => {
+                thread::sleep(Duration::from_millis(50))
+            }
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
                 result?;
+                crate::interrupt::check()?;
                 anyhow::bail!("timed out waiting for {:?}", cmd.get_program());
             }
         }

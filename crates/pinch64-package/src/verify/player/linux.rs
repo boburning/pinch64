@@ -250,6 +250,7 @@ fn count_requests(bus: &UnixListener, session: &mut Session, expected: i32) -> R
     let until = Instant::now() + Duration::from_secs(30);
     let mut count = 0;
     loop {
+        crate::interrupt::check()?;
         // Drain the backlog even after observing exit.
         let exited = session.0.try_wait()?.is_some();
         ensure!(

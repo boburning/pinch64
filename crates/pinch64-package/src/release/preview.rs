@@ -7,7 +7,10 @@ use super::{
     history::{self, Publication},
     preview,
 };
-use crate::inputs::{field, hex};
+use crate::{
+    inputs::{field, hex},
+    interrupt,
+};
 use anyhow::{Context, Result, ensure};
 use pinch64_ci::{GitHub, records, run_url, valid_sha};
 use serde::{Deserialize, Serialize};
@@ -291,7 +294,13 @@ fn follow(
     let mut first = true;
     while Instant::now() < end {
         if !first {
-            thread::sleep(REFRESH.min(end.saturating_duration_since(Instant::now())));
+            // Keep the network interval. A local interrupt must not wait a
+            // whole interval to print the request and attempt identifiers.
+            let wake = (Instant::now() + REFRESH).min(end);
+            while let Some(left) = wake.checked_duration_since(Instant::now()) {
+                interrupt::check()?;
+                thread::sleep(left.min(Duration::from_millis(200)));
+            }
             if Instant::now() >= end {
                 break;
             }
@@ -387,6 +396,7 @@ impl Preview {
             state.request_id = Some(id);
         }
         ensure!(Instant::now() < end, "deadline before dispatch");
+        interrupt::check()?;
         state.save(path, true)?;
         if state.request_id.is_some() {
             let id = match dispatch(api, &state) {
@@ -413,12 +423,15 @@ impl Preview {
         let mut evidence = json!({"minimum":self.minimum});
         let mut api = GitHub::default();
         api.deadline = Instant::now().checked_add(Duration::from_secs(self.timeout));
-        let result = api
-            .deadline
-            .context("invalid wait budget")
-            .and_then(|end| self.request(&mut api, end, &mut evidence));
+        let result = api.deadline.context("invalid wait budget").and_then(|end| {
+            interrupt::listen()?;
+            api.interrupted = Some(std::sync::Arc::clone(&interrupt::STOP));
+            self.request(&mut api, end, &mut evidence)
+        });
         let extra = result.unwrap_or_else(|err| {
-            if api.deadline.is_some_and(|end| Instant::now() >= end) {
+            if interrupt::pending() {
+                status("failed", "interrupted, resume with the same state file")
+            } else if api.deadline.is_some_and(|end| Instant::now() >= end) {
                 status(
                     "timeout",
                     "resume with the same state file without dispatching again",

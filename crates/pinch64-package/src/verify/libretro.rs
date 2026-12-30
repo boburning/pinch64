@@ -198,6 +198,7 @@ fn symbols(path: &Path, core: &Path, platform: Platform, info: &Value, dir: &Pat
 
 impl CheckLibretro {
     pub fn run(self) -> Result<()> {
+        crate::interrupt::listen()?;
         let platform = Platform::host()?;
         let (archive, symbols_file) = if let Some(dir) = self.built {
             let suffix = format!("-{}-x86_64", platform.os());
@@ -228,7 +229,13 @@ impl CheckLibretro {
                 .arg(&core)
                 .arg(field(&info, "commit")?)
                 .current_dir(&dir);
-            for key in ["LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
+            for key in [
+                "LD_LIBRARY_PATH",
+                "LD_PRELOAD",
+                "LD_AUDIT",
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+            ] {
                 cmd.env_remove(key);
             }
             if let Some(mode) = boot {
