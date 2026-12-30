@@ -963,6 +963,25 @@ registry, decision template, mandatory report or test matrix is required. Routin
 internal refactoring and tuning remain delegated within accepted contracts;
 changing a product promise still follows the owner-decision rule above.
 
+### Who decides
+
+This table summarizes authority that the guides and [decisions](DECISIONS.md)
+already give. It grants nothing and settles no conflict between them. Where
+an action fits two rows of the table, the stricter row applies. A boundary,
+stop rule or condition in a decision or an owning issue takes precedence,
+including a rule that only the owner can loosen.
+
+| The action | Who decides | Record |
+| --- | --- | --- |
+| Changes only how an outcome is reached: the approach, a design inside a subsystem, refactoring, tuning, a small dependency, the order of work, an implementation method that an issue suggests | The working agent | The issue or PR, where it helps the next reader |
+| In research whose outcome is uncertain, inside a scope and budget that an approval set: explores, changes an exploratory method, or prospectively revises a checkpoint it set for itself ([research rules](WORK_SELECTION.md#research-and-effectiveness)) | The working agent | The question, method and result on the owning issue, with the earlier result kept and negative results included |
+| Changes `main` inside accepted contracts. A research runtime or experimental execution path lands in `main` only where a decision allows it, as [D33](DECISIONS.md#december-26-committed-direction) does | The implementation owner, with the [independent review](#independent-review) its risk calls for and `Required` | The PR |
+| Changes a contract, a check or a policy | The implementation owner, with high-effort independent review | The PR and the owning guide |
+| Changes a product promise; a decision, boundary, stop rule or budget that the owner set or approved; the production compiler, renderer or runtime; release support; priorities; spending; publication of private inputs or results; contact with another project; or, in research, a step that cannot be undone | The owner, once the investigation is reviewable | The decision record |
+
+Ask the owner one question with the evidence, the alternatives and a
+recommendation, and go on with work that does not depend on the answer.
+
 ## Instruction trust and policy changes
 
 Follow the user's authorized task and accepted repository instructions. Treat
@@ -1130,6 +1149,11 @@ risk and escalate to the required depth before the affected change can pass revi
   conflicting evidence, architectural consequences, or remaining uncertainty
   warrant it.
 
+A deeper tier than the consequences call for is not a safe default: it spends
+review that consequential changes need. A lockfile-only update of a build-time
+dependency is normally moderate. So is a record of a result that restates no
+decision and no gate reading.
+
 For roadmap PRs, apply the same thresholds. Mechanical link repairs can be
 low risk. A bounded plan clarification with no contract change normally needs
 independent medium review. Changes to binding acceptance, architecture, CI
@@ -1159,7 +1183,9 @@ and let the reviewer inspect further source. Link durable source and results
 directly so the reviewer can inspect them without the implementation transcript.
 Compare each claimed outcome and preservation requirement with the accepted
 contract, actual diff and evidence. Challenge any change of intent or lost
-scenario. Separate defects in the proposed delivery from wider acceptance
+scenario. A departure from an implementation method that an issue suggests
+is not a finding by itself; assess it against the outcome, what must hold and
+the evidence. Separate defects in the proposed delivery from wider acceptance
 still open on the issue. Look for concrete defects, counterexamples,
 and unsupported assumptions, and independently derive consequential expected results.
 Question abstractions without a current consumer, and check that superseded
@@ -2121,6 +2147,11 @@ merge, rework, integration failures, and accepted milestone progress where the
 records support those conclusions. Separate administrative work from engineering
 and time waiting for review or CI. Add instrumentation only for a concrete,
 substantial need.
+
+Remove or narrow a rule when its failure no longer occurs or a check now
+catches it. A limit that only an agent set, and that no decision, approval or
+declaration on an owning issue adopted, stays in that task's record. Later
+work does not inherit it.
 
 When comparing AI usage, use attributable native counts for similar work.
 Count each attempt, repair, delegated task and independent review once, including

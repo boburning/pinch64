@@ -49,3 +49,8 @@ below describe the revisions, proposals and evidence at the time.
   [agent tools and MCP](2026-12-26-agent-native.md).
   [#2142](https://github.com/boburning/pinch64/issues/2142) tracks the
   conditional adapter investigation.
+- [Agent autonomy, decision authority and experimental development](2026-12-29-agent-autonomy.md)
+  reads the stopped execution research and drafts a standing authority to
+  explore for the owner's decision. [Who decides](../DEVELOPMENT.md#who-decides)
+  and the [research rules](../WORK_SELECTION.md#research-and-effectiveness) hold
+  what was adopted.
