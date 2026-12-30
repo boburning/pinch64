@@ -27,7 +27,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/project-status.yml
-      - tools/ci/project_snapshot.py
+      - crates/pinch64-project/src/snapshot.rs
 
 permissions:
   contents: read
@@ -42,62 +42,36 @@ jobs:
   sync:
     name: Sync Project status
     if: >-
-      (github.event_name == 'issues' && (github.event.action == 'closed' ||
+      github.repository == 'boburning/pinch64' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'issues' && (github.event.action == 'closed' ||
        github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:'))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.mode == 'repair')
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'repair'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: project-board
     permissions:
       contents: read
       issues: write
-    env:
-      PROJECT_OWNER: boburning
-      PROJECT_NUMBER: 3
-      REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # No Project or issue token is in scope while building dependencies.
+      - &build-project
+        name: Build the trusted Project helper
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked -p pinch64-project
       - name: Report the Project credential's scope and expiry
-        # Reads only response headers, never the token, so a too-broad or
-        # soon-expiring credential is visible before it stops synchronization.
-        shell: bash
         env:
           PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${PROJECT_TOKEN}" ]]; then
-            echo "::error::The PROJECT_TOKEN secret is missing. See docs/DEVELOPMENT.md#project-status-labels."
-            exit 1
-          fi
-          if ! response="$(GH_TOKEN="${PROJECT_TOKEN}" gh api --include user)"; then
-            echo "::warning::Could not read the PROJECT_TOKEN metadata; the next step still checks the token."
-            exit 0
-          fi
-          headers="$(tr -d '\r' <<<"${response}" | sed '/^$/q')"
-          scopes="$(sed -n 's/^x-oauth-scopes: *//Ip' <<<"${headers}")"
-          expiry="$(sed -n 's/^github-authentication-token-expiration: *//Ip' <<<"${headers}")"
-          echo "PROJECT_TOKEN scopes: '${scopes:-none reported}'; expiry: ${expiry:-none reported}." | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ "${scopes}" != "project" ]]; then
-            echo "::warning::PROJECT_TOKEN should be a classic token with only the project scope."
-          fi
-          # A token without an expiry is accepted (#52); only a reported
-          # expiry is checked.
-          if [[ -z "${expiry}" ]]; then
-            true
-          elif ! expires_at="$(date -d "${expiry}" +%s)"; then
-            echo "::warning::Cannot read the PROJECT_TOKEN expiry '${expiry}'."
-          elif (( expires_at - $(date +%s) < 14 * 86400 )); then
-            echo "::warning::PROJECT_TOKEN expires on ${expiry}; replace it before then."
-          fi
-
+        run: target/debug/pinch64-project credential
       - name: Apply an issue event
         if: github.event_name == 'issues'
         env:
           ISSUES_TOKEN: ${{ github.token }}
           PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-        run: python3 -I tools/ci/project_status.py --summary event
+        run: target/debug/pinch64-project status --summary event
       - name: Repair an explicitly observed card
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'repair'
         env:
@@ -107,7 +81,7 @@ jobs:
           REPAIR_STATUS: ${{ inputs.status }}
           EXPECTED_STATUS: ${{ inputs.expected_status }}
         run: >-
-          python3 -I tools/ci/project_status.py --summary repair
+          target/debug/pinch64-project status --summary repair
           --issue "$REPAIR_ISSUE" --status "$REPAIR_STATUS"
           --expected-status "$EXPECTED_STATUS"
 
@@ -128,10 +102,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *build-project
       - name: Report bounded observations without changing issues or the Project
         env:
           ISSUES_TOKEN: ${{ github.token }}
-        run: python3 -I tools/ci/project_work.py audit --limit 200 --summary
+        run: target/debug/pinch64-project audit --limit 200 --summary
 
   snapshot:
     name: Publish Project snapshot
@@ -152,26 +127,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *build-project
       - name: Read public issue cards
         env:
-          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-        run: python3 -I tools/ci/project_snapshot.py > "$RUNNER_TEMP/project.json"
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+        run: target/debug/pinch64-project snapshot > "$RUNNER_TEMP/project.json"
       - name: Publish only the snapshot on its own branch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          ref=refs/heads/project-snapshot
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git config credential.helper '!gh auth git-credential'
-          remote="$(git ls-remote --refs origin "$ref")"
-          parents=()
-          if [[ -n "$remote" ]]; then
-            git fetch --no-tags --depth=1 origin "$ref"
-            parents=(-p "$(git rev-parse FETCH_HEAD)")
-          fi
-          blob="$(git hash-object -w "$RUNNER_TEMP/project.json")"
-          tree="$(printf '100644 blob %s\tproject.json\n' "$blob" | git mktree)"
-          commit="$(git commit-tree "$tree" "${parents[@]}" -m 'Refresh Project #3 snapshot')"
-          git push origin "$commit:$ref"
+        run: target/debug/pinch64-project publish-snapshot

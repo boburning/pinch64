@@ -7,35 +7,11 @@ runs:
   using: composite
   steps:
     - name: Prefer the Ubuntu package archive
-      # Update the existing entry to preserve APT's fallback to other mirrors.
       shell: bash
-      run: |
-        if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-          sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
-        fi
+      run: bash "$GITHUB_ACTION_PATH/ubuntu.sh" mirror
     - name: Install native build and Vulkan runtime packages
-      # pinch64-desktop builds SDL 3.4.22 from source (no Ubuntu 24.04 SDL3
-      # package): CMake and the development headers of its tested Ubuntu 24.04
-      # build; SDL loads the libraries at run time. The Vulkan loader and Mesa
-      # lavapipe run the paraLLEl-RDP fixtures.
       shell: bash
-      run: |
-        # Use the runner's signed Ubuntu sources and their mirror list.
-        # Other preinstalled feeds can fail even though we use none of them.
-        ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-        test -s "$ubuntu"
-        apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
-        "${apt[@]}" update -q --error-on=any
-        "${apt[@]}" install --yes -q --no-install-recommends \
-          libvulkan1 mesa-vulkan-drivers \
-          cmake pkg-config \
-          libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
-          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
-          libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
-          libwayland-dev wayland-protocols libdecor-0-dev \
-          libdrm-dev libgbm-dev libgl-dev libegl-dev \
-          libdbus-1-dev libibus-1.0-dev libudev-dev
-        dpkg-query -W libvulkan1 mesa-vulkan-drivers
+      run: bash "$GITHUB_ACTION_PATH/ubuntu.sh" native
     - name: Install the pinned Rust toolchain
       shell: bash
       run: rustup toolchain install --no-self-update

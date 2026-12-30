@@ -56,144 +56,19 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
       - name: Install the pinned cargo-deny
         uses: ./.github/actions/cargo-deny
+      - name: Build the planner at the workflow revision
+        run: cargo build --locked --release -p pinch64-package
       - name: Choose the tag and check the gates
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           MINIMUM: ${{ inputs.minimum }}
           REBUILD: ${{ inputs.rebuild }}
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [[ $EVENT == workflow_dispatch && $REF != refs/heads/main ]]; then
-            echo "::error::Dispatch Release on main."
-            exit 1
-          fi
-          failed=0
-          fail() {
-            echo "::error::$1"
-            echo "- $1" >> "$GITHUB_STEP_SUMMARY"
-            failed=1
-          }
-          required() {
-            if ! state=$(python3 -IB tools/ci/preview_ci.py "$1"); then
-              fail "Could not verify main push CI for $1. Check the workflow log before retrying."
-              exit 1
-            fi
-          }
-          if [[ $EVENT == push ]]; then
-            # A pushed tag names its commit.
-            commit=$(git rev-parse HEAD)
-          else
-            # Main moves often and CI cancels superseded runs, so release the
-            # newest of main's recent commits whose Required run passed.
-            commit=
-            candidates=$(gh api "repos/$REPOSITORY/commits?sha=main&per_page=50" --jq '.[].sha')
-            for candidate in $candidates; do
-              required "$candidate"
-              if [[ $state == success ]]; then commit=$candidate; break; fi
-              echo "Skipping $candidate: Required is $state on main."
-            done
-            if [[ -z $commit ]]; then
-              echo "blocked=true" >> "$GITHUB_OUTPUT"
-              echo "::error::None of main's latest 50 commits has passed Required; nothing was published."
-              echo "No release: no recent main commit has passed Required." >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-          fi
-          git ls-remote --tags "https://github.com/$REPOSITORY" 'v*' > "$RUNNER_TEMP/tags.txt"
-          # The tag's version is the chosen commit's, which may predate the tip.
-          git fetch --quiet origin "$commit"
-          git show "$commit:Cargo.toml" > "$RUNNER_TEMP/Cargo.toml"
-          git show "$commit:tools/package/release.py" > "$RUNNER_TEMP/selected-release.py"
-          options=("--minimum=$MINIMUM")
-          if [[ $REBUILD == true ]]; then options+=(--rebuild); fi
-          python3 -I -B tools/package/release.py plan "${options[@]}" --event "$EVENT" --ref "$REF" \
-            --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" \
-            --release-tools "$RUNNER_TEMP/selected-release.py" \
-            --cargo-toml "$RUNNER_TEMP/Cargo.toml" > "$RUNNER_TEMP/plan.txt" || {
-              status=$?
-              if [[ $status == 1 ]]; then echo "blocked=true" >> "$GITHUB_OUTPUT"; fi
-              exit "$status"
-            }
-          cat "$RUNNER_TEMP/plan.txt"
-          tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/plan.txt")
-          build=$(sed -n 's/^build=//p' "$RUNNER_TEMP/plan.txt")
-          latest=$(sed -n 's/^latest=//p' "$RUNNER_TEMP/plan.txt")
-          reason=$(sed -n 's/^reason=//p' "$RUNNER_TEMP/plan.txt")
-          {
-            echo "commit=$commit"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
-          if [[ $build != true ]]; then
-            if [[ $reason == release-tools ]]; then
-              echo "No release: the selected Required-passed commit $commit predates this release-tool contract. Waiting for a compatible main commit to pass Required; no packages were built." >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "reuse=true" >> "$GITHUB_OUTPUT"
-              echo "Reused [$tag](https://github.com/$REPOSITORY/releases/tag/$tag) from $latest. Qualified candidate $commit." >> "$GITHUB_STEP_SUMMARY"
-            fi
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [[ $EVENT == push ]]; then
-            # Wait for the tagged commit's Required run, which may not have
-            # started yet right after a merge.
-            started=false
-            for attempt in $(seq 40); do
-              required "$commit"
-              [[ $state == running || $state == missing ]] || break
-              # A push in progress can still be waiting for parallel jobs.
-              # Allow five minutes for GitHub to list the run itself.
-              if [[ $state == running ]]; then
-                started=true
-              elif [[ $attempt -gt 5 && $started == false ]]; then
-                break
-              fi
-              [[ $attempt -lt 40 ]] || break
-              echo "Required is $state on main for $commit (check $attempt)."
-              sleep 60
-            done
-            if [[ $state != success ]]; then
-              fail "Required has not passed on main for $commit ($state). Re-run the main push CI for that commit, then push the tag again."
-            fi
-          fi
-          # Gate: the commit is on main.
-          position=$(gh api "repos/$REPOSITORY/compare/$commit...main" --jq .status)
-          if [[ $position != identical && $position != ahead ]]; then
-            fail "Commit $commit is not on main."
-          fi
-          # Gate: no open issue is labelled release-blocker.
-          blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
-            --jq '[.[] | select(.pull_request == null) | "#\(.number) \(.title)"] | join("; ")')
-          if [[ -n $blockers ]]; then
-            fail "Open release blockers: $blockers"
-          fi
-          # Gate: no RustSec advisory applies to this exact commit today. The
-          # alert issue covers main; this holds without its label too.
-          git worktree add --quiet --detach "$RUNNER_TEMP/candidate" "$commit"
-          (cd "$RUNNER_TEMP/candidate" && rustup toolchain install --no-self-update)
-          lookup=0
-          python3 -I -B tools/ci/advisories.py check --root "$RUNNER_TEMP/candidate" \
-            --report "$RUNNER_TEMP/advisories.json" || lookup=$?
-          if [[ $lookup == 1 ]]; then
-            fail "A RustSec advisory applies to $commit. See the log."
-          elif [[ $lookup != 0 && $failed == 0 ]]; then
-            # Not a gate result. Leave it unblocked, so a retry is the next step.
-            echo "::error::The advisory lookup for $commit did not complete. Retry with a fresh plan."
-            echo "No release of $tag: the advisory lookup did not complete." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          if [[ $failed != 0 ]]; then
-            echo "blocked=true" >> "$GITHUB_OUTPUT"
-            echo "No release of $tag: a gate failed." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo "build=true" >> "$GITHUB_OUTPUT"
-          echo "Building $tag from \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
+        run: target/release/pinch64-package release qualify
 
       - name: Preview eligibility blocked
         if: failure() && steps.plan.outputs.blocked == 'true'
@@ -247,12 +122,7 @@ jobs:
           submodules: true
           ref: ${{ needs.plan.outputs.commit }}
       - name: Install GDB and a software Vulkan device
-        # GDB reads the symbols; lavapipe lets the boot check see the picture.
-        run: |
-          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
-          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
-          "${apt[@]}" update -q --error-on=any
-          "${apt[@]}" install --yes -q --no-install-recommends gdb libvulkan1 mesa-vulkan-drivers
+        run: bash .github/actions/native-setup/ubuntu.sh core
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Install the profile tools for the profile-guided build
@@ -262,12 +132,11 @@ jobs:
       - name: Build, then rebuild offline from the source archive and verify identical archives
         env:
           COMMIT: ${{ needs.plan.outputs.commit }}
-        run: python3 -I tools/package/libretro.py --revision "$COMMIT" --out "$RUNNER_TEMP/package" --source --verify --pgo
-      - name: Load the core, boot a guest with its picture and find retro_run in its symbols
         run: |
-          shopt -s failglob
-          python3 -I tools/package/check_libretro.py "$RUNNER_TEMP"/package/*-linux-x86_64.zip \
-            --symbols "$RUNNER_TEMP"/package/*-linux-x86_64-symbols.zip --boot picture
+          cargo build --locked --release -p pinch64-package
+          target/release/pinch64-package libretro --revision "$COMMIT" --out "$RUNNER_TEMP/package" --source --verify --pgo
+      - name: Load the core, boot a guest with its picture and find retro_run in its symbols
+        run: target/release/pinch64-package check-libretro --built "$RUNNER_TEMP/package" --boot picture
       - name: Keep the package for the release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -317,42 +186,58 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Keep Cargo from finding this checkout's settings above the policy checkout.
+          path: selected-source
           ref: ${{ needs.plan.outputs.commit }}
-      - name: Collect the packages
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: ${{ runner.temp }}/built
-      - name: Assemble the assets, SHA256SUMS and notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ needs.plan.outputs.commit }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          python3 -I -B tools/package/release.py changes --commit "$COMMIT" --tag "$TAG" \
-            > "$RUNNER_TEMP/changes.json"
-          python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
-            --changes "$RUNNER_TEMP/changes.json" \
-            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-player-linux" \
-            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-player-windows" \
-            > "$RUNNER_TEMP/assets.txt"
-          (cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)
-      # Gate again: an advisory published during the build. The release commit
-      # can predate this tool, so use the workflow's own revision.
+      - name: Install the pinned Rust toolchain
+        working-directory: selected-source
+        run: rustup toolchain install --no-self-update
+      - name: Build the selected commit's assembler without a token
+        working-directory: selected-source
+        run: cargo build --locked --release -p pinch64-package
+      # Publication policy and advisory lookup belong to the workflow revision.
+      # The compatible selected commit supplies its own artifact readers.
       - name: Check out the advisory lookup
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
           path: advisory-gate
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
+      - name: Build the policy tools without a token
+        working-directory: advisory-gate
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked --release -p pinch64-package
       - name: Install the pinned cargo-deny
         uses: ./advisory-gate/.github/actions/cargo-deny
+      - name: Collect the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/built
+      - name: Read every commit since the previous application preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          advisory-gate/target/release/pinch64-package release changes --commit "$COMMIT" --tag "$TAG" \
+            > "$RUNNER_TEMP/changes.json"
+      - name: Assemble the assets, SHA256SUMS and notes
+        working-directory: selected-source
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          target/release/pinch64-package release assemble --commit "$COMMIT" --tag "$TAG" \
+            --changes "$RUNNER_TEMP/changes.json" --out "$RUNNER_TEMP/release" \
+            "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-player-linux" \
+            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-player-windows" \
+            > "$RUNNER_TEMP/assets.txt"
+          (cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)
       - name: Refuse to publish while an advisory applies
         run: >-
-          python3 -I -B advisory-gate/tools/ci/advisories.py check
-          --root "$GITHUB_WORKSPACE" --report "$RUNNER_TEMP/advisories.json"
+          advisory-gate/target/release/pinch64-package advisories check
+          --root "$GITHUB_WORKSPACE/selected-source" --report "$RUNNER_TEMP/advisories.json"
       - name: Create the release for the tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -362,52 +247,14 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python3 -I -B tools/package/release.py inventory --tag "$TAG" > "$RUNNER_TEMP/expected-assets.txt"
-          sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt" > "$RUNNER_TEMP/publish-assets.txt"
-          if ! diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/publish-assets.txt"; then
-            echo "::error::The assembled assets do not match the release inventory. Nothing was published."
-            echo "No release: unexpected assembled assets." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          mapfile -t assets < "$RUNNER_TEMP/publish-assets.txt"
-          # A partial rerun could publish a plan superseded by a later release.
-          if [[ $PLAN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then
-            echo "::error::Request a fresh plan on main instead of rerunning publish."
-            exit 1
-          fi
-          # Gate again: an issue labelled release-blocker during the build.
-          blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
-            --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
-          if [[ -n $blockers ]]; then
-            echo "::error::Release blockers opened during the build: $blockers. Nothing was published."
-            exit 1
-          fi
-          resolves() {
-            # The commits API peels an annotated tag to its commit.
-            gh api "repos/$REPOSITORY/commits/tags/$TAG" --jq .sha
-          }
-          # The tag exists since before the builds. Never delete or move it on
-          # uncertain publication.
-          tagged=$(resolves)
-          if [[ $tagged != "$COMMIT" ]]; then
-            echo "::error::Tag $TAG points at $tagged, not $COMMIT. Nothing was published."
-            exit 1
-          fi
+          tool="$GITHUB_WORKSPACE/advisory-gate/target/release/pinch64-package"
           cd "$RUNNER_TEMP/release/release"
-          prerelease=()
-          # A version with a suffix, such as -preview.3, is a pre-release.
-          if [[ $TAG == *-* ]]; then prerelease=(--prerelease); fi
-          printf '\nPublisher: %s/%s/actions/runs/%s/attempts/%s\n' \
-            "$GITHUB_SERVER_URL" "$REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> NOTES.md
-          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag "${prerelease[@]}" \
+          "$tool" release authorize-upload --dir . --manifest "$RUNNER_TEMP/assets.txt" \
+            > "$RUNNER_TEMP/publish-assets.txt"
+          mapfile -t assets < "$RUNNER_TEMP/publish-assets.txt"
+          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --prerelease \
             --title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}"
-          tagged=$(resolves)
-          if [[ $tagged != "$COMMIT" ]]; then
-            echo "::error::Tag $TAG moved to $tagged during the upload. Check the published release."
-            exit 1
-          fi
-          echo "Published [$TAG](https://github.com/$REPOSITORY/releases/tag/$TAG) from \`$COMMIT\`." >> "$GITHUB_STEP_SUMMARY"
-          # A release made with GITHUB_TOKEN sends no release event, so ask
-          # the site to list the new packages.
+          "$tool" release confirm-upload
+          # A release made with GITHUB_TOKEN sends no release event.
           gh workflow run pages.yml --ref main --repo "$REPOSITORY" \
             || echo "::warning::Dispatch the Public site workflow on main to list $TAG."

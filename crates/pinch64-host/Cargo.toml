@@ -18,10 +18,10 @@ tempfile.workspace = true
 # Android and the bundled database where the platform has none (Windows).
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # ZipIterable is an upstream unstable API, so its version is pinned exactly.
-zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"], optional = true }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"], optional = true }
+flate2 = { workspace = true, optional = true }
 # Raw LZMA and LZMA2 decoding for 7z. Without `optimization` it has no unsafe code.
-lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std"], optional = true }
+lzma-rust2 = { workspace = true, optional = true }
 crc32fast.workspace = true
 # Cartridge rendering and VI scanout on a Vulkan device. Off by default so GPU-free
 # consumers do not build the C++ renderer.
@@ -37,7 +37,7 @@ libc = { version = "0.2", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Observe short-lived directory entries during first publication.
-rustix = { version = "1.1.6", features = ["fs"] }
+rustix = { workspace = true, features = ["fs"] }
 
 [features]
 archive-content = ["dep:zip", "dep:flate2", "dep:lzma-rust2"]

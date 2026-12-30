@@ -1,5 +1,27 @@
 [workspace]
-members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-native", "crates/pinch64-player", "crates/pinch64-slint", "crates/pinch64-rdp", "crates/pinch64-room", "crates/pinch64-sdl"]
+members = [
+    "crates/pinch64-android",
+    "crates/pinch64-android-tools",
+    "crates/pinch64-ci",
+    "crates/pinch64-core",
+    "crates/pinch64-desktop",
+    "crates/pinch64-fixtures",
+    "crates/pinch64-headless",
+    "crates/pinch64-hooks",
+    "crates/pinch64-host",
+    "crates/pinch64-libretro",
+    "crates/pinch64-native",
+    "crates/pinch64-package",
+    "crates/pinch64-player",
+    "crates/pinch64-project",
+    "crates/pinch64-slint",
+    "crates/pinch64-rdp",
+    "crates/pinch64-repo",
+    "crates/pinch64-room",
+    "crates/pinch64-sdl",
+    "crates/pinch64-windows",
+    "crates/pinch64-xtask",
+]
 # Plain `cargo build` and `cargo test` need neither the renderer submodule
 # nor Slint, and build no networking. Build the graphical player separately
 # from the headless pinch64.
@@ -20,7 +42,27 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+anyhow = "1.0.105"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+getrandom = "0.4.4"
+hex = "0.4.3"
+image = { version = "0.25.10", default-features = false }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std"] }
+png = "0.18.1"
+regex = "1.13.2"
+roxmltree = "0.21.3"
+rustix = "1.1.6"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+signal-hook = { version = "0.4.6", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["std"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+walkdir = "2.5.0"
+windows-sys = "0.101.0"
+x11rb = "0.14.0"
+# The host uses the upstream unstable ZipIterable API.
+zip = { version = "=9.10.1", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
+dunce = "1.0.5"
 crc32fast = "1.5.6"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"

@@ -1,0 +1,9 @@
+ffi::checks_every_context_field_against_c
+rsp::ffi::checks_every_context_field_against_c
+native::tests::a_transfer_at_the_split_keeps_its_slot
+native::tests::whole_functions_match_the_interpreter_at_retirement
+compile::tests::refuse_incomplete_or_changed_builds_before_loading
+compile::tests::refuse_substitution_even_with_consistent_disk_hashes
+compile::tests::missing_export_refuses_the_whole_set
+compile::tests::refuse_a_resident_image_even_for_the_same_plan
+ffi::loader::tests::fresh_libraries_keep_their_own_symbols_and_code

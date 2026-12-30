@@ -1,0 +1,14 @@
+# The two release archives consumed by repository checks on Ubuntu x86-64.
+[actionlint]
+# renovate: release-asset=rhysd/actionlint
+version = "v1.7.12"
+linux_x64_sha256 = "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+
+# Review the version and checksum together (docs/DEPENDENCIES.md).
+[cargo-deny]
+version = "0.22.3"
+linux_x64_sha256 = "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+
+# Built from crates.io with cargo install --locked.
+[cargo-ndk]
+version = "4.1.2"

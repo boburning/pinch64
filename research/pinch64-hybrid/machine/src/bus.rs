@@ -33,9 +33,9 @@ pub enum BusEvent {
         physical: u32,
         bytes: Vec<u8>,
     },
-    /// Narrow scalars drive the entire low word. Merged stores supply
-    /// the selected lanes, not the rest of a word that a device takes, except under Repeat which can use the entire
-    /// source to write a different range.
+    /// Narrow scalars drive the entire low word. Merged stores supply only
+    /// the selected lanes, even where a device takes the whole word. Under
+    /// Repeat they can use the entire source to write a different range.
     Store {
         pc: u64,
         physical: u32,

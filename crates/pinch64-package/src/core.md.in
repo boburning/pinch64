@@ -1,0 +1,19 @@
+# Third-party software in this package
+
+Pinch64 itself is GPL-3.0-or-later (see COPYING.md and COPYING).
+The core links the following software. License texts are under `licenses/`.
+
+{rows}
+{platform}
+
+## Source
+
+- [Pinch64]({web}/tree/{commit}) at `{commit}` includes `Cargo.lock`,
+  vendored Volk files, the shader bank and the renderer build patches in
+  `crates/pinch64-rdp/native`. The generation record and shader patches,
+  including the SPIRV-Tools optimizer patch, are in
+  `crates/pinch64-rdp/generated`.
+- [paraLLEl-RDP standalone export]({export}/tree/{renderer}) at `{renderer}`.
+- Rust crates come from crates.io at the versions above and in `Cargo.lock`.
+- Permission notices for incorporated code are in `licenses/pinch64-core/`
+  and `licenses/pinch64-host/`.

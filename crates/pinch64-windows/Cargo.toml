@@ -1,0 +1,11 @@
+[package]
+name = "pinch64-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "PID-bound desktop window checks for Pinch64 package and benchmark tools"
+
+[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

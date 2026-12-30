@@ -1,0 +1,20 @@
+[package]
+name = "pinch64-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Read Pinch64 issue context, coordinate work and reconcile Project status"
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.23.1"
+clap.workspace = true
+percent-encoding = "2.3.2"
+pinch64-ci = { path = "../pinch64-ci" }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+time = { workspace = true, features = ["parsing", "formatting", "macros"] }
