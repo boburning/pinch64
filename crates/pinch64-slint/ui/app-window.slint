@@ -831,25 +831,34 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             text: root.game-name;
                             // Keep both controls readable when only an ellipsis would fit.
-                            opacity: self.width < 60px ? 0 : 1;
+                            opacity: self.width < max(60px, 3rem) ? 0 : 1;
                             color: Theme.secondary;
                             overflow: elide;
                         }
                     }
                     actions := FlexboxLayout {
-                        flex-direction: Theme.row;
-                        flex-wrap: no-wrap;
-                        spacing: parent.spacing;
                         horizontal-stretch: 0;
-                        if root.screen.playing : Button {
-                            text: root.room.playing ? @tr("Menu") : @tr("Pause");
-                            enabled: !root.busy && !root.room.menu;
-                            clicked => { root.request(Intent.pause); }
-                        }
-                        if root.screen.playing : Button {
-                            text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
-                            enabled: !root.screen.modal && !root.room.menu;
-                            clicked => { root.toggle-fullscreen(); }
+                        if root.screen.playing : FlexboxLayout {
+                            flex-direction: Theme.row;
+                            flex-wrap: no-wrap;
+                            spacing: controls.spacing;
+                            pause := Button {
+                                text: root.room.playing ? @tr("Menu") : @tr("Pause");
+                                enabled: !root.busy && !root.room.menu;
+                                clicked => { root.request(Intent.pause); }
+                            }
+                            Button {
+                                text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
+                                // Keep the complete action and its name, even when only a
+                                // symbol fits beside Pause. Prefer the full label.
+                                property <bool> compact: pause.unwrapped-width + self.unwrapped-width
+                                    + 2 * (controls.spacing + controls.padding) > controls.width;
+                                width: self.compact ? 48px : self.unwrapped-width;
+                                symbol: self.compact
+                                    ? "M 3 10 V 3 H 10 M 14 3 H 21 V 10 M 21 14 V 21 H 14 M 10 21 H 3 V 14" : "";
+                                enabled: !root.screen.modal && !root.room.menu;
+                                clicked => { root.toggle-fullscreen(); }
+                            }
                         }
                     }
                 }

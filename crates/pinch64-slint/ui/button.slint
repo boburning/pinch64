@@ -319,6 +319,8 @@ export component Button inherits ReleaseScope {
     // A tight action row may paint a shorter caption. Keep the full
     // accessible name and the same action across window resizes.
     in property <string> short-label;
+    // An optional 24-unit symbol for a single-line action that can shrink.
+    in property <string> symbol;
     out property <bool> pressed: pointer.pressed;
     out property <bool> hovered: pointer.inside;
     callback reveal(length, length);
@@ -361,7 +363,19 @@ export component Button inherits ReleaseScope {
         hovered: root.hovered;
         down: root.armed || (root.pressed && root.hovered);
     }
+    if root.symbol != "" : Path {
+        width: clamp(1rem, 20px, 32px);
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + face.offset;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.symbol;
+        stroke: face.ink;
+        stroke-width: self.width / 10;
+    }
     label := ActionLabel {
+        visible: root.symbol == "";
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 + face.offset;
         // A setting still aligns with the other rows when its name shortens.

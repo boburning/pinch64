@@ -6297,3 +6297,69 @@ fn home_keeps_its_buttons_apart_with_large_text() {
     }
     ui.hide().unwrap();
 }
+
+#[test]
+fn fullscreen_fits_beside_pause_and_keeps_its_name() {
+    let ui = compact();
+    // As with an expanded translation, the two full labels no longer fit.
+    ui.set_text_size(48.);
+    ui.set_game_name("A much longer title than the header can display".into());
+    ui.show().unwrap();
+    for (room, holding) in [(false, false), (false, true), (true, false)] {
+        ui.set_room(crate::RoomPanelView {
+            playing: room,
+            ..Default::default()
+        });
+        ui.set_screen(Screen {
+            playing: true,
+            holding,
+            held_fields: 3,
+            ..Default::default()
+        });
+        for rtl in [false, true] {
+            ui.global::<Theme>().set_rtl(rtl);
+            for (visit, width) in [420., 980., 420.].into_iter().enumerate() {
+                ui.window().set_size(LogicalSize::new(width, 400.));
+                draw(&ui);
+                if !room && !holding && !rtl {
+                    match visit {
+                        0 => capture(&ui, "game-header-small"),
+                        1 => capture(&ui, "game-header-wide"),
+                        _ => {}
+                    }
+                }
+                let first = if room { "Menu" } else { "Pause" };
+                inside(&ui, first);
+                inside(&ui, "Fullscreen");
+                let pause = button(&ui, first);
+                let toggle = button(&ui, "Fullscreen");
+                assert_eq!(toggle.accessible_enabled(), Some(true));
+                let (left, right) = if rtl {
+                    (&toggle, &pause)
+                } else {
+                    (&pause, &toggle)
+                };
+                assert!(
+                    left.absolute_position().x + left.size().width <= right.absolute_position().x
+                );
+                let size = toggle.size();
+                assert!(size.width >= 44. && size.height >= 44.);
+                assert_eq!(size.width <= 52., width == 420.);
+                if width == 420. {
+                    // A clipped or empty symbol still has a name. Find its
+                    // four corners independently, staying clear of the border.
+                    let image = ui.window().take_snapshot().unwrap();
+                    let pos = toggle.absolute_position();
+                    let x = (pos.x + size.width / 2.).round() as usize;
+                    let y = (pos.y + size.height / 2.).round() as usize;
+                    for i in [x - 16, x + 2] {
+                        for j in [y - 16, y + 2] {
+                            assert!(has_ink(&image, i, j, 14, 14));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ui.hide().unwrap();
+}
