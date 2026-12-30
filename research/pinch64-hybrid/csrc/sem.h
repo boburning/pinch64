@@ -24,7 +24,8 @@ typedef int64_t s64;
 enum { WAYS = 8192 };
 enum { NO_READ = 1, NO_WRITE = 2, UNFILLED = 4 };
 // In a data cache record: the line was written since it was filled.
-enum { CHANGED = 1 << 30 };
+// And RDRAM would still hold the bytes in `unwritten`, for SP DMA.
+enum { CHANGED = 1 << 30, UNWRITTEN = 1 << 29, FLAGS = CHANGED | UNWRITTEN };
 // GUARD_READ and GUARD_WRITE say that deferred RDP output is the only reason
 // for the refusal three bits below, so an exact test can lift it.
 enum { GUARD_READ = NO_READ << 3, GUARD_WRITE = NO_WRITE << 3 };
@@ -58,11 +59,14 @@ typedef struct Ctx {
   s64 fill_cost;
   // The same for its data cache.
   u32 *data;
+  u8 (*unwritten)[16];
   u64 data_fills;
   s64 data_fill_cost;
   // Time that instructions took beyond the first, fills apart.
   u64 stalls;
   u32 slot, cop1, fast_fp, full;
+  // The top three bits of an address whose stores the data cache keeps.
+  u32 cached_segment;
   u32 (*fill)(void *, u32);
   void *fill_with;
   // Whether deferred RDP output leaves this address alone.
@@ -153,10 +157,22 @@ AI void accessed(Ctx *c, u32 va, u32 pa, u32 changed) {
   u32 *held = &c->data[va >> 4 & 511];
   const u32 line = (pa >> 4) + 1, was = *held;
   *held = was | changed;
-  if (UNLIKELY((was & ~CHANGED) != line)) {
+  if (UNLIKELY((was & ~FLAGS) != line)) {
     c->left -= c->data_fill_cost;
     c->data_fills++;
     *held = line | changed;
+  }
+}
+
+// Before a store through cached KSEG0: keep what RDRAM holds until the line is
+// written back. Any other store, which can be uncached, shows the line.
+AI void withhold(Ctx *c, u32 va, u32 pa) {
+  u32 *held = &c->data[pa >> 4 & 511];
+  if (UNLIKELY(va >> 29 != c->cached_segment)) {
+    if ((*held & ~FLAGS) == (pa >> 4) + 1) *held &= ~UNWRITTEN;
+  } else if (!(*held & UNWRITTEN)) {
+    *held |= UNWRITTEN;
+    memcpy(c->unwritten[pa >> 4 & 511], c->ram + (pa & ~15u), 16);
   }
 }
 
@@ -231,6 +247,7 @@ AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
     code_stored(c, *pa);
   }
   accessed(c, (u32)va, *pa, CHANGED);
+  withhold(c, (u32)va, *pa);
   return 1;
 }
 
@@ -878,7 +895,7 @@ AI int op_2f(FIELDS) {
   if (sx((u32)va) == va && ((u32)va >> 30) == 2) pa = (u32)va & 0x1fffffff;
   else if (!readable(c, va, &pa)) return 0;
   u32 *const code = &c->fetched[(u32)va >> 5 & 511], *const data = &c->data[(u32)va >> 4 & 511];
-  const u32 held = *data & ~CHANGED, changed = *data & CHANGED, line = (pa >> 4) + 1;
+  const u32 held = *data & ~FLAGS, changed = *data & CHANGED, line = (pa >> 4) + 1;
   switch (rt) {
     case 0x00: stall(c, 5); *code = 0; break;  // Index Invalidate
     case 0x04: stall(c, 6); break;             // Index Load Tag I
@@ -895,7 +912,7 @@ AI int op_2f(FIELDS) {
     case 0x01: stall(c, changed ? 17 : held ? 6 : 4); *data = 0; break;
     case 0x0d:  // Create Dirty Exclusive
       stall(c, !changed ? 6 : held == line ? 4 : 10);
-      *data = line | CHANGED;
+      *data = (held == line ? *data : line) | CHANGED;
       break;
     // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback. The last
     // mostly runs over rows of changed lines, so it takes the 17 of a row.

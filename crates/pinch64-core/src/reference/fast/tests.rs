@@ -399,6 +399,7 @@ impl Bench {
             fetched: &mut self.fetched,
             data: &mut self.data,
             unwritten: &mut self.unwritten,
+            cached_segment: 4,
             fills: 0,
             data_fills: 0,
             stalls: 0,
@@ -2025,4 +2026,50 @@ fn a_loop_across_pages_runs_the_words_mapped_there() {
         assert_eq!(end, End::Time);
         assert!(probe.gpr[6] > 200, "{} passes", probe.gpr[6]);
     }
+}
+
+/// What CACHE does to a kept line when a burst left it to the exact step.
+#[test]
+fn an_exact_cache_step_shows_the_line_it_writes_back_or_drops() {
+    let line = 0x30_0000 >> 4;
+    let index = line as usize % DATA_LINES;
+    let kept = (line + 1) | CHANGED | UNWRITTEN;
+    let (hit, other) = (0x30_0000, 0x30_2000);
+    for (operation, physical, shown) in [
+        (0x01, other, true),
+        (0x05, hit, false),
+        (0x09, other, true),
+        (0x0d, hit, false),
+        (0x10, hit, false),
+        (0x11, hit, true),
+        (0x11, other, false),
+        (0x15, hit, true),
+        (0x19, hit, true),
+        (0x19, other, false),
+    ] {
+        let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+        fast.data[index] = kept;
+        fast.cache_step(
+            0xffff_ffff_8000_0000 | u64::from(physical),
+            physical,
+            operation,
+        );
+        let left = if shown { kept & !UNWRITTEN } else { kept };
+        assert_eq!(fast.data[index], left, "{operation:#x} at {physical:#x}");
+    }
+}
+
+/// A digest covers the kept bytes, and only those a transfer could read.
+#[test]
+fn a_digest_tells_kept_lines_apart() {
+    let digest = |record, byte| {
+        let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+        fast.data[3] = record;
+        fast.unwritten[3][5] = byte;
+        let mut hash = sha2::Sha256::default();
+        fast.hash_state(crate::GuestTime::from_ticks(0), &mut hash);
+        sha2::Digest::finalize(hash)
+    };
+    assert_ne!(digest(4 | UNWRITTEN, 1), digest(4 | UNWRITTEN, 2));
+    assert_eq!(digest(4, 1), digest(4, 2));
 }

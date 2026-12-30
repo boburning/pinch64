@@ -43,6 +43,8 @@ fn check(module: &Module, index: usize, immediate: u16) {
         clear: &|_, _| true,
         fetched: &mut [0; 512],
         data: &mut [0; 512],
+        unwritten: &mut [[0; 16]; 512],
+        cached_segment: 4,
         fill_cost: 44,
         data_fill_cost: 44,
         budget: 46,

@@ -269,6 +269,8 @@ impl Cpu {
             clear: &|at, store| (b.clear)(at, 8, store),
             fetched: b.fetched,
             data: b.data,
+            unwritten: b.unwritten,
+            cached_segment: b.cached_segment,
             fill_cost: LINE_FILL,
             data_fill_cost: LINE_FILL,
             budget: b.left.try_into().expect("positive, slice-bounded budget"),

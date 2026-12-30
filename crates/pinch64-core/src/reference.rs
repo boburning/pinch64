@@ -2988,8 +2988,12 @@ impl Machine {
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
         if self.fast.is_some() {
-            // Address errors and TLB misses still apply. There is no line.
-            self.access_address(address, 4, Access::Load)?;
+            // Address errors and TLB misses still apply. The only line is a
+            // record of what SP DMA reads.
+            let physical = self.access_address(address, 4, Access::Load)?.physical;
+            if let Some(fast) = &mut self.fast {
+                fast.cache_step(address.0, physical.0, operation);
+            }
             return Ok(InstructionFlow::Sequential);
         }
         let TranslatedAddress { physical, cached } =
@@ -4256,6 +4260,10 @@ impl Machine {
     ) -> Result<(), ExecutionExit> {
         self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         self.publish_before_any()?;
+        if let Some(fast) = &mut self.fast {
+            // Also for the second word of a merge, which follows at once.
+            fast.show_unwritten(0..self.ram.len());
+        }
         let layout = self.rdram_map();
         let mi = self.mi.as_mut().expect("MI Repeat active");
         let written = if self

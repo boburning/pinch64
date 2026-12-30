@@ -33,8 +33,10 @@ pub(super) fn has_fast_fp(fcsr: u32) -> bool {
 /// CACHE looks at it.
 pub(super) const CHANGED: u32 = 1 << 30;
 /// Also in a data line record: [`Burst::unwritten`] keeps what RDRAM would
-/// hold, since the line was not written back after a store.
+/// hold, since the line was not written back after a store. Only stores
+/// through KSEG0 set it, so the physical address gives such a line's index.
 pub(super) const UNWRITTEN: u32 = 1 << 29;
+/// The rest of the record.
 pub(super) const LINE: u32 = !(CHANGED | UNWRITTEN);
 
 /// One burst's view of the machine. Every reference is to guest state except
@@ -76,6 +78,9 @@ pub(super) struct Burst<'a> {
     pub data: &'a mut [u32; DATA_LINES],
     /// For each data line that is [`UNWRITTEN`], what a device would read.
     pub unwritten: &'a mut [[u8; 16]; DATA_LINES],
+    /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
+    /// no address has.
+    pub cached_segment: u32,
     /// Lines replaced.
     pub fills: u64,
     pub data_fills: u64,
@@ -750,13 +755,13 @@ impl Burst<'_> {
         Ok(at)
     }
 
-    /// Before a store through KSEG0: keep what RDRAM holds until the line is
+    /// Before a store through cached KSEG0: keep what RDRAM holds until the line is
     /// written back. Any other store, which can be uncached, shows the line.
     #[inline(always)]
     fn withhold(&mut self, address: u64, at: u32) {
         let index = (at >> 4) as usize % DATA_LINES;
         let held = &mut self.data[index];
-        if address as u32 >> 29 != 4 {
+        if address as u32 >> 29 != self.cached_segment {
             if *held & LINE == (at >> 4) + 1 {
                 *held &= !UNWRITTEN;
             }

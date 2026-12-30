@@ -1119,7 +1119,7 @@ several entries. Two variants count separately in the input totals but share
 an entry when the entire part has the same address, words and relocation masks.
 
 The version subdirectory identifies the generator, flags, headers, timing
-profile and Clang version output. Its `profile` records `fast 1`, the same
+profile and Clang version output. Its `profile` records `fast 2`, the same
 name and version as the interpreted machine. The `index` lists the SHA-256
 of the complete plan and then the library names without extensions. Each
 `.functions` file records the version, the words for each exported function in order

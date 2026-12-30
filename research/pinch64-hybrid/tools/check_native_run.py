@@ -67,7 +67,7 @@ class CartridgeRun(unittest.TestCase):
         self.assertEqual(report["rom_sha256"], hashlib.sha256(self.cart.read_bytes()).hexdigest())
         self.assertRegex(report["state_digest"], "^[a-f0-9]{64}$")
         self.assertEqual(report["timing"], {
-            "name": "fast", "version": 1,
+            "name": "fast", "version": 2,
             "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
                       "line_fill_ticks": 44, "rsp_half_ticks": 3}})
         self.assertEqual(report["drawing_percent"], 100)
@@ -139,7 +139,7 @@ class CartridgeRun(unittest.TestCase):
         refuse(json.dumps(receipt | {"contract": contract | {"drawing_percent": 50}}))
         for other in (
             {"name": "exact", "version": 1, "costs": {}},
-            fast | {"name": "unknown"}, fast | {"version": 2}, fast | {"version": True},
+            fast | {"name": "unknown"}, fast | {"version": 3}, fast | {"version": True},
             fast | {"costs": costs | {"line_fill_ticks": 0}},
             fast | {"costs": {k: v for k, v in costs.items() if k != "slice_ticks"}},
             fast | {"costs": costs | {"another_override": 1}},

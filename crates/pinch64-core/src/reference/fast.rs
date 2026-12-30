@@ -11,11 +11,12 @@
 //! The timing differs from the exact engine's and is part of the guest's
 //! state, as [`PROFILE`]:
 //! * no guest cache holds data, so memory is coherent, except that SP DMA
-//!   reads what RDRAM would hold: the bytes from before a store through KSEG0
-//!   last until the store's line leaves the data line record below or is
-//!   written back. A write by SP DMA, PI, SI, an exact step or a store through
-//!   another segment shows the whole line. The CPU always reads its own
-//!   stores, also after an invalidation without a write-back;
+//!   can read older bytes. Those from before a store through cached KSEG0
+//!   last for it until the store's line leaves the data line record below or
+//!   is written back. A write near the line by SP DMA, PI, SI, an exact step
+//!   or a store through another segment also ends that, for the whole line.
+//!   Drawing over the line does not. The CPU always reads its own stores,
+//!   also after an invalidation without a write-back;
 //! * an instruction in a burst takes one tick. One whose line is not among
 //!   those that the VR4300's instruction cache would hold also takes
 //!   [`LINE_FILL`], and so does a load or store for the data cache. Uncached
@@ -223,9 +224,9 @@ impl FastState {
         for line in lines.clone().take(DATA_LINES) {
             let index = line % DATA_LINES;
             let held = &mut self.data[index];
-            let start = (*held & burst::LINE) as usize;
-            if *held & burst::UNWRITTEN != 0 && lines.contains(&(start - 1)) {
-                each(held, &mut self.unwritten[index], (start - 1) << 4);
+            let line = ((*held & burst::LINE) as usize).wrapping_sub(1);
+            if *held & burst::UNWRITTEN != 0 && lines.contains(&line) {
+                each(held, &mut self.unwritten[index], line << 4);
             }
         }
     }
@@ -248,9 +249,24 @@ impl FastState {
         }
     }
 
+    /// CACHE ran as an exact step. Write back what it would, or drop it, which
+    /// here shows the line too.
+    pub(super) fn cache_step(&mut self, address: u64, physical: u32, operation: usize) {
+        match operation {
+            0x01 | 0x09 => {
+                self.data[(address >> 4) as usize % DATA_LINES] &= !burst::UNWRITTEN;
+            }
+            0x11 | 0x15 | 0x19 => {
+                let start = physical as usize;
+                self.show_unwritten(start..start + 1);
+            }
+            _ => {}
+        }
+    }
+
     /// RDRAM in this span is written by a device or an exact step, and shows
     /// all that the CPU stored there before.
-    pub(super) fn show_unwritten(&mut self, span: std::ops::Range<usize>) {
+    pub(crate) fn show_unwritten(&mut self, span: std::ops::Range<usize>) {
         self.for_unwritten(span, |held, _, _| *held &= !burst::UNWRITTEN);
     }
 }
@@ -1019,6 +1035,7 @@ impl Machine {
             fetched: fast.fetched.as_mut_slice().try_into().expect("valid"),
             data: fast.data.as_mut_slice().try_into().expect("valid"),
             unwritten: fast.unwritten.as_mut_slice().try_into().expect("valid"),
+            cached_segment: if cop0.cached_kseg0() { 4 } else { 8 },
             fills: 0,
             data_fills: 0,
             stalls: 0,
