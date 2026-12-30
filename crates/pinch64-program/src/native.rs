@@ -8,6 +8,9 @@ use crate::input::is_sha;
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 
+mod requests;
+pub use requests::share_from_request;
+
 const THRESHOLD: u64 = 95;
 
 pub fn contract() -> Value {

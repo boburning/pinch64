@@ -49,6 +49,8 @@ fn one_command_equals_the_separate_steps() {
     let runs = array(&result["runs"]);
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|run| run["report_equal"] == true));
+    assert!(runs.iter().all(|run| run.get("interval").is_none()));
+    assert!(w.read("work/native.0").get("share_by_request").is_none());
     // The unpacked function has ten words and runs 12,288 times.
     assert!(n(&runs[1]["share"]["compiled"]) >= n(&runs[0]["share"]["compiled"]) + 122_880);
     assert_eq!(result["map_sha256"], hash(&w.path("work/map.1")));
@@ -104,6 +106,88 @@ fn one_command_equals_the_separate_steps() {
         let mut cmd = w.cmd(Path::new(PROGRAM), changed);
         w.output(&mut cmd, 2, 120);
     }
+}
+
+#[test]
+#[ignore = "requires ordinary and Linux research binaries and clang"]
+fn coverage_after_the_countdown_in_each_learning_round() {
+    let w = work();
+    w.put("script", "0 0x0 0 0\n1 0x8000 5 -3\n");
+    let (runner, interpreter) = (sibling("pinch64-hybrid"), sibling("pinch64"));
+    let mut args = arguments(runner.to_str().unwrap(), interpreter.to_str().unwrap());
+    args.extend(["--input", "script", "--share-from-request", "1"]);
+    let program = Path::new(PROGRAM);
+    let result = invoke(&w, program, &args);
+    assert_eq!(result["passed"], true);
+    let [initial, rebuilt] = array(&result["runs"]) else {
+        panic!()
+    };
+    // The first stop is in the countdown. Run just that far with each
+    // plan, without sampling. The difference must describe the calls.
+    for (round, run) in [initial, rebuilt].into_iter().enumerate() {
+        let prefix = w.invoke(&[
+            "run",
+            CART,
+            "--fields",
+            "1",
+            "--discard-draws",
+            "--input",
+            "script",
+            "--plan",
+            &format!("work/plan.{round}"),
+        ]);
+        let complete = w.read(&format!("work/native.{round}"));
+        let stops = &complete["report"]["fields"];
+        assert_eq!(stops[0], prefix["report"]["fields"][0]);
+        assert_eq!(run["share"], complete["share"]);
+        let retired = n(&stops[1]["at"]["retired"]) - n(&stops[0]["at"]["retired"]);
+        let mut share = json!({});
+        for key in [
+            "compiled",
+            "interpreted",
+            "stepped_inside",
+            "stepped_outside",
+            "by_word",
+        ] {
+            share[key] = json!(n(&run["share"][key]) - n(&prefix["share"][key]));
+        }
+        assert_eq!(
+            run["interval"],
+            json!({
+                "first_request":1, "last_request":1, "retired":retired, "share":share,
+                "compiled_percent":100.0 * n(&share["compiled"]) as f64 / retired as f64
+            })
+        );
+    }
+    let compiled = |run: &Value| n(&run["interval"]["share"]["compiled"]);
+    assert!(compiled(rebuilt) >= compiled(initial) + 122_880);
+
+    let resume = [&args[..], &["--resume"]].concat();
+    fs::remove_file(w.path("work/native.1")).unwrap();
+    assert_eq!(invoke(&w, program, &resume), result);
+    let mut changed = args;
+    *changed.last_mut().unwrap() = "0";
+    changed.push("--resume");
+    let (_, err) = w.output(&mut w.cmd(program, &changed), 2, 120);
+    assert!(err.contains("other inputs or options"));
+
+    // Shifting all row numbers keeps the arithmetic and still includes
+    // request 1. The interpreted run establishes the correct numbering.
+    let mut first = w.read("work/native.0");
+    let mut shifted = first.clone();
+    for row in shifted["share_by_request"].as_array_mut().unwrap() {
+        row["request"] = json!(n(&row["request"]) + 1);
+    }
+    w.put("work/native.0", shifted.to_string());
+    w.output(&mut w.cmd(program, &resume), 2, 120);
+
+    // A different guest result before the interval still stops learning.
+    first["report"]["fields"][0]["at"]["faults"] = json!(9);
+    w.put("work/native.0", first.to_string());
+    let (out, _) = w.output(&mut w.cmd(program, &resume), 1, 120);
+    let failed: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(failed["passed"], false);
+    assert_eq!(array(&failed["runs"]).len(), 1);
 }
 
 #[test]

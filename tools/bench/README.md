@@ -2111,6 +2111,16 @@ cargo xtask program learn --interpreter target/release/pinch64 \
   and 2 that a step failed. `runs` has the [CPU share](#run-and-replay-a-cartridge-from-the-research-cli)
   of each native run, and `compiled_percent` is that of the last. It is
   coverage of this session, no measure of speed or of other scenes.
+- To measure play after a menu, add e.g. `--share-from-request 1200`.
+  Use the zero-based script index from power-on. It must have a field
+  stop in the session. Each entry in `runs` gains an `interval` from
+  that request through the last, inclusive. It gives both request
+  numbers, `retired`, `share` and `compiled_percent` (compiled instructions
+  divided by retirements as a percentage, null if none retired).
+  The full report comparison and whole-run counts still cover the
+  entire session. [Sampling](#run-and-replay-a-cartridge-from-the-research-cli)
+  adds host work and larger private reports. Each report must fit in
+  64 MiB. Keep the same start on resume.
 - The work directory is private. The result is the `map.N`, `plan.N` and
   `image.N` with the largest N. `NAME.N.err` holds a run's messages.
 - After an interruption repeat the command with `--resume`. Finished runs
