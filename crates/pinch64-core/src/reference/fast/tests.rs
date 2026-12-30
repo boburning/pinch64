@@ -2347,6 +2347,100 @@ fn a_host_store_and_an_exact_cache_step_show_a_kept_line() {
     assert_eq!(held(&machine), kept & !UNWRITTEN);
 }
 
+/// Submit the list, start an SP read alongside it and wait on CURRENT.
+/// In the control, let the RSP catch up at most two words at a time. No
+/// whole lap fits, and only the guest's DPC moves advance the DP until sync.
+fn current_wait(commands: &[u64], bytes: u32, padding: usize, tick: u64, stepped: bool) -> Machine {
+    let mut machine = Machine::new(VirtualAddress(0));
+    machine.dp = Some(Default::default());
+    assert!(machine.set_rdp_output(crate::dp::RdpOutput::Host));
+    for (dest, command) in machine.ram.as_chunks_mut::<8>().0.iter_mut().zip(commands) {
+        *dest = command.to_be_bytes();
+    }
+    let mut words = vec![
+        i(ADDIU, 0, 5, commands.len() as u32 * 8),
+        0x4085_4800, // MTC0 r5, DPC_END
+        i(ADDIU, 0, 6, bytes - 1),
+        0x4086_1000,              // MTC0 r6, SP_RD_LEN
+        0x4008_5000,              // MFC0 r8, DPC_CURRENT
+        i(5, 8, 5, -2i32 as u32), // Wait until CURRENT reaches END.
+        0,
+        0x4008_5000,
+    ];
+    words.extend(std::iter::repeat_n(0, padding));
+    words.extend([i(4, 8, 5, (-2 - padding as i32) as u32), 0]); // Wait while equal.
+    let mut rsp = crate::rsp::Rsp::default();
+    rsp.enable_cpu_clock();
+    for (at, word) in (0x0400_1000..).step_by(4).zip(words) {
+        assert!(rsp.write_local_word(PhysicalAddress(at), word));
+    }
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
+    machine.rsp = Some(rsp);
+    machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
+    if stepped {
+        for at in (3..tick).step_by(3) {
+            machine.cpu.time = crate::GuestTime::from_ticks(at);
+            machine.run_fast_rsp().unwrap();
+            if machine.rdp_output_pending() {
+                machine.complete_rdp(&[]).unwrap();
+            }
+        }
+    }
+    machine.cpu.time = crate::GuestTime::from_ticks(tick);
+    while !machine.sync_fast().unwrap() {
+        machine.complete_rdp(&[]).unwrap();
+    }
+    machine
+}
+
+#[test]
+fn passed_current_laps_preserve_cmd_busy_across_syncfull() {
+    // END at tick 1. SyncFull takes 120 ticks, then two NoOps take 8.
+    // The 64-byte DMA adds 16 ticks at 121, moving MI.DP to 137 and
+    // CMD_BUSY's fall from 129 to 145. Both must be set at 141.
+    let run = |stepped| current_wait(&[0x2900_0000_0000_0000, 0, 0], 64, 0, 141, stepped);
+    let stepped = run(true);
+    let passed = run(false);
+    let status = |machine: &Machine| {
+        let dp = machine.dp.as_ref().unwrap();
+        assert!(dp.interrupt_pending());
+        dp.read(0x0c, machine.cpu.time).unwrap()
+    };
+    assert_eq!(status(&stepped) & 0x40, 0x40);
+    assert_eq!(status(&passed), status(&stepped));
+    assert_eq!(passed.state_digest(), stepped.state_digest());
+}
+
+#[test]
+fn passed_current_laps_match_running_random_programs() {
+    const SYNC: u64 = 0x2900_0000_0000_0000;
+    const IMAGE: u64 = 0x3d10_0000_0000_1000;
+    const LOAD: u64 = 0x3300_0000_0700_0000;
+    for seed in [0x2564, 0xd0c0_ffee] {
+        let mut rng = Rng(seed);
+        for case in 0..10_000 {
+            // Vary the SyncFull edges, trailing command and upload work,
+            // DMA debt, lap length and the point inside the wait we observe.
+            let mut commands = vec![0; rng.below(8) as usize];
+            commands.push(SYNC);
+            for _ in 0..1 + rng.below(8) {
+                match rng.below(6) {
+                    0 => commands.push(SYNC),
+                    1 => commands.extend([IMAGE, LOAD | u64::from(rng.below(256)) << 12]),
+                    2 => commands.push(0x2800_0000_0000_0000),
+                    _ => commands.push(0),
+                }
+            }
+            let bytes = 8 * (1 + rng.below(128));
+            let padding = rng.below(14) as usize;
+            let tick = 100 + rng.next() % 900;
+            let run =
+                |stepped| current_wait(&commands, bytes, padding, tick, stepped).state_digest();
+            assert_eq!(run(false), run(true), "seed {seed:#x} case {case}");
+        }
+    }
+}
+
 /// RSP code that waits for a STATUS bit, and what it then reads, whether its
 /// laps pass or the slices are too short for one.
 #[test]
