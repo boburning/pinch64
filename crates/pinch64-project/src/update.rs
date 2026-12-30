@@ -65,7 +65,12 @@ fn matching(api: &mut dyn Api, n: u64, session: &str) -> Result<Option<Value>> {
 
 pub fn checkpoint(api: &mut dyn Api, args: &Checkpoint) -> Result<Value> {
     let n = args.issue;
-    let body = fs::read_to_string(&args.body_file).context("Could not read checkpoint body")?;
+    // Existing v1 checkpoints were posted in universal-newline text
+    // mode. Normalize the local input only, never the stored edit guard.
+    let body = fs::read_to_string(&args.body_file)
+        .context("Could not read checkpoint body")?
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     ensure!(
         key(&args.session) && !body.trim().is_empty(),
         "Supply a distinct session and meaningful checkpoint"

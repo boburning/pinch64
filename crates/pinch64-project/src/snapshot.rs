@@ -114,16 +114,26 @@ pub fn export(api: &mut dyn Api) -> Result<String> {
         let nodes = list(&page["nodes"])?;
         for card in nodes {
             seen += 1;
-            let content = &card["content"];
-            let repository = &content["repository"];
-            if card["isArchived"] != false
-                || content.get("number").is_none()
-                || repository["nameWithOwner"] != REPO
-                || repository["isPrivate"] != false
-            {
+            let archived = card["isArchived"]
+                .as_bool()
+                .context("Missing archive state")?;
+            let content = card
+                .get("content")
+                .context("Missing Project card content")?;
+            // The Issue-only GraphQL fragment yields {} for other content
+            // types. Missing fields on an issue would silently drop a card.
+            if content.is_null() || content.as_object().is_some_and(|o| o.is_empty()) {
                 continue;
             }
             let number = id(&content["number"])?;
+            let repository = &content["repository"];
+            let name = text(&repository["nameWithOwner"])?;
+            let private = repository["isPrivate"]
+                .as_bool()
+                .context("Missing repository visibility")?;
+            if archived || private || name != REPO {
+                continue;
+            }
             let record = PublicCard {
                 status: field(card, "status")?,
                 priority: field(card, "priority")?,

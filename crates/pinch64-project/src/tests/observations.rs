@@ -334,3 +334,34 @@ fn audit_deduplicates_and_reports_truncation_deadline_and_uncertainty() {
         }
     }
 }
+
+#[test]
+fn a_public_card_cannot_hide_missing_issue_metadata_on_the_same_page() {
+    let export = |second| {
+        snapshot::export(&mut Pages(
+            [page(json!([card(1), second]), 2, false)].into(),
+        ))
+    };
+    for path in [
+        "/isArchived",
+        "/content",
+        "/content/number",
+        "/content/repository",
+        "/content/repository/nameWithOwner",
+        "/content/repository/isPrivate",
+    ] {
+        let mut second = card(2);
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        second
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap();
+        assert!(export(second).is_err(), "missing {path}");
+    }
+    for content in [Value::Null, json!({})] {
+        assert!(export(json!({"isArchived":false,"content":content})).is_ok());
+    }
+}

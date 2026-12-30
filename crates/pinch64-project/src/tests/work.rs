@@ -532,3 +532,28 @@ fn one_exact_terminal_footer_is_the_only_permitted_change() {
     );
     assert!(check(&authored.replace("claim.", "claim!")).is_err());
 }
+
+#[test]
+fn windows_text_retries_the_original_lf_record_without_writing() {
+    // Captured v1 encoding of A, B with an LF after each line.
+    let record = r#"<!-- pinch64:work-checkpoint:v1 -->
+{"issue": 1, "next_check": null, "schema": 1, "session": "runner-a", "state": "active", "text_sha256": "daee1cd25194ae952d046ad9b9c81d3c07dc5332440b58d6d7461b248be56712"}
+
+A
+B
+"#;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let args = claim(&file);
+    for body in ["A\r\nB\r\n", "A\rB\r"] {
+        fs::write(file.path(), body).unwrap();
+        for suffix in ["", FOOTER] {
+            let mut repo = Repo::new();
+            let saved = format!("{record}{suffix}");
+            repo.comments.push(comment(32, &saved));
+            let result = checkpoint(&mut repo, &args).unwrap();
+            assert_eq!(result["result"], "unchanged");
+            assert_eq!(result["comment"]["body_sha256"], sha(&saved));
+            assert!(repo.writes.is_empty());
+        }
+    }
+}
