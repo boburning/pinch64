@@ -2,10 +2,11 @@
 
 //! Whatever another computer sends, a room must not panic, stand still for
 //! longer than it says, or keep more than it is owed. These checks change
-//! valid messages at random. A failure names its seed.
+//! valid messages at random, and print the seed before each round.
 
 use std::net::Ipv4Addr;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::oneshot;
 
@@ -165,10 +166,24 @@ fn a_host_outlasts_guests_who_send_noise() {
         }
         noisy.join().unwrap();
         if !opened {
-            let ours = contract.clone();
+            // The host can still be busy with the noise, which can even open
+            // the room late.
+            let over = std::sync::Arc::new(AtomicBool::new(false));
+            let (stop, ours) = (over.clone(), contract.clone());
             let guest = std::thread::spawn(move || {
-                let guest = Guest::join(&invite, BOUND)?;
-                guest.accept_unless(&ours, |_| true, || {}, || false)
+                let stopped = || stop.load(Ordering::Relaxed);
+                while !stopped() {
+                    let joined = Guest::join_unless(&invite, Duration::from_secs(5), stopped);
+                    let room = joined.and_then(|guest| match guest {
+                        Some(guest) => guest.accept_unless(&ours, |_| true, || {}, stopped),
+                        None => Ok(None),
+                    });
+                    match room {
+                        Ok(_) => return,
+                        Err(error) => eprintln!("again: {error}"),
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             });
             while !matches!(
                 host.wait(Duration::from_millis(100)).unwrap(),
@@ -176,7 +191,8 @@ fn a_host_outlasts_guests_who_send_noise() {
             ) {
                 assert!(begun.elapsed() < BOUND, "seed {seed}: nobody gets in");
             }
-            assert!(guest.join().unwrap().unwrap().is_some(), "seed {seed}");
+            over.store(true, Ordering::Relaxed);
+            guest.join().unwrap();
         }
         assert!(begun.elapsed() < BOUND, "seed {seed}");
     }

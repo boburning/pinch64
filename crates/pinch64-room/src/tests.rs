@@ -549,6 +549,25 @@ fn a_contract_with_control_characters_is_not_shown() {
     ));
 }
 
+/// Nobody waits for a message longer than any there is.
+#[test]
+fn a_message_that_is_too_long_is_refused_by_its_length() {
+    let (mut host, invite) = host(agreed(2));
+    let (at, secret) = (invite.addresses[0], invite.secret);
+    let stranger = alone(async move || {
+        let (connection, mut stream) = meddle(at).await;
+        say(&mut stream, &secret).await;
+        let length = link::MESSAGE_LIMIT as u32 + 1;
+        stream.0.write_all(&length.to_le_bytes()).await.unwrap();
+        connection.closed().await;
+    });
+    assert!(matches!(
+        host.wait(SOON).unwrap(),
+        Arrival::Refused(Error::Gone(Reason::Broken))
+    ));
+    stranger.join().unwrap();
+}
+
 /// A guest names its saves as the host does. The name can be one that leaves
 /// it with a contract that nobody can read.
 #[test]

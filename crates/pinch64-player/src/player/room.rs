@@ -1607,7 +1607,7 @@ mod tests {
             assert!(begun.elapsed() < Duration::from_secs(5), "{cheats:.9}");
         }
         let (mut read, mut state) = (0, 0u64);
-        for _ in 0..4000 {
+        for round in 0..4000 {
             let mut next = |below: usize| {
                 state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
                 (state >> 33) as usize % below
@@ -1631,6 +1631,8 @@ mod tests {
                 text.splice(at..end, with[next(with.len())].iter().copied());
             }
             let text = String::from_utf8(text).unwrap();
+            // Shown if it fails.
+            eprintln!("round {round}");
             read += u32::from(answer(&text).is_some());
         }
         assert!(read > 1000, "{read}");
