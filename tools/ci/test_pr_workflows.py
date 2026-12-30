@@ -120,12 +120,12 @@ jobs:
         self.assertTrue(paths[0])
         self.assertEqual(*paths)
 
-    def test_windows_player_pr_check_requires_every_step_but_the_profile(self):
+    def test_windows_player_pr_check_tests_and_opens_the_package(self):
         path = ".github/workflows/windows-player.yml"
         self.assertEqual(pr.commands(path), {
             "Install the pinned Rust toolchain",
-            "Fetch locked crates for the source archive",
-            "Test the controls and rebuild the Windows player from offline source",
+            "Fetch locked crates",
+            "Test the controls and build the Windows player",
             "Verify the archive and open and close Home outside the build tree",
             "Verify that a wrong shortcut is explained in a window",
         })

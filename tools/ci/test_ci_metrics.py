@@ -211,7 +211,7 @@ class Metrics(unittest.TestCase):
         candidate = job(1, "Stage", REQUIRED["completed_at"],
                         "Test the controls and rebuild the profile-guided Windows player from offline source")
         check = job(4, "Stage", REQUIRED["completed_at"],
-                    "Test the controls and rebuild the Windows player from offline source")
+                    "Test the controls and build the Windows player")
         dev = job(2, "Stage", NATIVE["completed_at"], "Build and test the Windows development player")
         no_work = job(3, "Stage", SELECT["completed_at"], "No Windows player changes")
         rows = [metrics.observe(run, jobs, CONTRACT)
