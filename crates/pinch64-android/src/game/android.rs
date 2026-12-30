@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{End, Game, platform::Platform};
+use super::{
+    End, Game,
+    confirmation::{Confirmation, Decision, Wake},
+    platform::Platform,
+};
 use ndk::trace::{Section, is_trace_enabled};
 use pinch64_host::{Pacer, Scanout, pace_for};
 use slint::android::AndroidApp;
@@ -257,7 +261,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
             requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         let _handle = request.as_ref().ok().and_then(|cmd| cmd.section("handle"));
-        match request {
+        let wake = match request {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Command::Active(value)) => {
                 active = value;
@@ -272,19 +276,22 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                     interval = None;
                     continue;
                 }
-                if game.is_none() || stopped || waiting {
+                if game.is_none() || choosing || (stopped && confirming.is_none()) {
                     continue;
                 }
+                Wake::Resume
             }
             Ok(Command::Button(mask, down)) => {
-                if active
-                    && !waiting
-                    && !stopped
-                    && let Some(game) = &mut game
-                {
-                    game.button(mask, down);
+                if !active || choosing {
+                    continue;
                 }
-                continue;
+                if confirming.is_none() {
+                    if !stopped && let Some(game) = &mut game {
+                        game.button(mask, down);
+                    }
+                    continue;
+                }
+                Wake::Button(mask, down)
             }
             Ok(Command::Choose { shortcut }) => {
                 if !choosing && game.is_none() {
@@ -328,7 +335,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 match end {
                     Ok(state) => {
                         if platform.confirm_end(state != End::Ready).is_ok() {
-                            confirming = Some(state);
+                            confirming = Some(Confirmation::new(state));
                         } else {
                             stopped = true;
                             status(&view, true, "Could not confirm. Retry End game.".into());
@@ -341,41 +348,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 }
                 continue;
             }
-            Err(RecvTimeoutError::Timeout) if confirming.is_some() => {
-                let close = match platform.end_decision() {
-                    Ok(0) => continue,
-                    Ok(1) => true,
-                    Ok(-1) => false,
-                    _ => {
-                        confirming = None;
-                        stopped = true;
-                        status(&view, true, "Could not confirm. Retry End game.".into());
-                        continue;
-                    }
-                };
-                let requested = confirming.take().unwrap();
-                let _decision = trace("Pinch64.decision");
-                let current = game.as_mut().unwrap();
-                if let Err(error) = current.recheck_end(requested, close) {
-                    stopped = true;
-                    status(&view, true, error);
-                    continue;
-                }
-                stopped = false;
-                if close {
-                    let _retire = trace("Pinch64.retire");
-                    eprintln!("Pinch64: closed ticks={}", current.ticks());
-                    let eligible = requested == End::Ready
-                        && current.saw_field
-                        && current.session.halted().is_none();
-                    let _ = platform.game_closed(eligible);
-                    game = None;
-                    pictures.slot.lock().unwrap().take();
-                    pictures = Pictures::default();
-                    status(&view, false, "Game closed.".into());
-                    continue;
-                }
-            }
+            Err(RecvTimeoutError::Timeout) if confirming.is_some() => Wake::Timeout,
             Err(RecvTimeoutError::Timeout) if choosing => {
                 let choice = match platform.selection() {
                     Ok(None) => continue,
@@ -401,6 +374,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                         game = Some(new);
                     }
                 }
+                Wake::Timeout
             }
             Err(RecvTimeoutError::Timeout) => {
                 let _request = trace("Pinch64.request");
@@ -446,6 +420,35 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 stats.finish(began, now, end, &pictures);
                 deadline = now + pacer.advance_at(pace_for(end - start), now).delay;
                 continue;
+            }
+        };
+        if let Some(mut dialog) = confirming.take() {
+            let current = game.as_mut().unwrap();
+            match dialog.poll(current, wake, platform.end_decision().ok()) {
+                Ok(Decision::Pending) => {
+                    confirming = Some(dialog);
+                    continue;
+                }
+                Err(error) => {
+                    stopped = true;
+                    status(&view, true, error);
+                    continue;
+                }
+                Ok(Decision::Close(requested)) => {
+                    let _retire = trace("Pinch64.retire");
+                    stopped = false;
+                    eprintln!("Pinch64: closed ticks={}", current.ticks());
+                    let eligible = requested == End::Ready
+                        && current.saw_field
+                        && current.session.halted().is_none();
+                    let _ = platform.game_closed(eligible);
+                    game = None;
+                    pictures.slot.lock().unwrap().take();
+                    pictures = Pictures::default();
+                    status(&view, false, "Game closed.".into());
+                    continue;
+                }
+                Ok(Decision::Resume) => stopped = false,
             }
         }
         sound = platform.start_sound().unwrap_or(false);
