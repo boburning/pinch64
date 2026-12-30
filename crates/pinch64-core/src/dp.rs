@@ -817,6 +817,24 @@ impl Dpc {
             | u32::from(self.cursor.start_pending) << 10
     }
 
+    /// The last tick through which STATUS reads what it reads at `now`, if no
+    /// DPC write comes, or `None` if it cannot be read. A held or stalled edge
+    /// only ends this early. The DPC must have advanced to `now`. Before the
+    /// next SyncFull no other traffic moves an edge.
+    pub(crate) fn status_steady_through(&self, now: u64) -> Option<u64> {
+        if self.current_unknown() {
+            return None;
+        }
+        let next = self
+            .cmd_edges()
+            .chain(self.tmem_edges())
+            .chain(self.intake_edges(now))
+            .chain(self.syncs.front().copied())
+            .filter(|&edge| edge > now)
+            .min();
+        Some(next.map_or(u64::MAX, |edge| edge - 1))
+    }
+
     /// Applies a register write and runs the DMA it allows. `fetch` reads one
     /// command doubleword at an RDRAM address or, with `xbus`, a DMEM address.
     /// Returns `false` with no effect for an unsupported write or a transfer that
