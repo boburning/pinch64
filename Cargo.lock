@@ -4268,6 +4268,7 @@ dependencies = [
  "pinch64-ci",
  "pinch64-windows",
  "regex",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "sha2",

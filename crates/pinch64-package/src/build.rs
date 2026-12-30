@@ -238,6 +238,7 @@ impl BuildArgs {
         player: bool,
         make: impl Fn(&mut Build<'_>, Option<&str>, bool) -> Result<Artifacts>,
     ) -> Result<()> {
+        crate::interrupt::listen()?;
         let revision = Revision::resolve(&repo()?, &self.revision)?;
         if player {
             ensure!(!self.out.try_exists()?, "use a new output directory");
@@ -311,6 +312,7 @@ impl BuildArgs {
             };
             println!("verified: a second build {origin} is byte-identical");
         }
+        crate::interrupt::check()?;
         for path in &outputs {
             let dest = out.join(path.file_name().unwrap());
             ensure!(

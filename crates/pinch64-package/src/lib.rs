@@ -33,6 +33,7 @@ const EXPORT: &str = "https://github.com/Themaister/parallel-rdp-standalone";
 
 // Never print a build environment (Command's Debug representation includes it).
 fn output(command: &mut Command) -> Result<String> {
+    interrupt::check()?;
     let result = command
         .stderr(Stdio::inherit())
         .output()
@@ -47,9 +48,8 @@ fn output(command: &mut Command) -> Result<String> {
 }
 
 fn check(command: &mut Command) -> Result<()> {
-    let status = command
-        .status()
-        .with_context(|| format!("running {:?}", command.get_program()))?;
+    let status =
+        interrupt::run(command).with_context(|| format!("running {:?}", command.get_program()))?;
     ensure!(
         status.success(),
         "{:?} exited with {status}",

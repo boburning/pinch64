@@ -15,8 +15,13 @@ struct Root(String);
 
 impl Drop for Root {
     fn drop(&mut self) {
-        if let Err(err) = check(Command::new("docker").args(["image", "rm", &self.0])) {
-            eprintln!("Removing build image {} failed: {err:#}", self.0);
+        // Cleanup must still run when the producer is cancelled.
+        if !Command::new("docker")
+            .args(["image", "rm", &self.0])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            eprintln!("Check removal of build image {}", self.0);
         }
     }
 }
@@ -27,13 +32,16 @@ impl Root {
         getrandom::fill(&mut random)
             .map_err(|e| anyhow::anyhow!("generating a local build name: {e}"))?;
         let tag = format!("pinch64-appimage-runtime:build-{}", hex(&random));
+        // A lost import response can still leave a tag. Own the cleanup
+        // from the moment we submit this run's private random name.
+        crate::interrupt::check()?;
+        let owned = Root(tag);
         let result = output(
             Command::new("docker")
                 .arg("import")
                 .arg(sources.join(ALPINE))
-                .arg(&tag),
+                .arg(&owned.0),
         )?;
-        let owned = Root(tag);
         ensure!(
             result.trim().strip_prefix("sha256:").is_some_and(is_digest),
             "unexpected docker import output"
@@ -43,6 +51,7 @@ impl Root {
 
     fn build(&self, script: &Path, sources: &Path, out: &Path) -> Result<()> {
         fs::create_dir(out)?;
+        let cid = out.with_extension("cid");
         let mut command = Command::new("docker");
         command
             .args([
@@ -75,7 +84,7 @@ impl Root {
                 ]);
             }
         }
-        check(command.args([
+        let ran = check(command.arg("--cidfile").arg(&cid).args([
             "-v",
             &format!("{}:/in:ro", sources.display()),
             "-v",
@@ -85,7 +94,18 @@ impl Root {
             &self.0,
             "/bin/sh",
             "/build-runtime.sh",
-        ]))?;
+        ]));
+        // Killing the client alone need not stop work inside dockerd. The
+        // daemon alone supplies this ID outside the container's bind mounts.
+        if ran.is_err()
+            && let Ok(id) = fs::read_to_string(cid)
+            && is_digest(id.trim())
+        {
+            let _ = Command::new("docker")
+                .args(["stop", "--time", "5", id.trim()])
+                .status();
+        }
+        ran?;
         let packages = fs::read_to_string(out.join("packages.txt"))?;
         gcc_version(&packages)?;
         let inputs = link_inputs(&fs::read_to_string(out.join("link.txt"))?)?;
@@ -234,4 +254,65 @@ mod tests {
         assert!(compare(tmp.path(), &b).is_err());
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupted_build_stops_only_the_owned_container_and_removes_the_tag() -> Result<()> {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    const FIXTURE: &str = "PINCH64_RUNTIME_INTERRUPT_TEST";
+    if let Some(test_dir) = env::var_os(FIXTURE) {
+        ensure!(
+            env::var_os("PATH").as_ref() == Some(&test_dir),
+            "expected a private fake Docker client"
+        );
+        crate::interrupt::listen()?;
+        let temp = tempfile::tempdir_in(&test_dir)?;
+        let dir = temp.path();
+        let root = Root::import(dir)?;
+        assert!(
+            root.build(&dir.join("script"), dir, &dir.join("build1"))
+                .is_err()
+        );
+        assert!(crate::interrupt::pending());
+        return Ok(());
+    }
+    // Isolate signal handling from other tests. No Docker installation,
+    // registry, privileged action or host container is involved.
+    let dir = tempfile::tempdir()?;
+    let fake = dir.path().join("docker");
+    fs::write(
+        &fake,
+        r#"#!/bin/sh
+set -eu
+id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+case "$1" in
+  import) echo "$3" > tag; echo "sha256:$id" ;;
+  run)
+    while [ "$1" != "--cidfile" ]; do shift; done
+    echo "$id" > "$2"
+    kill -INT "$PPID"
+    exec /bin/sleep 10 ;;
+  stop) echo "$4" > stopped ;;
+  image) test "$2" = rm; echo "$3" > removed ;;
+  *) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
+    let status = Command::new(env::current_exe()?)
+        .args(["--exact","appimage::runtime::interrupted_build_stops_only_the_owned_container_and_removes_the_tag"])
+        .env_clear().env("PATH",dir.path()).env(FIXTURE,dir.path())
+        .current_dir(dir.path()).output()?;
+    ensure!(status.status.success(), "{status:?}");
+    let tag = fs::read_to_string(dir.path().join("tag"))?;
+    assert!(tag.starts_with("pinch64-appimage-runtime:build-"));
+    assert_eq!(tag, fs::read_to_string(dir.path().join("removed"))?);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("stopped"))?.trim(),
+        "a".repeat(64)
+    );
+    assert_eq!(fs::read_dir(dir.path())?.count(), 4);
+    Ok(())
 }

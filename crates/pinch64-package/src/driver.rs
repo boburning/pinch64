@@ -226,6 +226,7 @@ fn stage_binaries(build: &Build<'_>, stage: &Stage, roots: &desktop::Roots) -> R
 
 impl Driver {
     pub fn run(self) -> Result<()> {
+        crate::interrupt::listen()?;
         let repo = build::repo()?;
         let rev = Revision::resolve(&repo, "HEAD")?;
         check(Command::new("git").current_dir(&repo).args([

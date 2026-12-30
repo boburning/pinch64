@@ -111,6 +111,7 @@ pub enum AppImage {
 
 impl AppImage {
     pub fn run(self) -> Result<()> {
+        crate::interrupt::listen()?;
         match self {
             Self::Published => println!("{}", PUBLISHED.join("\n")),
             Self::PrepareSources { dir } => sources::prepare(&dir)?,
@@ -123,7 +124,7 @@ impl AppImage {
                 out,
             } => collect(&players, &sources, &out)?,
         }
-        Ok(())
+        crate::interrupt::check()
     }
 }
 

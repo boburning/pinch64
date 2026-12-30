@@ -102,6 +102,7 @@ impl Revision {
                 &self.renderer,
             ),
         ] {
+            crate::interrupt::check()?;
             let result = Command::new("git")
                 .current_dir(&dir)
                 .stderr(Stdio::inherit())
@@ -150,6 +151,7 @@ impl Revision {
     }
 
     pub fn write_archive(&self, env: &mut Command, work: &Path, out: &Path) -> Result<PathBuf> {
+        crate::interrupt::check()?;
         let vendor = work.join("vendor");
         let result = env
             .current_dir(work.join("src"))
