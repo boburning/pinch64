@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Try a cartridge's mapped functions against the interpreter on Fast v2.
+"""Try a cartridge's mapped functions against the interpreter on Fast v3.
 
 Use the Linux x86-64 research binary. IMAGE supplies the symbol map's
 bytes and ROM is the cartridge to boot. Each process builds fresh code.
@@ -25,7 +25,7 @@ PARTS = ("compiled", "stepped_inside", "stepped_outside", "interpreted")
 # CPU quarter ticks. No command-line or inherited timing overrides.
 CONTRACT = {
     "drawing_percent": 100,
-    "timing": {"name": "fast", "version": 2, "costs": {
+    "timing": {"name": "fast", "version": 3, "costs": {
         "burst_instruction_ticks": 1, "line_fill_ticks": 44,
         "rsp_half_ticks": 3, "slice_ticks": 3072}},
 }

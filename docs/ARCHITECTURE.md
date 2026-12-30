@@ -6961,9 +6961,10 @@ otherwise
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states
 the whole timing. In short, memory is coherent apart from SP DMA, which reads
-what the data cache would not have written back yet, an instruction and a line
-fill have fixed costs, and the RSP and the devices catch up with the CPU at the end
-of slices of up to 3,072 ticks, or before any instruction that they could
+what the data cache would not have written back yet, or what the CPU changed
+since the time that the RSP has reached, an instruction and a line fill have
+fixed costs, and the RSP and the devices catch up with the CPU at the end of
+slices of up to 3,072 ticks, or before any instruction that they could
 notice.
 
 Instruction results are the exact ones, apart from the FPU Inexact flag: an

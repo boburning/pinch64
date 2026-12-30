@@ -294,6 +294,10 @@ impl Kernel {
             // No SP DMA runs here.
             unwritten: &mut [[0; 16]; 512],
             cached_segment: 8,
+            posted: &mut [0; 128],
+            posted_old: &mut [[0; 16]; 128],
+            posts: &mut 0,
+            rsp_runs: false,
             fill_cost: 0,
             data_fill_cost: 0,
             budget: 0,

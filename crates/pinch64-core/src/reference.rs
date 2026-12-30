@@ -2988,11 +2988,17 @@ impl Machine {
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
         if self.fast.is_some() {
-            // Address errors and TLB misses still apply. The only line is a
-            // record of what SP DMA reads.
+            // Address errors and TLB misses still apply. The only lines are
+            // the records of this engine.
             let physical = self.access_address(address, 4, Access::Load)?.physical;
             if let Some(fast) = &mut self.fast {
                 fast.cache_step(address.0, physical.0, operation);
+                if matches!(operation, 4 | 5) {
+                    let cop0 = self.cop0.as_mut();
+                    cop0.expect("cache operation requires COP0").tag_lo =
+                        fast.index_tag(address.0, operation);
+                    self.charge_stall(cpu_stall::index_tag(operation));
+                }
             }
             return Ok(InstructionFlow::Sequential);
         }

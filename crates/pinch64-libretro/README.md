@@ -90,7 +90,7 @@ restores the timing it saved, then the chosen engine takes over when it can.
 States with incompatible timing [won't load](#states-from-another-version).
 
 If the frontend offers a log, look for the timing profile and version when
-opening a game or loading a state. For example, `fast v2 requested, exact v1
+opening a game or loading a state. For example, `fast v3 requested, exact v1
 active` means fast is selected but the machine is still on accurate timing.
 You can see this at startup or after loading an accurate state. A single
 profile means the two agree. Rewind reports the first load and changes of
