@@ -291,6 +291,7 @@ impl Mixer {
     fn guest_silent(&mut self) {
         self.resampler.reset();
         self.started = false;
+        self.splicer.reset();
         self.stretch.reset();
     }
 

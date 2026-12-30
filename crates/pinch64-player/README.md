@@ -882,9 +882,10 @@ before, and `repeated_frames` says how much sound filled it.
 
 A dry restart alone does not trigger a refill. Pause, a break in guest
 batches, a state load or device reset starts a fresh interval on the next
-delivery and cancels a pending refill. The silence counters exclude
-quiet guest PCM and unmet demand. Some queued silence may be cleared
-before any device receives it.
+delivery and cancels a pending refill. After a gap in guest audio, queued
+sound can finish playing, but the new interval never repeats it. The silence
+counters exclude quiet guest PCM and unmet demand. Some queued silence
+may be cleared before any device receives it.
 
 `volume` in the report is the player's own, in percent, and whether it is
 muted. The callback applies it to what it hands to SDL, so no count depends
