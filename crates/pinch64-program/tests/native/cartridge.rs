@@ -18,12 +18,15 @@ fn kernel_fields_recording_and_replay() {
         "second run",
         "--plan",
         PLAN,
+        "--share-by-request",
     ]);
     let report = &control["report"];
     assert_eq!(built["report"], *report);
     let retired = check_guest(report, &w.path(CART));
     assert_eq!(control["share"]["compiled"], 0);
     assert!(n(&built["share"]["compiled"]) > retired / 2);
+    check_requests(&w, &built);
+    assert!(n(&built["share_by_request"][1]["share"]["by_word"]) > 0);
     for run in [&control, &built] {
         assert!(n(&run["thread_cpu_ns"]) > 0);
         check_share(run, retired);
@@ -189,11 +192,29 @@ fn refuse_bad_requests_and_preserve_existing_files() {
 #[ignore = "requires Linux research binary"]
 fn an_idle_wait_and_a_stalled_exception_are_distinct() {
     let w = Work::compatibility(&[0x1000_ffff, 0].repeat(8));
-    let run = w.invoke(&["run", "--fields", "1", "--record", RECORD, CART]);
-    let [stop] = array(&run["report"]["fields"]) else {
+    let run = w.invoke(&[
+        "run",
+        "--fields",
+        "2",
+        "--share-by-request",
+        "--record",
+        RECORD,
+        CART,
+    ]);
+    let [stop, idle] = array(&run["report"]["fields"]) else {
         panic!()
     };
     assert!(stop["event_tick"].is_null());
+    assert!(idle["event_tick"].is_null());
+    assert_eq!(idle["at"], stop["at"]);
+    assert_eq!(
+        run["share_by_request"],
+        json!([
+            {"request": 0, "share": run["share"]},
+            {"request": 1, "share": {"compiled": 0, "interpreted": 0,
+                "stepped_inside": 0, "stepped_outside": 0, "by_word": 0}},
+        ])
+    );
     let duration = n(&stop["ticks"]) - n(&run["report"]["takeover_ticks"]);
     let replay = w.invoke(&REPLAY);
     assert_eq!(

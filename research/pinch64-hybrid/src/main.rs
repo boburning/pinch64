@@ -44,9 +44,8 @@ enum Cartridge {
     /// Run an IPL3 cartridge without a renderer, using Cranelift for the RSP.
     /// The JSON report and any recording are private.
     Run {
-        /// Number of bounded requests for the next VI field.
-        #[arg(long)]
-        fields: NonZeroU32,
+        #[command(flatten)]
+        requests: Requests,
         /// Compile these CPU functions in this process. Otherwise interpret.
         #[arg(long)]
         plan: Option<PathBuf>,
@@ -75,6 +74,17 @@ enum Cartridge {
         plan: Option<PathBuf>,
         log: PathBuf,
     },
+}
+
+#[derive(clap::Args)]
+struct Requests {
+    /// Number of bounded requests for the next VI field.
+    #[arg(long)]
+    fields: NonZeroU32,
+    /// Report CPU retirements by path for each request since takeover.
+    /// Request numbers start at zero at power-on, as in an input script.
+    #[arg(long)]
+    share_by_request: bool,
 }
 
 /// What a player adds to the cartridge. The report names all of it.

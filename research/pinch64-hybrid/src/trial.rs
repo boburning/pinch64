@@ -7,12 +7,12 @@ mod fallback;
 mod launch;
 mod memory;
 
-use super::{Cartridge, Fallback, Launch, compile};
+use super::{Cartridge, Fallback, Launch, Requests, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
 use pinch64_hybrid::{rsp, thread_cpu_time};
 use pinch64_hybrid_machine::{
-    BusIdentity, BusTiming, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, ExecutionExit,
-    RdpCompletion, RdpOutput,
+    BusIdentity, BusTiming, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, CpuShare,
+    ExecutionExit, RdpCompletion, RdpOutput,
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -33,7 +33,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             Ok(json!(built))
         }
         Cartridge::Run {
-            fields,
+            requests,
             plan,
             record,
             discard_draws,
@@ -42,7 +42,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             rom,
         } => run(
             &rom,
-            fields.get(),
+            requests,
             plan.as_deref(),
             record.as_deref(),
             discard_draws,
@@ -119,13 +119,14 @@ fn hex(bytes: [u8; 32]) -> String {
 
 fn run(
     rom: &Path,
-    fields: u32,
+    requests: Requests,
     plan: Option<&Path>,
     record: Option<&Path>,
     discard_draws: bool,
     launch: &Launch,
     fallback: &Fallback,
 ) -> Result<Value, Error> {
+    let fields = requests.fields.get();
     if fallback.fallback_record.is_some() && !rom.is_file() {
         return Err("expected a regular cartridge file".into());
     }
@@ -169,14 +170,16 @@ fn run(
     }
 
     let mut stops = Vec::new();
-    let mut requests = 0;
+    let mut samples = Vec::new();
+    let mut next_request = 0;
     let mut prepared = None;
     // Exclude plan compilation, the final digest and file close. This
     // measurement never enters a guest result or a timing decision.
     let mut start = thread_cpu_time();
     while stops.len() < fields as usize {
-        input.hold(&mut cpu, requests)?;
-        requests += 1;
+        let request = next_request;
+        input.hold(&mut cpu, request)?;
+        next_request += 1;
         let event =
             next_field(&mut cpu, &mut prepared, capture.as_mut()).map_err(|error| -> Error {
                 if capture.is_some() {
@@ -189,11 +192,14 @@ fn run(
         if cpu.takeover().is_none() {
             // A commercial boot can cross fields before its program starts.
             // The run counts fields from takeover, so go on without one.
-            if requests == MAX_BOOT_REQUESTS {
+            if next_request == MAX_BOOT_REQUESTS {
                 return Err("no takeover within the boot's requests".into());
             }
             start = thread_cpu_time();
             continue;
+        }
+        if requests.share_by_request {
+            samples.push((request, cpu.cpu_share().ok_or("incomplete CPU counts")?));
         }
         stops.push(json!({
             "event_tick": event,
@@ -231,6 +237,9 @@ fn run(
         "share": share,
         "thread_cpu_ns": elapsed.map(|time| time.as_nanos()),
     });
+    if requests.share_by_request {
+        result["share_by_request"] = request_shares(samples)?;
+    }
     if let Some(launch) = input.report() {
         result["report"]["launch"] = launch;
     }
@@ -244,6 +253,29 @@ fn run(
         result["fallback"] = capture.write(words, cpu.observe_rdram(), &result["report"], share)?;
     }
     Ok(result)
+}
+
+// The first sample starts at takeover, even partway through a request.
+// Convert the cumulative counts outside the timed loop.
+fn request_shares(samples: Vec<(u64, CpuShare)>) -> Result<Value, Error> {
+    let mut previous = CpuShare::default();
+    let mut rows = Vec::with_capacity(samples.len());
+    for (request, current) in samples {
+        let delta = |end: u64, start| end.checked_sub(start).ok_or("CPU count went backwards");
+        let share = CpuShare {
+            compiled: delta(current.compiled, previous.compiled)?,
+            interpreted: delta(current.interpreted, previous.interpreted)?,
+            stepped_inside: delta(current.stepped_inside, previous.stepped_inside)?,
+            stepped_outside: delta(current.stepped_outside, previous.stepped_outside)?,
+            by_word: delta(current.by_word, previous.by_word)?,
+        };
+        if share.by_word > share.compiled {
+            return Err("inconsistent compiled CPU counts".into());
+        }
+        rows.push(json!({"request": request, "share": share}));
+        previous = current;
+    }
+    Ok(Value::Array(rows))
 }
 
 /// Finish a pending submission as if it had drawn nothing. Its guest time is
