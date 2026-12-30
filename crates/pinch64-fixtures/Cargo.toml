@@ -1,0 +1,10 @@
+[package]
+name = "pinch64-fixtures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Public diagnostic cartridges for native verification, benchmarks and package training"
+
+[dependencies]
+tempfile.workspace = true

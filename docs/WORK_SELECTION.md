@@ -54,8 +54,14 @@ At startup, after completing or handing off a slice, and before another costly
 experimental stage, read the shared ordering:
 
 ```sh
-python3 -I tools/ci/project_work.py next --limit 5
+cargo xtask project next --limit 5
 ```
+
+The [Rust helper](../crates/pinch64-project/src/next.rs) uses GitHub CLI
+access. For public REST reads without an account, use
+`cargo xtask project --public next --limit 5` with curl. See
+[task context](DEVELOPMENT.md#task-context-and-updates)
+for the available read and update commands.
 
 The read-only query uses live issue metadata, native parents and blockers. It
 ranks by urgency and effective ordinal priority, identifies unblocking work, and
@@ -91,7 +97,7 @@ priority. For example, after confirming that its remaining action needs an
 unavailable device:
 
 ```sh
-python3 -I tools/ci/project_work.py next --skip 123:required-device-unavailable
+cargo xtask project next --skip 123:required-device-unavailable
 ```
 
 Repeat `--skip ISSUE:REASON` for current capability, ownership or scope exclusions.

@@ -1,0 +1,219 @@
+# Development tools and Rust ownership
+
+The [development guide](../DEVELOPMENT.md#bootstrap-and-build-inputs) owns
+current commands. This is the evidence behind
+[#2467](https://github.com/boburning/pinch64/issues/2467). The input checkout
+was `8e12a113`. We inspected the fetched `b9ee4dff` and incorporated the
+per-processor native work at `b2228052`. The [decisions](../DECISIONS.md#register)
+and [roadmap](../PRODUCT_ROADMAP.md) keep useful native execution and
+program understanding ahead of tooling work. No changes to default execution,
+release authority, runner capacity or device qualification follow from the
+language of a tool.
+
+## Scope and cutovers
+
+We followed the callers on the [reviewed main tree](https://github.com/boburning/pinch64/tree/3df1b85876044bde03a42cfb742a4f512d9bbd0c)
+after reconciling the earlier checkouts above. It contained 148 first-party
+Python files including tests. The Windows and Linux player and core builds
+share the same export and training recipe. Moving them together keeps the
+rebuild receipts, upload gates and local checks compatible. The first
+cutover leaves the native experiment and benchmark consumers in place
+until their producers and checks can switch together.
+
+Follow each command from [the dispatcher](../../crates/pinch64-xtask/src/main.rs).
+It forwards OS arguments, streams and status to a selected Cargo package.
+Ordinary commands reject invalid inputs or failed checks with a nonzero exit.
+Each tool owns its own subcommands. Cargo's default member list and both
+workspace boundaries are unchanged. The product and the reference
+diagnostic have no dependency on the dispatcher or the maintenance crates.
+
+| Reviewed inputs and actual callers | Owner, observable result and boundary |
+| --- | --- |
+| `tools/ci/select_checks` and the first job in [CI](../../.github/workflows/ci.yml) | Compile the [single source](../../tools/ci/select_checks.rs) from the verified base of the PR merge, in runner scratch with the existing compiler. A push uses the checked main SHA. No project Cargo build decides PR omissions. Missing source, compiler, parent evidence or malformed output runs the full applicable checks. Only an eligible main push can read the parent's exact `Required` job. |
+| `tools/ci/{pr_workflows,preview_ci,ci_metrics,wait_for_ci,verify_cleanup}`, Linux and Windows checks, local delivery | [pinch64-ci](../../crates/pinch64-ci/src) shares workflow association, GitHub reads and libtest evidence. `ci wait` observes checks from an accepted checkout and can add and remove a temporary event subscription. It leaves PRs and results unchanged. `ci metrics` reports observed attempts. `ci cleanup` reads and verifies private receipts and never deletes anything. `ci verify` invokes Cargo with the required features, filters, actual test names, negative controls and renderer modes. Actions still owns scheduling, job results and authorization. |
+| `tools/hooks`, Git and local Codex, `tools/skills/maintain` | `hooks install` takes a reviewed binary into versioned per-clone storage. The [installed adapters](../../tools/hooks/README.md) do not compile in or import from the current checkout. Advice does not block Git. Explicit verification preserves the child status. Preserve prior installed snapshots only for migration and rollback. Linux tested, client qualification and macOS remain separate, Windows activation disabled. `skills` checks the canonical sources, provenance and mirrors. Only `--write` refreshes generated discovery files. |
+| `tools/ci/project_*`, [local workflow](../WORK_SELECTION.md) and [hosted Project status](../../.github/workflows/project-status.yml) | [pinch64-project](../../crates/pinch64-project/src) reads issue, dependency, comment, CI and Project state. Only explicit operations post, edit, label, close, repair or publish the one-file snapshot. A partial observation cannot authorize a write. Preserve the v1 comment hashes, event identities, uncertain-operation receipts and guarded retries. Compile before entering the credentialed step. |
+| `tools/ci/{advisories,local_patches}`, Required, scheduled monitoring and preview gates | [pinch64-package](../../crates/pinch64-package/src/advisories.rs) uses cargo-deny on both locks and checks the same local sources as the packaging inventory. A finding or failed read blocks qualification. Only the main monitor reconciles the alert issue. |
+| `tools/package`, [candidate builds](../../tools/package/README.md#candidate-and-release-scope), release and manual verification | `package` owns native Linux and MSVC archives, PGO, symbols, notices, source, driver kits, player and core probes and preview planning. Build from an exact export. Verify the offline vendor rebuild when requested. CMake independently extracts each generated player. The [publisher](../../.github/workflows/release.yml) rechecks selected source, complete inventory, tag and current attempt. The Rust planner and a plain [contract marker](../../tools/package/release-contract) replace inspection of a Python implementation. No release was requested by this migration. |
+| CPU/RSP benchmarks, research controls, PGO, [host archive fixtures](../../crates/pinch64-host/src/content/fixtures/README.md) | `roms` emits original public cartridges from [pinch64-fixtures](../../crates/pinch64-fixtures/src). `--seven-zip` stages the eight reader cases for independent 7-Zip. Use an empty directory to avoid modifying an old archive. Retire legacy `tools/bench/roms.py` with the final Python research consumer. |
+| `android/check_build`, `device_smoke` and [local Android checks](../../android/README.md#checks) | `android check SHA` builds fresh offline variants on x86-64 Linux, checks names, reports, launchers, APK and ELF layout and prints JSON. SDK/NDK tools inspect alignment, exports and ABIs. `android smoke SHA` keeps the Linux lease and authorized USB serial local, records pending cleanup before staging, verifies APK identity and inspects loader and image evidence. Exit 0 passes, 1 reports contradiction, 2 means unavailable. No device is needed for the public tests. |
+
+### Remaining first-party callers at the first cutover
+
+| Area | Contract and disposition |
+| --- | --- |
+| `tools/bench/{derived_image,code_origin,map_*,explore}`, `research/pinch64-hybrid/tools`, `pinch64-headless/tests/cartridge_run/retire.rs` | Migrate cartridge preparation, code origins, sharing, key validation, ELF/native build plans and fallback evidence together. Public controls exercise the same CLI as the local investigator. Preserve refusal on mismatched machines, origins, options and evidence, cross-checks against the reference, and private paths. |
+| `tools/bench/{bench,cold_return,paired_ratio,sweep,wsl_clock,survey,private_library,m64,sm64_m64,poll_replay,route_*}` and `cartridge_run/route.rs` | Migrate shared ingestion and analysis with the rotation, resume and comparison drivers. They consume ordered JSON, recordings, saves and bounded child output. Preserve clocks, workload identity, mismatch exits, exact replay and privacy. Linux/WSL and Windows need different host adapters. |
+| `tools/bench/player.py` and `windows-{lease,interval}.ps1`, [manual runs](../../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host) | Move report comparison and Windows coordination together. Keep global cross-process ownership and abandoned-owner handling, process-bound UI Automation and distinct QPC wall and process CPU readings. |
+| `tools/catalog`, `tools/site`, [Pages](../../.github/workflows/pages.yml) and public compatibility records | Consolidate edition joins, DAT, hardware and source checks, then move deterministic HTML and JSON generation. Preserve the full revision, release inventory, public fields, failure on invalid records, and independent search tests. |
+| `conformance/nemu64-test/walk` and `vr4300-delay-slot/verify-layout` | Port bounded headless runs, failure attribution and resumable identity checks, and the guest layout check. Keep the cross SDK, nm, objdump and authored guest programs independent. A malformed summary or a changed test image must not validate old evidence. |
+| `tools/desktop-control` and `tools/virtual-gamepad/vpad` | Move deadline handling, four-port controls and independent checks on recordings, pictures and feedback into Rust. Keep SDL and the Linux uinput/evdev interface. They need actual device permissions to establish OS routing. |
+| `tools/graphics/validate_shader_bank` and `crates/pinch64-rdp/native` | Move generated-bank checks and separable capability decisions. Preserve an ABI adapter for actual Vulkan/Granite objects, native callbacks, memory lifetime, fences and independent C++ probes. |
+| Android `DocumentChoice.kt` and `FileShortcut.kt` | Review pending request and persistence state against the Rust session. Activity lifecycle, grants, URI I/O and framework callbacks need an Android owner. Reject stale completions and keep write/grant ordering verifiable on the JVM. |
+
+### Boundaries retained independently of the cutover
+
+- [Cargo scratch](../../tools/ci/cargo-scratch.sh) sets the calling shell's
+  environment **before** Cargo. The [Ubuntu adapter](../../.github/actions/native-setup/ubuntu.sh)
+  installs APT inputs before builds. [MSVC activation](../../tools/package/msvc.cmd)
+  calls Microsoft's batch environment in the caller. Keep these until their
+  upstream invocations can consume the settings directly. YAML also retains
+  runner setup, event filters, guarded GitHub CLI steps and file handoff.
+  Move any further reusable artifact or verification policy into the owners above.
+- [Alpine's runtime recipe](../../tools/package/appimage/build-runtime.sh)
+  runs Make, Meson and Ninja in a minimal root without Rust. The outer Rust tool
+  verifies pinned inputs, builds twice and compares the output. Meson requires
+  Python. `skia-bindings` 0.157.0 also locates Python in its source-build
+  path (`build_support/skia/config.rs`). The supported Android flow uses
+  `no-compile` and checked archives. Recheck build scripts, SDK and upstream
+  generators on upgrades. A Python-free host is not a supported inference.
+- Keep the Gradle wrapper, Kotlin build DSL, Android resources and Slint UI
+  in the frameworks that own them. `site/app.js` and `site/catalog.js` execute
+  in the browser. Node runs the actual search consumer. Moving that test to
+  another implementation would remove evidence. Revisit these boundaries if
+  behavior is duplicated across native and framework consumers.
+- Guest C and assembly under `conformance` and `crates/pinch64-headless/tests/fixtures`
+  encode hardware probes or independent libdragon workloads. Keep the
+  `research/pinch64-hybrid/csrc` interpreters, native ABI and generated C backend
+  independent from the Rust implementation being checked. Revisit only with
+  replacement reference evidence or a backend change under the native decisions.
+- The renderer export is a pinned submodule. Volk, the local `rfd` repair,
+  SDL and renderer patches, generated shader banks, libretro bindings,
+  checked binary inputs and generated skill mirrors have distinct upstream
+  sources or generators. Follow [provenance and refresh procedures](../DEPENDENCIES.md)
+  and keep manual patches separate. Prefer dropping patches on upstream fixes.
+
+### Checks and measurements
+
+- All 66 generated cartridge images matched the legacy writer byte for byte.
+  For the eight host archives, 7-Zip 25.01 found identical paths, methods,
+  block assignments and extracted contents. File times and password salts vary.
+  A Linux diagnostic APK comparison on the same debug and unsigned release files
+  matched both hashes, library hashes, launchers, 37 JVM passes, four JNI passes
+  and seven lint warnings. Device tests used synthetic ADB, UI and image inputs.
+- On the Linux host below, the new and previous checks agreed on all 155 named
+  hybrid expectations. The three executed suites passed 11, 184 and 17 cases
+  and rejected a deliberate SRL/SRA mismatch. The waiter agreed on completed
+  main push `b58645b6`. The metrics comparison used 13 reads per implementation
+  over December 25 02:30–02:35 UTC, matching apart from observation time.
+- A Linux core package rebuilt offline from its 168,812,674-byte source
+  archive with identical core and symbols ZIPs at the package milestone.
+  Mesa llvmpipe, SRAM and GDB probes passed. Two isolated Alpine builds
+  matched the published preview 23 runtime prefix. Two repacks of that
+  player matched each other. Xvfb needed explicit focus on the launched
+  window to pass the moved-save check. FUSE mounting was unavailable in this
+  cloud. These observations do not qualify a release.
+- Installed hook p95 in ms, nearest rank over 20 fresh launches, Linux
+  Git 2.56.1, earlier Python 3.12.14 at `b9ee4dff` and Rust debug builds
+  with symbols off. No compilation during event processing.
+
+  | Event | Previous | Rust |
+  | --- | ---: | ---: |
+  | SessionStart | 209.38 | 78.71 |
+  | PreToolUse on Git status | 34.34 | 15.66 |
+  | PreCompact | 94.56 | 69.96 |
+  | Stop after a patch | 171.22 | 95.05 |
+  | Git pre-commit | 447.48 | 193.04 |
+  | Git pre-push | 505.63 | 105.59 |
+
+  Installation excluding compilation took 95.85 and 950.05 ms respectively.
+  The measurements describe this shared Linux host. Timing was not a merge gate.
+
+## Provisioning decision
+
+Keep rustup, Cargo, the Gradle wrapper and host packages. Put only the few
+additional binaries used by these jobs in [one input](../../tools/ci/aux-tools.toml).
+The [Cargo alias](../../.cargo/config.toml) dispatches to non-default packages
+with `--locked`. It needs no new global command or shell activation. A build
+of the reference diagnostic needs none of the task packages. See
+[Cargo aliases](https://doc.rust-lang.org/cargo/reference/config.html#alias)
+and [cargo-xtask](https://github.com/matklad/cargo-xtask).
+
+### Trial, December 30
+
+Observed in one Debian 13 x86-64 cloud environment, four CPUs shared with
+ongoing builds. Wall times describe these runs only. Rustup 1.29.3 already
+had Rust 1.101.0 and 1.100.1. Registry sources were warm. We used isolated
+mise data, cache and configuration, and copied rustup state for the Rust
+trial. The Linux x64 release of mise 2026.12.21 was 80,880,362 bytes,
+2.17 s by curl, 236 MiB unpacked. We verified the GitHub release digest.
+
+We trusted a scratch `mise.toml` with `actionlint = "1.7.12"` and
+`cargo-deny = "0.22.3"` under `[tools]`. Both resolved to Aqua. We ran
+`mise lock --platform linux-x64 --platform windows-x64`, then
+`mise install --locked` twice. The other variant also opted Rust into
+`idiomatic_version_file_enable_tools` under `[settings]` with an unchanged
+copy of `rust-toolchain.toml`. No second Rust version was declared.
+
+| Observed operation | Two binaries only | Also reading the Rust file |
+| --- | ---: | ---: |
+| Generate both platform entries, including provenance downloads | 1.52 s | 2.05 s |
+| First locked Linux install | 0.77 s | 1.92 s |
+| Repeat locked install | 0.044 s | 0.068 s |
+| Additional local data / cache | 15 / 4.8 MiB | 15 / 4.8 MiB |
+
+- Both versions of mise configuration and direct download selected the same
+  Linux binaries byte for byte. Direct curl transfers were 2,353,908 and
+  5,046,992 bytes (0.38 and 0.56 s) before extraction. The conventional
+  workflow already requires ShellCheck. Mise warned that its registry
+  deprecates the actionlint entry. That warning concerns the registry.
+- Rustup read 1.101.0 from the file. `RUSTUP_TOOLCHAIN=1.100.1 cargo -V`
+  selected 1.100.1 directly and through the two-binary variant. Adding
+  mise Rust support selected 1.101.0 in the same environment and updated
+  the **copied** rustup to 1.29.4. `cargo +1.100.1 -V` still selected
+  1.100.1. The prerequisite check rejected the mismatched toolchain.
+  See [Rust selection in mise](https://mise.jdx.dev/lang/rust.html) and
+  [rustup precedence](https://rust-lang.github.io/rustup/overrides.html).
+- Median process startup over 15 warm version probes, direct / `mise exec`
+  with Rust enabled, was 4.15 / 62.86 ms for actionlint, 0.96 / 57.29 ms
+  for cargo-deny and 38.3 / 69.0 ms for Cargo. Shell activation or one
+  `exec` per job changes this cost. We ran the same workflow lint with
+  ShellCheck, local patch audit and bans/licenses/sources on the workspace
+  twice. Direct runs took 4.84 and 4.80 s. One thin `mise exec` per run took
+  4.54 and 4.67 s. All passed. These samples do not establish a speedup.
+- At `767641e4`, `cargo xtask setup ci` with an empty target directory,
+  two build jobs, no debug symbols and cached crates took 75.56 s including
+  downloads. Reinstallation took 3.25 s and an offline `doctor ci` took
+  2.23 s under load. The build directory was 103 MiB. An earlier prototype
+  with the same limits took 47.51, 2.78 and 1.66 s respectively. The
+  downloads and installed files matched in both trials. These timings
+  exclude hosted queue time. Local users can reuse installed binaries
+  directly. No installer runs per commit, hook event or ordinary build.
+
+### Alternatives and limits
+
+| Option | What it controls and what another owner still supplies |
+| --- | --- |
+| [Mise](https://mise.jdx.dev/dev-tools/backends/) | The strongest alternative here is the two-binary variant. It saves installer code, handles [native Windows](https://mise.jdx.dev/installing-mise.html#windows), and locks download metadata for several platforms. It adds a bootstrap binary, config trust, [platform lock refresh](https://mise.jdx.dev/dev-tools/mise-lock.html) and registry decisions. On [CI](https://mise.jdx.dev/continuous-integration.html) it would also require pinning the installer and restricting cache saves. Restored install trees are trusted. A locked download cache is different. |
+| [Aqua](https://aquaproj.github.io/docs/) | Declarative binary registry with its own pin and checksums. [Windows support](https://aquaproj.github.io/docs/reference/windows-support/) depends on the individual tool. Useful across many release assets. These two Linux releases already have checked digests and a Renovate rule for actionlint. |
+| [Proto](https://titon.dev/proto/docs) | Supports Windows and Linux. Its [tool list](https://titon.dev/proto/docs/tool) delegates Rust to rustup and marks Java unstable. [Opt-in locks](https://titon.dev/proto/docs/advanced/lockfile) exclude native installers such as rustup. Another plugin and shim environment buys little for these jobs. |
+| [asdf](https://asdf-vm.com/guide/getting-started.html) | Version selection via plugins, suitable in Linux or WSL2. It lacks native Windows support. [WSL](https://learn.microsoft.com/en-us/windows/wsl/setup/environment) has a separate Linux toolchain and filesystem. |
+| [Nix](https://nix.dev/install-nix.html), [development containers](https://containers.dev/overview) | Can capture more Linux userspace including libraries and OS packages. Nix on Windows uses WSL2. A container needs an engine, client and maintained image. Neither environment exercises Windows MSVC, Win32 synchronization, actual USB grants or the owner's GPU. |
+| [Just](https://just.systems/man/en/), [Task](https://taskfile.dev/docs/guide), [cargo-make](https://sagiegurari.github.io/cargo-make/) | Cross-platform command shortcuts and task dependencies. All add another command definition and installation. Cargo already selects packages and profiles. Actions owns job dependencies, concurrency and permissions. |
+
+The two-binary trial leaves Rust alone and has a clear cold installation
+advantage on this host. Here those tools serve the same Linux jobs, one
+pinned release asset already has bot updates, and the Rust checks also run
+as part of the repository tests. Retain the existing download hosts and one
+review path for updates. Reconsider a locked manager if several platforms
+need a growing shared binary set or if setup becomes a measured bottleneck.
+The language used to implement a third-party tool played no role.
+
+Mise's registry offered core Rust and Java, Android SDK via vfox and Android
+CLI via HTTP, with no `cargo-ndk` short name in the tested registry.
+The [Gradle wrapper](https://docs.gradle.org/current/userguide/gradle_wrapper.html)
+still owns Gradle and its distribution digest. Gradle owns the pinned
+[SDK and side-by-side NDK](https://developer.android.com/studio/projects/install-ndk).
+The [version catalog](../../android/gradle/libs.versions.toml) supplies the
+compile SDK, build tools and NDK to both Gradle and the Rust checks.
+With [project properties](https://docs.gradle.org/current/userguide/build_environment.html),
+a command-line override selected 35, 35.0.0 and 29.0.14206865 even though
+the checker still expected 37, 36.0.0 and 30.0.16248370. Using
+[Gradle's catalog](https://docs.gradle.org/current/userguide/version_catalogs.html)
+kept the checked-in selection under that same override.
+Rustup owns Android targets and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)
+links the libraries. Neither tool version pins nor a container establishes
+matching host libraries, drivers, hardware or timings. Windows lock resolution
+was metadata only. We did not time native Windows, WSL, a fresh Rust install,
+a clean Android host or [GitHub runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+startup. No runner, service or cache was added.

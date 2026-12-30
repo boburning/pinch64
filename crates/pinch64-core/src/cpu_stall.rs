@@ -602,10 +602,8 @@ pub(crate) struct DmemRead {
 
 impl DmemRead {
     pub(crate) fn valid(self) -> bool {
-        matches!(
-            self.instruction >> 26,
-            0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x31
-        ) && (matches!(self.fetch_cost, 0 | UNCACHED_ACCESS) || instruction_fill(self.fetch_cost))
+        matches!(self.instruction >> 26, 0x20..=0x27 | 0x31)
+            && (matches!(self.fetch_cost, 0 | UNCACHED_ACCESS) || instruction_fill(self.fetch_cost))
     }
 }
 

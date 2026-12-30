@@ -17,6 +17,6 @@ mdns-sd = { version = "0.23.1", default-features = false }
 # must name the same one.
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
-rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls.workspace = true
 sha2.workspace = true
 tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt", "sync", "time"] }

@@ -1,0 +1,47 @@
+[package]
+name = "pinch64-package"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Build, verify and assemble Pinch64 packages and corresponding source"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dunce.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+libloading = "0.8.9"
+lzma-rust2 = { workspace = true, features = ["xz"] }
+memchr = "2.8.4"
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook.workspace = true
+tar = { version = "0.4.47", default-features = false }
+tempfile.workspace = true
+time = { workspace = true, features = ["formatting"] }
+toml.workspace = true
+uuid = { version = "1.29.3", default-features = false, features = ["v8"] }
+walkdir.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+pinch64-ci = { path = "../pinch64-ci" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_Globalization", "Win32_System_Diagnostics_ToolHelp"] }
+pinch64-windows = { path = "../pinch64-windows" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32.0", default-features = false, features = ["term"] }
+x11rb = { workspace = true, features = ["xtest"] }
+xkeysym = "0.2.1"
+
+[build-dependencies]
+anyhow.workspace = true
+sha2.workspace = true
+walkdir.workspace = true

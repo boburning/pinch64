@@ -241,13 +241,21 @@ pub mod tests {
         // A game that was named at the start hides Home, so it says it once.
         for (portable, told) in [(true, true), (false, false)] {
             let game = folder.path().join("game.z64");
-            let (_ui, app) = connect(&profile, portable, Some(game));
+            let (ui, app) = connect(&profile, portable, Some(game));
             let mut desktop = app.borrow_mut();
             desktop.view.phase = pinch64_player::Phase::Playing;
             desktop.notice = None;
-            desktop.warn_unwritable();
+            desktop.warn_unwritable(&ui);
+            if told {
+                let notice = desktop.notice.as_ref().unwrap();
+                assert_eq!(notice.text, ui.get_settings_warning());
+                // An existing saves folder can still work when creating
+                // new files in the profile itself is denied.
+                assert!(notice.text.contains("Saving may fail."));
+                assert_eq!(notice.brief, "Saving may fail. Check the profile folder.");
+            }
             assert_eq!(desktop.notice.take().is_some(), told);
-            desktop.warn_unwritable();
+            desktop.warn_unwritable(&ui);
             assert!(desktop.notice.is_none());
             desktop.view.phase = pinch64_player::Phase::Home;
             drop(desktop);

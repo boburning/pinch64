@@ -64,10 +64,13 @@ the gap a new entry point fills in the usual PR rationale.
   in the owning Rust crate. Expose what observers need through an existing
   command. Preserve [independent expectations](TESTING.md#evidence-and-independent-expectations)
   that can detect a faulty producer.
-- Use Python where it simplifies host coordination, independent checks,
-  analysis or access to specialist libraries. Keep bootstrap lightweight
-  and platform wrappers small. Document runtime and optional dependencies
-  with the command.
+- Default to Rust for durable first-party logic. Put reusable behavior in
+  focused libraries and expose ordinary developer operations through
+  [Cargo tasks](DEVELOPMENT.md#developer-commands). Keep the diagnostic
+  independent of developer tools. Use direct, separately trusted helpers
+  for early selection and installed hooks. Keep framework adapters small.
+  Document specialist libraries, upstream generators and any independent
+  references that need another runtime with the command.
 - Keep disposable work in owned scratch space. When another contributor,
   workflow or published result will rely on it, record the command, inputs,
   assumptions, supported hosts and a failure case in its guide or study.
@@ -126,6 +129,41 @@ The [candidate assessment](audits/2026-12-11-agent-skills.md) records other
 dispositions. Use normal reviewed updates; skill instructions are not trusted
 merely because they come from an official or popular collection.
 
+[Developer commands](DEVELOPMENT.md#developer-commands) use Cargo's lock
+and workspace versions. The dispatcher uses just the standard library.
+These members stay outside the default build. The [migration
+inventory](audits/2026-12-30-rust-first.md#scope-and-cutovers) records
+their callers and the measured setup alternatives.
+
+| Owner | Direct inputs and purpose |
+| --- | --- |
+| [Repository](../crates/pinch64-repo/Cargo.toml) | TOML and Serde read toolchain, lock and auxiliary pins. SHA-256 checks downloads and generated skill mirrors. Rustup, Cargo, curl and tar perform the installations. |
+| [CI](../crates/pinch64-ci/Cargo.toml) | Clap, Serde JSON and `time` handle command, event and timestamp formats. `glob` matches workflow paths, `dunce` normalizes Windows paths and `signal-hook` manages interruption. Git, GitHub CLI and Cargo remain the system interfaces. |
+| [Android checks](../crates/pinch64-android-tools/Cargo.toml) | `zip` and `roxmltree` read APKs and reports. On Linux, `rustix` supports device coordination, `png` decodes captures and `moxcms` handles color profiles. The Gradle wrapper, SDK and NDK still own compilation and platform inspection. |
+
+The [optional hook helper](../tools/hooks/README.md) is a non-default
+workspace member for Linux and macOS. It uses
+[shlex](https://github.com/comex/rust-shlex) for shell words and launcher
+quoting, [rustix](https://github.com/bytecodealliance/rustix) for no-follow
+file access and process groups, and [getrandom](https://github.com/rust-random/getrandom)
+for per-invocation identities. [signal-hook](https://github.com/vorner/signal-hook)
+uses its atomic flag API for runner interruption with default features disabled.
+It reuses `signal-hook-registry` and `libc`. These crates offer MIT or Apache-2.0
+terms. Hook dependencies do not enter the emulator through this helper.
+
+The [early CI selector](../tools/ci/select_checks.rs) needs only the Rust
+standard library to compile. Its Git parser also supplies the installed
+helper. The [selection contract](DEVELOPMENT.md#ci-and-merge-contract)
+describes when the runner additionally needs `jq` and Cargo.
+
+The [Project workflow helper](../crates/pinch64-project/Cargo.toml) is a
+non-default Cargo member. It reuses `pinch64-ci` for bounded command reads
+and exact workflow checks. It uses [base64](https://github.com/marshallpierce/rust-base64)
+to read the snapshot from GitHub and [percent-encoding](https://github.com/servo/rust-url)
+for REST paths and search queries. Both already appear in the lockfile and
+offer MIT or Apache-2.0 terms. The [workflow contract](DEVELOPMENT.md#task-context-and-updates)
+describes GitHub CLI and curl access.
+
 ### Standalone ZIP loading
 
 `pinch64-host` uses the MIT-licensed `zip` 9.10.1
@@ -156,10 +194,20 @@ evaluated under [#590](https://github.com/boburning/pinch64/issues/590)
 a caller require the exact end of an LZMA2 stream for data and headers.
 Reconsider one of them if it adds that together with one total memory limit.
 
+### Developer packaging
+
+[`pinch64-package`](../crates/pinch64-package/Cargo.toml) uses the locked
+`zip`, `tar`, `flate2` and `zlib-rs` crates for archive I/O. Only the package
+tool enables `lzma-rust2/xz` to collect the pinned libfuse license. Native
+probes use `libloading`, `x11rb` with XTEST and `windows-sys` for the core ABI,
+X11 and Win32. Products have no dependency on the package tool. See
+[package setup](../tools/package/README.md) for the host programs and
+the scope of each build and check.
+
 ### Standalone player
 
 `pinch64-player` owns the session, controller, progress and audio services.
-On desktop only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
+In the desktop player only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
 `--features player` to select the reference CPU and native RSP.
 The workspace includes a
 headless binary with the same filename, so select the package explicitly.
@@ -274,7 +322,7 @@ source availability and the complete set of notices before distribution.
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host`; `pinch64-rdp` build and driver example | Renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.1 (exact) | `pinch64-native`, optional `pinch64-hybrid` | Compile and run RSP blocks (default in the desktop, libretro and standalone player builds) and opt-in research regions | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
-| `slint` 1.19.1 | `pinch64-android` | Optional debug game UI on Android | No defaults. `std`, `compat-1-18`, `backend-android-activity-06` | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/) |
+| `slint` 1.19.1 | `pinch64-android` | Optional game UI and host window tests | No defaults. `std`, `compat-1-18`. The `game` feature selects `backend-android-activity-06` on Android and `renderer-software` on other hosts. | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/), [software renderer](https://docs.rs/slint/1.19.1/slint/platform/software_renderer/) |
 | `ndk` 0.9.0 | `pinch64-android` | App trace sections in the optional game worker | No defaults. Add `api-level-23` to Slint's existing bindings, within the API 26 minimum | MIT OR Apache-2.0 | [NDK tracing](https://docs.rs/ndk/0.9.0/ndk/trace/) |
 | `skia-bindings` 0.157.0 (exact) | `pinch64-android` | Require Slint's Android Skia bindings from the verified local archives | No defaults. Unify `no-compile` with the renderer's features to prevent a fallback source build | MIT | [rust-skia](https://github.com/rust-skia/rust-skia/tree/0.157.0/skia-bindings) |
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
@@ -465,7 +513,7 @@ source availability and the complete set of notices before distribution.
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
   Keep the notices for linked crates in each player and libretro package.
   Four linked crates from the Wasmtime repository ship no license file.
-  The [shared collector](../tools/package/package_inputs.py) uses
+  The [shared collector](../crates/pinch64-package/src/notices.rs) uses
   `cranelift-codegen`'s license for them. The reference headless build uses
   neither the optional native crate nor the Cranelift graph. No Wasmtime runtime or persistent cache is included.
 - **SDL3 native build (desktop diagnostic and standalone player).**
@@ -647,12 +695,14 @@ Add a new crate of the release family by name. Do not add a versioned entry
 beside a version-free one: cargo-deny uses only the first matching exception.
 Notices and corresponding source for the shipped versions are checked by the
 package notice work (M5-05), not by this exception list.
-Install the tool with
-`cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
+Install cargo-deny (MIT OR Apache-2.0) with `cargo xtask setup deny`.
+On Linux x86-64 it installs into `.local/bin`, as in
+[repository setup](DEVELOPMENT.md#developer-commands). Other hosts use
+`cargo install --locked`. Put the installation directory on PATH and run
 
 ```sh
 cargo deny --locked check
-python3 -I -B tools/ci/local_patches.py
+cargo xtask package local-patches
 cargo tree --locked -d --target all
 RUSTFLAGS="-W unused-crate-dependencies" cargo check --locked --workspace --all-targets
 ```
@@ -671,7 +721,7 @@ for the native Wayland export lifetime defect (#2261) and registry reuse
 Wayland. The Windows backend is unchanged. Remove the patch on a compatible
 upstream #2261 fix and recheck #2275 separately. Cargo Deny does not apply
 registry advisories to a local path.
-[CI](../tools/ci/local_patches.py) verifies the single resolved source and tree
+[CI](../crates/pinch64-package/src/advisories.rs) verifies the single resolved source and tree
 hash on every run. The advisory lookup below compares the upstream entries in
 the same RustSec database, including the absence of any rfd notice in the
 reviewed revision. Reassess any changed or new notice
@@ -713,7 +763,7 @@ No vulnerability, unsoundness or yanked release is exempted.
 The advisory check, which includes yanked crates, downloads the database, so
 its result depends on the date. It runs apart from the ban, license and source
 checks, which `Required` runs on every PR and `main` push.
-[`advisories.py`](../tools/ci/advisories.py) looks up both Cargo graphs in
+[`cargo xtask package advisories check --report FILE`](../crates/pinch64-package/src/advisories.rs) looks up both Cargo graphs in
 three places.
 
 - **Dependency changes.** `Required` runs it on a PR that changes a
@@ -746,16 +796,15 @@ pinned SHA-256 before execution.
 | GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | The Windows Slint checks in `Required` and the path-selected Windows workflows, with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. The Windows player ships that toolset's Visual C++ runtime DLLs app-locally (the newest `Microsoft.VC143.CRT` redistributable beside the developer shell's `VCToolsRedistDir`, which on the VS 2026 image holds only v145): each release copies them from the runner image's current v143 redistributable, and Windows Update does not service app-local copies. |
 | LLVM (`clang-cl`, `lld-link`) | Installed tools on Windows, compiler and linker versions recorded in the archive | Windows runner image or local LLVM installation | Map build paths in native code, link the MSVC-target DLL with a reproducible timestamp. No LLVM tools are shipped. |
 | Git and ShellCheck | Runner packages | Runner image | Checkout and shell checks inside actionlint |
-| actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
+| actionlint | [Tag and CI SHA-256](../tools/ci/aux-tools.toml) | GitHub Releases | Workflow lint in the repository checks that `Required` gates; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
 | Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in the repository checks that `Required` gates, when a PR changes `renovate.json` or `ci.yml` |
-| Linux player build and checks | Runner packages from Ubuntu, including Fontconfig, Xvfb, Xauth, Python Xlib, XKB, Mesa Vulkan drivers, SquashFS tools, FUSE 3, desktop-file-utils and GLib’s `gio` | [Linux player workflow](../.github/workflows/player.yml) | Build the UI and the native libraries, run the Slint controls and check guest pixels and progress under X11. Candidate builds produce the archive and AppImage. |
+| Linux player build and checks | Runner packages from Ubuntu, including Fontconfig, Xvfb, Xauth, XTEST, XKB, Mesa Vulkan drivers, SquashFS tools, FUSE 3, desktop-file-utils and GLib’s `gio` | [Linux player workflow](../.github/workflows/player.yml) | Build the UI and the native libraries, run the Slint controls and check guest pixels and progress under X11. Candidate builds produce the archive and AppImage. |
 | Windows player build and checks | Pinned Rust toolchain, MSVC and Windows SDK on `windows-2025` | [Windows player workflow](../.github/workflows/windows-player.yml) | Test the controls, build the package and open and close the extracted player outside the source tree. A candidate is also profile-guided, rebuilds from offline source and supplies the player ZIP. |
-| AppImage runtime and its build root | AppImage type2-runtime commit `fedfad5` (MIT), built in CI by [`appimage.py`](../tools/package/appimage.py) from libfuse 3.15.0 (LGPL-2.1, with the runtime's patch), squashfuse 0.5.2 and zstd 1.5.7 release archives, in the Alpine 3.21.10 minirootfs. It links Alpine's `musl-dev` 1.2.5-r12 (musl 1.2.5 with the patches of aports `5245849`) and the GCC startup objects and libgcc of Alpine's `gcc`. The commits, the minirootfs, every archive and the `musl-dev` revision are pinned in `appimage.py`. The AppImage records the versions of the remaining Alpine packages | GitHub (runtime, libfuse, squashfuse, zstd, the aports mirror), `dl-cdn.alpinelinux.org`, `distfiles.alpinelinux.org` or `musl.libc.org`, Docker on the runner | The Linux AppImage in [Slint candidate and release runs](../.github/workflows/player.yml). Two runtime builds and two packs must match byte for byte. A release must offer every source archive. To update, change the pins together and rerun a candidate. A new `musl-dev` revision in Alpine stops the build until its pin and the aports commit move together. Other Alpine packages can change the runtime's bytes between runs, never within one. |
-| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `.github/actions/native-setup/action.yml`, also installed by [the Linux player workflow](../.github/workflows/player.yml) | OS distribution | Building SDL for `pinch64-desktop` |
+| AppImage runtime and its build root | AppImage type2-runtime commit `fedfad5` (MIT), built in CI by [the AppImage packager](../crates/pinch64-package/src/appimage.rs) from libfuse 3.15.0 (LGPL-2.1, with the runtime's patch), squashfuse 0.5.2 and zstd 1.5.7 release archives, in the Alpine 3.21.10 minirootfs. It links Alpine's `musl-dev` 1.2.5-r12 (musl 1.2.5 with the patches of aports `5245849`) and the GCC startup objects and libgcc of Alpine's `gcc`. The commits, the minirootfs, every archive and the `musl-dev` revision are pinned in the packager. Meson in Alpine needs Python. The AppImage records the versions of the remaining Alpine packages | GitHub (runtime, libfuse, squashfuse, zstd, the aports mirror), `dl-cdn.alpinelinux.org`, `distfiles.alpinelinux.org` or `musl.libc.org`, Docker on the runner | The Linux AppImage in [Slint candidate and release runs](../.github/workflows/player.yml). Two runtime builds and two packs must match byte for byte. A release must offer every source archive. To update, change the pins together and rerun a candidate. A new `musl-dev` revision in Alpine stops the build until its pin and the aports commit move together. Other Alpine packages can change the runtime's bytes between runs, never within one. |
+| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in [the shared setup](../.github/actions/native-setup/ubuntu.sh), also installed by [the Linux player workflow](../.github/workflows/player.yml) | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
-| Python standard library | Python 3.11 or later | Host Python distribution | [Contributor tools and test discovery](DEVELOPMENT.md#python-for-contributors), including the full package tests on Linux and Windows |
-| Python and native archive tools | Python 3.9 or later, GNU tar and binutils on Linux, Windows tar and the Windows toolchain above on Windows | Host packages | [Libretro package build](../tools/package/README.md#libretro-core) |
-| Pillow with LittleCMS | Linux host packages for Python 3.10 or later | Host Python or OS distribution | Optional [Android USB check](../android/README.md#optional-usb-smoke-check) and its offline tests |
+| Python standard library | Python 3.11 or later | Host Python distribution | [Contributor tools and test discovery](DEVELOPMENT.md#python-for-contributors) |
+| Native symbol checks | GNU binutils and GDB on Linux, `dumpbin` and `llvm-readobj` on Windows | Host packages | [Libretro package build and load checks](../tools/package/README.md#libretro-core) |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
 | C++17 compiler (`g++`/`c++`; NDK `clang++` for Android cross-builds) | Host packages (`build-essential`); the Android NDK below | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
@@ -764,12 +813,12 @@ pinned SHA-256 before execution.
 | JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
 | Gradle | Wrapper 9.9.4. `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256. The committed `gradle-wrapper.jar` matches the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
 | Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
-| Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
+| Android SDK | Command-line tools 24.0, `platforms;android-37.0`, build-tools 36.0.0 and NDK r30 `30.0.16248370` as selected by [Gradle's version catalog](../android/gradle/libs.versions.toml). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
 | Android Skia binaries | [0.157.0](https://github.com/rust-skia/skia-binaries/releases/tag/0.157.0), [two SHA-256 pins](../android/skia.sha256), Skia BSD-3-Clause and binding MIT notices | GitHub Releases, rust-skia/skia-binaries | Optional debug game launcher only, checked from local files before `cargo ndk` |
-| cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
-| cargo-deny | 0.22.3, CI archive SHA-256 in `.github/actions/cargo-deny/action.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
+| cargo-ndk | [Cargo install version](../tools/ci/aux-tools.toml) (Apache-2.0 OR MIT), `cargo xtask setup android` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
+| cargo-deny | [Version and CI SHA-256](../tools/ci/aux-tools.toml) | GitHub Releases on Linux x86-64, crates.io on other platforms | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `2084333` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
-| `llvm-profdata` | LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Required to merge the public training profile for [player candidates and preview releases](../tools/package/README.md) (`player.py --pgo`, `libretro.py --pgo`) |
+| `llvm-profdata` | LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Required to merge the public training profile for [player candidates and preview releases](../tools/package/README.md) (`cargo xtask package player --pgo`, `cargo xtask package libretro --pgo`) |
 | `llvm-readobj` | Optional LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
@@ -1614,7 +1663,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
 | Rollback session scheduler and peer protocol | [GGRS 0.13.0](../tools/ggrs-trial/README.md) (MIT OR Apache-2.0), trialled outside the workspace (Dec 2026). Adoption is deferred; see [the decision](MULTIPLAYER.md#ggrs-trial). | It schedules about as many saves, loads and advances as the in-repo rollback reference, and every trial layout matched the plain run. It brings `instant` 0.1 (RUSTSEC-2024-0384, BSD-3-Clause, not on the allow list) and `bincode` 1.3 (RUSTSEC-2025-0141), both unmaintained. Each save needs a checksum before GGRS knows which states it will check. Recheck when standalone rooms need a peer protocol. |
-| Standalone session transport | [Quinn 0.11.12](../tools/quic-trial/README.md) (MIT OR Apache-2.0), adopted by `pinch64-room` (Dec 2026) after [the trial](MULTIPLAYER.md#quic-trial); see the [Cargo graph](#cargo-graph). | QUIC gives one encrypted link with an ordered stream for setup and datagrams for inputs, connection timeouts and close reasons. The trial matched plain runs under loss, reordering and malformed datagrams with two to four peers. TLS provider: `aws-lc-rs` rather than `ring`, which rustls 0.23.48 deprecated for lacking post-quantum key exchange and whose last release was March 2025. On Linux x86-64 the choice adds four crates and about 15 seconds to a clean release build. On Windows the `aws-lc-sys` build script names sources by their 8.3 paths, which [the player package](../tools/package/player.py) trims. Recheck when an Android build uses it: `aws-lc-sys` compiles C and assembly there. |
+| Standalone session transport | [Quinn 0.11.12](../tools/quic-trial/README.md) (MIT OR Apache-2.0), adopted by `pinch64-room` (Dec 2026) after [the trial](MULTIPLAYER.md#quic-trial); see the [Cargo graph](#cargo-graph). | QUIC gives one encrypted link with an ordered stream for setup and datagrams for inputs, connection timeouts and close reasons. The trial matched plain runs under loss, reordering and malformed datagrams with two to four peers. TLS provider: `aws-lc-rs` rather than `ring`, which rustls 0.23.48 deprecated for lacking post-quantum key exchange and whose last release was March 2025. On Linux x86-64 the choice adds four crates and about 15 seconds to a clean release build. On Windows the `aws-lc-sys` build script names sources by their 8.3 paths, which [the player package](../crates/pinch64-package/src/runtime/desktop.rs) trims. Recheck when an Android build uses it: `aws-lc-sys` compiles C and assembly there. |
 | Rooms on the local network | [mdns-sd 0.23.1](https://github.com/keepsimple1/mdns-sd) (MIT OR Apache-2.0), adopted by `pinch64-room` (Dec 2026); see the [Cargo graph](#cargo-graph). | Standard DNS-SD in safe Rust with a thread of its own, no system service, and a choice of interface. It adds five packages. Not chosen: `zeroconf` needs Avahi or Bonjour installed, `libmdns` only announces, `simple-mdns` and `searchlight` have little use, and a broadcast of our own would need its own handling of interfaces, repeats and expiry. |
 | BPS patches | `pinch64_host::patch`, written from the public-domain BPS specification (Dec 2026) | Evaluated at first use: `flips` 0.2.1 (GPL-3.0 bindings to C++ Flips, unchanged since 2020), `xps-rs` 0.1.0 (one release inside another application), `formatkit-patch` 0.2.5 (25 releases in a month, little use) and `rom-weaver-patches` 0.28.0 (AGPL-3.0). None offered a maintained, bounded decoder worth a new input for a format of four actions. Reassess when UPS, VCDIFF or patch creation is needed. |
 | Host audio queue | Existing host queue; rtrb only for a demonstrated SPSC gap | Preserve ownership and bounded full/empty/lifecycle behavior; avoid a second audio stack or a custom lock-free buffer. |
@@ -2180,7 +2229,8 @@ the paraLLEl-RDP gitlink, the Android Gradle plugin and Maven dependencies in
 Kotlin build files, and the Gradle wrapper. The existing workflow version preset
 tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate's
 GitHub release attachments datasource to propose the actionlint tag and matching
-Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
+Linux x86-64 archive SHA-256 in [the CI tool pins](../tools/ci/aux-tools.toml).
+Update cargo-deny's version and checksum together
 by hand while Renovate cannot associate its filename-free checksum with the
 release archive. CI verifies both archives before executing them.
 Confirm coverage and artifact updates in the live dashboard and actual diffs when

@@ -1,0 +1,14 @@
+
+The Linux build applies the PulseAudio and PipeWire patches in crates/pinch64-sdl.
+The Linux desktop supplies system and driver libraries. See PLAYER.md and
+runtime_floor in MANIFEST.json for requirements and direct imports.
+
+- sctk-adwaita embeds Cantarell Regular 0.05 under OFL-1.1
+  (licenses/native/Cantarell-OFL-1.1.txt).
+- The rfd desktop portal window identifier carries its own MIT notice
+  (licenses/native/portal-window-MIT.txt).
+- Wayland protocol notices are in licenses/native/wayland-COPYING.txt.
+  Winit uses bindings generated from KDE's blur.xml, Copyright 2015
+  Martin Gräßlin and Marco Martin, LGPL-2.1-or-later
+  (licenses/native/plasma-COPYING.LIB). The source archive includes the
+  XML with wayland-protocols-plasma and the Rust binding generator.

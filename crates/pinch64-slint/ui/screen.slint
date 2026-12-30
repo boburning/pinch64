@@ -62,6 +62,12 @@ export global StateSlotText {
     // Whether a state can have this whole name.
     pure callback name-fits(string) -> bool;
     name-fits(name) => { true }
+    pure public function brief(slot: int, empty: bool, unkept: bool, protected: bool) -> string {
+        return empty ? @tr("Slot {} · Empty", slot)
+            : unkept ? @tr("Slot {} · Temporary", slot)
+            : protected ? @tr("Slot {} · Protected", slot)
+            : @tr("Slot {} · Saved", slot);
+    }
     pure public function label(slot: int, slots: int, saved: string, name: string, unkept: bool, protected: bool) -> string {
         return saved == "" ? @tr("State slot {} of {} · Empty", slot, slots)
             : unkept ? @tr("State slot {} of {} · Saved {}, only until you end the game", slot, slots, saved)
@@ -221,6 +227,7 @@ export struct Screen {
     quick: bool,
     // A short notice over the game, such as "State saved".
     notice: string,
+    brief-notice: string,
     // The latest hotkey result, spoken once by a screen reader whether
     // playing or paused. Each new result flips told-odd.
     told: string,

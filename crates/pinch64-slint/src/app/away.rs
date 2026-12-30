@@ -319,7 +319,7 @@ mod tests {
             desktop.unwritable = Some("Nothing is saved".into());
             desktop.view.state_unkept = 1;
             desktop.warn_unkept(&ui);
-            desktop.warn_unwritable();
+            desktop.warn_unwritable(&ui);
             assert_eq!(
                 (desktop.state_unkept, desktop.unwritable.is_some()),
                 (0, true)
@@ -341,7 +341,7 @@ mod tests {
             desktop.away.stage = Stage::None;
             desktop.warn_unkept(&ui);
             assert_eq!(desktop.state_unkept, 1);
-            desktop.warn_unwritable();
+            desktop.warn_unwritable(&ui);
             assert_eq!(desktop.notice(), "Nothing is saved");
             // Closing asks its questions in the pause menu.
             desktop.view.phase = Phase::Paused;

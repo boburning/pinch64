@@ -177,6 +177,55 @@ fn halted_sp_banks_share_cpu_word_lanes_and_store_only_the_high_doubleword() {
 }
 
 #[test]
+fn word_merges_use_the_word_lanes_of_sp_memory_and_registers() {
+    let program = [
+        0x3c08_a400, // t0 = DMEM
+        0x3c09_a460, // t1 = PI registers
+        0x3c0a_1234,
+        0x354a_5678,
+        0x000a_5438, // dsll t2, t2, 16
+        0x354a_9abc, // t2 = 0x123456789abc
+        0x3c0b_7abb,
+        0x356b_ccdd, // t3 = prior register contents
+        0x3c0c_7abb,
+        0x358c_ccdd, // t4 = the same
+        0xad0b_0008,
+        0xad0b_000c,
+        0xa90a_0000, // swl t2, 0(t0), a complete word
+        0xb90a_0007, // swr t2, 7(t0), a complete word
+        0xa90a_0009, // swl t2, 9(t0) stores its whole SysAD word
+        0xb90a_000d, // swr t2, 13(t0) likewise
+        0xa92a_0000, // swl t2, PI_DRAM_ADDR(t1)
+        0x8d0e_0000,
+        0x8d0f_0004,
+        0x8d10_0008,
+        0x8d11_000c,
+        0x8d32_0000,
+        0x890b_0001, // lwl t3, 1(t0)
+        0x990c_0006, // lwr t4, 6(t0)
+        0x8913_0000, // lwl s3, 0(t0)
+        0x9914_0007, // lwr s4, 7(t0)
+    ];
+    let mut machine = load(&program);
+    let report = run(&mut machine, None, program.len() as u64);
+    assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (14, 0x5678_9abc),
+        (15, 0x5678_9abc),
+        (16, 0x3456_789a),
+        (17, 0xffff_ffff_9abc_0000),
+        (18, 0x0078_9abc),
+        (11, 0x789a_bcdd),
+        (12, 0x7a56_789a),
+        (19, 0x5678_9abc),
+        (20, 0x5678_9abc),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+}
+
+#[test]
 fn cpu_sp_accesses_complete_while_the_rsp_runs() {
     // The X105 IPL3 keeps its stack at the top of IMEM and stores to it
     // while its RSP stage runs. CPU word accesses and their narrow lanes
@@ -230,6 +279,7 @@ fn cpu_sp_lanes_reuse_original_address_checks() {
 fn unsupported_sp_local_accesses_stop_before_effects() {
     for (setup, word, address) in [
         (0x3c08_a400, 0xdd02_0000, 0xffff_ffff_a400_0000), // ld v0, 0(t0)
+        (0x3c08_a400, 0x6902_0000, 0xffff_ffff_a400_0000), // ldl v0, 0(t0)
         (0x3c08_a40c, 0x8d02_0000, 0xffff_ffff_a40c_0000), // lw beyond SP registers
     ] {
         let mut machine = load(&[setup, word]);
