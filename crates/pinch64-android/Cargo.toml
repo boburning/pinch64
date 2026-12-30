@@ -19,7 +19,7 @@ pinch64-host = { path = "../pinch64-host" }
 # features only: no JVM invocation (`invocation`) is needed.
 jni = "0.22.4"
 # Nonzero serials at first creation of a private game card.
-getrandom = { version = "0.4.4", optional = true }
+getrandom = { workspace = true, optional = true }
 
 [features]
 # Keep both the headless graph and the original diagnostic GPU-free.

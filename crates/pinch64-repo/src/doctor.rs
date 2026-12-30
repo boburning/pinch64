@@ -7,7 +7,7 @@ use std::{env, ffi::OsStr, path::PathBuf, process::Command};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
-use pinch64_repo::android_property;
+use pinch64_repo::android_versions;
 
 use crate::{Pins, TARGETS};
 
@@ -114,12 +114,13 @@ fn android(pins: &Pins) -> Result<()> {
 
     if let Some(home) = env::var_os("ANDROID_HOME").filter(|x| !x.is_empty()) {
         let sdk = PathBuf::from(home);
-        let platform = android_property("pinch64.compileSdk")?;
-        let ndk = android_property("pinch64.ndkVersion")?;
-        let tools = android_property("pinch64.buildToolsVersion")?;
+        let versions = android_versions()?;
+        let platform = versions.compile_sdk;
+        let ndk = versions.ndk;
+        let tools = versions.build_tools;
         if !sdk
             .join("build-tools")
-            .join(tools)
+            .join(&tools)
             .join("source.properties")
             .is_file()
         {
@@ -139,7 +140,7 @@ fn android(pins: &Pins) -> Result<()> {
         }
         if !sdk
             .join("ndk")
-            .join(ndk)
+            .join(&ndk)
             .join("source.properties")
             .is_file()
         {
@@ -210,13 +211,17 @@ mod tests {
     #[test]
     fn android_uses_the_gradle_inputs() {
         let script = include_str!("../../../android/app/build.gradle.kts");
-        for key in [
-            "pinch64.compileSdk",
-            "pinch64.ndkVersion",
-            "pinch64.buildToolsVersion",
+        let versions = android_versions().unwrap();
+        assert!(versions.compile_sdk.parse::<u32>().is_ok());
+        for version in [versions.ndk, versions.build_tools] {
+            assert!(version.split('.').all(|n| n.parse::<u32>().is_ok()));
+        }
+        for setting in [
+            "compileSdk = libs.versions.compileSdk.get().toInt()",
+            "ndkVersion = libs.versions.ndk.get()",
+            "buildToolsVersion = libs.versions.buildTools.get()",
         ] {
-            assert!(!android_property(key).unwrap().is_empty());
-            assert!(script.contains(&format!("providers.gradleProperty(\"{key}\")")));
+            assert!(script.contains(setting), "Expected {setting}");
         }
     }
 }

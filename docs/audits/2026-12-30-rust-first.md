@@ -204,6 +204,13 @@ CLI via HTTP, with no `cargo-ndk` short name in the tested registry.
 The [Gradle wrapper](https://docs.gradle.org/current/userguide/gradle_wrapper.html)
 still owns Gradle and its distribution digest. Gradle owns the pinned
 [SDK and side-by-side NDK](https://developer.android.com/studio/projects/install-ndk).
+The [version catalog](../../android/gradle/libs.versions.toml) supplies the
+compile SDK, build tools and NDK to both Gradle and the Rust checks.
+With [project properties](https://docs.gradle.org/current/userguide/build_environment.html),
+a command-line override selected 35, 35.0.0 and 29.0.14206865 even though
+the checker still expected 37, 36.0.0 and 30.0.16248370. Using
+[Gradle's catalog](https://docs.gradle.org/current/userguide/version_catalogs.html)
+kept the checked-in selection under that same override.
 Rustup owns Android targets and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)
 links the libraries. Neither tool version pins nor a container establishes
 matching host libraries, drivers, hardware or timings. Windows lock resolution

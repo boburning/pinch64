@@ -3,7 +3,7 @@
 use super::LIBRARY;
 use crate::{PACKAGE, digest};
 use anyhow::{Context, Result, ensure};
-use pinch64_repo::android_property;
+use pinch64_repo::android_versions;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -124,12 +124,11 @@ fn native_libraries(apk: &Path) -> Result<ZipArchive<BufReader<File>>> {
 }
 
 pub(super) fn inspect(apk: &Path, sdk: &Path, game: bool, scratch: &Path) -> Result<Value> {
-    let tools = sdk
-        .join("build-tools")
-        .join(android_property("pinch64.buildToolsVersion")?);
+    let versions = android_versions()?;
+    let tools = sdk.join("build-tools").join(versions.build_tools);
     let readelf = sdk
         .join("ndk")
-        .join(android_property("pinch64.ndkVersion")?)
+        .join(versions.ndk)
         .join("toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf");
     read(
         Command::new(tools.join("zipalign"))

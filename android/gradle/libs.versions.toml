@@ -1,0 +1,5 @@
+# Shared with cargo xtask doctor android and the APK inspector.
+[versions]
+compileSdk = "37"
+buildTools = "36.0.0"
+ndk = "30.0.16248370"

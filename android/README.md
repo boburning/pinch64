@@ -70,7 +70,7 @@ Requirements:
   and `x86_64-linux-android` targets;
 - [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) at the [pinned version](../tools/ci/aux-tools.toml);
 - an Android SDK with the platform, build tools and NDK listed in
-  [gradle.properties](gradle.properties).
+  [Gradle's version catalog](gradle/libs.versions.toml).
 
 Installing the SDK components requires accepting the Android SDK License
 Agreement. [DEPENDENCIES.md](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo)

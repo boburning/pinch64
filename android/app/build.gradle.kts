@@ -24,10 +24,10 @@ val cargoOutput = layout.buildDirectory.dir("cargo-ndk/target")
 
 android {
     namespace = "io.github.boburning.pinch64"
-    compileSdk = providers.gradleProperty("pinch64.compileSdk").get().toInt()
-    buildToolsVersion = providers.gradleProperty("pinch64.buildToolsVersion").get()
+    compileSdk = libs.versions.compileSdk.get().toInt()
+    buildToolsVersion = libs.versions.buildTools.get()
     // The NDK cargo-ndk links with; also used by AGP to strip the libraries.
-    ndkVersion = providers.gradleProperty("pinch64.ndkVersion").get()
+    ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
         applicationId = "io.github.boburning.pinch64"
