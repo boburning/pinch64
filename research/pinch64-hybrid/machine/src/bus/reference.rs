@@ -79,6 +79,21 @@ impl Machine {
         Ok(())
     }
 
+    fn read_part(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &mut [u8],
+    ) -> Result<(), ExecutionExit> {
+        let physical = mapped.physical;
+        if self.replay_read(physical, Access::Load, bytes)? {
+            return Ok(());
+        }
+        self.live_part(address, mapped, bytes)?;
+        self.bus_read(physical, bytes, Access::Load);
+        Ok(())
+    }
+
     // The presence of an operand can distinguish a remap from flat RAM
     // even for an address within the installed size.
     fn replay_read(

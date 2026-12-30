@@ -182,7 +182,9 @@ fn word_merges_use_the_word_lanes_of_sp_memory_and_registers() {
         0x3c08_a400, // t0 = DMEM
         0x3c09_a460, // t1 = PI registers
         0x3c0a_1234,
-        0x354a_5678, // t2
+        0x354a_5678,
+        0x000a_5438, // dsll t2, t2, 16
+        0x354a_9abc, // t2 = 0x123456789abc
         0x3c0b_7abb,
         0x356b_ccdd, // t3 = prior register contents
         0x3c0c_7abb,
@@ -209,15 +211,15 @@ fn word_merges_use_the_word_lanes_of_sp_memory_and_registers() {
     assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
     let cpu = machine.observe_cpu();
     for (register, expected) in [
-        (14, 0x1234_5678),
-        (15, 0x1234_5678),
-        (16, 0x0012_3456),
-        (17, 0x5678_0000),
-        (18, 0x0034_5678),
-        (11, 0x3456_78dd),
-        (12, 0x7a12_3456),
-        (19, 0x1234_5678),
-        (20, 0x1234_5678),
+        (14, 0x5678_9abc),
+        (15, 0x5678_9abc),
+        (16, 0x3456_789a),
+        (17, 0xffff_ffff_9abc_0000),
+        (18, 0x0078_9abc),
+        (11, 0x789a_bcdd),
+        (12, 0x7a56_789a),
+        (19, 0x5678_9abc),
+        (20, 0x5678_9abc),
     ] {
         assert_eq!(cpu.register(register), Some(expected), "r{register}");
     }

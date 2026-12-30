@@ -3701,7 +3701,8 @@ impl Machine {
         self.catch_up_rsp_lead_before(physical, true);
         let access = Access::Store;
         // Narrow and doubleword stores also drive a word on SysAD.
-        // The measured short command is a CPU word store only.
+        // The measured short command is a CPU word store only. A complete
+        // SWL or SWR is taken to be the same command.
         let posted = width == 4
             && self.cpu_stall.is_some()
             && self.rsp.is_some()
@@ -3906,24 +3907,17 @@ impl Machine {
             self.store_repeat_merge(address, physical, self.cpu.gpr[register], transfer)?;
             return Ok(InstructionFlow::Sequential);
         }
-        let offset = physical.0 & 3;
+        let sysad = Self::merge_sysad(physical, self.cpu.gpr[register], &transfer);
         let (physical, lanes) = Self::merge_lanes(physical, transfer.width, transfer.left);
         let mapped = TranslatedAddress { physical, cached };
         // LWL, LWR, SWL and SWR are one command for part of an aligned word.
-        let one_word = transfer.width == 4 && !cached;
+        let one_word = transfer.width == 4;
         let mut bytes = self.cpu.gpr[register].to_be_bytes();
         if transfer.access == Access::Load {
             let loads_word_sign = transfer.width == 4 && lanes.start == 4;
             let cached = mapped.cached;
-            let word = if one_word {
-                self.read_bus_word(address, physical)?
-            } else {
-                None
-            };
-            if let Some(word) = word {
-                let lane = (physical.0 & 3) as usize;
-                let width = lanes.len();
-                bytes[lanes].copy_from_slice(&word[lane..lane + width]);
+            if one_word {
+                self.read_part(address, mapped, &mut bytes[lanes])?;
             } else {
                 self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
             }
@@ -3939,14 +3933,11 @@ impl Machine {
                     value
                 },
             );
-        } else if one_word && let Some(start) = self.store_bus_word(physical) {
-            let word = self.cpu.gpr[register] as u32;
-            let word = if transfer.left {
-                word >> (8 * offset)
-            } else {
-                word << (8 * (3 - offset))
-            };
-            self.write_uncached_lanes(address, start, word, lanes.len())?;
+        } else if one_word
+            && !cached
+            && let Some(start) = self.store_bus_word(physical)
+        {
+            self.write_uncached_lanes(address, start, sysad as u32, lanes.len())?;
         } else {
             self.store_unconditional(address, mapped, &bytes[lanes])?;
         }
@@ -3971,6 +3962,18 @@ impl Machine {
             sign_extend_word(merged as u32)
         } else {
             merged
+        }
+    }
+
+    /// The register of a merge store as SysAD carries it, over the aligned
+    /// word or doubleword. SWL shifts the whole register, so its upper half
+    /// reaches the lanes before the address.
+    fn merge_sysad(physical: PhysicalAddress, value: u64, transfer: &MergeTransfer) -> u64 {
+        let offset = physical.0 as usize & (transfer.width - 1);
+        if transfer.left {
+            value >> (8 * offset)
+        } else {
+            value << (8 * (transfer.width - 1 - offset))
         }
     }
 
@@ -4141,11 +4144,28 @@ impl Machine {
         // SI and supported on-chip RCP addresses return an aligned word.
         if Si::is_pif_address(physical) || self.uses_rcp_word_lanes(physical) {
             let aligned = PhysicalAddress(physical.0 & !3);
-            return self
-                .read_uncached_word(address, aligned, Access::Load)
-                .map(|word| Some(word.to_be_bytes()));
+            let word = self.read_uncached_word(address, aligned, Access::Load)?;
+            return Ok(Some(word.to_be_bytes()));
         }
         Ok(None)
+    }
+
+    /// Load bytes that one command selects within an aligned word.
+    #[inline(always)]
+    fn read_part(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &mut [u8],
+    ) -> Result<(), ExecutionExit> {
+        if !mapped.cached
+            && let Some(word) = self.read_bus_word(address, mapped.physical)?
+        {
+            let lane = (mapped.physical.0 & 3) as usize;
+            bytes.copy_from_slice(&word[lane..lane + bytes.len()]);
+            return Ok(());
+        }
+        self.read_ram_bytes(address, mapped, bytes)
     }
 
     /// Whether the PI takes an uncached store of the bus word at `bus_word`.
@@ -4175,17 +4195,12 @@ impl Machine {
         address: VirtualAddress,
         mapped: TranslatedAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
-        if matches!(WIDTH, 1 | 2)
-            && !mapped.cached
-            && let Some(word) = self.read_bus_word(address, mapped.physical)?
-        {
-            let lane = (mapped.physical.0 & 3) as usize;
-            return Ok(word[lane..lane + WIDTH]
-                .try_into()
-                .expect("aligned bus lane"));
-        }
         let mut bytes = [0; WIDTH];
-        self.read_ram_bytes(address, mapped, &mut bytes)?;
+        if matches!(WIDTH, 1 | 2) {
+            self.read_part(address, mapped, &mut bytes)?;
+        } else {
+            self.read_ram_bytes(address, mapped, &mut bytes)?;
+        }
         Ok(bytes)
     }
 
@@ -4353,12 +4368,7 @@ impl Machine {
         let offset = physical.0 as usize & (transfer.width - 1);
         let aligned = PhysicalAddress(physical.0 - offset as u32);
         let start = if transfer.left { physical } else { aligned };
-        // The register as SysAD carries it, over the aligned word or doubleword.
-        let shifted = if transfer.left {
-            value >> (8 * offset)
-        } else {
-            value << (8 * (transfer.width - 1 - offset))
-        };
+        let shifted = Self::merge_sysad(physical, value, &transfer);
         if transfer.width == 4 {
             return self.store_repeat(address, start, Self::repeated_word(shifted as u32));
         }

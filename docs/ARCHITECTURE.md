@@ -852,7 +852,7 @@ with the 32-bit addressing entries in the NEC VR4300 tables and the
 These operations translate the original unaligned byte address. Uncached
 LWL, LWR, SWL and SWR also reach the targets that uncached byte and
 halfword accesses reach, with the same bus addresses and SysAD lanes. A
-store drives the register shifted as for that access, and those targets
+store drives the low word of the shifted 64-bit register, and those targets
 take the whole word. LWL starts at its own address, so from the cartridge
 at word offset 2 it takes bytes 4 and 5. LWR, SWR and complete merges start
 at the aligned word. nemu64-test notes that a console's LWL from the
@@ -860,8 +860,10 @@ cartridge is
 [like LH and LB](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/cart_memory/mod.rs)
 and measures SWL and SWR as
 [one word on the bus](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs).
-Partial stores to SP memory and registers are inferred from those and the
-narrow stores. LDL, LDR, SDL and SDR keep the existing unsupported boundary
+Partial stores to these targets and the start of LWR are inferred from those
+and the narrow accesses. Pinned ares reads the aligned word for LWL, so it
+differs at offsets 2 and 3. With MI Repeat armed, uncached merges outside
+RDRAM still stop. LDL, LDR, SDL and SDR keep the existing unsupported boundary
 outside RAM. Cached merge loads see
 the selected bytes from the data cache. Cached stores merge into the
 selected line and mark it dirty. Uncached RDRAM sees the prior bytes

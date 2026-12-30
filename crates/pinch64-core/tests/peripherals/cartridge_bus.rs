@@ -327,20 +327,22 @@ fn narrow_rom_writes_keep_bit_one_in_the_pi_bus_address() {
 
 #[test]
 fn rom_word_merge_stores_drive_the_shifted_register() {
+    // As in nemu64-test's swl_patterns and swr_patterns, the bus carries the
+    // low word of the shifted 64-bit register. LUI and ORI sign-extend it.
     for (store, cursor, latch) in [
-        (0xa90a_0000, 0x1000_0004, 0x1234_5678), // swl t2, 0(t0)
-        (0xb90a_0003, 0x1000_0004, 0x1234_5678), // swr t2, 3(t0)
-        (0xa90a_0002, 0x1000_0006, 0x0000_1234), // swl t2, 2(t0)
-        (0xb90a_0002, 0x1000_0004, 0x3456_7800), // swr t2, 2(t0)
+        (0xa90a_0000, 0x1000_0004, 0x8765_4321), // swl t2, 0(t0)
+        (0xb90a_0003, 0x1000_0004, 0x8765_4321), // swr t2, 3(t0)
+        (0xa90a_0002, 0x1000_0006, 0xffff_8765), // swl t2, 2(t0)
+        (0xb90a_0002, 0x1000_0004, 0x6543_2100), // swr t2, 2(t0)
     ] {
         let mut machine = pio_program(&[
             0x3c08_b000, // t0 = ROM
             0x3c09_a460, // t1 = PI registers
-            0x3c0a_1234,
-            0x354a_5678, // t2
+            0x3c0a_8765,
+            0x354a_4321, // t2
             store,
             0x8d22_0004, // PI_CART_ADDR
-            0x9d03_0000, // the word from SysAD remains in the latch
+            0x9d03_0000, // LWU, the word from SysAD remains in the latch
         ]);
         let report = run(&mut machine, 7);
         assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
