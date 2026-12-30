@@ -169,13 +169,13 @@ Keep three kinds of work apart, and say which one a result comes from:
 | Verification | Support a claim that a decision rests on | Comparison, inputs and measures fixed before the run, a frozen candidate, matched conditions, [independent expectations](TESTING.md#evidence-and-independent-expectations) and independent review that also questions the measuring method and the scope of positive and negative conclusions. |
 | Production adoption | Change what `main`'s runtime or a player uses | Qualification and the authority that already applies: the owner where a decision such as D33 or D34 reserves it, otherwise ordinary independent review. A research result alone does not grant it. A recommendation to adopt names a realistic consumer and the integration and maintenance costs. |
 
-Give every limit that can fail or stop work a stated reason: what goes wrong for
-a player, a contributor or a claim beyond that value. Report a measure without
-such a reason as a number, and weigh it in the recommendation. Don't use it to
-fail or stop work. A proxy, such as processor time for battery use, gives way to
-the thing it stands for when that can be measured. The owner's approved budget
-and scope are not such limits. A limit that an accepted decision already set
-stays until that decision changes; raise a missing reason there.
+When you set a limit that can fail or stop research, state its reason: what goes
+wrong for a player, a contributor or a claim beyond that value. Without one,
+report the measure as a number and weigh it in the recommendation. This applies
+to limits not yet declared. It loosens no check, test expectation, CI limit,
+declared measure, or limit, budget or scope that the owner or an accepted
+decision set. If one of those lacks a reason, raise it where it was set; it
+holds until changed there.
 
 Preserve earlier results and the rules they were run under. When rules change,
 add the change and its reason beside them, and don't reinterpret a finished run
