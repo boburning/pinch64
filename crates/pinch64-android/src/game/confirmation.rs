@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn first_button_after_cancel_reaches_one_guest_poll() {
+    fn tap_after_cancel_reaches_the_next_field_and_releases_on_the_following_field() {
         let (_dir, mut game, mut dialog) = at_prompt();
         let before = game.ticks();
         assert_eq!(
@@ -112,13 +112,15 @@ mod tests {
         );
         game.button(B, false);
         assert_eq!(game.ticks(), before);
-        let mut last = before;
         for expected in [0x40, 0] {
-            game.run().unwrap();
-            let (at, bytes) = game.session.machine().last_cartridge_poll(0).unwrap();
-            assert!(at.ticks() > last);
-            assert_eq!(bytes, [expected, 0, 0, 0]);
-            last = at.ticks();
+            let start = game.ticks();
+            assert!(game.run().unwrap().0);
+            let polls = game.session.machine().cartridge_polls(0).unwrap();
+            assert!(polls.count > 1);
+            assert!(start <= polls.first.0.ticks());
+            assert!(polls.first.0 < polls.last.0);
+            assert_eq!(polls.first.1, [expected, 0, 0, 0]);
+            assert_eq!(polls.last.1, [expected, 0, 0, 0]);
         }
     }
 
