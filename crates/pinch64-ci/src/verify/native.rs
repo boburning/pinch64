@@ -120,7 +120,7 @@ pub fn sweeps() -> Result<()> {
     observe(cmd, true, |line| results.line(line))?;
     // With --nocapture the tests can interleave progress with their names.
     ensure!(
-        results.passed == names.len(),
+        results.passed() == names.len(),
         "Expected both long comparisons to pass"
     );
     Ok(())

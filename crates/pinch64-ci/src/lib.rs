@@ -4,6 +4,8 @@
 //! A workflow conclusion by itself cannot qualify a revision.
 
 mod github;
+pub mod libtest;
+pub use libtest::passed;
 mod pr;
 pub use github::{GitHub, capture};
 pub use pr::{associated, pr_run, pr_runs, successful};
