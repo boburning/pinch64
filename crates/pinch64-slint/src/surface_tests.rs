@@ -4554,6 +4554,9 @@ fn a_refused_quick_load_reason_is_on_the_focused_back_row() {
     ui.hide().unwrap();
 }
 
+pub(super) const OPEN_GAME_DESCRIPTION: &str =
+    "Choose an N64 game, a ZIP or 7z archive, a BPS patch or a cheat file.";
+
 fn open_game_carries_the_home_result() {
     let ui = AppWindow::new().unwrap();
     ui.window().set_size(LogicalSize::new(1060., 690.));
@@ -4568,12 +4571,11 @@ fn open_game_carries_the_home_result() {
     ui.show().unwrap();
     // Attaching the drop handler can change the instruction on screen.
     // Repeating the file list on a focused button interrupts the reader.
-    let types = "Choose a game, ZIP, 7z, BPS or cheat\u{a0}file.";
     for available in [false, true, false] {
         ui.set_accepts_drops(available);
         assert_eq!(
             button(&ui, "Open game").accessible_description().as_deref(),
-            Some(types)
+            Some(OPEN_GAME_DESCRIPTION)
         );
     }
     // Focus returns here after a failed open, so the reason goes with it.
@@ -4675,7 +4677,10 @@ fn open_game_carries_the_home_result() {
     );
     ui.set_recovery(RecoveryView::default());
     ui.set_settings_warning("".into());
-    assert_eq!(open.accessible_description().as_deref(), Some(types));
+    assert_eq!(
+        open.accessible_description().as_deref(),
+        Some(OPEN_GAME_DESCRIPTION)
+    );
     ui.hide().unwrap();
 }
 

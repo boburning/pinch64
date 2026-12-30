@@ -4826,10 +4826,12 @@ and
 Check `home-drop.png` and `home-picker.png` against the current window’s
 ability to accept one local file. Hold a press on Open game while drop
 availability changes. It should stay under the pointer and activate
-once on release. Its accessible description names the file types once,
-even if the drop handler arrives late. Check that a failed open or save
-result replaces the description and clearing it restores the file types.
-At large sizes, compare
+once on release.
+
+Listen for N64 and the file types once on Open game, even when the
+heading is offscreen or the drop handler arrives late. Check that a
+failed open or a save result takes priority. Clear the message and
+check that the file types return. At large sizes, compare
 `home-file-hint.png` with `home-open-return.png`. Read up from Open game
 and check that a first press on an offscreen command only reveals it.
 

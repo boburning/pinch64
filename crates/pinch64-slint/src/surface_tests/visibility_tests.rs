@@ -7418,6 +7418,8 @@ fn read_file_hints_and_reveal_open_game_before_acting() {
     };
     for pad in [true, false] {
         within_list(&ui, id, "Open game");
+        assert!(!title_visible());
+        assert!(row.accessible_description().unwrap().contains("N64"));
         for _ in 0..10 {
             let start = offset();
             if pad {

@@ -1562,8 +1562,10 @@ export component AppWindow inherits Window {
                                     primary: true;
                                     // A result takes priority. Keep the picker description
                                     // stable when the drop handler arrives or goes away.
+                                    // At large text sizes the heading can be offscreen.
                                     description: root.home-result != "" || !root.show-file-hint
-                                        ? root.home-result : panel.pick;
+                                        ? root.home-result
+                                        : @tr("Choose an N64 game, a ZIP or 7z archive, a BPS patch or a cheat file.");
                                     second: @tr("Game setup…");
                                     enabled: root.screen.home && !root.screen.failed && !root.busy;
                                     prefer-first: !root.report.return-focus && !root.gamepads.return-focus
