@@ -525,7 +525,10 @@ For a short player-facing summary, include a plain-text line such as
 `Release-note: Find the player and Linux fallback more easily.` in the normal
 reviewed PR description and retain it in the squash message. The publisher uses
 only lines from commits in this release's interval, and all of them. A line can
-wrap; it ends at the next blank line, so keep one after it. Without such lines
+wrap; it ends at the next blank line, so keep one after it. A change with
+nothing for players leaves the line out. The publisher ignores a line that
+says only `none` or `n/a`, in any letter case and with or without a full stop,
+because merged commits carry it. Without a highlight
 it lists the last merged commit subjects, with a full comparison link. This optional
 handoff requires no new owner approval during an authorized nightly run. Describe
 observed effects; do not turn package checks into gameplay or performance claims.
