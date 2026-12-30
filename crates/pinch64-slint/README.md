@@ -327,6 +327,15 @@ unpacked to list them, so several large ones can run into that time limit,
 and more than 504 MiB in all is refused. Put such games in files of their
 own. A 7z file is also refused when a file in it with a game's extension uses
 an unsupported method.
+
+The time limit applies to every game file, archive or not. The size limits
+already end the work on a drive that keeps answering. The time limit is there
+because some reads have no **Cancel**: the Game Boy cartridge for a Transfer
+Pak, and a recovery after you confirm it. In the check of the games folder
+it keeps one slow file from holding up the others. A game on a drive that
+reads only a few MiB each second can reach the limit too. Copy it to a
+faster drive. The limit does not end a read from a drive that does not
+answer.
 An entry and the same game in a raw cartridge file share progress.
 
 If a game can't open, Home shows the reason and focus returns to

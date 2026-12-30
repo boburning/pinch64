@@ -5559,7 +5559,10 @@ incompressible input. Metadata iteration limits the archive to 4,096 members
 and retains only bounded display labels and candidate digests. The selected
 member is rechecked against the discovery digest. The second look for changed boot
 code has its own read and expansion limits. Verify source reads, expansion
-and a cooperative 15-second time budget at the production boundary. The timeout
+and a cooperative 15-second time budget at the production boundary. The read
+and expansion limits bound the work. The time budget bounds the wait where
+no player can cancel, [as the constant records](../crates/pinch64-host/src/content.rs).
+Its value was not measured. The timeout
 and cancellation checks run between I/O and decode chunks and after canonical
 normalization. Record cancellation latency separately from OS stalls and renderer
 or device initialization. Measure new-process launch time and peak resident memory
