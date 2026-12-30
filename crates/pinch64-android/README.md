@@ -42,10 +42,17 @@ With `game`, the debug app adds a Slint NativeActivity. Android owns
 the picker, activity lifetime, native confirmation dialog and audio sink.
 A dedicated Rust worker owns one `CartridgeSession`, its renderer, input,
 resampler, pacing and the lifetime locks for ordinary progress.
-It publishes owned images through a single replaceable slot. The Slint
-thread owns the window. Surface replacement cannot invalidate a borrowed
-frame or force a second boot. Suspension clears input and host audio.
-Only resumed, focused play with a surface advances the machine.
+It can run the next field while one reader finishes the previous pending
+scanout. Handoff waits for that reader if needed. Only owned pixels
+or a clear reach the Slint window through a single replaceable slot.
+A dark VI field clears the image. A request without a field keeps it.
+
+Surface replacement keeps the same game and reader. Suspension clears
+input and host audio. Only resumed, focused play with a surface advances
+the machine. End finishes drawing and drains the reader before checking
+both saves. A failed reader prevents resuming play or offering a shortcut,
+but still allows a confirmed close. Closing revokes queued pictures and
+joins the reader before dropping the renderer.
 
 After End game, check for Android's answer when focus returns, on each
 foreground button and on an idle timeout. Cancel can admit the button

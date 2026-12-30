@@ -73,6 +73,7 @@ fn either_save_can_fail_without_losing_the_other_or_advancing_on_retry() {
         let blocked = if block_card { &card } else { &save }.with_added_extension("previous");
         fs::write(&blocked, b"unrelated").unwrap();
         assert!(game.run().is_err());
+        game.session.finish_drawing();
         let before = game.session.machine().state_digest();
         assert!(game.prepare_end().is_err());
         assert_eq!(fs::read(&blocked).unwrap(), b"unrelated");
@@ -94,6 +95,7 @@ fn either_save_can_fail_without_losing_the_other_or_advancing_on_retry() {
         assert_eq!(fs::read(&card).unwrap()[0x7fe0], 1);
         assert_eq!(fs::read(&save).unwrap()[..4], [0; 4]);
         game.run().unwrap();
+        game.session.finish_drawing();
         assert_ne!(game.session.machine().state_digest(), before);
     }
 }

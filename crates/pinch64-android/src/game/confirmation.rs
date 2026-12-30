@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(game.ticks(), before);
         for expected in [0x40, 0] {
             let start = game.ticks();
-            assert!(game.run().unwrap().0);
+            assert!(game.run().unwrap());
             let polls = game.session.machine().cartridge_polls(0).unwrap();
             assert!(polls.count > 1);
             assert!(start <= polls.first.0.ticks());

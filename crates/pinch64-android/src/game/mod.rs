@@ -6,16 +6,18 @@
 #[cfg(target_os = "android")]
 mod android;
 mod confirmation;
+mod pictures;
 #[cfg(target_os = "android")]
 mod platform;
 mod progress;
 #[cfg(all(test, not(target_os = "android")))]
 mod window_tests;
 
+use pictures::{Pictures, Ready};
 use pinch64_core::{CartridgeImage, ControllerState};
 use pinch64_host::{
     Accessory, AutoPak, CartridgeField, CartridgeSession, LaunchHardware, OUTPUT_RATE, RdpDevice,
-    Renderer, Resampler, Scanout, gameplay_input,
+    Renderer, Resampler, gameplay_input,
 };
 use progress::{GameCard, Progress};
 use std::path::Path;
@@ -30,6 +32,8 @@ enum End {
 
 struct Game {
     saw_field: bool,
+    // Revoke queued images and join the reader before dropping the renderer.
+    pictures: Pictures,
     session: CartridgeSession,
     progress: Option<Progress>,
     card: Option<GameCard>,
@@ -40,7 +44,16 @@ struct Game {
 }
 
 impl Game {
+    #[cfg(test)]
     fn open(root: &Path, bytes: Vec<u8>) -> Result<Self, String> {
+        Self::open_with(root, bytes, |_| true)
+    }
+
+    fn open_with(
+        root: &Path,
+        bytes: Vec<u8>,
+        wake: impl Fn(Ready) -> bool + Send + 'static,
+    ) -> Result<Self, String> {
         let image =
             CartridgeImage::from_bytes(bytes).map_err(|e| format!("Cannot open game: {e}."))?;
         let plan = LaunchHardware::for_play(&image, None, false);
@@ -81,8 +94,12 @@ impl Game {
         if let Some(file) = &mut progress {
             file.baseline(session.save().ok_or("Missing cartridge save board.")?);
         }
+        let pictures =
+            Pictures::start(wake).map_err(|e| format!("Cannot start the picture reader: {e}."))?;
+        session.set_pending_pictures(true);
         Ok(Self {
             saw_field: false,
+            pictures,
             session,
             progress,
             card,
@@ -115,7 +132,8 @@ impl Game {
         self.resampler.reset();
     }
 
-    fn run(&mut self) -> Result<(bool, Option<Scanout>), String> {
+    fn run(&mut self) -> Result<bool, String> {
+        self.pictures.check()?;
         // The four direction controls drive the stick. Use the same digital
         // travel and diagonal limit as the desktop keyboard, with no D-pad bits.
         let buttons = self.held | self.pressed;
@@ -146,11 +164,14 @@ impl Game {
         self.saw_field |= matches!(outcome, CartridgeField::Field);
         self.save(false)?;
         match outcome {
-            CartridgeField::Field => Ok((true, self.session.take_frame())),
+            CartridgeField::Field => {
+                self.pictures.submit(self.session.take_pending_frame())?;
+                Ok(true)
+            }
             CartridgeField::NoField if self.boot_refused() => {
                 Err("Boot code rejected the game.".into())
             }
-            CartridgeField::NoField => Ok((false, None)),
+            CartridgeField::NoField => Ok(false),
             CartridgeField::Halted(reason) => Err(format!("Game stopped: {reason:?}")),
         }
     }
@@ -162,13 +183,20 @@ impl Game {
     // The field can end during an accepted EEPROM or FlashRAM operation.
     // Only normal foreground play may advance it to completion.
     fn prepare_end(&mut self) -> Result<End, String> {
+        // A field can return before the last drawing (including a failure)
+        // is published. Resolve it without advancing guest time. A lost
+        // reader must still allow both saves and a confirmed close.
+        self.session.finish_drawing();
+        self.pictures.drain();
         let card_pending = self.save(true)?;
         if self.session.machine().cartridge_save_busy() {
-            return Ok(if self.session.halted().is_some() {
-                End::HaltedWhileWriting
-            } else {
-                End::Writing
-            });
+            return Ok(
+                if self.session.halted().is_some() || self.pictures.failed() {
+                    End::HaltedWhileWriting
+                } else {
+                    End::Writing
+                },
+            );
         }
         Ok(if card_pending {
             End::IncompleteCard
@@ -187,6 +215,7 @@ impl Game {
             if let Some(reason) = self.session.halted() {
                 return Err(format!("Game stopped: {reason:?}"));
             }
+            self.pictures.check()?;
             if self.boot_refused() {
                 return Err("Boot code rejected the game.".into());
             }
@@ -256,11 +285,12 @@ mod tests {
         code.extend(guest::store(0, 0));
         code.extend(guest::refusal());
         let mut game = Game::open(dir.path(), guest::rom(code)).unwrap();
-        assert!(game.run().unwrap().0);
+        assert!(game.run().unwrap());
         for _ in 0..8 {
             let outcome = game.run();
+            game.session.finish_drawing();
             if game.session.boot_refused() {
-                assert!(matches!(outcome, Ok((false, None))));
+                assert!(matches!(outcome, Ok(false)));
                 game.recheck_end(End::Ready, false).unwrap();
                 return;
             }
@@ -365,11 +395,28 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_window_cannot_resume_or_spin_through_a_guest_write_on_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut game = erasing(dir.path(), [0x3c08_a800, 0x8d0a_0000, 0x1000_fffe, 0]);
+        game.pictures = Pictures::start(|_| false).unwrap();
+        assert!(game.run().unwrap());
+        let before = game.ticks();
+        let end = game.prepare_end().unwrap();
+        assert_eq!(end, End::HaltedWhileWriting);
+        assert!(game.recheck_end(end, false).is_err());
+        assert!(game.run().is_err());
+        game.recheck_end(end, true).unwrap();
+        assert_eq!(game.ticks(), before);
+        assert_eq!(game.session.save(), Some(vec![0x31; 128 * 1024].as_slice()));
+    }
+
+    #[test]
     fn end_during_flash_erase_keeps_the_machine_and_waits_for_normal_play() {
         let dir = tempfile::tempdir().unwrap();
         // Read status forever.
         let mut game = erasing(dir.path(), [0x3c08_a800, 0x8d0a_0000, 0x1000_fffe, 0]);
         game.run().unwrap();
+        game.session.finish_drawing();
         let before = game.session.machine().state_digest();
         assert_eq!(game.prepare_end().unwrap(), End::Writing);
         assert_eq!(game.session.machine().state_digest(), before);
@@ -394,7 +441,9 @@ mod tests {
         assert!(game.session.controller_pak().is_none());
         let draw = |game: &mut Game| {
             for _ in 0..32 {
-                if let (true, Some(frame)) = game.run().unwrap() {
+                if game.run().unwrap()
+                    && let Some(pictures::Picture::Pixels(frame)) = game.pictures.latest()
+                {
                     let [r, g, b, _] = frame.pixel(frame.width / 2, frame.height / 2);
                     if [r >> 3, g >> 3, b >> 3] == [31, 0, 0] {
                         return;
