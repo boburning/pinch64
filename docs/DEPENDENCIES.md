@@ -943,13 +943,19 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
 - **Frontend worker lifetime.** The staged
   [frontend workers patch](../crates/pinch64-rdp/native/frontend-workers.patch)
-  processes commands, fence completions and pipeline specialization inline
+  processes commands and fence completions inline
   only on a frontend-owned Vulkan device. The frontend can replace queue
   callbacks between calls or revoke the device without warning. No native
   renderer worker may keep using those callbacks or outlive an unloaded
-  core. The shim checks the command ring, timeline worker and compiler
-  worker at creation. Recheck all worker sources on pin updates. Private
-  devices retain upstream threading.
+  core. The shim checks the command ring and the timeline worker at
+  creation. The compiler worker runs there as on a private device: it calls
+  only device functions, which need no queue lock. It ends with the renderer
+  at `context_destroy` or unload. A renderer that is leaked because the
+  frontend replaced the device first joins its compiler worker. A frontend
+  that destroys a device without `context_destroy` leaves an accepted risk:
+  until the core learns of the new device, the worker can compile queued
+  pipelines on the destroyed one. RetroArch calls `context_destroy` first.
+  Recheck all worker sources on pin updates. Private devices retain upstream threading.
 - **Optional host import.** The staged
   [host-import patch](../crates/pinch64-rdp/native/host-import.patch) lets
   the shim disable import for a single processor when the device's import
@@ -1014,17 +1020,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   The [first-output comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7647371607)
   found a large cold start cost when Mesa compiled the generic pipeline as
   well. A new raster state can still block on compilation. Other Linux
-  devices retain upstream scheduling. On private devices
+  devices retain upstream scheduling.
   `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
   asynchronous specialization and `1` requests synchronous compilation.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.
 - **Windows rasterizer compilation.** The [renderer patch](../crates/pinch64-rdp/native/cold-rasterizer.patch)
-  applies to Pinch64-owned devices on the Windows RX 9070 XT with either
+  applies on the Windows RX 9070 XT with either
   the 26.11.2 driver listed above or AMD proprietary `26.12.1 (LLPC)`
   (`0x8001a8`). Match the driver string and build as a pair. On 26.12.1,
-  texture uploads still default to Vulkan. A libretro frontend's device
-  never starts the compiler worker.
+  texture uploads still default to Vulkan.
   On a specialization miss, try the generic pipeline without
   blocking. If both need compilation, queue the generic pipeline once on
   the existing worker. Draw with the requested specialization until the
@@ -1037,12 +1042,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   worker rules unchanged. Recheck both cold and warm playback on a driver
   or pin change. Remove the patch when upstream avoids the first-use stall.
 - **Android rasterizer compilation.** Use the same cold rasterizer patch
-  on Pinch64-owned ARM64 Android storage32 devices matching the Adreno 640
+  on ARM64 Android storage32 devices matching the Adreno 640
   and proprietary driver build `83a0eede45` (version `0x801f6000`, Vulkan
   1.1.128) in [the shim](../crates/pinch64-rdp/native/shim.cpp). Compiling
   the generic rasterizer on the first draw delayed End and suspension.
   Start it on demand. Preparing it at launch made even a quick End before
-  the first draw wait for the worker. The override above still applies.
+  the first draw wait for the worker, so the libretro core prepares no
+  pipelines on Android either. The override above still applies.
   On a pin, bank or driver change recheck the profile, cold first pass,
   later draws and early shutdown against ordinary asynchronous compilation.
   Remove this selection when the driver or upstream avoids the stall.
@@ -1135,8 +1141,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   queues those of a native 16-bit pass on the renderer's own compiler worker
   when a host asks. It drops the ones not yet started when the renderer ends
   or is rebuilt, and the session asks again for each new renderer. Passes at
-  2x and other framebuffer formats still compile on first use. A frontend's
-  device has no worker and prepares nothing.
+  2x and other framebuffer formats still compile on first use.
   The patch repeats the programs and specialization constants of the native
   dispatches. A stale copy changes no picture and fails no test, but loses
   its head start. On pin updates, compare each copy with its dispatch. Then

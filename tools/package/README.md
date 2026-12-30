@@ -241,6 +241,10 @@ preview fails.
 gh workflow run windows-player.yml --ref BRANCH
 ```
 
+The Windows core's workflow still rebuilds and compares the core on a pull
+request, and checks its features, but builds it without `--pgo`. For a change
+to the profile steps, dispatch `windows-libretro.yml` too.
+
 The 31 successful profile-guided jobs of December 28 and 29, 2026 took 50 to 90
 minutes of their 90. In a sample of 11, two instrumented builds and two training
 runs took 21 to 40 minutes, two optimized builds 21 to 36 and the tests 5 to 7.

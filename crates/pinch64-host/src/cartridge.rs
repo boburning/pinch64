@@ -2576,8 +2576,12 @@ impl CartridgeSession {
             return;
         }
         self.render_device = None;
-        std::mem::forget(self.renderer.take());
-        std::mem::forget(self.retired_renderer.take());
+        for renderer in [self.renderer.take(), self.retired_renderer.take()]
+            .into_iter()
+            .flatten()
+        {
+            renderer.abandon();
+        }
         self.renderer_recovery = Some(RendererRecovery::default());
         self.halted = Some(Halt::Render(RenderError::Detached));
     }
@@ -2852,8 +2856,7 @@ impl CartridgeSession {
     /// Start to compile the pipelines that games usually need in the
     /// background, on this session's renderer and every later one. For a host
     /// that shows the game in real time, whose first picture otherwise waits
-    /// for them. The guest and the pixels are the same either way. A
-    /// frontend's device allows no worker, so there this changes nothing.
+    /// for them. The guest and the pixels are the same either way.
     pub fn prepare_pipelines(&mut self) {
         self.prepared_pipelines = true;
         if let Some(renderer) = self.renderer.as_mut() {
