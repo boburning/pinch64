@@ -11,9 +11,9 @@ use crate::fallback::Capture;
 use crate::reference::{InstructionFlow, Step};
 use crate::{BusIdentity, FallbackRecord};
 use crate::{
-    CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine, PhysicalAddress, RdpCapture,
-    RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport, RunRequest, Snapshot,
-    SnapshotError, VirtualAddress,
+    ControllerState, CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine,
+    PhysicalAddress, RdpCapture, RdpCompletion, RdpCompletionError, RdpStateRecord, RunReport,
+    RunRequest, Snapshot, SnapshotError, VirtualAddress,
 };
 use pinch64_hybrid::{
     Access, Exit, Interpreter, Page, compile::Prepared as CpuFunctions, rsp::Prepared,
@@ -494,6 +494,15 @@ impl CartridgeCpu {
         self.machine
             .run_to_field(instruction_budget)
             .expect("cartridge VI")
+    }
+
+    /// Set the controllers a Joybus read samples, or empty their ports. See
+    /// [`Machine::set_cartridge_controller`]. False if any was refused.
+    pub fn set_controllers(&mut self, ports: [Option<ControllerState>; 4]) -> bool {
+        ports
+            .into_iter()
+            .enumerate()
+            .all(|(port, state)| self.machine.set_cartridge_controller(port, state))
     }
 
     /// Make deferred work pending. Before observing the resulting memory,
