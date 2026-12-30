@@ -104,7 +104,7 @@ fn field(player: &mut Player) {
 
 #[test]
 fn swapping_and_reconnecting_pads_keeps_both_cards_with_their_ports() {
-    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let _desktop = desktop_io_test();
     let scratch = Scratch::new("pak-ports");
     let profile = &scratch.0;
     let cards = profile.join("paks");
@@ -249,7 +249,7 @@ fn check_motor(player: &Player, device: Option<usize>) {
 
 #[test]
 fn the_fourth_motor_follows_its_port_through_a_swap_and_reconnect() {
-    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let _desktop = desktop_io_test();
     let scratch = Scratch::new("fourth-motor");
     // The guest turns on controller 4's motor once. Only A + Start on
     // that controller tells it to stop. All four ports have a Rumble Pak.

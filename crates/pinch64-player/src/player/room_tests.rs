@@ -86,7 +86,7 @@ fn game_with(variant: u32, then: &[u32]) -> Vec<u8> {
     guest::rom(code)
 }
 
-// Each room keeps DESKTOP_IO_TEST while its players share SDL. Let a few
+// Each room holds the desktop lock while its players share SDL. Let a few
 // long loopback cases use a second process with its own SDL state. Limit
 // that lane to one child. Hold the same lock while testing a chosen port
 // so the child cannot claim it between the test's close and rebind.
@@ -127,9 +127,7 @@ struct Table {
 impl Table {
     fn new() -> Self {
         Self {
-            _devices: DESKTOP_IO_TEST
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            _devices: desktop_io_test(),
             folder: tempfile::tempdir().unwrap(),
         }
     }
@@ -1668,6 +1666,18 @@ fn end_rooms_that_cannot_save(profile: &Path, last: &Path, blocked: &dyn Fn(bool
     let game = folder.path().join("pak.z64");
     std::fs::write(&game, pak_game()).unwrap();
     let file = pak_file(profile);
+    // Both traces are final once the players have returned home. A paused
+    // host can still hear from a guest catching up during shutdown.
+    let check = |host: &Player, guest: &Player, start: &[u8], now: &[u8], how: &str| {
+        let ours = trace(host);
+        let both = if how == "left" {
+            ours.len()
+        } else {
+            requests(guest).min(ours.len())
+        };
+        let paks = plain_paks(&game, &ours[..both], start);
+        assert!(paks[both - 4..].iter().any(|pak| pak == now), "{how}");
+    };
     let mut good = None;
     let give_up = |player: &mut Player, gives_up| {
         assert!(player.request(Action::Return {
@@ -1697,7 +1707,17 @@ fn end_rooms_that_cannot_save(profile: &Path, last: &Path, blocked: &dyn Fn(bool
             assert!(!file.exists());
             end(&mut host);
             end(&mut guest);
-            good = Some(std::fs::read(&file).unwrap());
+            let now = std::fs::read(&file).unwrap();
+            // Only the serial varies on a fresh card.
+            let serial = u64::from_be_bytes(now[0x28..0x30].try_into().unwrap());
+            check(
+                &host,
+                &guest,
+                &pinch64_host::new_controller_pak(serial)[..],
+                &now,
+                how,
+            );
+            good = Some(now);
             continue;
         };
         let room = |view: &Observation| view.room.clone().unwrap();
@@ -1740,23 +1760,14 @@ fn end_rooms_that_cannot_save(profile: &Path, last: &Path, blocked: &dyn Fn(bool
         } else {
             until(&mut host, |view| view.phase == Phase::Paused);
         }
-        let ours = trace(&host);
-        let theirs = requests(&guest);
         blocked(false);
         end(&mut host);
         let now = std::fs::read(&file).unwrap();
         assert_ne!(now, before, "{how}");
-        // It is what the game had saved after a request that both ran, or
-        // that this one ran alone.
-        let both = match how {
-            "left" => ours.len(),
-            _ => theirs.min(ours.len()),
-        };
-        let paks = plain_paks(&game, &ours[..both], &start);
-        assert!(paks[both - 4..].contains(&now), "{how}");
         if how != "left" {
             end(&mut guest);
         }
+        check(&host, &guest, &start, &now, how);
         good = Some(now);
     }
 }

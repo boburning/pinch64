@@ -4088,7 +4088,7 @@ fn a_switch_preflights_the_destination_title_and_window_accessory_choices() {
     // must refuse the old selection before boot (no new card or profile
     // publication), rather than simply fail the post-boot state restore.
     {
-        let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+        let _desktop = desktop_io_test();
         let mut player = Player::new(|| {}).unwrap();
         player.expansion = settings.expansion;
         player.requested_paks = settings.requested_paks;
@@ -4117,7 +4117,7 @@ fn a_switch_preflights_the_destination_title_and_window_accessory_choices() {
         .unwrap();
     assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
     {
-        let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+        let _desktop = desktop_io_test();
         let mut player = Player::new(|| {}).unwrap();
         player.expansion = settings.expansion;
         player.requested_paks = settings.requested_paks;
@@ -4265,7 +4265,7 @@ fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
 
     // A valid but different cheat choice after preflight must not open
     // progress. The real launch worker checks the codes before boot.
-    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let _desktop = desktop_io_test();
     fs::write(&codes, "80003001 0065\n").unwrap();
     let mut player = Player::new(|| {}).unwrap();
     assert!(player.open_switch(path, game.add_on, profile.clone(), identity, None));
@@ -4284,7 +4284,7 @@ fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
 fn a_switch_checks_actual_destination_identity_before_any_progress() {
     use std::io::Write as _;
 
-    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let _desktop = desktop_io_test();
     let scratch = Scratch::new("switch-launch");
     let profile = scratch.0.join("unopened");
     let path = scratch.0.join("game.z64");
