@@ -445,3 +445,168 @@ mod tests {
         );
     }
 }
+
+// CI cannot publish a preview as a test. Exercise the four actual callers
+// and the handoff to the publication gate without granting write access.
+#[cfg(test)]
+mod callers {
+    const WORKFLOW: &str = include_str!("../../../../.github/workflows/release.yml");
+    const LINUX: &str = include_str!("../../../../.github/workflows/player.yml");
+    const WINDOWS: &str = include_str!("../../../../.github/workflows/windows-player.yml");
+    const CORE: &str = include_str!("../../../../.github/workflows/windows-libretro.yml");
+
+    fn job(name: &str) -> &'static str {
+        let (_, body) = WORKFLOW.split_once(&format!("\n  {name}:\n")).unwrap();
+        let mut len = 0;
+        for line in body.split_inclusive('\n') {
+            if !line.trim().is_empty() && !line.starts_with("    ") {
+                break;
+            }
+            len += line.len();
+        }
+        &body[..len]
+    }
+
+    fn requires(text: &str, lines: &[&str]) {
+        for line in lines {
+            assert!(
+                text.lines().any(|l| l.trim() == *line),
+                "missing workflow line {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn exactly_one_reservation_on_this_attempt_precedes_all_builds() {
+        requires(
+            job("plan"),
+            &[
+                "attempt: ${{ github.run_attempt }}",
+                "run: target/release/pinch64-package release qualify",
+            ],
+        );
+        let reserve = job("reserve");
+        requires(
+            reserve,
+            &[
+                "needs: plan",
+                "if: needs.plan.outputs.build == 'true'",
+                "contents: write",
+                "if: github.event_name != 'push'",
+                "COMMIT: ${{ needs.plan.outputs.commit }}",
+                "TAG: ${{ needs.plan.outputs.tag }}",
+                "PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}",
+            ],
+        );
+        let create = r#"gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null"#;
+        assert_eq!(WORKFLOW.matches(create).count(), 1);
+        let before = reserve.split_once(create).unwrap().0;
+        let guard = before
+            .split_once(r#"if [[ $PLAN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then"#)
+            .unwrap()
+            .1;
+        requires(guard.split_once("fi\n").unwrap().0, &["exit 1"]);
+        for id in ["linux", "windows", "player-linux", "player-windows"] {
+            requires(
+                job(id),
+                &[
+                    "needs: [plan, reserve]",
+                    "if: needs.plan.outputs.build == 'true'",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn every_release_host_builds_its_planned_revision_and_checks_an_offline_rebuild() {
+        requires(
+            job("linux"),
+            &[
+                "ref: ${{ needs.plan.outputs.commit }}",
+                "COMMIT: ${{ needs.plan.outputs.commit }}",
+                r#"target/release/pinch64-package libretro --revision "$COMMIT" --out "$RUNNER_TEMP/package" --source --verify --pgo"#,
+                "name: release-linux",
+            ],
+        );
+        for (id, path, called) in [
+            ("windows", "windows-libretro.yml", CORE),
+            ("player-linux", "player.yml", LINUX),
+            ("player-windows", "windows-player.yml", WINDOWS),
+        ] {
+            requires(
+                job(id),
+                &[
+                    &format!("uses: ./.github/workflows/{path}"),
+                    "commit: ${{ needs.plan.outputs.commit }}",
+                    &format!("artifact: release-{id}"),
+                ],
+            );
+            requires(
+                called,
+                &[
+                    "ref: ${{ inputs.commit }}",
+                    "name: ${{ inputs.artifact }}",
+                    "if-no-files-found: error",
+                ],
+            );
+        }
+        requires(
+            CORE,
+            &[
+                "PROFILE: ${{ github.event_name != 'pull_request' && '--pgo' || '' }}",
+                r#"target\release\pinch64-package.exe libretro --out "%RUNNER_TEMP%\package" --source --verify %PROFILE% || exit /b 1"#,
+            ],
+        );
+        requires(
+            WINDOWS,
+            &[
+                "CANDIDATE: ${{ github.event_name != 'pull_request' }}",
+                "RELEASE_CHECKS: ${{ env.CANDIDATE == 'true' && '--source --verify --pgo' || '' }}",
+                r#"target\release\pinch64-package.exe player --tests %RELEASE_CHECKS% --out "%RUNNER_TEMP%\player" || exit /b 1"#,
+                "${{ runner.temp }}/player/pinch64-player-*.zip.source-sha256",
+                "if: (failure() || cancelled()) && env.CANDIDATE == 'true'",
+            ],
+        );
+        assert!(WINDOWS.contains("::error title="));
+        requires(
+            LINUX,
+            &[
+                "CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}",
+                r#"target/release/pinch64-package player --out "$RUNNER_TEMP/player" --tests --source --verify --pgo"#,
+                r#"target/release/pinch64-package appimage pack --verify "$RUNNER_TEMP/player""#,
+                r#"target/release/pinch64-package appimage collect "$RUNNER_TEMP/player""#,
+                "path: ${{ runner.temp }}/release-player/*",
+            ],
+        );
+    }
+
+    #[test]
+    fn verified_artifacts_feed_one_new_release_only() {
+        let publish = job("publish");
+        requires(
+            publish,
+            &[
+                "needs: [plan, reserve, linux, windows, player-linux, player-windows]",
+                "ref: ${{ needs.plan.outputs.commit }}",
+                "PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}",
+                r#"advisory-gate/target/release/pinch64-package release changes --commit "$COMMIT" --tag "$TAG" \"#,
+                r#"target/release/pinch64-package release assemble --commit "$COMMIT" --tag "$TAG" \"#,
+                r#"--changes "$RUNNER_TEMP/changes.json" --out "$RUNNER_TEMP/release" \"#,
+                r#"(cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)"#,
+                r#"mapfile -t assets < "$RUNNER_TEMP/publish-assets.txt""#,
+                r#"gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --prerelease \"#,
+                r#"--title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}""#,
+            ],
+        );
+        for producer in ["linux", "player-linux", "windows", "player-windows"] {
+            assert_eq!(
+                publish
+                    .matches(&format!("\"$RUNNER_TEMP/built/release-{producer}\""))
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(WORKFLOW.matches("gh release create ").count(), 1);
+        assert!(!WORKFLOW.contains("gh release edit") && !WORKFLOW.contains("qt-sources"));
+    }
+}

@@ -248,3 +248,102 @@ pub(super) fn contains(api: &mut GitHub, source: &str, minimum: &str) -> Result<
         _ => anyhow::bail!("cannot establish preview ancestry"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const PUBLISHER: &str = "https://github.com/boburning/pinch64/actions/runs/52/attempts/1";
+
+    // Independent of inventory() and of the archive writer. Preserve the
+    // public spelling and, crucially, the checksum order of both formats.
+    fn item(number: u32, legacy: bool) -> Value {
+        let version = format!("1.2.0-preview.{number}");
+        let link = format!("[aaaaaaaaaaaa](https://github.com/boburning/pinch64/commit/{REV})");
+        let mut names = vec![
+            format!("Pinch64-{version}-Windows-x64.zip"),
+            format!("Pinch64-{version}-Linux-x64.tar.gz"),
+            format!("Pinch64-RetroArch-core-{version}-Windows-x64.zip"),
+            format!("Pinch64-RetroArch-core-{version}-Linux-x64.zip"),
+            format!("Pinch64-{version}-source.tar.gz"),
+        ];
+        let body = if legacy {
+            format!("- Commit: {link}. Release tag: `v{version}`.")
+        } else {
+            names.push(format!("Pinch64-{version}-Linux-x64.AppImage"));
+            names.push(format!("Pinch64-{version}-AppImage-runtime-source.tar.gz"));
+            format!("Built from a fresh checkout\n- Built from {link}.\n\nPublisher: {PUBLISHER}\n")
+        };
+        names.push(format!("Pinch64-{version}-debug-symbols.zip"));
+        let hash = "f".repeat(64);
+        let sums: String = names
+            .iter()
+            .map(|name| format!("{hash}  {name}\n"))
+            .collect();
+        let mut assets: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "name": name, "size": 10, "state":"uploaded", "digest": format!("sha256:{hash}")
+                })
+            })
+            .collect();
+        assets.push(json!({"name":"SHA256SUMS", "state":"uploaded", "size":sums.len(), "digest":format!("sha256:{}",digest(sums))}));
+        json!({"tag_name":format!("v{version}"),"target_commitish":"main","draft":false,
+          "prerelease":true,"published_at":"2026-12-01T00:00:00Z","body":body,"assets":assets,"html_url":"https://example.invalid/preview"})
+    }
+
+    #[test]
+    fn discover_complete_previews_across_pages_in_numeric_order() -> Result<()> {
+        let mut rows: Vec<_> = (9..=18).map(|n| item(n, n == 9)).collect();
+        rows[2]["draft"] = json!(true);
+        rows[3]["prerelease"] = json!(false);
+        rows[4]["published_at"] = Value::Null;
+        rows[5]["assets"] = json!([]);
+        rows[6]["assets"].as_array_mut().unwrap().remove(6);
+        rows[7]["assets"][0]["state"] = json!("starter");
+        rows[8]["assets"][0]["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
+        rows[9]["tag_name"] = json!("qt-sources-1");
+        let mut tags: Tags = rows
+            .iter()
+            .map(|r| (r["tag_name"].as_str().unwrap().into(), REV.into()))
+            .collect();
+        let pages = [json!(&rows[..1]), json!(&rows[1..])];
+        let records = published(&pages, &mut tags)?;
+        assert_eq!(
+            records.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+            ["v1.2.0-preview.10", "v1.2.0-preview.9"]
+        );
+        assert_eq!(records[0].publisher.as_deref(), Some(PUBLISHER));
+        assert!(records[1].publisher.is_none());
+        assert_eq!(records[1].assets.len(), 6);
+        let expected: Vec<_> = rows[1]["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(inventory(&records[0].tag)?, expected);
+        let mut wrong = Tags::from([(records[0].tag.clone(), OTHER.into())]);
+        assert!(published(&pages, &mut wrong)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_source_record_or_changed_checksum_disqualifies_a_release() {
+        let tag = "v1.2.0-preview.10";
+        let mut row = item(10, false);
+        assert!(publication(tag, REV, &row).is_some());
+        row["body"] = json!(format!(
+            "{}\n- Built from [bbbbbbbbbbbb](https://github.com/boburning/pinch64/commit/{OTHER}).",
+            row["body"].as_str().unwrap()
+        ));
+        assert!(publication(tag, REV, &row).is_none());
+        let mut row = item(10, false);
+        row["assets"][8]["digest"] = json!(format!("sha256:{}", "0".repeat(64)));
+        assert!(publication(tag, REV, &row).is_none());
+    }
+}

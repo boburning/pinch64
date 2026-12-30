@@ -296,7 +296,7 @@ fn produce(build: &mut Build<'_>, pgo: bool, tests: bool) -> Result<Artifacts> {
     let path = build
         .work
         .join(platform.player_name(&revision.commit[..12]));
-    stage.pack(&path, revision.epoch)?;
+    stage.pack_player(&path, revision.epoch)?;
     if tests {
         test_candidate(build)?;
     }
@@ -374,7 +374,7 @@ mod tests {
         info["files"] = stage.inventory()?;
         validate(&info, build.platform, &info["files"])?;
         stage.manifest(&info)?;
-        stage.pack(&work.join("player.tar.gz"), revision.epoch)?;
+        stage.pack_player(&work.join("player.tar.gz"), revision.epoch)?;
         let sbom: Value = serde_json::from_slice(&fs::read(stage.path.join("SBOM.cdx.json"))?)?;
         ensure!(
             sbom["components"]

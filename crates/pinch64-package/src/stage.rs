@@ -65,6 +65,32 @@ impl Stage {
     }
 
     pub(crate) fn pack(&self, out: &Path, epoch: u32) -> Result<()> {
+        self.pack_with(out, epoch, |archive, dest| {
+            archive::extract(archive, dest).map(drop)
+        })
+    }
+
+    /// An independent consumer must be able to unpack the generated player.
+    /// Use CMake's libarchive only on the private archive we just wrote here.
+    /// Caller-supplied files still go through our restricted reader.
+    pub(crate) fn pack_player(&self, out: &Path, epoch: u32) -> Result<()> {
+        self.pack_with(out, epoch, |archive, dest| {
+            fs::create_dir(dest)?;
+            crate::check(
+                std::process::Command::new("cmake")
+                    .current_dir(dest)
+                    .args(["-E", "tar", "xf"])
+                    .arg(dunce::canonicalize(archive)?),
+            )
+        })
+    }
+
+    fn pack_with(
+        &self,
+        out: &Path,
+        epoch: u32,
+        read: impl FnOnce(&Path, &Path) -> Result<()>,
+    ) -> Result<()> {
         let expected = self.inventory()?;
         if out.extension().is_some_and(|e| e == "zip") {
             archive::write_zip(&self.path, out, epoch)?;
@@ -85,7 +111,7 @@ impl Stage {
         let verify =
             tempfile::tempdir_in(self.path.parent().context("missing staging directory")?)?;
         let unpacked = verify.path().join("contents");
-        archive::extract(out, &unpacked)?;
+        read(out, &unpacked)?;
         let actual = inventory(&unpacked)?;
         if expected != actual {
             differences(&expected, &actual, "archive");

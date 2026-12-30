@@ -257,6 +257,10 @@ preview fails.
 gh workflow run windows-player.yml --ref BRANCH
 ```
 
+Both player builds also unpack the private, newly written archive with
+`cmake -E tar xf`. The extracted paths, hashes, sizes and (on Linux)
+executable bits must match the stage before the package leaves the build.
+
 The Windows core's workflow still rebuilds and compares the core on a pull
 request, and checks its features, but builds it without `--pgo`. For a change
 to the profile steps, dispatch `windows-libretro.yml` too.
