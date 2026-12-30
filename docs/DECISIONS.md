@@ -51,7 +51,7 @@ result; they are not an obligation to ship every candidate.
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | [Per-game native builds](#d33-delivery-boundaries) | Committed direction, limited headless research | Phase A missed its cost gate. Grow a [hand-picked catalogue](#december-27-catalogue-scope) under the [speed and cost rules](#december-28-speed-direction-for-native-builds). [One replaced-service experiment](#december-29-one-replaced-service-experiment) has a bounded exception. No product adoption here. |
 | D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Amended December 29 for bounded accurate-machine performance work. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The libretro core has one, with the same default on x86-64 since December 29. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
-| D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) and seven clarifications ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
+| D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) and seven clarifications ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273)), and by removing the limit on the number of open explorations ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8229516390)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -956,7 +956,9 @@ The owner approved D35 on December 29, 2026, as drafted in the
 December 30 the owner
 [added the landing rule](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)
 and
-[seven clarifications](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273).
+[seven clarifications](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273),
+and later that day
+[removed the limit on the number of open explorations](https://github.com/boburning/pinch64/issues/2546#issuecomment-8229516390).
 D35 gives agents standing authority to explore.
 
 **What needs no decision of its own.** An agent may start, change and continue exploration when all
@@ -977,14 +979,14 @@ of this holds:
   [bring-up guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock). The hours of a
   verification run count, runs on a device included, as #2394 counts them. A follow-up question on
   the same approach continues that budget. So does an approach that was parked and is taken up
-  again, unless a fresh agent that took no part agrees that it is a new line of inquiry. At most
-  two explorations are open at a time under #3 and #4 together, their sub-issues included, and two
-  under any other top-level issue with its sub-issues. Experiments the owner approved by name, such
-  as [#2394](https://github.com/boburning/pinch64/issues/2394), keep their own budget and don't
-  count.
+  again, unless a fresh agent that took no part agrees that it is a new line of inquiry. The
+  number of open explorations has no limit; each has its own budget. Experiments the owner
+  approved by name, such as [#2394](https://github.com/boburning/pinch64/issues/2394), keep
+  their own budget.
 - **Intent first.** Before the first hour the agent posts on the owning issue the question, the
   decision it informs, the comparison, the budget and what it expects to see. That statement is
-  its claim, and it counts the open ones before posting. It does not wait for an answer. The
+  its claim. The agent reads the open ones before posting, so that two lines do not ask the same
+  question. It does not wait for an answer. The
   owner stops or redirects the work with a comment or `work:paused`.
 
 **What it may question.** An accepted choice in this register, a stopped or parked approach,
@@ -999,8 +1001,7 @@ the [research rules](WORK_SELECTION.md#research-and-effectiveness) ask for. A di
 a missed target. A fresh agent that took
 no part reviews it. It may extend the line once, to at most 36 hours in total, when the last tests
 changed what is known and the next test names a result that could change a decision. Otherwise the
-line is parked with the condition for revisiting it. More than 36 hours, or a third open
-exploration, is the owner's decision.
+line is parked with the condition for revisiting it. More than 36 hours is the owner's decision.
 
 **Landing.** A line of inquiry that succeeds may land in `main` by ordinary delivery, with no
 further decision, when all of this holds:

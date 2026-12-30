@@ -934,6 +934,9 @@ separate specification.
   response, including failure or recovery where relevant.
 - **Repair.** Contrast the observed defect with the independently expected
   result. Name adjacent behavior that must survive and exercise it too.
+  If you know which earlier PR introduced the defect, name it in the PR body
+  on a line of its own, `Caused-by: #1234`. Do not search for a cause only
+  to fill the line.
 - **Shared interface.** Settle the [observable obligations](ARCHITECTURE.md#shared-interfaces)
   before either side relies on a new assumption. Independent work can proceed
   against the same agreed version.
@@ -2174,6 +2177,12 @@ merge, rework, integration failures, and accepted milestone progress where the
 records support those conclusions. Separate administrative work from engineering
 and time waiting for review or CI. Add instrumentation only for a concrete,
 substantial need.
+
+A repair [names the PR that introduced its defect](#specify-the-change)
+where that is known, and the squash message keeps the line.
+`git log --grep='^Caused-by: #'` lists them. Read them when choosing a
+review depth or the scope of a check: they show which kinds of change let
+a defect through. The line records a cause and judges no agent.
 
 Remove or narrow a rule when its failure no longer occurs or a check now
 catches it. A limit that only an agent set, and that no decision, approval or
