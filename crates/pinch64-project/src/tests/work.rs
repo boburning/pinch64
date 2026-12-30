@@ -567,3 +567,70 @@ B
         }
     }
 }
+
+#[test]
+fn a_different_valid_checkpoint_after_post_or_patch_is_unconfirmed() -> Result<()> {
+    for edit in [false, true] {
+        let mut repo = Repo::new();
+        let file = tempfile::NamedTempFile::new()?;
+        let mut args = claim(&file);
+        if edit {
+            repo.after = append_footer;
+            let first = checkpoint(&mut repo, &args)?;
+            args.comment_id = first["comment"]["id"].as_u64();
+            args.expected_comment_sha =
+                Some(first["comment"]["body_sha256"].as_str().unwrap().into());
+            args.state = "paused".into();
+            args.next_check = Some(WHEN.into());
+            fs::write(file.path(), "Paused.")?;
+        }
+        // A concurrent editor can supply a valid digest for the very same
+        // issue and session. Only the requested body confirms our write.
+        repo.after = |repo, event| {
+            if matches!(event, "post" | "edit") {
+                let other = crate::model::record_body(
+                    CHECKPOINT,
+                    json!({
+                        "schema":1,"issue":1,"session":"runner-a","state":"released","next_check":null
+                    }),
+                    "Someone else's text.",
+                );
+                repo.comments[0]["body"] = json!(format!("{other}{FOOTER}"));
+            }
+            Ok(())
+        };
+        let error = checkpoint(&mut repo, &args).unwrap_err().to_string();
+        assert!(error.contains("unconfirmed"), "{error}");
+        assert_eq!(
+            record(&repo.comments[0], CHECKPOINT)?.unwrap()["state"],
+            "released"
+        );
+        assert_eq!(
+            repo.writes,
+            if edit {
+                vec!["post", "edit"]
+            } else {
+                vec!["post"]
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unchanged_checkpoint_text_cannot_change_state_without_a_guard() -> Result<()> {
+    let mut repo = Repo::new();
+    repo.after = append_footer;
+    let file = tempfile::NamedTempFile::new()?;
+    let mut args = claim(&file);
+    checkpoint(&mut repo, &args)?;
+    args.state = "released".into();
+    let error = checkpoint(&mut repo, &args).unwrap_err().to_string();
+    assert!(error.contains("already has a checkpoint"), "{error}");
+    assert_eq!(repo.writes, ["post"]);
+    assert_eq!(
+        record(&repo.comments[0], CHECKPOINT)?.unwrap()["state"],
+        "active"
+    );
+    Ok(())
+}
