@@ -4573,8 +4573,8 @@ A plan already posted keeps its own number of runs.
   release claims that the limit is held, or when a pass was close, run a third
   time. Say how many runs passed. Even three can miss a rare sound gap.
 - **Speed differences.** Take two alternating rounds. If both favor the same
-  side and the average difference is over 10%, that settles which side is
-  faster, but not by how much. If not, stop there unless the answer would
+  side and the average difference is over 10% and clearly larger than between
+  unchanged copies, that settles which side is faster, but not by how much. If not, stop there unless the answer would
   change a decision. To claim a smaller difference, a size or a pass mark, use
   about seven or more rounds and report an interval. Keep the controls with
   unchanged copies of one binary.
