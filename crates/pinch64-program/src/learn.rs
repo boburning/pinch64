@@ -5,18 +5,21 @@
 //! again. Every native report must equal the interpreted run of the session.
 
 use super::{private_outputs, read};
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, ensure};
 use pinch64_artifacts::{cartridge, create_private_dir};
 use pinch64_program::{
-    BuildOptions, FALLBACK_LIMIT, Fallback, RetireRecord, Sweep, build, derive_image, digest,
-    file_digest, native::check_live, parse_json, process, read_input, rebuild, write_new,
+    BuildOptions, FALLBACK_LIMIT, Fallback, LIMIT, RetireRecord, Sweep, build, derive_image,
+    digest, file_digest,
+    native::{check_live, partition},
+    parse_json, process, read_input, rebuild, write_new,
 };
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs::{self, File},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
+    time::Duration,
 };
 
 #[derive(clap::Args)]
@@ -27,7 +30,7 @@ pub struct Options {
     /// Linux x86-64 pinch64-hybrid binary of the same source.
     #[arg(long)]
     binary: PathBuf,
-    /// Private directory for the results. New unless --resume is given.
+    /// Private directory for the results. Must be new unless --resume is given.
     #[arg(long)]
     work: PathBuf,
     /// Go on after an interruption with the same inputs and options.
@@ -78,6 +81,7 @@ impl Options {
 
     fn start(
         &self,
+        lock: &File,
         name: &'static str,
         round: u32,
         binary: &Path,
@@ -103,15 +107,15 @@ impl Options {
         if self.expansion_pak {
             command.arg("--expansion-pak");
         }
-        // A child that outlived an interrupted command can still write to the
-        // old file. Give this run a new one.
         let part = report.with_added_extension("part");
-        remove(&part)?;
         let errors = File::create(report.with_added_extension("err"))?;
         let child = command
             .args(extra)
             .arg(&self.rom)
-            .stdout(File::create_new(part)?)
+            // A run doesn't read its standard input. It keeps the lock while
+            // a run outlives a killed command.
+            .stdin(Stdio::from(lock.try_clone()?))
+            .stdout(File::create(part)?)
             .stderr(errors)
             .spawn()
             .map_err(|_| anyhow!("could not start the {name} run"))?;
@@ -163,9 +167,9 @@ impl Options {
             .chain(&mut self.input)
             .chain(&mut self.save)
         {
-            *path = path
-                .canonicalize()
-                .map_err(|_| anyhow!("an input file is missing"))?;
+            *path = path.canonicalize().map_err(|_| {
+                anyhow!("a binary, the cartridge, the input or the save is missing")
+            })?;
         }
         let seed_fields = self.seed_fields.unwrap_or(self.fields / 3).max(1);
         ensure!(
@@ -173,6 +177,11 @@ impl Options {
             "the first map needs no more requests than the session"
         );
         let image = cartridge::read(&self.rom)?.bytes;
+        let memory = if self.expansion_pak { 8 } else { 4 } << 20;
+        ensure!(
+            image.len() + self.rounds as usize * memory <= LIMIT,
+            "the cartridge and the memory of its rounds exceed 64 MiB"
+        );
         let recipe = serde_json::to_vec_pretty(&self.recipe(seed_fields)?)?;
         if !self.resume {
             create_private_dir(&self.work)
@@ -180,14 +189,15 @@ impl Options {
             write_new(&self.work.join("recipe.json"), &recipe, "recipe")?;
         }
         self.work = self.work.canonicalize()?;
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
         ensure!(
             read("recipe", &self.work.join("recipe.json"))? == recipe,
             "the work directory belongs to other inputs or options"
         );
 
         // Both interpreted runs are independent of the map.
-        let control = self.start(
+        let mut control = self.start(
+            &lock,
             "interpreted",
             0,
             &self.binary,
@@ -195,9 +205,13 @@ impl Options {
             &["--discard-draws".as_ref()],
         )?;
         let record = self.path("record", 0);
-        let seed = self.seed(&record, seed_fields);
+        if let Err(error) = self.seed(&lock, &record, seed_fields) {
+            if let Some(child) = &mut control.child {
+                process::terminate(child, Duration::from_secs(10))?;
+            }
+            return Err(error);
+        }
         let control = self.finish(control)?;
-        seed?;
         check_live(&control, self.fields)?;
         let seed = || RetireRecord::parse(&read("record", &record)?);
         let options = BuildOptions {
@@ -207,7 +221,8 @@ impl Options {
         let (mut map, mut summary) = build(&[seed()?], &image, options)?;
         let mut whole = None;
         let mut runs = Vec::new();
-        for round in 0..=self.rounds {
+        let mut round = 0;
+        loop {
             let bytes = whole.as_ref().unwrap_or(&image);
             let map_file = self.replace("map", round, map.as_bytes())?;
             let (plan, _) = pinch64_program::CodeMap::parse(map.as_bytes())?.plan(bytes)?;
@@ -217,20 +232,24 @@ impl Options {
                 .map(|bytes| self.replace("image", round, bytes))
                 .transpose()?;
             let last = round == self.rounds;
-            let run = self.play(round, &plan, &map_file, image_file.as_deref(), last)?;
+            let run = self.play(&lock, round, &plan, &map_file, image_file.as_deref(), last)?;
             let equal = run["report"] == control["report"];
             runs.push(json!({"report_equal":equal,"share":run["share"],
                 "map":{"sections":summary["sections"]["mapped"],"functions":summary["functions"]["mapped"]}}));
             if !equal || last {
-                let share = &runs.last().unwrap()["share"];
-                let count = |key: &str| share[key].as_u64().unwrap_or(0);
-                let native = count("compiled");
-                let all = native
-                    + ["stepped_inside", "stepped_outside", "interpreted"]
-                        .map(count)
-                        .iter()
-                        .sum::<u64>();
-                let percent = 100.0 * native as f64 / all.max(1) as f64;
+                let retired = check_live(&run, self.fields)?.last().unwrap()["at"]["retired"]
+                    .as_u64()
+                    .unwrap_or(0);
+                ensure!(
+                    retired > 0 && partition(&run["share"], retired)?,
+                    "inconsistent CPU share"
+                );
+                let native = run["share"]["compiled"].as_u64().unwrap_or(0);
+                let percent = 100.0 * native as f64 / retired as f64;
+                ensure!(
+                    serde_json::to_vec_pretty(&self.recipe(seed_fields)?)? == recipe,
+                    "an input or a binary changed during the runs"
+                );
                 let result = json!({"format":"pinch64-learn","version":1,"passed":equal,
                     "fields":self.fields,"runs":runs,"compiled_percent":percent,
                     "map_sha256":digest(map.as_bytes()),
@@ -250,8 +269,8 @@ impl Options {
             });
             (map, summary) = rebuild(vec![seed()?], &image, options, files, None)?;
             whole = Some(derive_image(&image, &dumps)?.0);
+            round += 1;
         }
-        bail!("no session was played")
     }
 
     fn lock(&self) -> Result<File> {
@@ -275,7 +294,7 @@ impl Options {
         Ok(())
     }
 
-    fn seed(&self, record: &Path, fields: u32) -> Result<()> {
+    fn seed(&self, lock: &File, record: &Path, fields: u32) -> Result<()> {
         self.clear(("seed", 0), &[record])?;
         let mut extra: Vec<&OsStr> = ["--format", "json", "--retire-record"]
             .map(OsStr::new)
@@ -284,12 +303,13 @@ impl Options {
         if !self.no_render {
             extra.push("--render".as_ref());
         }
-        let step = self.start("seed", 0, &self.interpreter, fields, &extra)?;
+        let step = self.start(lock, "seed", 0, &self.interpreter, fields, &extra)?;
         self.finish(step).map(drop)
     }
 
     fn play(
         &self,
+        lock: &File,
         round: u32,
         plan: &Path,
         map: &Path,
@@ -311,7 +331,7 @@ impl Options {
         for (key, value) in &options {
             extra.extend([OsStr::new(key), value.as_os_str()]);
         }
-        let step = self.start("native", round, &self.binary, self.fields, &extra)?;
+        let step = self.start(lock, "native", round, &self.binary, self.fields, &extra)?;
         let run = self.finish(step)?;
         check_live(&run, self.fields)?;
         Ok(run)

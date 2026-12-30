@@ -5,6 +5,7 @@
 
 use super::rebuild::{invoke, route};
 use super::*;
+use std::time::Instant;
 
 const LEARN: [&str; 9] = [
     "learn",
@@ -35,7 +36,13 @@ fn arguments<'a>(runner: &'a str, interpreter: &'a str) -> Vec<&'a str> {
 fn one_command_equals_the_separate_steps() {
     let w = work();
     let (runner, interpreter) = (sibling("pinch64-hybrid"), sibling("pinch64"));
-    let args = arguments(runner.to_str().unwrap(), interpreter.to_str().unwrap());
+    let mut cart = w.bytes(CART);
+    cart[0x3c..0x40].copy_from_slice(b"ED\0\x10"); // with an EEPROM
+    w.put(CART, cart);
+    w.put("save", [7; 512]);
+    w.put("script", "0 0x0 0 0\n1 0x8000 5 -3\n");
+    let mut args = arguments(runner.to_str().unwrap(), interpreter.to_str().unwrap());
+    args.extend(["--input", "script", "--save", "save", "--expansion-pak"]);
     let tool = |args: &[&str]| invoke(&w, Path::new(PROGRAM), args);
     let result = tool(&args);
     assert_eq!(result["passed"], true);
@@ -45,6 +52,19 @@ fn one_command_equals_the_separate_steps() {
     // The unpacked function has ten words and runs 12,288 times.
     assert!(n(&runs[1]["share"]["compiled"]) >= n(&runs[0]["share"]["compiled"]) + 122_880);
     assert_eq!(result["map_sha256"], hash(&w.path("work/map.1")));
+
+    // Every run has every setting.
+    let (script, save) = (hash(&w.path("script")), hash(&w.path("save")));
+    for run in ["interpreted.0", "native.0", "native.1"] {
+        assert_eq!(
+            w.read(&format!("work/{run}"))["report"]["launch"],
+            json!({"save_sha256":save,"input_sha256":script,"expansion_pak":true})
+        );
+    }
+    let seed = w.read("work/seed.0");
+    assert_eq!(seed["expansion_pak"], true);
+    assert_eq!(seed["input"]["script_sha256"], json!(script));
+    assert_eq!(seed["save"]["initial_sha256"], json!(save));
 
     let build = ["map-build", "--no-sweep", CART, "work/record.0", "--out"];
     tool(&[&build[..], &["first"]].concat());
@@ -80,7 +100,7 @@ fn one_command_equals_the_separate_steps() {
     assert_eq!(tool(&resumed), result);
     let now = fs::metadata(w.path("work/native.0")).unwrap();
     assert_eq!(now.modified().unwrap(), kept);
-    for changed in [&args[..], &[&resumed[..], &["--expansion-pak"]].concat()] {
+    for changed in [&args[..], &[&resumed[..], &["--rounds", "2"]].concat()] {
         let mut cmd = w.cmd(Path::new(PROGRAM), changed);
         w.output(&mut cmd, 2, 120);
     }
@@ -106,4 +126,45 @@ fn a_different_report_fails() {
     let result: Value = serde_json::from_slice(&w.output(&mut cmd, 1, 120).0).unwrap();
     assert_eq!(result["passed"], false);
     assert_eq!(array(&result["runs"]).len(), 1);
+}
+
+#[test]
+#[ignore = "requires ordinary and Linux research binaries and clang"]
+fn a_run_that_outlives_the_command_keeps_the_directory() {
+    let w = work();
+    let interpreter = sibling("pinch64");
+    // Hold the first native run until the test lets it go.
+    w.put(
+        "runner",
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--fallback-map*) while [ ! -e go ]; do sleep 0.05; done;; esac\n\
+             exec \"{}\" \"$@\"\n",
+            sibling("pinch64-hybrid").display()
+        ),
+    );
+    fs::set_permissions(w.path("runner"), fs::Permissions::from_mode(0o700)).unwrap();
+    let args = arguments("runner", interpreter.to_str().unwrap());
+    let mut command = w.cmd(Path::new(PROGRAM), &args).spawn().unwrap();
+    let start = Instant::now();
+    let wait = || {
+        assert!(start.elapsed() < Duration::from_secs(120));
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    while !w.path("work/native.0.part").exists() {
+        wait();
+    }
+    command.kill().unwrap();
+    command.wait().unwrap();
+    let resumed = [&args[..], &["--resume"]].concat();
+    let (_, errors) = w.output(&mut w.cmd(Path::new(PROGRAM), &resumed), 2, 120);
+    assert!(errors.contains("another run is using the work directory"));
+    w.put("go", "");
+    let lock = fs::File::open(w.path("work/.run.lock")).unwrap();
+    while lock.try_lock().is_err() {
+        wait();
+    }
+    drop(lock);
+    let mut cmd = w.cmd(Path::new(PROGRAM), &resumed);
+    let result: Value = serde_json::from_slice(&w.output(&mut cmd, 0, 120).0).unwrap();
+    assert_eq!(result["passed"], true);
 }
