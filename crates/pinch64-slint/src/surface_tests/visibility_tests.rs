@@ -3561,6 +3561,14 @@ fn check_gamepad(paging: bool) {
     ui.hide().unwrap();
 }
 
+fn announcers(ui: &AppWindow, text: &str) -> Vec<ElementHandle> {
+    use i_slint_backend_testing::AccessibleLiveness;
+
+    ElementHandle::find_by_accessible_label(ui, text)
+        .filter(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite))
+        .collect()
+}
+
 #[test]
 fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
     use i_slint_backend_testing::{AccessibleLiveness, ElementRoot};
@@ -3585,11 +3593,6 @@ fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
     ui.on_request(move |intent| seen.borrow_mut().push(intent));
     ui.show().unwrap();
     draw(&ui);
-    let announcers = |ui: &AppWindow, text: &str| {
-        ElementHandle::find_by_accessible_label(ui, text)
-            .filter(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite))
-            .collect::<Vec<_>>()
-    };
     keystroke(&ui, Key::Tab);
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::Fullscreen]);
@@ -6190,6 +6193,7 @@ fn read_a_setting_taller_than_the_list_without_changing_it() {
 #[test]
 fn a_controller_can_read_an_appearance_error_before_retrying() {
     use MenuCommand::{Activate, ScrollDown, ScrollUp};
+    use i_slint_backend_testing::AccessibleLiveness::{Off, Polite};
 
     let ui = compact();
     let weak = ui.as_weak();
@@ -6224,10 +6228,13 @@ fn a_controller_can_read_an_appearance_error_before_retrying() {
         .get_appearance_not_saved();
     ui.set_screen(Screen {
         status: issue.clone(),
+        status_odd: true,
         ..home.clone()
     });
     draw(&ui);
     draw(&ui);
+    let mut spoken = announcers(&ui, &issue);
+    assert_eq!(spoken.len(), 1);
     let message = ElementHandle::find_by_accessible_label(&ui, &issue)
         .find(|item| item.size().height > 0.)
         .unwrap();
@@ -6256,11 +6263,28 @@ fn a_controller_can_read_an_appearance_error_before_retrying() {
             assert!(top() >= -1.);
         }
     }
-    // Reading leaves the same action focused. A press must reveal it first.
-    route(Activate);
-    assert!(requests.borrow().is_empty());
-    route(Activate);
-    assert_eq!(requests.take(), [Intent::Appearance]);
+    for odd in [false, true] {
+        // Reading leaves the same action focused. A press must reveal it first.
+        route(Activate);
+        assert!(requests.borrow().is_empty());
+        assert_eq!(spoken[0].accessible_live_region(), Some(Polite));
+        route(Activate);
+        assert_eq!(requests.take(), [Intent::Appearance]);
+
+        // A fast retry can fail without a blank frame. Show the warning
+        // from the start again and speak it once on a different node.
+        ui.set_screen(Screen {
+            status: issue.clone(),
+            status_odd: odd,
+            ..home.clone()
+        });
+        draw(&ui);
+        assert!(top() >= -1., "the repeated error is above the list");
+        assert_eq!(spoken[0].accessible_live_region(), Some(Off));
+        spoken = announcers(&ui, &issue);
+        assert_eq!(spoken.len(), 1);
+    }
+
     // A short notice must leave ordinary vertical navigation alone.
     ui.set_screen(Screen {
         status: "Try again.".into(),
