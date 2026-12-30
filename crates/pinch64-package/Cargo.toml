@@ -7,6 +7,8 @@ publish.workspace = true
 description = "Build, verify and assemble Pinch64 packages and corresponding source"
 
 [dependencies]
+clap.workspace = true
+pinch64-ci = { path = "../pinch64-ci" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

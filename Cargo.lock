@@ -4200,6 +4200,8 @@ name = "pinch64-package"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
+ "pinch64-ci",
  "serde",
  "serde_json",
  "sha2",

@@ -4,6 +4,7 @@
 use anyhow::{Context, Result, ensure};
 use std::process::{Command, Stdio};
 
+pub mod advisories;
 pub mod inputs;
 
 // Never print a build environment (Command's Debug representation includes it).
