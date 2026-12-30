@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageCms, ImageDraw
 
 import device_smoke as smoke
 
@@ -49,6 +49,37 @@ class SmokeTest(unittest.TestCase):
 
     def result(self):
         return json.loads(next(self.state.glob("android-m1-*/result.json")).read_text())
+
+    @patch.object(smoke, "run")
+    def assert_imaging_unavailable(self, run):
+        self.assertEqual(smoke.main("a" * 40, 5037), 2)
+        result = self.result()
+        self.assertEqual(result["outcome"], "unavailable")
+        self.assertIn("Pillow", result["reason"])
+        self.assertIn("LittleCMS", result["reason"])
+        self.assertNotIn("private", result["reason"])
+        run.assert_not_called()
+
+    def test_missing_pillow_before_device_or_build(self):
+        with patch.dict("sys.modules", {"PIL": None}):
+            self.assert_imaging_unavailable()
+
+    def test_missing_littlecms_before_device_or_build(self):
+        with patch.object(ImageCms, "createProfile", side_effect=ImportError("private")):
+            self.assert_imaging_unavailable()
+
+    def test_unsupported_profile_before_device_or_build(self):
+        with patch.object(ImageCms, "createProfile", side_effect=ImageCms.PyCMSError("private")):
+            self.assert_imaging_unavailable()
+
+    def test_profile_conversion_keeps_only_the_error_type(self):
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 3)).save(buf, "PNG", icc_profile=profile)
+        self.assertEqual(smoke.colors(buf.getvalue(), (0, 0, 4, 3)), [(0, 0, 0)] * 4)
+        with patch.object(ImageCms, "profileToProfile", side_effect=ImageCms.PyCMSError("private")):
+            with self.assertRaisesRegex(smoke.Unavailable, "^PyCMSError$"):
+                smoke.colors(buf.getvalue(), (0, 0, 4, 3))
 
     @patch.object(smoke, "run")
     def test_busy_lease_never_calls_adb_or_build(self, run):

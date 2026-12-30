@@ -4,7 +4,7 @@ This guide owns setup and delivery. Start at the step you need.
 
 | Task | Start here |
 | --- | --- |
-| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
+| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [Python tools](#python-for-contributors), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
 | Deliver a PR | [Titles and messages](#pr-titles-and-commit-messages), [independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
@@ -88,6 +88,37 @@ replacement, including removal of obsolete paths, when compatibility permits.
 Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification)
 for dependency triage, research, and evidence, and the delivery rules below for
 review, CI, and guarded merge.
+
+### Python for contributors
+
+Use a supported Python **3.11 or newer** for broad test discovery. The
+package and map tools import `tomllib`, and CI tests use `contextlib.chdir`.
+Both are in the standard library from 3.11. Run from the checkout root with
+the chosen interpreter (`python` on Windows). For example, the full
+[package tests](../tools/package/README.md#what-the-libretro-command-does) run with
+`python3 -I -B -m unittest discover -s tools/package`.
+
+- The [libretro build](../tools/package/README.md#libretro-core),
+  [local hooks](../tools/hooks/README.md#setup),
+  [skill maintenance](SKILLS.md#authoring-and-maintenance),
+  [CI waiter](#wait-for-ci) and [cleanup verifier](#verify-worktree-cleanup)
+  each support Python 3.9+. Keep the interpreter and native tools required
+  by the specific command.
+- For [Linux player boot checks](../tools/package/README.md#verify-the-installed-player)
+  under X11, use an interpreter that can import Xlib in isolation. Ubuntu CI
+  uses `python3-xlib`. Check with `/usr/bin/python3 -I -B -c "from Xlib import display"`.
+- The [Android build check](../android/README.md#check-a-revision-on-linux)
+  uses Python 3.10+ on Linux. The optional [USB picture check](../android/README.md#optional-usb-smoke-check)
+  also needs Pillow with LittleCMS support.
+
+Before running `tools/bench` tests, check where Python creates temporary
+directories with `python3 -I -B -c "import tempfile; print(tempfile.gettempdir())"`.
+Some synthetic replay tests exercise the same privacy checks as private
+inputs. A directory under any Git checkout, even an ignored directory in
+a linked worktree, can fail those checks. If needed, set `TMPDIR`, `TEMP`
+and `TMP` for the test process to the same fresh, private, absolute directory
+outside all checkouts. Verify the path again and remove only your own
+temporary directory after the tests finish.
 
 ## Portable local and cloud development
 

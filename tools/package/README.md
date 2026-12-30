@@ -587,8 +587,11 @@ version that writes it.
 Exit status is 0 on success, 1 when a step fails or the builds differ, and 2
 for a usage error.
 
-The parsing and archive steps have unit tests:
-`python3 -I -B -m unittest discover -s tools/package`.
+The full package tests in CI include the release tools and require
+[Python 3.11 or newer](../../docs/DEVELOPMENT.md#python-for-contributors)
+on both hosts. Run `python3 -I -B -m unittest discover -s tools/package`.
+For just the libretro builder and loader tests on Python 3.9+, append
+`-p "test_*libretro.py"`. Use `python` on Windows.
 
 ### Libretro scope and limits
 

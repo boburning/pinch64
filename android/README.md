@@ -505,8 +505,9 @@ non-identifying observations. Exit 0 requires an ARM64 load and black, red,
 green and blue in reading order within four sRGB levels per channel
 (allowing display profile rounding). Exit 1 indicates a different ABI or
 picture, guest halt or rejected scanout. Exit 2 means unavailable, including a
-busy lease, timeout, missing loader evidence or incompatible picker. Check the device
-after an interrupted
+busy lease, timeout, missing loader evidence or incompatible picker.
+The helper checks Pillow and LittleCMS before calling ADB or starting a build.
+Missing imaging support also returns 2. Check the device after an interrupted
 transfer or cleanup error before running again. A pending cleanup record lists
 the temporary filename. A confirmed failure survives a cleanup error.
 
