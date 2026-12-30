@@ -327,6 +327,28 @@ mod tests {
     }
 
     #[test]
+    fn the_digest_keeps_cmd_edges_a_due_syncfull_can_move() {
+        use sha2::Digest;
+        let now = GuestTime::from_ticks(141);
+        let digest = |dp: &Dpc| {
+            let mut hash = sha2::Sha256::new();
+            dp.hash_state(&mut hash, now);
+            hash.finalize()
+        };
+        let mut dp = host();
+        write(&mut dp, 4, 24, 1, &[SYNC_FULL, 0, 0]);
+        // SyncFull at 121, CMD fall at 129. Only advance settles the edge.
+        let mut lost = dp.clone();
+        lost.retire_cmd(141);
+        assert_ne!(digest(&dp), digest(&lost));
+        for state in [&mut dp, &mut lost] {
+            state.contend_dma(4, 63);
+        }
+        assert_ne!(digest(&dp), digest(&lost));
+        assert_eq!(digest(&dp), digest(&dp.snapshot(now)));
+    }
+
+    #[test]
     fn the_digest_does_not_depend_on_when_intervals_retire() {
         use sha2::Digest;
         let digest = |dpc: &Dpc, now| {
