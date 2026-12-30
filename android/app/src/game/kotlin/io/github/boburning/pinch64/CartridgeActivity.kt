@@ -31,9 +31,8 @@ import kotlinx.coroutines.withContext
  */
 class CartridgeActivity : NativeActivity() {
     private val scope = CoroutineScope(Dispatchers.Main)
-    private val choices = DocumentChoice()
+    private lateinit var choices: DocumentChoice
     private val shortcut by lazy {
-        Native.loadLibrary()
         FileShortcut(noBackupFilesDir.toPath().resolve("game.shortcut"), AndroidFileGrants(contentResolver))
     }
     private var opening: CancellationSignal? = null
@@ -108,7 +107,29 @@ class CartridgeActivity : NativeActivity() {
     fun playSound(samples: ShortArray): Int = sound.write(samples)
     fun stopSound() = sound.stop()
 
+    // Only Android's immediate successor gets this object. Never put it
+    // in saved state or an intent, or retain a window or Activity here.
+    private class Replacement(val choices: DocumentChoice) {
+        // Exclusively for jni's set_rust_field / take_rust_field pair.
+        @Suppress("unused")
+        private var worker: Long = 0
+    }
+
+    @Volatile private var previous: Replacement? = null
+    @Volatile private var successor: Replacement? = null
+
+    fun previousPlayer(): Any? = previous
+    fun nextPlayer(): Any? = successor
+
+    override fun onRetainNonConfigurationInstance(): Any =
+        Replacement(choices.replacement()).also { successor = it }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Pin the library to the app class loader across NativeActivity
+        // teardown. super.onCreate starts the native event loop.
+        Native.loadLibrary()
+        previous = lastNonConfigurationInstance as? Replacement
+        choices = previous?.choices ?: DocumentChoice()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }

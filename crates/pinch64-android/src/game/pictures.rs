@@ -129,7 +129,28 @@ impl Pictures {
     pub(super) fn drain(&mut self) {
         // The rendezvous succeeds only after all earlier reads and
         // notifications completed. A disconnected reader stays failed.
-        let _ = self.send(Job::Drain);
+        if self.reader.is_some() {
+            let _ = self.send(Job::Drain);
+        }
+    }
+
+    pub(super) fn detach(&mut self) {
+        // Resolve any late read error before dropping the wake target.
+        self.drain();
+        self.retire();
+    }
+
+    pub(super) fn attach(
+        &mut self,
+        wake: impl Fn(Ready) -> bool + Send + 'static,
+    ) -> Result<(), String> {
+        assert!(self.reader.is_none());
+        self.check()?;
+        *self = Self::start(wake).map_err(|_| {
+            self.failed = true;
+            UNAVAILABLE.to_owned()
+        })?;
+        Ok(())
     }
 
     pub(super) fn take_counts(&self) -> (u64, u64) {
@@ -141,7 +162,11 @@ impl Pictures {
     }
 
     pub(super) fn failed(&self) -> bool {
-        self.failed || self.reader.as_ref().unwrap().1.is_finished()
+        self.failed
+            || self
+                .reader
+                .as_ref()
+                .is_some_and(|(_, thread)| thread.is_finished())
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
@@ -164,19 +189,26 @@ impl Pictures {
             UNAVAILABLE.into()
         })
     }
-}
 
-impl Drop for Pictures {
-    fn drop(&mut self) {
+    fn retire(&mut self) {
+        let Some((send, thread)) = self.reader.take() else {
+            return;
+        };
         {
             let mut slot = self.ready.0.lock().unwrap();
             slot.generation += 1;
             slot.next = None;
         }
-        let (send, thread) = self.reader.take().unwrap();
         drop(send);
         if thread.join().is_err() {
+            self.failed = true;
             eprintln!("Pinch64: picture reader stopped unexpectedly");
         }
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        self.retire();
     }
 }

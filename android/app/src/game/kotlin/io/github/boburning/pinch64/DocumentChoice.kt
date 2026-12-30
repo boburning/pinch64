@@ -185,6 +185,19 @@ internal class DocumentChoice {
         if (played == file) played = null
     }
 
+    // A replacement may still receive the old picker's result. Give it
+    // the next request code and the file identities for End/Remember,
+    // never a pending request, a selection's bytes or foreground state.
+    @Synchronized
+    fun replacement(): DocumentChoice {
+        val fresh = DocumentChoice()
+        fresh.next = next
+        fresh.played = played
+        if (pending == 0) fresh.candidate = candidate
+        close()
+        return fresh
+    }
+
     @Synchronized
     fun close() {
         closed = true

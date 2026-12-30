@@ -104,6 +104,28 @@ fn retiring_joins_the_reader_and_invalidates_a_late_window_wake() {
 }
 
 #[test]
+fn a_replacement_gets_its_own_slot_and_only_its_own_wakes() {
+    let (old, old_window) = channel();
+    let mut pictures = Pictures::start(move |slot| old.send(slot).is_ok()).unwrap();
+    pictures.submit(red(10)).unwrap();
+    let stale = old_window.recv_timeout(LIMIT).unwrap();
+    pictures.detach();
+    assert!(matches!(
+        old_window.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+    let (new, new_window) = channel();
+    pictures.attach(move |slot| new.send(slot).is_ok()).unwrap();
+    pictures.submit(red(20)).unwrap();
+    let fresh = new_window.recv_timeout(LIMIT).unwrap();
+    assert!(stale.take().is_none());
+    let Some(Picture::Pixels(frame)) = fresh.take() else {
+        panic!("no new frame")
+    };
+    assert_eq!(frame.rgba, [[20, 0, 0, 255]]);
+}
+
+#[test]
 fn read_failure_or_a_lost_window_stays_failed_across_drains() {
     for mut pictures in [
         Pictures::spawn(|_| true, |_| Err(RdpError::Internal)).unwrap(),
@@ -115,6 +137,9 @@ fn read_failure_or_a_lost_window_stays_failed_across_drains() {
         assert!(pictures.ready.take().is_none());
         assert!(pictures.submit(red(20)).is_err());
         pictures.drain();
+        assert!(pictures.failed());
+        pictures.detach();
+        assert!(pictures.attach(|_| true).is_err());
         assert!(pictures.failed());
     }
 }

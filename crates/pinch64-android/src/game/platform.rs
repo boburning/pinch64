@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Calls into the one NativeActivity that started this worker. No global
+//! Calls into the NativeActivity for one worker attachment. No global
 //! session pointer and no callbacks into Rust from provider or audio threads.
 
+use super::worker::Worker;
 use jni::errors::Result;
 use jni::objects::{JByteArray, JObject, JString};
 use jni::refs::Global;
@@ -15,13 +16,61 @@ impl Platform {
     pub(super) fn new(app: &AndroidApp) -> Result<Self> {
         // SAFETY: android-activity supplies the process VM and a borrowed
         // global Activity reference valid for this call. Own a separate
-        // reference until the worker exits, before android_main returns.
+        // reference until this window detaches, before android_main returns.
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
         vm.attach_current_thread(|env| {
             let ptr = app.activity_as_ptr().cast();
             // SAFETY: see above. Never take ownership of the borrowed global.
             let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&ptr)? };
             Ok(Self(env.new_global_ref(activity)?))
+        })
+    }
+
+    pub(super) fn previous_player(&self) -> Result<Option<Worker>> {
+        JavaVM::singleton()?.attach_current_thread(|env| {
+            let slot = env
+                .call_method(
+                    &self.0,
+                    jni_str!("previousPlayer"),
+                    jni_sig!("()Ljava/lang/Object;"),
+                    &[],
+                )?
+                .l()?;
+            if slot.is_null()
+                || env
+                    .get_field(&slot, jni_str!("worker"), jni_sig!("J"))?
+                    .j()?
+                    == 0
+            {
+                return Ok(None);
+            }
+            // SAFETY: Only retain_player writes Replacement.worker, a private
+            // JVM long. NativeActivity waits for the old android_main to exit
+            // before starting its successor. This sole take clears the field.
+            unsafe { env.take_rust_field(slot, jni_str!("worker")) }.map(Some)
+        })
+    }
+
+    // Return ownership to the caller for final shutdown unless Android
+    // has retained a fresh slot for the immediate replacement Activity.
+    pub(super) fn retain_player(&self, worker: Worker) -> Result<Option<Worker>> {
+        JavaVM::singleton()?.attach_current_thread(|env| {
+            let slot = env
+                .call_method(
+                    &self.0,
+                    jni_str!("nextPlayer"),
+                    jni_sig!("()Ljava/lang/Object;"),
+                    &[],
+                )?
+                .l()?;
+            if slot.is_null() {
+                return Ok(Some(worker));
+            }
+            // SAFETY: A newly constructed Replacement has a zero long field
+            // with no Kotlin accessors or serialization. Transfer just the
+            // channel and join handle. The game never leaves its own thread.
+            unsafe { env.set_rust_field(slot, jni_str!("worker"), worker)? };
+            Ok(None)
         })
     }
 

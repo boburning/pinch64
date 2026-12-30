@@ -121,6 +121,83 @@ fn either_save_can_fail_without_losing_the_other_or_advancing_on_retry() {
 }
 
 #[test]
+fn a_new_window_can_retry_the_same_pending_pak_write_on_the_same_worker() {
+    use super::worker::{Mounted, Worker};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let rom = counters();
+    let base = root.join(sha256_hex(&rom));
+    let owner = base.with_extension("owner");
+    let hidden = base.with_extension("hidden");
+    let card = base.with_extension("mpk");
+    let (report, seen) = mpsc::channel();
+    let worker = Worker::start().unwrap();
+    let detached = worker
+        .attach(move |prior| {
+            assert!(prior.is_none());
+            let mut game = Game::open(&root, rom).unwrap();
+            fs::rename(base.with_extension("owner"), base.with_extension("hidden")).unwrap();
+            let error = game.run().unwrap_err();
+            assert!(error.starts_with("Could not save the Controller Pak."));
+            assert_eq!(game.session.controller_pak().unwrap()[0x7fe0], 1);
+            game.button(0x8000, true);
+            game.session.finish_drawing();
+            report
+                .send((
+                    thread::current().id(),
+                    game.session.machine().state_digest(),
+                ))
+                .unwrap();
+            Some(Mounted {
+                game,
+                stopped: Some(error),
+            })
+        })
+        .unwrap();
+    assert!(detached.recv_timeout(Duration::from_secs(10)).unwrap());
+    let (thread_id, digest) = seen.recv().unwrap();
+    for medium in ["sav", "mpk"] {
+        let lock = fs::File::open(card.with_extension(format!("{medium}.lock"))).unwrap();
+        assert!(SaveLock::acquire(lock).is_err());
+    }
+    assert_eq!(fs::read(&card).unwrap()[0x7fe0], 0);
+    fs::rename(hidden, owner).unwrap();
+    let final_window = worker
+        .attach(move |prior| {
+            let mut mounted = prior.unwrap();
+            assert_eq!(thread::current().id(), thread_id);
+            mounted.attach(|_| true);
+            assert!(
+                mounted
+                    .stopped
+                    .unwrap()
+                    .starts_with("Could not save the Controller Pak.")
+            );
+            let game = &mut mounted.game;
+            assert_eq!((game.held, game.pressed), (0, 0));
+            assert!(game.pcm.is_empty());
+            assert_eq!(game.session.machine().state_digest(), digest);
+            assert_eq!(game.prepare_end().unwrap(), End::Ready);
+            game.recheck_end(End::Ready, false).unwrap();
+            assert_eq!(game.session.machine().state_digest(), digest);
+            None
+        })
+        .unwrap();
+    assert!(!final_window.recv_timeout(Duration::from_secs(10)).unwrap());
+    worker.join().unwrap();
+    assert_eq!(fs::read(&card).unwrap()[0x7fe0], 1);
+    assert_eq!(fs::read(card.with_extension("sav")).unwrap()[..4], [0; 4]);
+    for medium in ["sav", "mpk"] {
+        let lock = fs::File::open(card.with_extension(format!("{medium}.lock"))).unwrap();
+        assert!(SaveLock::acquire(lock).is_ok());
+    }
+}
+
+#[test]
 fn changed_owner_blocks_publication_and_both_end_decisions() {
     let dir = tempfile::tempdir().unwrap();
     let rom = counters();

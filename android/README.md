@@ -194,6 +194,31 @@ following big-endian word at offset 0 in `<digest>.sav` and byte at
 The owner record and card ID must stay fixed. The original probe uses
 only SRAM. Never edit an existing game or save to prepare this check.
 
+### Replacing the game activity
+
+Test a [configuration handoff](../crates/pinch64-android/README.md)
+separately from Home and return. Use the [device lease](#optional-usb-smoke-check),
+an isolated debug profile and the [two-save probe](#check-both-ordinary-saves).
+In a local test build, call [`recreate()`](https://developer.android.com/reference/android/app/Activity#recreate())
+on the main thread. Verify distinct activities, configuration teardown
+and the same process. A surface change alone is insufficient.
+
+* During play require one boot, both save locks still held, resumption
+  at the suspension tick and new pictures, audio delivery and input.
+  Confirm that an old dialog or button cannot end or control the game.
+* Exercise a real failed save. Only for this disposable card, preserve
+  its exact owner record privately, move it aside and press Z. Check
+  for the Pak error and unchanged primary files. Always restore the same
+  record without overwriting a changed destination. Retry End and choose
+  Cancel. Only the Pak counter should advance, exactly once.
+* Repeat with the activity replaced **before** repair. Require the same
+  error and both locks. The game must stay stopped until retry. Repair
+  and repeat the checks above. Confirm End, check lock release and cold
+  open. Verify both boot increments, retained progress and card identity.
+
+This checks a live handoff when Android supplies it. It cannot recover
+uncommitted changes after process death.
+
 ### Cartridge document access
 
 Open requires a picker result with read permission. The activity checks

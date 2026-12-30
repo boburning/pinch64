@@ -16,6 +16,60 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentChoiceTest {
+    @Test
+    fun replacementRejectsThePreviousPickerEvenDuringAnotherOpen() {
+        val old = DocumentChoice()
+        old.setForeground(true)
+        val first = checkNotNull(old.begin())
+        assertTrue(old.dispatch(first, true, false))
+        val fresh = old.replacement()
+        fresh.setForeground(true)
+        val next = checkNotNull(fresh.begin())
+        assertTrue(fresh.dispatch(next, true, false))
+        assertFalse(old.accept(first))
+        assertFalse(fresh.accept(first))
+        old.finish(first, Selection(byteArrayOf(1), ""))
+        assertNull(old.take())
+        assertNull(fresh.take())
+        assertTrue(fresh.accept(next))
+        fresh.finish(next, Selection(byteArrayOf(2), ""))
+        assertArrayEquals(byteArrayOf(2), fresh.take()?.bytes)
+    }
+
+    @Test
+    fun replacementCarriesOnlyConsumedFilesForACleanEnd() {
+        val selected = Selection(byteArrayOf(1), "")
+        val file = GameFile("content://test/game", checkNotNull(selected.bytes))
+        fun ready() = DocumentChoice().apply {
+            setForeground(true)
+            val first = checkNotNull(begin())
+            assertTrue(dispatch(first, true, false))
+            assertTrue(accept(first))
+            finish(first, selected, file)
+        }
+        val unconsumed = ready()
+        val after = unconsumed.replacement()
+        assertNull(unconsumed.take())
+        assertNull(after.take())
+        after.gameClosed(true)
+        assertNull(after.lastPlayed())
+
+        val old = ready()
+        assertSame(selected, old.take())
+        val playing = old.replacement()
+        assertNull(playing.lastPlayed())
+        old.gameClosed(true)
+        assertNull(old.lastPlayed())
+        playing.gameClosed(true)
+        assertEquals(file, playing.replacement().lastPlayed())
+
+        val stopped = ready()
+        assertSame(selected, stopped.take())
+        val failed = stopped.replacement()
+        failed.gameClosed(false)
+        assertNull(failed.lastPlayed())
+    }
+
     @Test(timeout = 2_000)
     fun aProviderPipeWithAnIdleWriterIsRejectedBeforeReadingAndRetryWorks() {
         PipedInputStream().use { reader ->

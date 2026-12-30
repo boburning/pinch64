@@ -54,6 +54,24 @@ both saves. A failed reader prevents resuming play or offering a shortcut,
 but still allows a confirmed close. Closing revokes queued pictures and
 joins the reader before dropping the renderer.
 
+When Android [hands a configuration change to a new activity](https://developer.android.com/reference/android/app/Activity#onRetainNonConfigurationInstance()),
+the [cartridge worker](src/game/worker.rs) keeps the machine, renderer,
+save locks and any stopped error on its original thread. It stops the
+old audio, drains drawing, revokes queued pixels and joins the reader
+before acknowledging detachment. A pending End takes the Cancel path
+with its usual storage checks. A reader failure stays failed.
+
+Only the immediate successor can take the worker connection. The
+activity loads the native library through the app class loader before
+starting the native loop. A private JVM field holds the channel and
+join handle through JNI until the replacement takes them once. This
+handoff has no activity, view, document bytes or serialized pointers.
+The new activity starts with fresh commands, focus tracking and picture
+delivery. A game stopped on a save error still requires a retry.
+Without a successor the worker makes its final progress check and exits.
+Android can omit this callback. Committed ordinary saves are the durable
+recovery path after process exit.
+
 After End game, check for Android's answer when focus returns, on each
 foreground button and on an idle timeout. Cancel can admit the button
 that observes it once focus has returned and storage checks pass.
@@ -65,6 +83,9 @@ either before Android dispatches the request cancels it, even if the
 activity returns before the queued callback runs. A launched picker can
 pause the activity and still deliver its result once. A shortcut never
 accepts a picker result.
+Activity replacement cancels a pending choice. The next request code
+and the file identities for a consumed game and the last clean End
+can pass to the successor. A late result cannot satisfy its first Open.
 
 After a failed open, both file actions stay available for retry. In a
 short window the player tightens the spacing and can omit the secondary
