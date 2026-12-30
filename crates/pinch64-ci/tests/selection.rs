@@ -594,6 +594,7 @@ exit 124
                 skippable.push(current);
             }
         }
+        assert!(skippable.contains(&"headless"));
         assert!(skippable.contains(&"windows"));
         let check = script("Require every check");
         let passes = |needs: &Value, native: &str| {
