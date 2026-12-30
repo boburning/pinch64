@@ -1,0 +1,198 @@
+{
+  "input": {
+    "acceptance_confirmed": true,
+    "body_sha256": "51a364e44cc8ec94fb0061ae9e07a82d3b74d176aa9078dde5602094a085b3d2",
+    "criteria": [
+      {
+        "criterion": "Answer the question",
+        "evidence": [
+          "https://github.com/boburning/pinch64/issues/1#issuecomment-9"
+        ],
+        "explanation": "The negative control and comparison establish the outcome.",
+        "result": "satisfied"
+      }
+    ],
+    "issue": 1,
+    "kind": "implementation",
+    "main_sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "operation": "session-1-finish",
+    "outcome": "completed",
+    "pull_requests": [
+      {
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "merge": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "number": 3,
+        "pr_ci_run": 10,
+        "review_confirmed": true,
+        "review_url": "https://github.com/boburning/pinch64/pull/3#issuecomment-9"
+      }
+    ],
+    "reopened_event_id": null,
+    "schema": 1,
+    "session": "runner-1",
+    "summary": "The controlled experiment answered its question; stop this approach."
+  },
+  "responses": {
+    "repos/boburning/pinch64/actions/jobs/31/logs": "2026-12-24T11:00:02.1234567Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=2 origin +dddddddddddddddddddddddddddddddddddddddd:refs/remotes/pull/3/merge\n2026-12-24T11:00:03.1234567Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/3/merge\n2026-12-24T11:00:04.1234567Z [command]/usr/bin/git log -1 --format=%H\n2026-12-24T11:00:04.1234568Z dddddddddddddddddddddddddddddddddddddddd",
+    "repos/boburning/pinch64/actions/runs/10/jobs?filter=latest": {
+      "jobs": [
+        {
+          "completed_at": "2026-12-24T12:00:00Z",
+          "conclusion": "success",
+          "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "id": 30,
+          "name": "Required",
+          "run_attempt": 1,
+          "run_id": 10,
+          "status": "completed"
+        },
+        {
+          "conclusion": "success",
+          "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "id": 31,
+          "name": "Select native checks",
+          "run_attempt": 1,
+          "run_id": 10,
+          "status": "completed",
+          "steps": [
+            {
+              "conclusion": "success",
+              "name": "Check out the tested source",
+              "number": 2,
+              "status": "completed"
+            }
+          ]
+        }
+      ],
+      "total_count": 2
+    },
+    "repos/boburning/pinch64/actions/runs/11/jobs?filter=latest": {
+      "jobs": [
+        {
+          "completed_at": "2026-12-24T12:00:00Z",
+          "conclusion": "success",
+          "head_sha": "cccccccccccccccccccccccccccccccccccccccc",
+          "id": 31,
+          "name": "Required",
+          "run_attempt": 1,
+          "run_id": 11,
+          "status": "completed"
+        }
+      ],
+      "total_count": 1
+    },
+    "repos/boburning/pinch64/actions/runs?event=pull_request&head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&per_page=100": {
+      "total_count": 1,
+      "workflow_runs": [
+        {
+          "conclusion": "success",
+          "created_at": "2026-12-24T11:00:00Z",
+          "event": "pull_request",
+          "head_branch": "work/selected",
+          "head_repository": {
+            "full_name": "boburning/pinch64"
+          },
+          "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "id": 10,
+          "path": ".github/workflows/ci.yml",
+          "pull_requests": [],
+          "repository": {
+            "full_name": "boburning/pinch64"
+          },
+          "run_attempt": 1,
+          "status": "completed"
+        }
+      ]
+    },
+    "repos/boburning/pinch64/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=cccccccccccccccccccccccccccccccccccccccc": {
+      "total_count": 1,
+      "workflow_runs": [
+        {
+          "conclusion": "success",
+          "event": "push",
+          "head_branch": "main",
+          "head_sha": "cccccccccccccccccccccccccccccccccccccccc",
+          "id": 11,
+          "path": ".github/workflows/ci.yml",
+          "run_attempt": 1,
+          "status": "completed"
+        }
+      ]
+    },
+    "repos/boburning/pinch64/compare/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb...cccccccccccccccccccccccccccccccccccccccc?per_page=1": {
+      "merge_base_commit": {
+        "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "status": "ahead"
+    },
+    "repos/boburning/pinch64/git/commits/dddddddddddddddddddddddddddddddddddddddd": {
+      "parents": [
+        {
+          "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        {
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "sha": "dddddddddddddddddddddddddddddddddddddddd"
+    },
+    "repos/boburning/pinch64/git/ref/heads/main": {
+      "object": {
+        "sha": "cccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    "repos/boburning/pinch64/issues/3/events?per_page=100": [
+      {
+        "commit_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "created_at": "2026-12-24T12:10:00Z",
+        "event": "merged",
+        "id": 200,
+        "url": "https://api.github.com/repos/boburning/pinch64/issues/events/200"
+      },
+      {
+        "created_at": "2026-12-24T12:10:00Z",
+        "event": "closed",
+        "id": 201,
+        "url": "https://api.github.com/repos/boburning/pinch64/issues/events/201"
+      },
+      {
+        "created_at": "2026-12-24T12:10:02Z",
+        "event": "head_ref_deleted",
+        "id": 202,
+        "url": "https://api.github.com/repos/boburning/pinch64/issues/events/202"
+      }
+    ],
+    "repos/boburning/pinch64/issues/comments/9": {
+      "author_association": "OWNER",
+      "body": "Independent review approved.",
+      "html_url": "https://github.com/boburning/pinch64/issues/3#issuecomment-9",
+      "id": 9,
+      "issue_url": "https://api.github.com/repos/boburning/pinch64/issues/3",
+      "updated_at": "2026-12-24T10:00:00Z",
+      "user": {
+        "login": "boburning",
+        "type": "User"
+      }
+    },
+    "repos/boburning/pinch64/pulls/3": {
+      "base": {
+        "ref": "main",
+        "repo": {
+          "full_name": "boburning/pinch64"
+        }
+      },
+      "created_at": "2026-12-24T10:00:00Z",
+      "head": {
+        "ref": "work/selected",
+        "repo": {
+          "full_name": "boburning/pinch64"
+        },
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "merge_commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "merged": true,
+      "merged_at": "2026-12-24T12:10:00Z",
+      "number": 3
+    }
+  }
+}

@@ -1,0 +1,29 @@
+# AppImage runtime
+
+The executable prefix is the AppImage type 2 runtime, built in the Alpine
+3.21.10 minirootfs by cargo xtask package appimage runtime. RUNTIME.cdx.json
+lists its statically linked components. The runtime.json, packages.txt and
+link-inputs.txt files record its build, installed packages and final link inputs.
+
+| Component | Version | License | Text | Source archive (SHA-256) |
+| --- | --- | --- | --- | --- |
+{rows}
+The runtime at {url} uses its patches/libfuse/mount.c.diff.
+The runtime uses zstd under its BSD license and Alpine's {musl_dev}.
+The musl patches are in {musl_packaging} (main/musl of {aports} at {commit}).
+The executable prefix has SHA-256 {runtime_sha}.
+
+The release includes these six archives, their hashes, revision markers
+and a reconstruction guide in Pinch64-<version>-AppImage-runtime-source.tar.gz.
+Use the corresponding Pinch64 application source for the packaging commands.
+The prepare-sources command validates the extracted collection and fetches
+only the pinned Alpine build root.
+
+To modify libfuse, prepare the original inputs, then edit a copy of the
+library source and update the archive name and digest in
+crates/pinch64-package/src/appimage.rs. Review any matching upstream build
+changes in tools/package/appimage/build-runtime.sh. Keep the musl-dev pin
+and aports commit together. Run cargo xtask package appimage runtime and
+cargo xtask package appimage pack using the release's Linux player tar.gz
+and your runtime. The player also works from the tar.gz or with
+--appimage-extract without using the mount runtime.

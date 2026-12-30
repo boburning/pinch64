@@ -297,9 +297,9 @@ Port the meaningful Qt workflow assertions, not every QtTest line. Preserve inde
 | --- | --- |
 | Root `Cargo.toml` / `Cargo.lock` | Replace old player member with player and Slint crates; audit production and test feature graphs |
 | `frontend/qt/CMakeLists.txt`, native frontend sources | Retire Qt application build/deployment after replacement is integrated |
-| `tools/package/qt.py`, `check_qt.py`, tests | Replace with toolkit-neutral `player.py` / `check_player.py` and meaningful package checks |
-| `tools/package/release.py` | Update candidate schema, player names, notes, source closure, assembly mapping and expected assets |
-| `tools/package/libretro.py` | Update shared `SOURCE.md` and source-archive player instructions without breaking libretro packaging |
+| `tools/package/qt.py`, `check_qt.py`, tests | Replace with toolkit-neutral `cargo xtask package player` / `check-player` and meaningful package checks |
+| `cargo xtask package release` | Update candidate schema, player names, notes, source closure, assembly mapping and expected assets |
+| `cargo xtask package libretro` | Update shared `SOURCE.md` and source-archive player instructions without breaking libretro packaging |
 | `qt-player.yml`, `windows-qt.yml` | Replace with Windows/Linux player workflows; remove Qt SDK/plugin/source acquisition |
 | `ci.yml` | Preserve service checks and explicitly compile/test generated Slint UI for frontend changes |
 | `release.yml` | Update workflow/artifact references and counts; remove new-release Qt-source staging |

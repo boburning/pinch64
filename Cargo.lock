@@ -967,6 +967,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1366,6 +1372,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
+ "const-oid",
  "crypto-common",
 ]
 
@@ -3154,6 +3161,9 @@ name = "lzma-rust2"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+dependencies = [
+ "sha2",
+]
 
 [[package]]
 name = "mach2"
@@ -4062,6 +4072,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-android-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "getrandom 0.4.4",
+ "hex",
+ "moxcms",
+ "pinch64-repo",
+ "png",
+ "regex",
+ "roxmltree",
+ "rustix 1.1.7",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
+name = "pinch64-ci"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dunce",
+ "glob",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "time",
+]
+
+[[package]]
 name = "pinch64-core"
 version = "0.1.0"
 dependencies = [
@@ -4093,6 +4139,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-fixtures"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "pinch64-headless"
 version = "0.1.0"
 dependencies = [
@@ -4106,6 +4159,23 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "pinch64-hooks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "getrandom 0.4.4",
+ "regex",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shlex",
+ "signal-hook",
+ "tempfile",
 ]
 
 [[package]]
@@ -4183,6 +4253,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-package"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dunce",
+ "flate2",
+ "getrandom 0.4.4",
+ "libloading",
+ "lzma-rust2",
+ "memchr",
+ "nix 0.32.0",
+ "pinch64-ci",
+ "pinch64-windows",
+ "regex",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "tar",
+ "tempfile",
+ "time",
+ "toml",
+ "uuid",
+ "walkdir",
+ "windows-sys 0.101.0",
+ "x11rb 0.14.0",
+ "xkeysym",
+ "zip",
+]
+
+[[package]]
 name = "pinch64-player"
 version = "0.1.0"
 dependencies = [
@@ -4201,6 +4304,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-project"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "percent-encoding",
+ "pinch64-ci",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+]
+
+[[package]]
 name = "pinch64-rdp"
 version = "0.1.0"
 dependencies = [
@@ -4209,6 +4329,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "pinch64-repo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -4270,6 +4404,18 @@ dependencies = [
  "zbus",
  "zip",
 ]
+
+[[package]]
+name = "pinch64-windows"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "pinch64-xtask"
+version = "0.1.0"
 
 [[package]]
 name = "piper"
@@ -5262,6 +5408,16 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
 
 [[package]]
 name = "signal-hook-registry"

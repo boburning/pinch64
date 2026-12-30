@@ -51,5 +51,5 @@ native-rsp = ["pinch64-host/native-rsp"]
 rdp = ["pinch64-host/rdp"]
 # `cartridge room`: play a script with another process over the network.
 room = ["dep:pinch64-room"]
-# Build `pinch64-trainer` for `tools/package/training.py`.
+# Build `pinch64-trainer` for `crates/pinch64-package/src/training.rs`.
 trainer = []
