@@ -1994,6 +1994,10 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     use slint::platform::{Key, WindowEvent};
     use slint::winit_030::winit::keyboard::ModifiersState;
 
+    // This window has no Desktop. Give an arrow that reaches the edge
+    // of the reading area the same focus movement as in the player.
+    let window = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&window.unwrap(), forward));
     let mut menu = Menu::default();
     let sample = |menu: &mut Menu, devices, modifiers, mut batch: Vec<_>| {
         menu.sample(devices, true, modifiers, &mut batch);
