@@ -312,11 +312,18 @@ impl Machine {
         }
     }
 
-    /// Take over the host's cheats. If they are not usable here, the
-    /// contract still differs from the host's.
+    /// Take over what a host's terms bring to the game. Whatever is not
+    /// usable here leaves the contract different from the host's.
+    fn take_terms(&mut self, terms: &Contract) {
+        self.take_cheats(&terms.cheats());
+        self.starts = [terms.save(), terms.pak()].map(|name| name.map(String::from));
+    }
+
+    /// Only codes count here. A cheat file can hold far more, and take long to
+    /// read.
     fn take_cheats(&mut self, codes: &str) {
         let rdram = if self.hardware.expansion_pak { 8 } else { 4 } << 20;
-        let cheats = Cheats::parse(codes, rdram)
+        let cheats = Cheats::parse_entry(codes, rdram)
             .inspect_err(|error| report_error!("room: the host's cheats: {error}"));
         self.session.set_cheats(cheats.ok());
     }
@@ -712,10 +719,8 @@ fn meet(
             view.ports = offer.ports();
             view.guests = offer.guests();
             view.delay = offer.delay();
-            machine.take_cheats(&offer.contract().cheats());
+            machine.take_terms(offer.contract());
             view.cheats = machine.session.cheats().is_some();
-            let terms = offer.contract();
-            machine.starts = [terms.save(), terms.pak()].map(|name| name.map(String::from));
             if let Some(knock) = &mut view.knock {
                 knock.admitted = true;
             }
@@ -1567,6 +1572,70 @@ mod tests {
         }
         // So these still differ from the host's.
         assert_eq!(taken("80001abc 0063"), "80001ABC 0063");
+    }
+
+    /// A host's terms are its own words. However they are changed, a guest
+    /// soon has a contract of its own to compare, which it can agree to only
+    /// if it reads back.
+    #[test]
+    fn a_guest_soon_answers_whatever_terms_a_host_has() {
+        let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, false).unwrap();
+        machine.take_cheats("D0001000 0001\n81001002 0063");
+        machine.starts = [Some("ab".repeat(32)), Some("cd".repeat(32))];
+        let good = machine.contract([true; gamepad::PORTS], 2).to_text();
+        let mut answer = |text: &str| {
+            let terms = Contract::parse(text).ok()?;
+            machine.take_terms(&terms);
+            let ours = machine.contract([true; gamepad::PORTS], 2);
+            let agrees = ours.differences(&terms).is_empty();
+            assert!(!agrees || Contract::parse(&ours.to_text()).as_ref() == Ok(&terms));
+            Some(agrees)
+        };
+        assert_eq!(answer(&good), Some(true));
+        // As much as one message holds.
+        let half = 125_000;
+        for cheats in [
+            format!("[{}{}", " ".repeat(half), "]".repeat(half)),
+            "[a], ".repeat(half / 3) + "[a]",
+            "cheats = 9, ".repeat(half / 6) + "cheat0_code = 1",
+            "50000001 0000, ".repeat(half / 8) + "50000001 0000",
+        ] {
+            let begun = Instant::now();
+            let text = good.replace("D0001000 0001, 81001002 0063", &cheats);
+            assert_eq!(answer(&text), Some(false));
+            assert!(begun.elapsed() < Duration::from_secs(5), "{cheats:.9}");
+        }
+        let (mut read, mut state) = (0, 0u64);
+        for round in 0..4000 {
+            let mut next = |below: usize| {
+                state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+                (state >> 33) as usize % below
+            };
+            let mut text = good.clone().into_bytes();
+            for _ in 0..=next(3) {
+                let at = next(text.len());
+                let end = (at + next(8)).min(text.len());
+                let with = [
+                    &b" "[..],
+                    b"  ",
+                    b"",
+                    b", ",
+                    b"[",
+                    b"]",
+                    b"#",
+                    b"=",
+                    b"0",
+                    b"F",
+                ];
+                text.splice(at..end, with[next(with.len())].iter().copied());
+            }
+            let text = String::from_utf8(text).unwrap();
+            // Shown if it fails.
+            eprintln!("round {round}");
+            read += u32::from(answer(&text).is_some());
+        }
+        assert!(read > 1000, "{read}");
     }
 
     #[test]

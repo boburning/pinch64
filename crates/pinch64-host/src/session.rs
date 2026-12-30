@@ -289,8 +289,8 @@ impl Contract {
     }
 
     /// The active cheats, one code per line for
-    /// [`Cheats::parse`](crate::cheats::Cheats::parse), which checks them:
-    /// [`Contract::parse`] does not. Empty without cheats.
+    /// [`Cheats::parse_entry`](crate::cheats::Cheats::parse_entry), which
+    /// checks them: [`Contract::parse`] does not. Empty without cheats.
     pub fn cheats(&self) -> String {
         match self.value("cheats") {
             "none" => String::new(),

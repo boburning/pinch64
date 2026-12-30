@@ -136,7 +136,7 @@ pub enum Answer {
 
 /// What a guest tells the thread, each once and in this order.
 enum Say {
-    Contract(String),
+    Contract(Box<Contract>),
     /// Its machine has the host's saves.
     Ready,
 }
@@ -473,7 +473,7 @@ impl Link {
 
     pub fn accept(&self, ours: &Contract) {
         // A thread that ended has said why.
-        let _ = self.say.send(Say::Contract(ours.to_text()));
+        let _ = self.say.send(Say::Contract(Box::new(ours.clone())));
     }
 
     /// This guest's machine has the host's saves.
@@ -1122,11 +1122,10 @@ async fn settle(
     connection: &Connection,
     (mut send, mut receive): Stream,
     offer: &Offer,
-    ours: &str,
+    ours: &Contract,
 ) -> Result<(Stream, Option<Saves>), Error> {
-    write(&mut send, ours.as_bytes()).await;
+    write(&mut send, ours.to_text().as_bytes()).await;
     let opened = read(&mut receive).await;
-    let ours = Contract::parse(ours).expect("a contract writes itself");
     let differences = ours.differences(offer.contract());
     if !differences.is_empty() {
         return Err(Error::Differs(differences));
