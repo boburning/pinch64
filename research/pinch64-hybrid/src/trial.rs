@@ -16,6 +16,7 @@ use pinch64_hybrid_machine::{
     ExecutionExit, RdpCompletion, RdpOutput,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read};
@@ -178,7 +179,7 @@ fn run(
     let mut stops = Vec::new();
     let mut samples = Vec::new();
     let mut next_request = 0;
-    let mut prepared = None;
+    let mut tasks = RspTasks::default();
     // Exclude plan compilation, the final digest and file close. This
     // measurement never enters a guest result or a timing decision.
     let mut start = thread_cpu_time();
@@ -186,15 +187,16 @@ fn run(
         let request = next_request;
         input.hold(&mut cpu, request)?;
         next_request += 1;
-        let event = next_field(&mut cpu, &mut prepared, capture.as_mut(), lessons.as_mut())
-            .map_err(|error| -> Error {
+        let event = next_field(&mut cpu, &mut tasks, capture.as_mut(), lessons.as_mut()).map_err(
+            |error| -> Error {
                 if capture.is_some() {
                     // A stop can include the private instruction or address.
                     "cartridge stopped before completing the fallback run".into()
                 } else {
                     error
                 }
-            })?;
+            },
+        )?;
         if cpu.takeover().is_none() {
             // A commercial boot can cross fields before its program starts.
             // The run counts fields from takeover, so go on without one.
@@ -303,9 +305,44 @@ fn discard_draw(cpu: &mut CartridgeCpu) -> Result<(), Error> {
     Ok(())
 }
 
+type RspKey = ([u8; 4096], u16);
+
+/// Compiled RSP code by the image and entry it was made for. A game switches
+/// between a few programs many times a second.
+#[derive(Default)]
+struct RspTasks {
+    current: Option<RspKey>,
+    /// All but the current one.
+    made: HashMap<RspKey, rsp::Prepared>,
+}
+
+impl RspTasks {
+    fn prepare(&mut self, cpu: &mut CartridgeCpu) -> Result<(), Error> {
+        let Some((pc, image)) = cpu.running_rsp() else {
+            return Ok(());
+        };
+        if self.current.as_ref().is_some_and(|(now, _)| now == image) {
+            return Ok(());
+        }
+        let key = (*image, pc);
+        let code = match self.made.remove(&key) {
+            Some(code) => code,
+            None => rsp::Prepared::compile(image, &[0, pc])?,
+        };
+        let last = cpu.take_rsp_region();
+        if let Some((key, code)) = self.current.replace(key).zip(last) {
+            self.made.insert(key, code);
+        }
+        if !cpu.set_rsp_region(Some(code)) {
+            return Err("cartridge refused the RSP region".into());
+        }
+        Ok(())
+    }
+}
+
 fn next_field(
     cpu: &mut CartridgeCpu,
-    prepared: &mut Option<[u8; 4096]>,
+    tasks: &mut RspTasks,
     mut capture: Option<&mut fallback::Capture>,
     mut lessons: Option<&mut learn::Lessons>,
 ) -> Result<Option<u64>, Error> {
@@ -316,15 +353,7 @@ fn next_field(
     while remaining != 0 {
         // Sample between bounded requests, even on a long uninterrupted
         // field. A short task can finish entirely in the interpreter.
-        if let Some((pc, image)) = cpu.running_rsp()
-            && prepared.as_ref() != Some(image)
-        {
-            let code = rsp::Prepared::compile(image, &[0, pc])?;
-            *prepared = Some(*image);
-            if !cpu.set_rsp_region(Some(code)) {
-                return Err("cartridge refused the RSP region".into());
-            }
-        }
+        tasks.prepare(cpu)?;
         if let Some(lessons) = &mut lessons {
             lessons.before_request(cpu);
         }

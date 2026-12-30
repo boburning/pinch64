@@ -725,6 +725,12 @@ impl CartridgeCpu {
         true
     }
 
+    /// Withdraw the region between requests, to supply it again later.
+    pub fn take_rsp_region(&mut self) -> Option<Prepared> {
+        let code = self.cpu_mut().rsp.as_mut()?.code.take()?;
+        Some(*code)
+    }
+
     /// Words actually retired in the C RSP interpreter. Excludes region
     /// words, reference steps and skipped poll laps. None for CPU-only.
     pub fn rsp_retired(&self) -> Option<u64> {
